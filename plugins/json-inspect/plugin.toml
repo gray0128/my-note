@@ -1,0 +1,41 @@
+schema_version = 1
+id = "json-inspect"
+name = "JSON Canonicalizer & Inspector"
+version = "0.1.0"
+description = "Zero-import RFC 8259 JSON key canonicalizer, JSONL formatter, flattened KV path inspector, and table viewer."
+slots = ["transform", "command", "inspector"]
+runtime = "wasm"
+module_rel_path = "json_inspect.wasm"
+tier2_capable = true
+
+[[options]]
+key = "indent"
+kind = "number"
+label = "Indent Spaces"
+description = "Pretty-print indentation width (0 for compact, default 2)"
+default = 2
+
+[[contributes.transforms]]
+id = "canonical-json"
+title = "Canonicalize & Sort JSON Keys"
+languages = ["json", "jsonl"]
+
+[[contributes.commands]]
+id = "canonical-json"
+title = "Canonicalize & Sort JSON Keys"
+languages = ["json", "jsonl"]
+
+[[contributes.commands]]
+id = "inspect-table"
+title = "Render JSON Records as Table"
+languages = ["json", "jsonl"]
+
+[[contributes.inspectors]]
+id = "inspect-kv"
+title = "Inspect Flattened JSON Paths"
+languages = ["json", "jsonl"]
+
+[[contributes.inspectors]]
+id = "inspect-table"
+title = "Inspect JSON Records Table"
+languages = ["json", "jsonl"]

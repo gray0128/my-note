@@ -308,6 +308,8 @@ pub enum ApplyRequest {
         id: String,
         content: String,
         expected_heads: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lang: Option<String>,
     },
     AppendBlock {
         id: String,

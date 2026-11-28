@@ -3,7 +3,7 @@
 
 use crate::clip_watch::{load_persisted_watch_config, spawn_clip_watch_supervisor, ClipWatchFilter};
 use crate::clipboard::{default_system_clipboard, EchoGuard, SystemClipboard, UndoClipboardSlot};
-use crate::formatters::format_content;
+use crate::formatters::format_content_with_host;
 use crate::local_ipc::{
     socket_path_for, ApplyMeta, ApplyRequest, BlockSavedPayload, IpcSubscribeEvent, LocalIpcRequest,
     LocalIpcResponse, SubscribeFilters,
@@ -23,6 +23,8 @@ use axum::{Json, Router};
 
 #[path = "daemon_clip.rs"]
 mod daemon_clip;
+#[path = "daemon_plugins.rs"]
+mod daemon_plugins;
 use base64::Engine;
 pub use daemon_clip::{
     clip_blob_cache_name, clip_row_to_dto, truncate_clip_preview, ClipItemDto, ClipWatchConfig,
@@ -96,6 +98,7 @@ pub struct DaemonState {
     pub clip_watch_tx: watch::Sender<ClipWatchConfig>,
     pub clip_watch_filter: Mutex<ClipWatchFilter>,
     pub clip_last_auto_applied_id: Mutex<Option<String>>,
+    pub plugin_host: Arc<crate::wasm_host::WasmPluginHost>,
 }
 
 impl DaemonState {
@@ -809,13 +812,30 @@ impl RunningDaemon {
 
 /// Acquire single-instance exclusive lock, bind loopback HTTP/WS (`127.0.0.1` + `[::1]`) & `0600` UDS.
 pub async fn start_daemon(cfg: DaemonConfig) -> Result<RunningDaemon, CoreError> {
-    start_daemon_with_clipboard(cfg, default_system_clipboard()).await
+    start_daemon_with_clipboard_and_plugins_dir(cfg, default_system_clipboard(), None).await
+}
+
+/// Same as `start_daemon`, injecting a custom `plugins_dir` (used by hermetic plugin integration tests).
+pub async fn start_daemon_with_plugins_dir(
+    cfg: DaemonConfig,
+    plugins_dir: PathBuf,
+) -> Result<RunningDaemon, CoreError> {
+    start_daemon_with_clipboard_and_plugins_dir(cfg, default_system_clipboard(), Some(plugins_dir)).await
 }
 
 /// Same as `start_daemon`, injecting a custom `SystemClipboard` (used by hermetic integration tests).
 pub async fn start_daemon_with_clipboard(
     cfg: DaemonConfig,
     clipboard: Arc<dyn SystemClipboard>,
+) -> Result<RunningDaemon, CoreError> {
+    start_daemon_with_clipboard_and_plugins_dir(cfg, clipboard, None).await
+}
+
+/// Same as `start_daemon`, injecting custom `SystemClipboard` and optional `plugins_dir`.
+pub async fn start_daemon_with_clipboard_and_plugins_dir(
+    cfg: DaemonConfig,
+    clipboard: Arc<dyn SystemClipboard>,
+    plugins_dir_override: Option<PathBuf>,
 ) -> Result<RunningDaemon, CoreError> {
     std::fs::create_dir_all(&cfg.data_dir).map_err(|e| {
         CoreError::new(
@@ -899,6 +919,10 @@ pub async fn start_daemon_with_clipboard(
         clip_watch_tx,
         clip_watch_filter: Mutex::new(ClipWatchFilter::new()),
         clip_last_auto_applied_id: Mutex::new(None),
+        plugin_host: Arc::new(match plugins_dir_override {
+            Some(dir) => crate::wasm_host::WasmPluginHost::with_plugins_dir(dir),
+            None => crate::wasm_host::WasmPluginHost::new(),
+        }),
     });
 
     let app = build_router(state.clone());
@@ -1212,6 +1236,15 @@ fn build_router(state: Arc<DaemonState>) -> Router {
             post(handle_rekey_blocked_op),
         )
         .route("/v1/local/format", post(handle_format))
+        .route("/v1/local/plugins", get(daemon_plugins::handle_list_plugins))
+        .route(
+            "/v1/local/plugins/{id}/invoke",
+            post(daemon_plugins::handle_invoke_plugin),
+        )
+        .route(
+            "/v1/local/plugins/{id}/module.wasm",
+            get(daemon_plugins::handle_get_plugin_wasm),
+        )
         .route("/v1/local/keys", get(handle_get_keys).post(handle_post_keys))
         .route("/v1/local/sync/status", get(handle_sync_status))
         .route("/v1/local/sync/now", post(handle_sync_now))
@@ -1268,12 +1301,12 @@ fn api_err_response(status: StatusCode, err: &CoreError) -> Response {
     (status, Json(body)).into_response()
 }
 
-fn core_err_to_response(err: CoreError) -> Response {
+pub(crate) fn core_err_to_response(err: CoreError) -> Response {
     let status = StatusCode::from_u16(err.code().http_status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     api_err_response(status, &err)
 }
 
-fn ok_json<T: serde::Serialize>(data: T) -> Response {
+pub(crate) fn ok_json<T: serde::Serialize>(data: T) -> Response {
     Json(serde_json::json!({ "ok": true, "data": data, "error": null })).into_response()
 }
 
@@ -2777,16 +2810,19 @@ async fn handle_format(State(state): State<Arc<DaemonState>>, Json(body): Json<F
     let content = body.content;
     let lang = body.lang;
     let action = body.action;
-    let formatted = tokio::task::spawn_blocking(move || format_content(&content, &lang, action.as_deref()))
-        .await
-        .map_err(|e| {
-            CoreError::new(
-                ErrorCode::IntegrityError,
-                format!("formatter worker join error: {e}"),
-                "Retry formatting",
-            )
-        })
-        .and_then(|res| res);
+    let plugin_host = state.plugin_host.clone();
+    let formatted = tokio::task::spawn_blocking(move || {
+        format_content_with_host(&content, &lang, action.as_deref(), &plugin_host).map(|o| o.formatted)
+    })
+    .await
+    .map_err(|e| {
+        CoreError::new(
+            ErrorCode::IntegrityError,
+            format!("formatter worker join error: {e}"),
+            "Retry formatting",
+        )
+    })
+    .and_then(|res| res);
     match formatted {
         Ok(formatted) => ok_json(serde_json::json!({ "formatted": formatted })),
         Err(e) => core_err_to_response(e),
@@ -3233,9 +3269,13 @@ fn execute_ipc_apply(state: &Arc<DaemonState>, meta: ApplyMeta, req: ApplyReques
                 id,
                 content,
                 expected_heads,
+                lang,
             } => store
                 .update_block(&id, &content, &expected_heads, meta.force, &meta.actor)
                 .and_then(|r| {
+                    if let Some(ref l) = lang.filter(|s| !s.trim().is_empty()) {
+                        store.move_block(&id, None, None, None, Some(l), &meta.actor)?;
+                    }
                     broadcast_block_up = Some(r.block_id.clone());
                     serde_json::to_value(r).map_err(|e| {
                         CoreError::new(ErrorCode::IntegrityError, e.to_string(), "encode receipt")
