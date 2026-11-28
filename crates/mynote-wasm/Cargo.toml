@@ -9,7 +9,7 @@ crate-type = ["cdylib", "rlib"]
 
 [features]
 default = ["desktop", "pwa"]
-desktop = ["mynote-core/layer1-format"]
+desktop = ["mynote-core/layer1-format", "mynote-core/plugin"]
 pwa = []
 
 [dependencies]
