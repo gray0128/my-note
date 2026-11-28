@@ -289,9 +289,14 @@ fn apply_plugin_result_mutation(
             let mut store = state.store.lock().unwrap();
             let default_buf = block_ctx.map(|d| d.buffer_id.as_str()).unwrap_or("scratch");
             let target_buf = buffer.as_deref().unwrap_or(default_buf);
-            let target_after = after_block_id.clone().or_else(|| block_ctx.map(|d| d.id.clone()));
+            let resolved_buf_id = store.resolve_buffer_id(target_buf)?.to_string();
+            let target_after = after_block_id.clone().or_else(|| {
+                block_ctx
+                    .filter(|d| d.buffer_id == resolved_buf_id)
+                    .map(|d| d.id.clone())
+            });
             let wr = store.add_block(
-                target_buf,
+                &resolved_buf_id,
                 ins_content,
                 Some(ins_lang),
                 target_after.as_deref(),

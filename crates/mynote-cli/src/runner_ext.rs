@@ -278,10 +278,13 @@ fn run_on_block(
             content: ins_content,
         } => {
             let target_buf = buffer.as_deref().unwrap_or(&detail.buffer_id);
-            let target_after = after_block_id.clone().or_else(|| Some(detail.id.clone()));
+            let resolved_buf_id = store.resolve_buffer_id(target_buf)?.to_string();
+            let target_after = after_block_id
+                .clone()
+                .or_else(|| (resolved_buf_id == detail.buffer_id).then(|| detail.id.clone()));
             let wr = apply_plugin_block_insert(
                 store,
-                target_buf,
+                &resolved_buf_id,
                 ins_content,
                 ins_lang,
                 target_after,

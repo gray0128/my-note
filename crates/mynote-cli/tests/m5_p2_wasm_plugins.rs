@@ -1408,3 +1408,435 @@ tier2_capable = true
     daemon.shutdown();
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn cross_buffer_and_same_buffer_insert_block_cli_and_daemon() {
+    let dir = temp_test_dir("cross-insert");
+    let data_dir = dir.join("data");
+    let plugins_dir = dir.join("plugins");
+    fs::create_dir_all(&plugins_dir).unwrap();
+
+    for (pid, resp_json) in [
+        (
+            "cross-insert",
+            br#"{"kind":"insert_block","buffer":"archive","lang":"markdown","content":"cross-buffer note"}"#[..].as_ref(),
+        ),
+        (
+            "same-insert",
+            br#"{"kind":"insert_block","buffer":"scratch","lang":"markdown","content":"same-buffer note"}"#[..].as_ref(),
+        ),
+    ] {
+        let pdir = plugins_dir.join(pid);
+        fs::create_dir_all(&pdir).unwrap();
+        fs::write(
+            pdir.join("plugin.toml"),
+            format!(
+                r#"
+schema_version = 1
+id = "{pid}"
+name = "{pid}"
+version = "0.1.0"
+slots = ["command"]
+runtime = "wasm"
+module_rel_path = "mod.wasm"
+
+[[contributes.commands]]
+id = "emit"
+title = "Emit Block"
+"#
+            ),
+        )
+        .unwrap();
+        fs::write(pdir.join("mod.wasm"), build_static_response_wasm(resp_json)).unwrap();
+    }
+
+    // Create secondary buffer `archive` with an initial block, and two blocks in `scratch`
+    let buf_create = run_cli_isolated(
+        &data_dir,
+        &plugins_dir,
+        &["buf", "create", "archive", "--json"],
+        None,
+        &[],
+    );
+    assert_eq!(buf_create.status.code(), Some(0));
+    let archive_buf_id = parse_json_stdout(&buf_create)["data"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let arch_seed = run_cli_isolated(
+        &data_dir,
+        &plugins_dir,
+        &["add", "archive-seed", "--buf", "archive", "--json"],
+        None,
+        &[],
+    );
+    assert_eq!(arch_seed.status.code(), Some(0));
+
+    let s1_out = run_cli_isolated(
+        &data_dir,
+        &plugins_dir,
+        &["add", "scratch-first", "--buf", "scratch", "--json"],
+        None,
+        &[],
+    );
+    assert_eq!(s1_out.status.code(), Some(0));
+    let s1_json = parse_json_stdout(&s1_out);
+    let src_blk_1 = s1_json["data"]["block_id"].as_str().unwrap().to_string();
+    let scratch_buf_id = s1_json["data"]["buffer_id"].as_str().unwrap().to_string();
+
+    let s2_out = run_cli_isolated(
+        &data_dir,
+        &plugins_dir,
+        &["add", "scratch-second", "--buf", "scratch", "--json"],
+        None,
+        &[],
+    );
+    assert_eq!(s2_out.status.code(), Some(0));
+    let src_blk_2 = parse_json_stdout(&s2_out)["data"]["block_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // 1. Standalone CLI: cross-buffer `InsertBlock` (`buffer: Some("archive")`, `after_block_id: None`)
+    //    with `--block <src_blk_1>` succeeds (exit 0) instead of failing with exit 3 `NOT_FOUND`.
+    let cli_cross = run_cli_isolated(
+        &data_dir,
+        &plugins_dir,
+        &["ext", "run", "cross-insert", "--block", &src_blk_1, "--json"],
+        None,
+        &[],
+    );
+    assert_eq!(
+        cli_cross.status.code(),
+        Some(0),
+        "CLI cross-buffer InsertBlock failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&cli_cross.stdout),
+        String::from_utf8_lossy(&cli_cross.stderr)
+    );
+    let cli_cross_j = parse_json_stdout(&cli_cross);
+    assert_eq!(cli_cross_j["data"]["actor"], "plugin:cross-insert");
+    assert_eq!(cli_cross_j["data"]["receipt"]["buffer_id"], archive_buf_id);
+    let cli_cross_blk_id = cli_cross_j["data"]["receipt"]["block_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // Same-buffer `InsertBlock` (`buffer: Some("scratch")` by name, `after_block_id: None`)
+    // still defaults `after_block_id` to `src_blk_1` so it lands between `src_blk_1` and `src_blk_2`!
+    let cli_same = run_cli_isolated(
+        &data_dir,
+        &plugins_dir,
+        &["ext", "run", "same-insert", "--block", &src_blk_1, "--json"],
+        None,
+        &[],
+    );
+    assert_eq!(cli_same.status.code(), Some(0));
+    let cli_same_blk_id = parse_json_stdout(&cli_same)["data"]["receipt"]["block_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    {
+        let store = LocalStore::open(&data_dir).unwrap();
+        let scratch_ids: Vec<String> = store
+            .list_blocks(Some("scratch"), 20)
+            .unwrap()
+            .into_iter()
+            .map(|b| b.id)
+            .collect();
+        assert_eq!(
+            scratch_ids,
+            vec![src_blk_1.clone(), cli_same_blk_id.clone(), src_blk_2.clone()],
+            "same-buffer InsertBlock by buffer name must insert immediately after target block"
+        );
+        let archive_blocks = store.list_blocks(Some("archive"), 20).unwrap();
+        assert_eq!(archive_blocks.len(), 2);
+        assert_eq!(archive_blocks[1].id, cli_cross_blk_id);
+    }
+
+    // 2. Daemon HTTP `/v1/local/plugins/:id/invoke` + CLI via live Daemon `LocalIpc`:
+    let daemon = start_daemon_with_plugins_dir(
+        DaemonConfig {
+            data_dir: data_dir.clone(),
+            port: 0,
+            enable_cloud_sync: false,
+        },
+        plugins_dir.clone(),
+    )
+    .await
+    .unwrap();
+
+    let port = daemon.port;
+    let base = format!("http://127.0.0.1:{port}");
+    let host_hdr = format!("localhost:{port}");
+    let origin_hdr = format!("http://localhost:{port}");
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(10))
+        .no_proxy()
+        .build()
+        .unwrap();
+
+    let ticket_url = daemon.state.issue_open_ticket().unwrap();
+    let ticket_qs = ticket_url.split('?').nth(1).unwrap();
+    let ex_resp = client
+        .get(format!("{base}/v1/local/auth/exchange?{ticket_qs}"))
+        .header("Host", &host_hdr)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ex_resp.status().as_u16(), 303);
+    let session_cookie = ex_resp
+        .headers()
+        .get("set-cookie")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string();
+
+    let daemon_cross = client
+        .post(format!("{base}/v1/local/plugins/cross-insert/invoke"))
+        .header("Host", &host_hdr)
+        .header("Origin", &origin_hdr)
+        .header("Cookie", &session_cookie)
+        .json(&serde_json::json!({
+            "block_id": src_blk_1,
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        daemon_cross.status().as_u16(),
+        200,
+        "Daemon cross-buffer InsertBlock must return 200 instead of 404 NOT_FOUND"
+    );
+    let daemon_cross_j: Value = daemon_cross.json().await.unwrap();
+    assert_eq!(daemon_cross_j["data"]["actor"], "plugin:cross-insert");
+    assert_eq!(daemon_cross_j["data"]["receipt"]["buffer_id"], archive_buf_id);
+    assert_eq!(daemon_cross_j["data"]["block"]["buffer_id"], archive_buf_id);
+    assert_eq!(daemon_cross_j["data"]["block"]["content"], "cross-buffer note");
+    let daemon_cross_blk_id = daemon_cross_j["data"]["block"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let daemon_same = client
+        .post(format!("{base}/v1/local/plugins/same-insert/invoke"))
+        .header("Host", &host_hdr)
+        .header("Origin", &origin_hdr)
+        .header("Cookie", &session_cookie)
+        .json(&serde_json::json!({
+            "block_id": src_blk_1,
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(daemon_same.status().as_u16(), 200);
+    let daemon_same_j: Value = daemon_same.json().await.unwrap();
+    assert_eq!(daemon_same_j["data"]["block"]["buffer_id"], scratch_buf_id);
+    let daemon_same_blk_id = daemon_same_j["data"]["block"]["id"].as_str().unwrap().to_string();
+
+    // CLI invocation while Daemon is running (routes AddBlock through LocalIpc)
+    let ipc_dir = data_dir.clone();
+    let ipc_pdir = plugins_dir.clone();
+    let ipc_src = src_blk_2.clone();
+    let cli_via_ipc = tokio::task::spawn_blocking(move || {
+        run_cli_isolated(
+            &ipc_dir,
+            &ipc_pdir,
+            &["ext", "run", "cross-insert", "--block", &ipc_src, "--json"],
+            None,
+            &[],
+        )
+    })
+    .await
+    .unwrap();
+    assert_eq!(cli_via_ipc.status.code(), Some(0));
+    let ipc_cross_blk_id = parse_json_stdout(&cli_via_ipc)["data"]["receipt"]["block_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    {
+        let store = daemon.state.store.lock().unwrap();
+        let scratch_ids: Vec<String> = store
+            .list_blocks(Some("scratch"), 20)
+            .unwrap()
+            .into_iter()
+            .map(|b| b.id)
+            .collect();
+        assert_eq!(
+            scratch_ids,
+            vec![src_blk_1, daemon_same_blk_id, cli_same_blk_id, src_blk_2]
+        );
+        let archive_ids: Vec<String> = store
+            .list_blocks(Some("archive"), 20)
+            .unwrap()
+            .into_iter()
+            .map(|b| b.id)
+            .collect();
+        assert_eq!(archive_ids.len(), 4);
+        assert_eq!(
+            &archive_ids[1..],
+            &[cli_cross_blk_id, daemon_cross_blk_id, ipc_cross_blk_id]
+        );
+    }
+
+    daemon.shutdown();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn reference_plugins_surrogate_pairs_and_calc_scientific_notation() {
+    let dir = temp_test_dir("surrogate-sci");
+    let data_dir = dir.join("data");
+    let plugins_dir = dir.join("plugins");
+    install_reference_plugins(&plugins_dir);
+
+    // 1. `mynote format --lang json --action canonical-json` with RFC 8259 UTF-16 surrogate pairs
+    //    (including Python `json.dumps(..., ensure_ascii=True)` style escapes, min/max non-BMP, and object keys)
+    let ascii_escaped_json =
+        br#"{"z_rocket":"\ud83d\ude80","a_clef":"\uD834\uDD1E","bounds":["\uD800\uDC00","\uDBFF\uDFFF"],"\ud83d\ude80":42}"#;
+    let fmt_ok = run_cli_isolated(
+        &data_dir,
+        &plugins_dir,
+        &["format", "--lang", "json", "--action", "canonical-json", "--json"],
+        Some(ascii_escaped_json),
+        &[],
+    );
+    assert_eq!(
+        fmt_ok.status.code(),
+        Some(0),
+        "canonical-json must accept valid RFC 8259 surrogate pairs: stdout={} stderr={}",
+        String::from_utf8_lossy(&fmt_ok.stdout),
+        String::from_utf8_lossy(&fmt_ok.stderr)
+    );
+    let formatted_str = parse_json_stdout(&fmt_ok)["data"]["formatted"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let reparsed: Value = serde_json::from_str(&formatted_str).unwrap();
+    assert_eq!(reparsed["z_rocket"], "🚀");
+    assert_eq!(reparsed["a_clef"], "𝄞");
+    assert_eq!(reparsed["bounds"][0], "\u{10000}");
+    assert_eq!(reparsed["bounds"][1], "\u{10FFFF}");
+    assert_eq!(reparsed["🚀"], 42);
+    assert!(formatted_str.find("\"a_clef\"").unwrap() < formatted_str.find("\"z_rocket\"").unwrap());
+
+    // 2. `mynote ext run json-inspect` (`canonical-json`, `inspect-kv`, `inspect-table`) on surrogate-escaped JSON
+    let run_canon = run_cli_isolated(
+        &data_dir,
+        &plugins_dir,
+        &[
+            "ext",
+            "run",
+            "json-inspect",
+            "canonical-json",
+            "--stdin",
+            "--arg",
+            "compact=true",
+            "--json",
+        ],
+        Some(br#"{"b":"\ud83d\ude80\ud83c\udf89","a":1}"#),
+        &[],
+    );
+    assert_eq!(run_canon.status.code(), Some(0));
+    let run_canon_j = parse_json_stdout(&run_canon);
+    assert_eq!(run_canon_j["data"]["result"]["kind"], "replace_content");
+    assert_eq!(
+        run_canon_j["data"]["result"]["content"],
+        "{\"a\":1,\"b\":\"🚀🎉\"}"
+    );
+
+    let run_kv = run_cli_isolated(
+        &data_dir,
+        &plugins_dir,
+        &["ext", "run", "json-inspect", "inspect-kv", "--stdin", "--json"],
+        Some(br#"{"status":"\ud83d\ude80 ok"}"#),
+        &[],
+    );
+    assert_eq!(run_kv.status.code(), Some(0));
+    let run_kv_j = parse_json_stdout(&run_kv);
+    assert_eq!(run_kv_j["data"]["result"]["kind"], "view");
+    assert_eq!(
+        run_kv_j["data"]["result"]["view"]["items"][2],
+        serde_json::json!({"key": "status", "value": "🚀 ok"})
+    );
+
+    let run_tbl = run_cli_isolated(
+        &data_dir,
+        &plugins_dir,
+        &["ext", "run", "json-inspect", "inspect-table", "--stdin", "--json"],
+        Some(br#"[{"id":1,"icon":"\ud83d\ude80"}]"#),
+        &[],
+    );
+    assert_eq!(run_tbl.status.code(), Some(0));
+    let run_tbl_j = parse_json_stdout(&run_tbl);
+    assert_eq!(run_tbl_j["data"]["result"]["kind"], "view");
+    assert_eq!(
+        run_tbl_j["data"]["result"]["view"]["rows"][0],
+        serde_json::json!(["🚀", "1"])
+    );
+
+    // 3. Lone / malformed UTF-16 surrogates MUST still be rejected!
+    for bad_json in [
+        &br#"{"bad":"\ud83d"}"#[..],
+        &br#"{"bad":"\ud83dabc"}"#[..],
+        &br#"{"bad":"\ud83d\n"}"#[..],
+        &br#"{"bad":"\ud83d\u0041"}"#[..],
+        &br#"{"bad":"\ud83d\ud83d\ude80"}"#[..],
+        &br#"{"bad":"\ude80"}"#[..],
+    ] {
+        let bad_fmt = run_cli_isolated(
+            &data_dir,
+            &plugins_dir,
+            &["format", "--lang", "json", "--action", "canonical-json", "--json"],
+            Some(bad_json),
+            &[],
+        );
+        assert_eq!(
+            bad_fmt.status.code(),
+            Some(7),
+            "lone surrogate input {:?} must fail with exit 7 FORMAT_SYNTAX_ERROR",
+            String::from_utf8_lossy(bad_json)
+        );
+        assert_eq!(
+            parse_json_stdout(&bad_fmt)["error"]["code"],
+            "FORMAT_SYNTAX_ERROR"
+        );
+    }
+
+    // 4. `plugins/calc` scientific notation (`[eE][+-]?[0-9_]+`) + idempotency + Euler `e` coexistence
+    let sci_src =
+        b"1e6 + 5\n2.5e-3 * 1000\nbig = 1e+6 - 1e2\nmixed = .5e2 + 2 * e\nsep = 1_000e1_0 / 1e12\n1e + 5";
+    let fmt_sci = run_cli_isolated(
+        &data_dir,
+        &plugins_dir,
+        &["format", "--lang", "calc", "--json"],
+        Some(sci_src),
+        &[],
+    );
+    assert_eq!(fmt_sci.status.code(), Some(0));
+    let expected_sci = "1e6 + 5 = 1000005\n2.5e-3 * 1000 = 2.5\nbig = 1e+6 - 1e2 = 999900\nmixed = .5e2 + 2 * e = 55.43656366\nsep = 1_000e1_0 / 1e12 = 10\n1e + 5";
+    assert_eq!(parse_json_stdout(&fmt_sci)["data"]["formatted"], expected_sci);
+
+    // Second pass must be strictly idempotent
+    let fmt_sci_again = run_cli_isolated(
+        &data_dir,
+        &plugins_dir,
+        &["format", "--lang", "calc", "--json"],
+        Some(expected_sci.as_bytes()),
+        &[],
+    );
+    assert_eq!(fmt_sci_again.status.code(), Some(0));
+    assert_eq!(
+        parse_json_stdout(&fmt_sci_again)["data"]["formatted"],
+        expected_sci
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}

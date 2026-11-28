@@ -1224,3 +1224,85 @@ fn classify_wasmi_error(stage: &str, err: WasmiError) -> CoreError {
     }
     execution_failed(format!("{stage} failed: {msg}"))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mynote_core::plugin::{DEFAULT_WASM_FUEL_LIMIT, DEFAULT_WASM_MEMORY_LIMIT_BYTES};
+
+    fn invoke_raw_abi_envelope(wasm_bytes: &[u8], raw_json: &[u8]) -> PluginResult {
+        let host = WasmPluginHost::new();
+        let module = host.compile_and_verify_zero_import(wasm_bytes).unwrap();
+        let mut store = host
+            .new_bounded_store(DEFAULT_WASM_FUEL_LIMIT, DEFAULT_WASM_MEMORY_LIMIT_BYTES)
+            .unwrap();
+        let instance = Instance::new(&mut store, &module, &[]).unwrap();
+        let memory = instance.get_memory(&store, "memory").unwrap();
+        let fn_alloc = instance
+            .get_typed_func::<u32, u32>(&store, "mynote_alloc")
+            .unwrap();
+        let fn_invoke = instance
+            .get_typed_func::<(u32, u32), u64>(&store, "mynote_invoke")
+            .unwrap();
+        let req_len = raw_json.len() as u32;
+        let ptr = fn_alloc.call(&mut store, req_len).unwrap();
+        memory.write(&mut store, ptr as usize, raw_json).unwrap();
+        let packed = fn_invoke.call(&mut store, (ptr, req_len)).unwrap();
+        let (resp_ptr, resp_len) = unpack_abi_ptr_len(packed);
+        let resp_bytes = memory.data(&store)[resp_ptr as usize..(resp_ptr + resp_len) as usize].to_vec();
+        PluginResult::from_json_bytes(&resp_bytes).unwrap()
+    }
+
+    #[test]
+    fn reference_wasm_json_parsers_decode_surrogate_pairs_and_reject_lone_surrogates() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .to_path_buf();
+        let calc_wasm = fs::read(root.join("plugins/calc/calc.wasm")).unwrap();
+        let json_wasm = fs::read(root.join("plugins/json-inspect/json_inspect.wasm")).unwrap();
+
+        // Direct ASCII-escaped surrogate pair in raw request JSON sent to `calc.wasm`
+        let calc_ok = invoke_raw_abi_envelope(
+            &calc_wasm,
+            br#"{"v":1,"plugin_id":"calc","slot":"transform","action":"eval-replace","content":"1e6 + 5 # \ud83d\ude80","lang":"calc","args":{}}"#,
+        );
+        match calc_ok {
+            PluginResult::ReplaceContent { content, .. } => {
+                assert_eq!(content, "1e6 + 5 = 1000005");
+            }
+            other => panic!("expected ReplaceContent from calc.wasm, got {other:?}"),
+        }
+
+        // Lone high surrogate and high+BMP escape in raw request JSON to `calc.wasm` must fail with Toast error
+        for bad_req in [
+            &br#"{"v":1,"plugin_id":"calc","slot":"transform","action":"eval-replace","content":"\ud83d","lang":"calc","args":{}}"#[..],
+            &br#"{"v":1,"plugin_id":"calc","slot":"transform","action":"eval-replace","content":"\ud83d\u0041","lang":"calc","args":{}}"#[..],
+            &br#"{"v":1,"plugin_id":"calc","slot":"transform","action":"eval-replace","content":"\ude80","lang":"calc","args":{}}"#[..],
+        ] {
+            match invoke_raw_abi_envelope(&calc_wasm, bad_req) {
+                PluginResult::Toast { message, .. } => {
+                    assert!(
+                        message.contains("invalid surrogate"),
+                        "unexpected calc error toast: {message}"
+                    );
+                }
+                other => panic!("expected error Toast for lone surrogate, got {other:?}"),
+            }
+        }
+
+        // Direct ASCII-escaped surrogate pair in raw request JSON sent to `json_inspect.wasm`
+        let ji_ok = invoke_raw_abi_envelope(
+            &json_wasm,
+            br#"{"v":1,"plugin_id":"json-inspect","slot":"transform","action":"canonical-json","content":"{\"k\":\"\\ud83d\\ude80\",\"note\":\"\ud834\udd1e\"}","lang":"json","args":{"compact":true}}"#,
+        );
+        match ji_ok {
+            PluginResult::ReplaceContent { content, .. } => {
+                assert_eq!(content, "{\"k\":\"🚀\",\"note\":\"𝄞\"}");
+            }
+            other => panic!("expected ReplaceContent from json_inspect.wasm, got {other:?}"),
+        }
+    }
+}

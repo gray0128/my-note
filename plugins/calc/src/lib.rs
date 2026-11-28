@@ -559,11 +559,13 @@ fn parse_decimal_f64(bytes: &[u8]) -> Result<f64, &'static str> {
             i += 1;
         }
         let mut exp_digits = false;
-        while i < bytes.len() && bytes[i].is_ascii_digit() {
-            sci_exp = sci_exp
-                .saturating_mul(10)
-                .saturating_add((bytes[i] - b'0') as i32);
-            exp_digits = true;
+        while i < bytes.len() && (bytes[i].is_ascii_digit() || bytes[i] == b'_') {
+            if bytes[i] != b'_' {
+                sci_exp = sci_exp
+                    .saturating_mul(10)
+                    .saturating_add((bytes[i] - b'0') as i32);
+                exp_digits = true;
+            }
             i += 1;
         }
         if !exp_digits {
@@ -809,6 +811,17 @@ impl<'a> ExprParser<'a> {
                     || self.bytes[self.pos] == b'_')
             {
                 self.pos += 1;
+            }
+            if self.pos < self.bytes.len() && matches!(self.bytes[self.pos], b'e' | b'E') {
+                self.pos += 1;
+                if self.pos < self.bytes.len() && matches!(self.bytes[self.pos], b'+' | b'-') {
+                    self.pos += 1;
+                }
+                while self.pos < self.bytes.len()
+                    && (self.bytes[self.pos].is_ascii_digit() || self.bytes[self.pos] == b'_')
+                {
+                    self.pos += 1;
+                }
             }
             return parse_decimal_f64(&self.bytes[start..self.pos]);
         }
@@ -1094,6 +1107,24 @@ impl<'a> JsonParser<'a> {
         }
     }
 
+    fn parse_hex4(&mut self) -> Result<u32, &'static str> {
+        if self.pos + 4 > self.bytes.len() {
+            return Err("short unicode escape");
+        }
+        let mut code = 0u32;
+        for &hb in &self.bytes[self.pos..self.pos + 4] {
+            let digit = match hb {
+                b'0'..=b'9' => (hb - b'0') as u32,
+                b'a'..=b'f' => (hb - b'a' + 10) as u32,
+                b'A'..=b'F' => (hb - b'A' + 10) as u32,
+                _ => return Err("invalid hex"),
+            };
+            code = (code << 4) | digit;
+        }
+        self.pos += 4;
+        Ok(code)
+    }
+
     fn parse_string(&mut self) -> Result<String, &'static str> {
         if self.bytes.get(self.pos) != Some(&b'"') {
             return Err("expected '\"'");
@@ -1121,21 +1152,21 @@ impl<'a> JsonParser<'a> {
                     b'r' => out.push('\r'),
                     b't' => out.push('\t'),
                     b'u' => {
-                        if self.pos + 4 > self.bytes.len() {
-                            return Err("short unicode escape");
-                        }
-                        let mut code = 0u32;
-                        for &hb in &self.bytes[self.pos..self.pos + 4] {
-                            let digit = match hb {
-                                b'0'..=b'9' => (hb - b'0') as u32,
-                                b'a'..=b'f' => (hb - b'a' + 10) as u32,
-                                b'A'..=b'F' => (hb - b'A' + 10) as u32,
-                                _ => return Err("invalid hex"),
-                            };
-                            code = (code << 4) | digit;
-                        }
-                        self.pos += 4;
-                        let ch = char::from_u32(code).ok_or("invalid surrogate")?;
+                        let code = self.parse_hex4()?;
+                        let scalar = if (0xD800..=0xDBFF).contains(&code) {
+                            if self.bytes.get(self.pos..self.pos + 2) != Some(b"\\u") {
+                                return Err("invalid surrogate");
+                            }
+                            self.pos += 2;
+                            let low = self.parse_hex4()?;
+                            if !(0xDC00..=0xDFFF).contains(&low) {
+                                return Err("invalid surrogate");
+                            }
+                            0x1_0000 + (((code - 0xD800) << 10) | (low - 0xDC00))
+                        } else {
+                            code
+                        };
+                        let ch = char::from_u32(scalar).ok_or("invalid surrogate")?;
                         out.push(ch);
                     }
                     _ => return Err("unknown escape"),
