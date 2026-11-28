@@ -11,6 +11,7 @@ use crate::clipboard::{
     detect_image_mime_from_bytes_and_path, inspect_image_dimensions, is_svg_bytes, make_thumbnail,
     send_clip_notification, ClipboardPayload, ClipboardWriteOpts, ReadClipboardResult,
 };
+use crate::local_ipc::{ClipEphemeralPayload, ClipReceivedPayload};
 use crate::sync_client::{
     ensure_clip_key_with_mutex, refresh_clip_key_from_remote_with_mutex, CloudClipQuota, CloudWsEvent,
     RemoteClipItem,
@@ -122,6 +123,22 @@ pub fn clip_row_to_dto(row: &ClipItemRow, cache: &mynote_store::ClipCache) -> Cl
         thumb_mime: row.thumb_mime.clone(),
         thumb_data_url,
         cached_locally,
+    }
+}
+
+fn clip_dto_to_received_payload(dto: &ClipItemDto) -> ClipReceivedPayload {
+    ClipReceivedPayload {
+        clip_id: dto.clip_id.clone(),
+        device_id: dto.device_id.clone(),
+        kind: dto.kind.clone(),
+        mime: dto.mime.clone(),
+        source_mode: dto.source_mode.clone(),
+        created_at_ms: dto.created_at_ms,
+        text_preview: dto.text_preview.clone(),
+        has_blob: dto.has_blob,
+        blob_bytes: dto.blob_bytes,
+        width: dto.width,
+        height: dto.height,
     }
 }
 
@@ -428,6 +445,12 @@ impl DaemonState {
 
         if !dtos.is_empty() {
             self.broadcast_clip_changed(dtos.clone(), Vec::new(), false);
+            for dto in &dtos {
+                self.broadcast_ipc_event(IpcSubscribeEvent::clip_received(
+                    format!("device:{}", dto.device_id),
+                    clip_dto_to_received_payload(dto),
+                ));
+            }
         }
 
         if auto_apply {
@@ -528,6 +551,7 @@ impl DaemonState {
             ));
         }
         let text = meta.text.unwrap_or_default();
+        let created_at_ms = meta.created_at_ms;
 
         // Capture undo slot, write with sensitive + ephemeral + synced_marker flags, record echo hash.
         {
@@ -535,7 +559,7 @@ impl DaemonState {
             undo.capture_from(self.clipboard.as_ref());
         }
         let receipt = self.clipboard.write(
-            &ClipboardPayload::Text(text),
+            &ClipboardPayload::Text(text.clone()),
             ClipboardWriteOpts {
                 synced_marker: true,
                 sensitive: true,
@@ -546,6 +570,18 @@ impl DaemonState {
             .lock()
             .unwrap()
             .record(receipt.written_blake3, now_ms_daemon() as u64);
+
+        self.broadcast_ipc_event(IpcSubscribeEvent::clip_ephemeral(
+            format!("device:{device_id_str}"),
+            ClipEphemeralPayload {
+                clip_id: clip_id.to_string(),
+                device_id: device_id_str.to_string(),
+                kind: "text".to_string(),
+                mime: meta.mime,
+                created_at_ms,
+                text,
+            },
+        ));
 
         send_clip_notification(
             "my-note ephemeral clip",
@@ -1457,6 +1493,15 @@ fn persist_and_broadcast_local_clip(
         clip_row_to_dto(&row, &cache)
     };
     state.broadcast_clip_changed(vec![dto.clone()], Vec::new(), false);
+    let actor = if dto.source_mode == "auto" {
+        "clip-watch"
+    } else {
+        "human"
+    };
+    state.broadcast_ipc_event(IpcSubscribeEvent::clip_received(
+        actor,
+        clip_dto_to_received_payload(&dto),
+    ));
     Ok(dto)
 }
 
@@ -1907,6 +1952,7 @@ pub(super) async fn dispatch_ipc_clip_poke(
     state: &Arc<DaemonState>,
     clip_id: Option<String>,
     cleared: bool,
+    actor: Option<String>,
 ) -> LocalIpcResponse {
     if cleared {
         state.broadcast_clip_changed(Vec::new(), Vec::new(), true);
@@ -1921,7 +1967,11 @@ pub(super) async fn dispatch_ipc_clip_poke(
                 .map(|r| clip_row_to_dto(&r, &cache))
         };
         if let Some(dto) = dto_opt {
-            state.broadcast_clip_changed(vec![dto], Vec::new(), false);
+            state.broadcast_clip_changed(vec![dto.clone()], Vec::new(), false);
+            state.broadcast_ipc_event(IpcSubscribeEvent::clip_received(
+                actor.unwrap_or_else(|| "human".to_string()),
+                clip_dto_to_received_payload(&dto),
+            ));
         }
     } else {
         let st = Arc::clone(state);

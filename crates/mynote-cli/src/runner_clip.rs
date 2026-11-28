@@ -454,6 +454,7 @@ pub(super) fn handle_clip(
                 &LocalIpcRequest::ClipPoke {
                     clip_id: Some(stored_row.clip_id.clone()),
                     cleared: false,
+                    actor: Some(actor.to_string()),
                 },
                 Duration::from_secs(2),
             );
@@ -812,6 +813,7 @@ pub(super) fn handle_clip(
                     &LocalIpcRequest::ClipPoke {
                         clip_id: None,
                         cleared: scope != "cloud",
+                        actor: None,
                     },
                     Duration::from_secs(2),
                 );
@@ -863,6 +865,7 @@ pub(super) fn handle_clip(
                 &LocalIpcRequest::ClipPoke {
                     clip_id: None,
                     cleared: scope != "cloud",
+                    actor: None,
                 },
                 Duration::from_secs(2),
             );
@@ -1056,6 +1059,7 @@ pub(super) fn handle_clip(
                 &LocalIpcRequest::ClipPoke {
                     clip_id: None,
                     cleared: wipe_local,
+                    actor: None,
                 },
                 Duration::from_secs(2),
             );

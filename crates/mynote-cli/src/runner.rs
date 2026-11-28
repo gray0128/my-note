@@ -3,12 +3,15 @@
 use crate::cli::{
     build_cli, AddArgs, BlockCommand, BufCommand, Cli, Commands, DaemonArgs, DeviceCommand, FormatArgs,
     ImportCommand, KeyringCommand, LsArgs, RecoveryCommand, RestoreArgs, SearchArgs, SyncCommand,
-    TrashCommand, VaultCommand,
+    TrashCommand, VaultCommand, WatchArgs,
 };
 use crate::daemon::{run_daemon_foreground, DaemonConfig};
 use crate::formatters::format_content;
 use crate::help::render_topic;
-use crate::local_ipc::{try_send_ipc, ApplyMeta, ApplyRequest, LocalIpcRequest, LocalIpcResponse};
+use crate::local_ipc::{
+    subscribe_ipc, try_send_ipc, ApplyMeta, ApplyRequest, LocalIpcRequest, LocalIpcResponse,
+    SubscribeControl, SubscribeFilters,
+};
 use crate::output::{emit_error, emit_json, emit_jsonl, CliMeta, OutputMode};
 use crate::sync_client::{ensure_clip_key, render_terminal_qr, RelayClient};
 
@@ -592,6 +595,9 @@ fn execute(cli: Cli, mode: OutputMode, started: Instant) -> i32 {
         Commands::Open => {
             return handle_open(&data_dir, mode, started, quiet);
         }
+        Commands::Watch(args) => {
+            return handle_watch(args, &data_dir, mode, started, quiet);
+        }
         Commands::Device {
             action: DeviceCommand::Claim,
         } => {
@@ -660,7 +666,8 @@ fn execute(cli: Cli, mode: OutputMode, started: Instant) -> i32 {
         | Commands::Restore(_)
         | Commands::Vault { .. }
         | Commands::Daemon(_)
-        | Commands::Open => {
+        | Commands::Open
+        | Commands::Watch(_) => {
             unreachable!("handled prior to opening store")
         }
     };
@@ -722,6 +729,51 @@ fn handle_open(data_dir: &Path, mode: OutputMode, started: Instant, quiet: bool)
             );
             emit_error(&err, mode, empty_meta(started), quiet)
         }
+        Err(err) => emit_error(&err, mode, empty_meta(started), quiet),
+    }
+}
+
+fn handle_watch(args: &WatchArgs, data_dir: &Path, mode: OutputMode, started: Instant, quiet: bool) -> i32 {
+    if mode != OutputMode::Jsonl {
+        let err = CoreError::new(
+            ErrorCode::InvalidArgument,
+            "'mynote watch' streams continuous NDJSON events and requires --jsonl",
+            "Run 'mynote watch --jsonl' (optionally with --buf <name_or_id>, --clip, --max-events <n>)",
+        );
+        return emit_error(&err, mode, empty_meta(started), quiet);
+    }
+    if args.max_events == Some(0) {
+        let err = CoreError::new(
+            ErrorCode::InvalidArgument,
+            "--max-events must be at least 1",
+            "Pass --max-events <n> (n >= 1) or omit --max-events to stream until interrupted",
+        );
+        return emit_error(&err, mode, empty_meta(started), quiet);
+    }
+
+    let filters = SubscribeFilters {
+        buffer_id: args.buf.clone(),
+        include_clip: args.clip,
+    };
+    let mut emitted = 0usize;
+    let res = subscribe_ipc(data_dir, &filters, |ev| {
+        let Ok(line) = serde_json::to_string(&ev) else {
+            return SubscribeControl::Continue;
+        };
+        let mut out = io::stdout().lock();
+        if writeln!(out, "{line}").is_err() || out.flush().is_err() {
+            return SubscribeControl::Stop;
+        }
+        emitted += 1;
+        if args.max_events.is_some_and(|max| emitted >= max) {
+            SubscribeControl::Stop
+        } else {
+            SubscribeControl::Continue
+        }
+    });
+
+    match res {
+        Ok(()) => 0,
         Err(err) => emit_error(&err, mode, empty_meta(started), quiet),
     }
 }
