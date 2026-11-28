@@ -14,6 +14,7 @@ CAPTURE & BLOCKS:
 QUERY:
   ls          List recent blocks (summary-first, token-budget safe)
   search      Full-text search across unlocked blocks (FTS5)
+  watch       Stream live block & clipboard events as NDJSON (--jsonl)
 
 TRANSFORM & OPS:
   format      Format a block or stdin (json/sql/yaml/xml/md + external CLIs)
@@ -130,6 +131,24 @@ EXAMPLES:
   mynote clip watch --enable --auto-apply inbox-only --json
   mynote clip rotate-key";
 
+pub const WATCH_AFTER_HELP: &str = "\
+STDIN & STDOUT:
+  Read-only LocalIpc subscriber (Unix 0600 UDS / Windows current-user SDDL Named Pipe).
+  Requires --jsonl; emits one UTF-8 JSON object per line and flushes immediately:
+    {\"event\": \"block.saved\"|\"clip.received\"|\"clip.ephemeral\", \"actor\": \"...\", \"payload\": {...}}
+  Tier 2 locked blocks NEVER expose plaintext or ciphertext (emits metadata with content: null).
+
+EXIT CODES:
+  0  Clean disconnect (e.g., --max-events reached, broken stdout pipe, or daemon shutdown)
+  2  INVALID_ARGUMENT (missing --jsonl or --max-events 0)
+  3  NOT_FOUND (--buf name or ULID does not exist)
+  6  SYNC_OFFLINE (mynote daemon is not running)
+
+EXAMPLES:
+  mynote watch --jsonl
+  mynote watch --buf scratch --clip --jsonl
+  mynote watch --buf scratch --max-events 5 --jsonl";
+
 pub fn render_topic(topic: &str) -> Option<&'static str> {
     match topic.to_ascii_lowercase().as_str() {
         "agent" => Some(TOPIC_AGENT),
@@ -155,12 +174,12 @@ const TOPIC_AGENT: &str = "\
 
 ## Stable Exit Codes
   0  Success (including offline local writes)
-  2  INVALID_ARGUMENT | EMPTY_STDIN_REFUSED | INTERACTION_REQUIRED | UI_CONFIRMATION_REQUIRED
+  2  INVALID_ARGUMENT | EMPTY_STDIN_REFUSED | INTERACTION_REQUIRED | UI_CONFIRMATION_REQUIRED | PLUGIN_INVALID_MANIFEST
   3  NOT_FOUND | IN_TRASH (check details.deleted_at_ms; undo via `mynote trash restore <id>`)
   4  HEAD_MISMATCH (retryable; read error.details.actual_heads) | CONFLICT_PRESENT | CAS_MISMATCH
   5  BLOCK_LOCKED | KEY_SHREDDED | AUTH_REQUIRED | DEVICE_REVOKED | TOKEN_SCOPE_FORBIDDEN
   6  SYNC_OFFLINE | NO_ONLINE_DESKTOP | RATE_LIMITED | CLIP_QUOTA_EXCEEDED (5 GiB cloud clip cap)
-  7  FORMAT_SYNTAX_ERROR (zero writes; original block untouched)
+  7  FORMAT_SYNTAX_ERROR | PLUGIN_RESOURCE_EXCEEDED | PLUGIN_EXECUTION_FAILED (zero writes; original block untouched)
   8  KEY_MISSING | INTEGRITY_ERROR (e.g., SCHEMA_TOO_NEW)
 
 ## Optimistic Locking & Safety Fuses

@@ -4,7 +4,10 @@
 use crate::clip_watch::{load_persisted_watch_config, spawn_clip_watch_supervisor, ClipWatchFilter};
 use crate::clipboard::{default_system_clipboard, EchoGuard, SystemClipboard, UndoClipboardSlot};
 use crate::formatters::format_content;
-use crate::local_ipc::{socket_path_for, ApplyMeta, ApplyRequest, LocalIpcRequest, LocalIpcResponse};
+use crate::local_ipc::{
+    socket_path_for, ApplyMeta, ApplyRequest, BlockSavedPayload, IpcSubscribeEvent, LocalIpcRequest,
+    LocalIpcResponse, SubscribeFilters,
+};
 use crate::sync_client::{hex_encode, run_cloud_ws_loop, PushOutcome, RelayClient};
 use axum::extract::ws::{Message as AxumWsMessage, WebSocket, WebSocketUpgrade};
 use axum::extract::{DefaultBodyLimit, Path as AxumPath, Query, Request, State};
@@ -77,6 +80,7 @@ pub struct DaemonState {
     pub sessions: Mutex<HashSet<String>>,
     pub trash_confirm_nonces: Mutex<HashMap<String, PendingTrashAction>>,
     pub ws_tx: broadcast::Sender<String>,
+    pub ipc_event_tx: broadcast::Sender<IpcSubscribeEvent>,
     pub sync_lock: tokio::sync::Mutex<()>,
     pub clip_sync_lock: tokio::sync::Mutex<()>,
     pub clip_prefetch_lock: tokio::sync::Mutex<()>,
@@ -159,21 +163,46 @@ impl DaemonState {
         guard.remove(nonce)
     }
 
+    pub fn ipc_subscriber_count(&self) -> usize {
+        self.ipc_event_tx.receiver_count()
+    }
+
+    pub fn broadcast_ipc_event(&self, event: IpcSubscribeEvent) {
+        let _ = self.ipc_event_tx.send(event);
+    }
+
     fn broadcast_json(&self, val: serde_json::Value) {
         let _ = self.ws_tx.send(val.to_string());
     }
 
     fn broadcast_block_upserted(&self, block_id: &str) {
-        let dto = {
+        self.broadcast_block_upserted_with_actor(block_id, None);
+    }
+
+    fn broadcast_block_upserted_with_actor(&self, block_id: &str, actor_override: Option<&str>) {
+        let (daemon_dto, ipc_event) = {
             let store = self.store.lock().unwrap();
-            store.get_block_for_daemon(block_id).ok()
+            let daemon_dto = store.get_block_for_daemon(block_id).ok();
+            // SECURITY HARD INVARIANT: read via `store.get_block` (zero mnb1/mnw1 attachment)
+            // and enforce `content: None` whenever `is_locked == true`.
+            let ipc_event = store.get_block(block_id).ok().map(|plain_detail| {
+                let actor = actor_override
+                    .map(ToOwned::to_owned)
+                    .or_else(|| plain_detail.versions.first().map(|v| v.actor.clone()))
+                    .unwrap_or_else(|| "human".to_string());
+                IpcSubscribeEvent::block_saved(actor, BlockSavedPayload::from_block_detail(&plain_detail))
+            });
+            (daemon_dto, ipc_event)
         };
-        if let Some(b) = dto {
+        if let Some(b) = daemon_dto {
             self.broadcast_json(serde_json::json!({
                 "type": "blocks_changed",
                 "upserted": [b],
                 "deleted_ids": []
             }));
+        }
+        if let Some(ev) = ipc_event {
+            self.broadcast_ipc_event(ev);
         }
         self.broadcast_sync_and_trash();
     }
@@ -313,20 +342,38 @@ impl DaemonState {
         if !report.apply_summary.upserted_block_ids.is_empty()
             || !report.apply_summary.deleted_block_ids.is_empty()
         {
-            let upserted: Vec<_> = {
+            let (upserted, ipc_events): (Vec<_>, Vec<_>) = {
                 let store = self.store.lock().unwrap();
-                report
+                let upserted = report
                     .apply_summary
                     .upserted_block_ids
                     .iter()
                     .filter_map(|id| store.get_block_for_daemon(id).ok())
-                    .collect()
+                    .collect();
+                let ipc_events = report
+                    .apply_summary
+                    .upserted_block_ids
+                    .iter()
+                    .filter_map(|id| store.get_block(id).ok())
+                    .map(|detail| {
+                        let actor = detail
+                            .versions
+                            .first()
+                            .map(|v| v.actor.clone())
+                            .unwrap_or_else(|| "human".to_string());
+                        IpcSubscribeEvent::block_saved(actor, BlockSavedPayload::from_block_detail(&detail))
+                    })
+                    .collect();
+                (upserted, ipc_events)
             };
             self.broadcast_json(serde_json::json!({
                 "type": "blocks_changed",
                 "upserted": upserted,
                 "deleted_ids": report.apply_summary.deleted_block_ids
             }));
+            for ev in ipc_events {
+                self.broadcast_ipc_event(ev);
+            }
         }
         if report.apply_summary.vault_header_changed {
             let vh = {
@@ -823,6 +870,7 @@ pub async fn start_daemon_with_clipboard(
         .ok();
 
     let (ws_tx, _) = broadcast::channel::<String>(256);
+    let (ipc_event_tx, _) = broadcast::channel::<IpcSubscribeEvent>(256);
     let sync_notify = Arc::new(Notify::new());
     let initial_creds = store.load_credentials().ok().flatten();
     let initial_watch_cfg = load_persisted_watch_config(&store);
@@ -835,6 +883,7 @@ pub async fn start_daemon_with_clipboard(
         sessions: Mutex::new(HashSet::new()),
         trash_confirm_nonces: Mutex::new(HashMap::new()),
         ws_tx,
+        ipc_event_tx,
         sync_lock: tokio::sync::Mutex::new(()),
         clip_sync_lock: tokio::sync::Mutex::new(()),
         clip_prefetch_lock: tokio::sync::Mutex::new(()),
@@ -2925,6 +2974,10 @@ where
             break;
         }
         let resp = match serde_json::from_str::<LocalIpcRequest>(line.trim()) {
+            Ok(LocalIpcRequest::Subscribe { filters }) => {
+                serve_ipc_subscription(state, &mut reader, &mut write_half, &mut shutdown_rx, filters).await;
+                break;
+            }
             Ok(req) => dispatch_ipc_request(&state, req).await,
             Err(e) => LocalIpcResponse::from_core_error(&CoreError::new(
                 ErrorCode::InvalidArgument,
@@ -2940,6 +2993,70 @@ where
             let _ = write_half.flush().await;
         }
         line.clear();
+    }
+}
+
+async fn serve_ipc_subscription<R, W>(
+    state: Arc<DaemonState>,
+    reader: &mut BufReader<R>,
+    write_half: &mut W,
+    shutdown_rx: &mut watch::Receiver<bool>,
+    filters: SubscribeFilters,
+) where
+    R: tokio::io::AsyncRead + Unpin,
+    W: tokio::io::AsyncWrite + Unpin,
+{
+    let mut ipc_rx = state.ipc_event_tx.subscribe();
+    let resolved_buffer_id = match filters.buffer_id.as_deref() {
+        Some(sel) if !sel.trim().is_empty() => {
+            let res = state.store.lock().unwrap().resolve_buffer_id(sel.trim());
+            match res {
+                Ok(bid) => Some(bid.to_string()),
+                Err(err) => {
+                    let resp = LocalIpcResponse::from_core_error(&err);
+                    if let Ok(mut out) = serde_json::to_string(&resp) {
+                        out.push('\n');
+                        let _ = write_half.write_all(out.as_bytes()).await;
+                        let _ = write_half.flush().await;
+                    }
+                    return;
+                }
+            }
+        }
+        _ => None,
+    };
+
+    let mut discard = String::new();
+    loop {
+        tokio::select! {
+            _ = shutdown_rx.changed() => break,
+            read_res = reader.read_line(&mut discard) => {
+                match read_res {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => discard.clear(),
+                }
+            }
+            recv_res = ipc_rx.recv() => {
+                match recv_res {
+                    Ok(ev) => {
+                        if !ev.matches_filter(resolved_buffer_id.as_deref(), filters.include_clip) {
+                            continue;
+                        }
+                        if let Ok(mut out) = serde_json::to_string(&ev) {
+                            out.push('\n');
+                            if write_half.write_all(out.as_bytes()).await.is_err() {
+                                break;
+                            }
+                            if write_half.flush().await.is_err() {
+                                break;
+                            }
+                        }
+                    }
+                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(broadcast::error::RecvError::Closed) => break,
+                }
+            }
+        }
     }
 }
 
@@ -2973,21 +3090,36 @@ async fn dispatch_ipc_request(state: &Arc<DaemonState>, req: LocalIpcRequest) ->
             Err(e) => LocalIpcResponse::from_core_error(&e),
         },
         LocalIpcRequest::Poke { fast_flush: _ } => {
-            let (bufs_updated, new_creds, refreshed_blocks) = {
+            let (bufs_updated, new_creds, refreshed_blocks, refreshed_ipc_events) = {
                 let mut store = state.store.lock().unwrap();
                 let changed = store.reload_smks_from_disk().unwrap_or(false);
-                let (bufs_changed, blocks) = if changed {
+                let (bufs_changed, blocks, ipc_events) = if changed {
                     let (bc, updated_ids) = store.rematerialize_unavailable().unwrap_or((false, Vec::new()));
-                    let details = updated_ids
-                        .into_iter()
-                        .filter_map(|id| store.get_block_for_daemon(&id).ok())
+                    let details: Vec<_> = updated_ids
+                        .iter()
+                        .filter_map(|id| store.get_block_for_daemon(id).ok())
                         .collect();
-                    (bc, details)
+                    let events: Vec<_> = updated_ids
+                        .iter()
+                        .filter_map(|id| store.get_block(id).ok())
+                        .map(|detail| {
+                            let actor = detail
+                                .versions
+                                .first()
+                                .map(|v| v.actor.clone())
+                                .unwrap_or_else(|| "human".to_string());
+                            IpcSubscribeEvent::block_saved(
+                                actor,
+                                BlockSavedPayload::from_block_detail(&detail),
+                            )
+                        })
+                        .collect();
+                    (bc, details, events)
                 } else {
-                    (false, Vec::new())
+                    (false, Vec::new(), Vec::new())
                 };
                 let creds = store.load_credentials().ok().flatten();
-                (bufs_changed, creds, blocks)
+                (bufs_changed, creds, blocks, ipc_events)
             };
             if *state.creds_tx.borrow() != new_creds {
                 let _ = state.creds_tx.send(new_creds);
@@ -3001,6 +3133,9 @@ async fn dispatch_ipc_request(state: &Arc<DaemonState>, req: LocalIpcRequest) ->
                     "upserted": refreshed_blocks,
                     "deleted_ids": []
                 }));
+                for ev in refreshed_ipc_events {
+                    state.broadcast_ipc_event(ev);
+                }
                 state.broadcast_sync_and_trash();
             }
             state.sync_notify.notify_one();
@@ -3052,14 +3187,17 @@ async fn dispatch_ipc_request(state: &Arc<DaemonState>, req: LocalIpcRequest) ->
         LocalIpcRequest::Apply { meta, request } => execute_ipc_apply(state, meta, request),
         LocalIpcRequest::ClipUndo => daemon_clip::dispatch_ipc_clip_undo(state).await,
         LocalIpcRequest::ClipApply { clip_id } => daemon_clip::dispatch_ipc_clip_apply(state, &clip_id).await,
-        LocalIpcRequest::ClipPoke { clip_id, cleared } => {
-            daemon_clip::dispatch_ipc_clip_poke(state, clip_id, cleared).await
-        }
+        LocalIpcRequest::ClipPoke {
+            clip_id,
+            cleared,
+            actor,
+        } => daemon_clip::dispatch_ipc_clip_poke(state, clip_id, cleared, actor).await,
         LocalIpcRequest::ClipWatchSet {
             paused,
             enabled,
             auto_apply_mirror,
         } => daemon_clip::dispatch_ipc_clip_watch_set(state, paused, enabled, auto_apply_mirror),
+        LocalIpcRequest::Subscribe { .. } => unreachable!("handled as streaming frame in handle_ipc_client"),
     }
 }
 
@@ -3311,7 +3449,7 @@ fn execute_ipc_apply(state: &Arc<DaemonState>, meta: ApplyMeta, req: ApplyReques
     match result {
         Ok((data, sync_state, pending)) => {
             if let Some(id) = broadcast_block_up {
-                state.broadcast_block_upserted(&id);
+                state.broadcast_block_upserted_with_actor(&id, Some(&meta.actor));
             }
             if let Some(id) = broadcast_block_del {
                 state.broadcast_block_deleted(&id);

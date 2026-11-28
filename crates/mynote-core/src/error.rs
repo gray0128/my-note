@@ -28,6 +28,12 @@ pub enum ErrorCode {
     RateLimited,
     ClipQuotaExceeded,
     FormatSyntaxError,
+    #[cfg(feature = "plugin")]
+    PluginInvalidManifest,
+    #[cfg(feature = "plugin")]
+    PluginResourceExceeded,
+    #[cfg(feature = "plugin")]
+    PluginExecutionFailed,
     KeyMissing,
     IntegrityError,
 }
@@ -40,6 +46,8 @@ impl ErrorCode {
             | Self::EmptyStdinRefused
             | Self::InteractionRequired
             | Self::UiConfirmationRequired => 2,
+            #[cfg(feature = "plugin")]
+            Self::PluginInvalidManifest => 2,
             Self::NotFound | Self::InTrash => 3,
             Self::HeadMismatch
             | Self::ConflictPresent
@@ -55,6 +63,8 @@ impl ErrorCode {
             | Self::TokenScopeForbidden => 5,
             Self::SyncOffline | Self::NoOnlineDesktop | Self::RateLimited | Self::ClipQuotaExceeded => 6,
             Self::FormatSyntaxError => 7,
+            #[cfg(feature = "plugin")]
+            Self::PluginResourceExceeded | Self::PluginExecutionFailed => 7,
             Self::KeyMissing | Self::IntegrityError => 8,
         }
     }
@@ -63,6 +73,8 @@ impl ErrorCode {
     pub const fn http_status(self) -> u16 {
         match self {
             Self::InvalidArgument | Self::EmptyStdinRefused | Self::InteractionRequired => 400,
+            #[cfg(feature = "plugin")]
+            Self::PluginInvalidManifest => 400,
             Self::UiConfirmationRequired => 428,
             Self::NotFound | Self::InTrash => 404,
             Self::HeadMismatch
@@ -75,6 +87,8 @@ impl ErrorCode {
             Self::BlockLocked => 423,
             Self::KeyShredded => 410,
             Self::GraceTooShort | Self::FormatSyntaxError => 422,
+            #[cfg(feature = "plugin")]
+            Self::PluginResourceExceeded | Self::PluginExecutionFailed => 422,
             Self::AuthRequired | Self::DeviceRevoked => 401,
             Self::TokenScopeForbidden => 403,
             Self::SyncOffline => 503,
@@ -122,6 +136,12 @@ impl ErrorCode {
             Self::RateLimited => "RATE_LIMITED",
             Self::ClipQuotaExceeded => "CLIP_QUOTA_EXCEEDED",
             Self::FormatSyntaxError => "FORMAT_SYNTAX_ERROR",
+            #[cfg(feature = "plugin")]
+            Self::PluginInvalidManifest => "PLUGIN_INVALID_MANIFEST",
+            #[cfg(feature = "plugin")]
+            Self::PluginResourceExceeded => "PLUGIN_RESOURCE_EXCEEDED",
+            #[cfg(feature = "plugin")]
+            Self::PluginExecutionFailed => "PLUGIN_EXECUTION_FAILED",
             Self::KeyMissing => "KEY_MISSING",
             Self::IntegrityError => "INTEGRITY_ERROR",
         }
@@ -211,5 +231,42 @@ mod tests {
             serde_json::from_str::<ErrorCode>("\"CLIP_QUOTA_EXCEEDED\"").unwrap(),
             ErrorCode::ClipQuotaExceeded
         );
+    }
+
+    #[cfg(feature = "plugin")]
+    #[test]
+    fn plugin_error_code_mappings() {
+        let cases = [
+            (
+                ErrorCode::PluginInvalidManifest,
+                "PLUGIN_INVALID_MANIFEST",
+                2,
+                400,
+                false,
+            ),
+            (
+                ErrorCode::PluginResourceExceeded,
+                "PLUGIN_RESOURCE_EXCEEDED",
+                7,
+                422,
+                false,
+            ),
+            (
+                ErrorCode::PluginExecutionFailed,
+                "PLUGIN_EXECUTION_FAILED",
+                7,
+                422,
+                false,
+            ),
+        ];
+        for (code, wire, exit, http, retryable) in cases {
+            assert_eq!(code.as_str(), wire);
+            assert_eq!(code.exit_code(), exit);
+            assert_eq!(code.http_status(), http);
+            assert_eq!(code.retryable(), retryable);
+            let json = serde_json::to_string(&code).unwrap();
+            assert_eq!(json, format!("\"{wire}\""));
+            assert_eq!(serde_json::from_str::<ErrorCode>(&json).unwrap(), code);
+        }
     }
 }

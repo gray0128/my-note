@@ -9,6 +9,8 @@ pub mod ids;
 pub mod keys;
 pub mod materialize;
 pub mod model;
+#[cfg(feature = "plugin")]
+pub mod plugin;
 pub mod sim;
 pub mod snapshot;
 pub mod sync;

@@ -2,6 +2,7 @@
 
 use crate::help::{
     ADD_AFTER_HELP, BLOCK_AFTER_HELP, CLIP_AFTER_HELP, FORMAT_AFTER_HELP, TOP_LEVEL_HELP, TRASH_AFTER_HELP,
+    WATCH_AFTER_HELP,
 };
 use clap::{Args, CommandFactory, Parser, Subcommand};
 use std::path::PathBuf;
@@ -55,6 +56,10 @@ pub enum Commands {
 
     /// Full-text search across unlocked active blocks (FTS5)
     Search(SearchArgs),
+
+    /// Stream live note block & clipboard events over LocalIpc as NDJSON (--jsonl)
+    #[command(after_help = WATCH_AFTER_HELP)]
+    Watch(WatchArgs),
 
     /// Read, update, append, move, resolve, history, revert, or delete (to trash) a block
     #[command(after_help = BLOCK_AFTER_HELP)]
@@ -199,6 +204,21 @@ pub struct SearchArgs {
     /// Maximum number of results to return
     #[arg(long, default_value_t = 20)]
     pub limit: usize,
+}
+
+#[derive(Debug, Args)]
+pub struct WatchArgs {
+    /// Filter block.saved events by buffer name or 26-char ULID
+    #[arg(long, value_name = "BUF")]
+    pub buf: Option<String>,
+
+    /// Also stream clip.received and clip.ephemeral clipboard events
+    #[arg(long)]
+    pub clip: bool,
+
+    /// Exit cleanly with code 0 after emitting N matching events
+    #[arg(long, value_name = "N")]
+    pub max_events: Option<usize>,
 }
 
 #[derive(Debug, Subcommand)]

@@ -377,6 +377,199 @@ pub enum ApplyRequest {
     },
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubscribeFilters {
+    #[serde(default)]
+    pub buffer_id: Option<String>,
+    #[serde(default)]
+    pub include_clip: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BlockSavedPayload {
+    pub block_id: String,
+    pub buffer_id: String,
+    pub lang: String,
+    pub is_locked: bool,
+    pub op_id: String,
+    pub content: Option<String>,
+}
+
+impl BlockSavedPayload {
+    /// Construct a `block.saved` payload from `BlockDetailDto`.
+    /// SECURITY HARD INVARIANT (`SEC-03` / `SEC-10`, `docs/interface-contracts.md` §3.3):
+    /// Locked blocks NEVER include plaintext or ciphertext (`mnb1`/`mnw1`/`key_id`) in IPC events.
+    pub fn from_block_detail(detail: &mynote_store::BlockDetailDto) -> Self {
+        let op_id = detail
+            .display_op_id
+            .clone()
+            .or_else(|| detail.head_op_ids.first().cloned())
+            .unwrap_or_default();
+        let content = if detail.is_locked {
+            None
+        } else {
+            detail.content.clone()
+        };
+        Self {
+            block_id: detail.id.clone(),
+            buffer_id: detail.buffer_id.clone(),
+            lang: detail.lang.clone(),
+            is_locked: detail.is_locked,
+            op_id,
+            content,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClipReceivedPayload {
+    pub clip_id: String,
+    pub device_id: String,
+    pub kind: String,
+    pub mime: String,
+    pub source_mode: String,
+    pub created_at_ms: i64,
+    pub text_preview: Option<String>,
+    pub has_blob: bool,
+    pub blob_bytes: Option<i64>,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClipEphemeralPayload {
+    pub clip_id: String,
+    pub device_id: String,
+    pub kind: String,
+    pub mime: String,
+    pub created_at_ms: i64,
+    pub text: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum IpcEventPayload {
+    BlockSaved(BlockSavedPayload),
+    ClipReceived(ClipReceivedPayload),
+    ClipEphemeral(ClipEphemeralPayload),
+}
+
+/// Single-line NDJSON event frame streamed over `LocalIpc` `Subscribe` (`docs/interface-contracts.md` §3.3):
+/// `{"event":"block.saved"|"clip.received"|"clip.ephemeral","actor":"...","payload":{...}}`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IpcSubscribeEvent {
+    pub actor: String,
+    pub kind: IpcEventPayload,
+}
+
+impl IpcSubscribeEvent {
+    pub fn block_saved(actor: impl Into<String>, payload: BlockSavedPayload) -> Self {
+        Self {
+            actor: actor.into(),
+            kind: IpcEventPayload::BlockSaved(payload),
+        }
+    }
+
+    pub fn clip_received(actor: impl Into<String>, payload: ClipReceivedPayload) -> Self {
+        Self {
+            actor: actor.into(),
+            kind: IpcEventPayload::ClipReceived(payload),
+        }
+    }
+
+    pub fn clip_ephemeral(actor: impl Into<String>, payload: ClipEphemeralPayload) -> Self {
+        Self {
+            actor: actor.into(),
+            kind: IpcEventPayload::ClipEphemeral(payload),
+        }
+    }
+
+    pub const fn event_name(&self) -> &'static str {
+        match &self.kind {
+            IpcEventPayload::BlockSaved(_) => "block.saved",
+            IpcEventPayload::ClipReceived(_) => "clip.received",
+            IpcEventPayload::ClipEphemeral(_) => "clip.ephemeral",
+        }
+    }
+
+    pub fn matches_filter(&self, resolved_buffer_id: Option<&str>, include_clip: bool) -> bool {
+        match &self.kind {
+            IpcEventPayload::BlockSaved(b) => resolved_buffer_id.is_none_or(|bid| b.buffer_id == bid),
+            IpcEventPayload::ClipReceived(_) | IpcEventPayload::ClipEphemeral(_) => include_clip,
+        }
+    }
+}
+
+impl Serialize for IpcSubscribeEvent {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        struct WireOut<'a, P: Serialize> {
+            event: &'static str,
+            actor: &'a str,
+            payload: &'a P,
+        }
+
+        match &self.kind {
+            IpcEventPayload::BlockSaved(p) => WireOut {
+                event: "block.saved",
+                actor: &self.actor,
+                payload: p,
+            }
+            .serialize(serializer),
+            IpcEventPayload::ClipReceived(p) => WireOut {
+                event: "clip.received",
+                actor: &self.actor,
+                payload: p,
+            }
+            .serialize(serializer),
+            IpcEventPayload::ClipEphemeral(p) => WireOut {
+                event: "clip.ephemeral",
+                actor: &self.actor,
+                payload: p,
+            }
+            .serialize(serializer),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for IpcSubscribeEvent {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct WireIn {
+            event: String,
+            actor: String,
+            payload: serde_json::Value,
+        }
+
+        let raw = WireIn::deserialize(deserializer)?;
+        let kind = match raw.event.as_str() {
+            "block.saved" => IpcEventPayload::BlockSaved(
+                serde_json::from_value(raw.payload).map_err(serde::de::Error::custom)?,
+            ),
+            "clip.received" => IpcEventPayload::ClipReceived(
+                serde_json::from_value(raw.payload).map_err(serde::de::Error::custom)?,
+            ),
+            "clip.ephemeral" => IpcEventPayload::ClipEphemeral(
+                serde_json::from_value(raw.payload).map_err(serde::de::Error::custom)?,
+            ),
+            other => {
+                return Err(serde::de::Error::custom(format!(
+                    "unknown LocalIpc subscribe event '{other}'"
+                )))
+            }
+        };
+        Ok(Self {
+            actor: raw.actor,
+            kind,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SubscribeControl {
+    Continue,
+    Stop,
+}
+
 #[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "cmd", rename_all = "snake_case")]
@@ -400,11 +593,17 @@ pub enum LocalIpcRequest {
     ClipPoke {
         clip_id: Option<String>,
         cleared: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        actor: Option<String>,
     },
     ClipWatchSet {
         paused: Option<bool>,
         enabled: Option<bool>,
         auto_apply_mirror: Option<String>,
+    },
+    Subscribe {
+        #[serde(default)]
+        filters: SubscribeFilters,
     },
 }
 
@@ -537,6 +736,83 @@ pub fn try_send_ipc(
         )
     })?;
     Ok(Some(resp))
+}
+
+fn daemon_not_running_watch_error() -> CoreError {
+    CoreError::new(
+        ErrorCode::SyncOffline,
+        "mynote daemon is not running",
+        "Start the local daemon via 'mynote daemon' before running 'mynote watch'",
+    )
+}
+
+fn parse_subscribe_frame(trimmed: &str) -> Result<IpcSubscribeEvent, CoreError> {
+    if let Ok(resp) = serde_json::from_str::<LocalIpcResponse>(trimmed) {
+        if !resp.ok {
+            return Err(resp.into_core_error());
+        }
+    }
+    serde_json::from_str::<IpcSubscribeEvent>(trimmed).map_err(|e| {
+        CoreError::new(
+            ErrorCode::IntegrityError,
+            format!("invalid subscribe NDJSON event from daemon: {e}"),
+            "Restart 'mynote daemon'",
+        )
+    })
+}
+
+/// Open a read-only `Subscribe` NDJSON stream over `LocalIpc` (`0600` UDS on Unix, current-user
+/// SDDL Named Pipe on Windows) and invoke `on_event` for each matching event until `Stop` or EOF.
+#[cfg(unix)]
+pub fn subscribe_ipc<F>(data_dir: &Path, filters: &SubscribeFilters, mut on_event: F) -> Result<(), CoreError>
+where
+    F: FnMut(IpcSubscribeEvent) -> SubscribeControl + Send,
+{
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::UnixStream;
+
+    let sock_path = socket_path_for(data_dir);
+    if !sock_path.exists() {
+        return Err(daemon_not_running_watch_error());
+    }
+    let mut stream = UnixStream::connect(&sock_path).map_err(|_| daemon_not_running_watch_error())?;
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+    let _ = stream.set_read_timeout(None);
+
+    let req = LocalIpcRequest::Subscribe {
+        filters: filters.clone(),
+    };
+    let mut req_line = serde_json::to_string(&req)
+        .map_err(|e| CoreError::new(ErrorCode::IntegrityError, e.to_string(), "serialize subscribe"))?;
+    req_line.push('\n');
+    stream
+        .write_all(req_line.as_bytes())
+        .and_then(|()| stream.flush())
+        .map_err(|_| daemon_not_running_watch_error())?;
+
+    let mut reader = BufReader::new(stream);
+    let mut line = String::new();
+    loop {
+        line.clear();
+        let n = reader.read_line(&mut line).map_err(|e| {
+            CoreError::new(
+                ErrorCode::SyncOffline,
+                format!("daemon subscribe stream read failed: {e}"),
+                "Restart 'mynote daemon' and re-run 'mynote watch'",
+            )
+        })?;
+        if n == 0 {
+            return Ok(());
+        }
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let ev = parse_subscribe_frame(trimmed)?;
+        if matches!(on_event(ev), SubscribeControl::Stop) {
+            return Ok(());
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -891,6 +1167,113 @@ mod win_imp {
             run_exchange()
         }
     }
+
+    pub fn subscribe_ipc<F>(
+        data_dir: &Path,
+        filters: &SubscribeFilters,
+        mut on_event: F,
+    ) -> Result<(), CoreError>
+    where
+        F: FnMut(IpcSubscribeEvent) -> SubscribeControl + Send,
+    {
+        let pipe_name = pipe_name_for(data_dir);
+        let pipe_w: Vec<u16> = pipe_name.encode_utf16().chain(core::iter::once(0)).collect();
+        let probe_ok = unsafe { WaitNamedPipeW(pipe_w.as_ptr(), 1) };
+        if probe_ok == 0 && unsafe { GetLastError() } == ERROR_FILE_NOT_FOUND {
+            return Err(daemon_not_running_watch_error());
+        }
+
+        let req = LocalIpcRequest::Subscribe {
+            filters: filters.clone(),
+        };
+        let mut req_line = serde_json::to_string(&req)
+            .map_err(|e| CoreError::new(ErrorCode::IntegrityError, e.to_string(), "serialize subscribe"))?;
+        req_line.push('\n');
+        let req_bytes = req_line.into_bytes();
+
+        let mut run_stream = || -> Result<(), CoreError> {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|e| {
+                    CoreError::new(
+                        ErrorCode::IntegrityError,
+                        format!("IPC tokio runtime failed: {e}"),
+                        "Retry command",
+                    )
+                })?;
+
+            rt.block_on(async {
+                let connect_deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+                let client = loop {
+                    match ClientOptions::new().open(&pipe_name) {
+                        Ok(c) => break c,
+                        Err(e) if e.raw_os_error() == Some(ERROR_FILE_NOT_FOUND as i32) => {
+                            return Err(daemon_not_running_watch_error());
+                        }
+                        Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY as i32) => {
+                            if tokio::time::Instant::now() >= connect_deadline {
+                                return Err(daemon_not_running_watch_error());
+                            }
+                            tokio::time::sleep(Duration::from_millis(5)).await;
+                        }
+                        Err(_) => return Err(daemon_not_running_watch_error()),
+                    }
+                };
+
+                let (read_half, mut write_half) = tokio::io::split(client);
+                tokio::time::timeout(Duration::from_secs(5), async {
+                    write_half.write_all(&req_bytes).await?;
+                    write_half.flush().await
+                })
+                .await
+                .map_err(|_| daemon_not_running_watch_error())?
+                .map_err(|_| daemon_not_running_watch_error())?;
+
+                let mut reader = BufReader::new(read_half);
+                let mut line = String::new();
+                loop {
+                    line.clear();
+                    let read_res = tokio::select! {
+                        _ = tokio::signal::ctrl_c() => return Ok(()),
+                        res = reader.read_line(&mut line) => res,
+                    };
+                    let n = read_res.map_err(|e| {
+                        CoreError::new(
+                            ErrorCode::SyncOffline,
+                            format!("daemon named pipe subscribe read failed: {e}"),
+                            "Restart 'mynote daemon' and re-run 'mynote watch'",
+                        )
+                    })?;
+                    if n == 0 {
+                        return Ok(());
+                    }
+                    let trimmed = line.trim();
+                    if trimmed.is_empty() {
+                        continue;
+                    }
+                    let ev = parse_subscribe_frame(trimmed)?;
+                    if matches!(on_event(ev), SubscribeControl::Stop) {
+                        return Ok(());
+                    }
+                }
+            })
+        };
+
+        if tokio::runtime::Handle::try_current().is_ok() {
+            std::thread::scope(|s| {
+                s.spawn(run_stream).join().map_err(|_| {
+                    CoreError::new(
+                        ErrorCode::IntegrityError,
+                        "IPC subscribe worker thread panicked",
+                        "Retry command",
+                    )
+                })?
+            })
+        } else {
+            run_stream()
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -903,6 +1286,14 @@ pub fn try_send_ipc(
     _timeout: Duration,
 ) -> Result<Option<LocalIpcResponse>, CoreError> {
     Ok(None)
+}
+
+#[cfg(not(any(unix, windows)))]
+pub fn subscribe_ipc<F>(_data_dir: &Path, _filters: &SubscribeFilters, _on_event: F) -> Result<(), CoreError>
+where
+    F: FnMut(IpcSubscribeEvent) -> SubscribeControl + Send,
+{
+    Err(daemon_not_running_watch_error())
 }
 
 #[cfg(test)]
@@ -950,5 +1341,67 @@ mod tests {
         assert!(verify_strict_pipe_sddl("D:(A;;GA;;;OW)", &["OW"]).is_err());
         assert!(verify_strict_pipe_sddl("D:P(A;;GA;;;OW)(A;;GR;;;WD)", &["OW"]).is_err());
         assert!(verify_strict_pipe_sddl("D:P(A;;GA;;;AU)", &["OW"]).is_err());
+    }
+
+    #[test]
+    fn plugin_errors_and_subscribe_frames_roundtrip_and_redact_locked_blocks() {
+        for code in [
+            ErrorCode::PluginInvalidManifest,
+            ErrorCode::PluginResourceExceeded,
+            ErrorCode::PluginExecutionFailed,
+        ] {
+            let ce = CoreError::new(code, "plugin error msg", "plugin hint");
+            let resp = LocalIpcResponse::from_core_error(&ce);
+            let json = serde_json::to_string(&resp).unwrap();
+            let decoded: LocalIpcResponse = serde_json::from_str(&json).unwrap();
+            let round = decoded.into_core_error();
+            assert_eq!(round.code(), code);
+            assert_eq!(round.message(), "plugin error msg");
+        }
+
+        let sub_req: LocalIpcRequest =
+            serde_json::from_str(r#"{"cmd":"subscribe","filters":{"buffer_id":null,"include_clip":true}}"#)
+                .unwrap();
+        assert!(matches!(
+            sub_req,
+            LocalIpcRequest::Subscribe {
+                filters: SubscribeFilters {
+                    buffer_id: None,
+                    include_clip: true
+                }
+            }
+        ));
+
+        let locked_dto = mynote_store::BlockDetailDto {
+            id: "01JDF8Z9X4K7M2N5P8Q1R3S6T9".to_string(),
+            buffer_id: "01JDF8Y0000000000000000001".to_string(),
+            position: "a0".to_string(),
+            lang: "json".to_string(),
+            is_locked: true,
+            redacted: true,
+            has_unlocked_concurrent_version: true,
+            public_hint: Some("prod secret".to_string()),
+            head_op_ids: vec!["01JDF910A2B3C4D5E6F7G8H9J0".to_string()],
+            display_op_id: Some("01JDF910A2B3C4D5E6F7G8H9J0".to_string()),
+            has_conflict: false,
+            content: Some("SHOULD_NEVER_APPEAR".to_string()),
+            versions: Vec::new(),
+            updated_at_ms: 1795521600123,
+        };
+        let ev =
+            IpcSubscribeEvent::block_saved("plugin:calc", BlockSavedPayload::from_block_detail(&locked_dto));
+        let wire = serde_json::to_string(&ev).unwrap();
+        assert!(!wire.contains("SHOULD_NEVER_APPEAR"));
+        assert!(!wire.contains("prod secret"));
+        let val: serde_json::Value = serde_json::from_str(&wire).unwrap();
+        assert_eq!(val["event"], "block.saved");
+        assert_eq!(val["actor"], "plugin:calc");
+        assert_eq!(val["payload"]["is_locked"], true);
+        assert!(val["payload"]["content"].is_null());
+
+        let parsed: IpcSubscribeEvent = serde_json::from_str(&wire).unwrap();
+        assert_eq!(parsed, ev);
+        assert!(parsed.matches_filter(Some("01JDF8Y0000000000000000001"), false));
+        assert!(!parsed.matches_filter(Some("01JDF8Y0000000000000000002"), true));
     }
 }
