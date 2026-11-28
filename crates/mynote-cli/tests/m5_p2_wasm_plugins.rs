@@ -14,7 +14,7 @@
 use mynote_cli::daemon::{start_daemon_with_plugins_dir, DaemonConfig};
 use mynote_cli::local_ipc::{subscribe_ipc, SubscribeControl, SubscribeFilters};
 use mynote_cli::wasm_host::{WasmInvokeRequest, WasmPluginHost};
-use mynote_core::crypto::{encrypt_mnr1, KeyRecordV1};
+use mynote_core::crypto::{encrypt_mnb1, encrypt_mnr1, KeyRecordV1};
 use mynote_core::error::ErrorCode;
 use mynote_core::hlc::Hlc;
 use mynote_core::ids::{BlockId, DeviceId, KeyId, MonotonicUlidGen, OpId, SmkKid};
@@ -1234,6 +1234,124 @@ tier2_capable = true
         fmt_json["data"]["formatted"],
         "rate = 25 * 4 = 100\nbonus = rate / 5 = 20"
     );
+
+    // 5b. Conflicted block (`has_conflict == true`) without `expected_heads`:
+    //     read-only `Inspector` succeeds (`200`), mutating `ReplaceContent` refuses with `409 CONFLICT_PRESENT`!
+    let conflict_blk_id = {
+        let mut store = daemon.state.store.lock().unwrap();
+        let wr_base = store
+            .add_block("scratch", "x = 1 + 1", Some("calc"), None, "human", None)
+            .unwrap();
+        let wr_local = store
+            .update_block(
+                &wr_base.block_id,
+                "x = 10 + 20",
+                std::slice::from_ref(&wr_base.op_id),
+                false,
+                "human",
+            )
+            .unwrap();
+
+        let kr_json: Value =
+            serde_json::from_slice(&fs::read(data_dir.join("smk_keyring.local.json")).unwrap()).unwrap();
+        let smk_kid_s = kr_json["current_smk_kid"].as_str().unwrap();
+        let smk_hex = kr_json["generations"][smk_kid_s].as_str().unwrap();
+        let mut smk = [0u8; 32];
+        for i in 0..32 {
+            smk[i] = u8::from_str_radix(&smk_hex[i * 2..i * 2 + 2], 16).unwrap();
+        }
+        let smk_kid = SmkKid::parse(smk_kid_s).unwrap();
+        let mut gen = MonotonicUlidGen::new();
+        let remote_dev = DeviceId::parse("dev_m5p2fork01").unwrap();
+        let c_bid = BlockId::parse(&wr_base.block_id).unwrap();
+        let r_op = OpId::from_ulid(gen.next(1_795_800_100_000, [8u8; 10]));
+        let r_key = KeyId::from_ulid(gen.next(1_795_800_100_001, [9u8; 10]));
+        let r_bdek = [0x42u8; 32];
+        let r_mnr1 = encrypt_mnr1(
+            smk_kid,
+            &smk,
+            1,
+            &KeyRecordV1 {
+                v: 1,
+                key_id: r_key,
+                block_id: c_bid.0,
+                tier: 1,
+                created_hlc: Hlc::new(1_795_800_100_000, 0, remote_dev.clone()).canonical_string(),
+                created_by: remote_dev.clone(),
+                bdek: r_bdek.to_vec(),
+            },
+            [10u8; 24],
+        )
+        .unwrap();
+        let r_mnb1 = encrypt_mnb1(
+            c_bid.as_bytes(),
+            r_op,
+            r_key,
+            &r_bdek,
+            "x = 300 + 400",
+            [11u8; 24],
+        )
+        .unwrap();
+        store
+            .apply_remote_block_op_for_sync(RemoteBlockOpParams {
+                remote_device: remote_dev.clone(),
+                block_id: c_bid,
+                op_id: r_op,
+                parents: vec![OpId::parse(&wr_base.op_id).unwrap()],
+                op_type: OpType::Update,
+                hlc: Hlc::new(1_795_800_100_000, 0, remote_dev),
+                tier: 1,
+                key_id: r_key,
+                new_key_record: Some((1, r_mnr1)),
+                mnb1: r_mnb1,
+                public_hint: None,
+            })
+            .unwrap();
+        let det = store.get_block(&wr_local.block_id).unwrap();
+        assert!(det.has_conflict);
+        assert_eq!(det.versions.len(), 2);
+        wr_local.block_id
+    };
+
+    let conflict_insp = client
+        .post(format!("{base}/v1/local/plugins/calc/invoke"))
+        .header("Host", &host_hdr)
+        .header("Origin", &origin_hdr)
+        .header("Cookie", &session_cookie)
+        .json(&serde_json::json!({
+            "slot": "inspector",
+            "action_or_command_id": "eval-gutter",
+            "block_id": conflict_blk_id,
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(conflict_insp.status().as_u16(), 200);
+
+    let conflict_mut = client
+        .post(format!("{base}/v1/local/plugins/calc/invoke"))
+        .header("Host", &host_hdr)
+        .header("Origin", &origin_hdr)
+        .header("Cookie", &session_cookie)
+        .json(&serde_json::json!({
+            "slot": "command",
+            "action_or_command_id": "eval-replace",
+            "block_id": conflict_blk_id,
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(conflict_mut.status().as_u16(), 409);
+    assert_eq!(
+        conflict_mut.json::<Value>().await.unwrap()["error"]["code"],
+        "CONFLICT_PRESENT"
+    );
+    {
+        let store = daemon.state.store.lock().unwrap();
+        let det = store.get_block(&conflict_blk_id).unwrap();
+        assert!(det.has_conflict);
+        assert_eq!(det.versions.len(), 2);
+    }
 
     // 6. Lock the block and verify BOTH `/v1/local/plugins/:id/invoke` and `/v1/local/format`
     //    return `423 BLOCK_LOCKED` with ZERO additional WASM instantiations!
