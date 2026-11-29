@@ -6,7 +6,7 @@ use crate::cli::{
     TrashCommand, VaultCommand, WatchArgs,
 };
 use crate::daemon::{run_daemon_foreground, DaemonConfig};
-use crate::formatters::format_content;
+use crate::formatters::{format_content, format_content_with_host};
 use crate::help::render_topic;
 use crate::local_ipc::{
     subscribe_ipc, try_send_ipc, ApplyMeta, ApplyRequest, LocalIpcRequest, LocalIpcResponse,
@@ -17,6 +17,8 @@ use crate::sync_client::{ensure_clip_key, render_terminal_qr, RelayClient};
 
 #[path = "runner_clip.rs"]
 mod runner_clip;
+#[path = "runner_ext.rs"]
+mod runner_ext;
 use base64::Engine;
 use clap::Parser;
 use mynote_core::crypto::{decrypt_mnb1, encrypt_mnb1, RecoveryKeypair, VaultHeaderV1};
@@ -47,7 +49,7 @@ where
     rt.block_on(fut)
 }
 
-fn try_daemon_apply(
+pub(crate) fn try_daemon_apply(
     data_dir: &Path,
     meta: ApplyMeta,
     request: ApplyRequest,
@@ -125,7 +127,7 @@ where
     execute(cli, mode, started)
 }
 
-fn empty_meta(started: Instant) -> CliMeta {
+pub(crate) fn empty_meta(started: Instant) -> CliMeta {
     CliMeta {
         local_op_count_pending: 0,
         sync_state: "unconfigured".to_string(),
@@ -134,7 +136,7 @@ fn empty_meta(started: Instant) -> CliMeta {
     }
 }
 
-fn store_meta(store: &LocalStore, started: Instant, redacted_override: Option<usize>) -> CliMeta {
+pub(crate) fn store_meta(store: &LocalStore, started: Instant, redacted_override: Option<usize>) -> CliMeta {
     CliMeta {
         local_op_count_pending: store.pending_op_count(),
         sync_state: store.sync_state_label().to_string(),
@@ -598,6 +600,9 @@ fn execute(cli: Cli, mode: OutputMode, started: Instant) -> i32 {
         Commands::Watch(args) => {
             return handle_watch(args, &data_dir, mode, started, quiet);
         }
+        Commands::Ext { action } => {
+            return runner_ext::handle_ext(&data_dir, action, mode, started, quiet);
+        }
         Commands::Device {
             action: DeviceCommand::Claim,
         } => {
@@ -667,7 +672,8 @@ fn execute(cli: Cli, mode: OutputMode, started: Instant) -> i32 {
         | Commands::Vault { .. }
         | Commands::Daemon(_)
         | Commands::Open
-        | Commands::Watch(_) => {
+        | Commands::Watch(_)
+        | Commands::Ext { .. } => {
             unreachable!("handled prior to opening store")
         }
     };
@@ -1108,12 +1114,23 @@ fn handle_add(
     quiet: bool,
 ) -> Result<i32, CoreError> {
     let (raw_text, _) = read_text_arg_or_stdin(args.text)?;
-    let effective_lang = args
+    let mut effective_lang = args
         .lang
         .clone()
         .unwrap_or_else(|| mynote_store::store::sniff_language(&raw_text));
+    let mut effective_actor = actor.to_string();
     let final_text = if args.format {
-        format_content(&raw_text, &effective_lang, None)?
+        let host = crate::wasm_host::WasmPluginHost::new();
+        let outcome = format_content_with_host(&raw_text, &effective_lang, None, &host)?;
+        if let Some(pid) = outcome.plugin_id {
+            effective_actor = pid.actor_tag();
+        }
+        if args.lang.is_none() {
+            if let Some(nl) = outcome.new_lang.filter(|s| !s.trim().is_empty()) {
+                effective_lang = nl;
+            }
+        }
+        outcome.formatted
     } else {
         raw_text
     };
@@ -1121,7 +1138,7 @@ fn handle_add(
     if let Some(resp) = try_daemon_apply(
         store.data_dir(),
         ApplyMeta {
-            actor: actor.to_string(),
+            actor: effective_actor.clone(),
             idempotency_key: args.idempotency_key.clone(),
             allow_empty: true,
             force: false,
@@ -1157,7 +1174,7 @@ fn handle_add(
         &final_text,
         Some(&effective_lang),
         args.after.as_deref(),
-        actor,
+        &effective_actor,
         args.idempotency_key.as_deref(),
     )?;
 
@@ -1461,6 +1478,7 @@ fn handle_block(
                     id: id.clone(),
                     content: content.clone(),
                     expected_heads: expected_heads.clone(),
+                    lang: None,
                 },
                 quiet,
             )? {
@@ -2156,11 +2174,21 @@ fn handle_format_block(
         )
     })?;
     let lang = args.lang.as_deref().unwrap_or(&detail.lang);
-    let formatted = format_content(&current, lang, args.action.as_deref())?;
+    let host = crate::wasm_host::WasmPluginHost::new();
+    let outcome = format_content_with_host(&current, lang, args.action.as_deref(), &host)?;
+    let effective_actor = outcome
+        .plugin_id
+        .as_ref()
+        .map(|pid| pid.actor_tag())
+        .unwrap_or_else(|| actor.to_string());
+    let lang_update = outcome
+        .new_lang
+        .filter(|l| !l.trim().is_empty() && l.as_str() != detail.lang);
+    let formatted = outcome.formatted;
     if let Some(resp) = try_daemon_apply(
         store.data_dir(),
         ApplyMeta {
-            actor: actor.to_string(),
+            actor: effective_actor.clone(),
             idempotency_key: None,
             allow_empty: true,
             force: false,
@@ -2169,6 +2197,7 @@ fn handle_format_block(
             id: id.clone(),
             content: formatted.clone(),
             expected_heads: args.expected_heads.clone(),
+            lang: lang_update.clone(),
         },
         quiet,
     )? {
@@ -2180,7 +2209,10 @@ fn handle_format_block(
             return Ok(0);
         }
     }
-    let receipt = store.update_block(&id, &formatted, &args.expected_heads, false, actor)?;
+    let receipt = store.update_block(&id, &formatted, &args.expected_heads, false, &effective_actor)?;
+    if let Some(ref l) = lang_update {
+        store.move_block(&id, None, None, None, Some(l), &effective_actor)?;
+    }
     emit_write_receipt(&receipt, store, mode, started);
     Ok(0)
 }

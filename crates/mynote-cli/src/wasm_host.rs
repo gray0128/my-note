@@ -1,0 +1,1308 @@
+//! Daemon & CLI zero-import `wasmi 2.0.3` Core WASM plugin host and lazy manifest registry (`M5-P2`, D10).
+//!
+//! SSOT references:
+//! - `docs/architecture-proposal.md` §5.7 & §7 (`M5-P2`)
+//! - `docs/data-structures.md` §2.3 (Core WASM 3-Export ABI v1) & §4.1 (`plugins` directory)
+//! - `docs/interface-contracts.md` §1 (`PLUGIN_*`), §2.3 (`mynote ext`), §3.2 (`/v1/local/plugins*`)
+//! - `docs/eval-framework.md` §5 (`INV-PLUGIN-ZERO-IMPORT`, `INV-PLUGIN-RESOURCE-BOUND`)
+//! - `docs/spikes/s-plugin-1-wasmi.md` (`std + validate + portable-dispatch`, `StoreLimits`, 0-byte sentinel)
+
+use mynote_core::error::{CoreError, ErrorCode};
+use mynote_core::plugin::{
+    unpack_abi_ptr_len, validate_plugin_rel_path, PluginContributes, PluginId, PluginManifestV1,
+    PluginOptionDef, PluginOptionKind, PluginResult, PluginRuntime, PluginSlot, MAX_WASM_FUEL_LIMIT,
+    MAX_WASM_MEMORY_LIMIT_BYTES, PLUGIN_WASM_ABI_VERSION, WASM_PAGE_BYTES,
+};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashMap};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::time::UNIX_EPOCH;
+use wasmi::{
+    CompilationMode, Config, Engine, Error as WasmiError, ExternType, Instance, Memory, Module, Store,
+    StoreLimits, StoreLimitsBuilder, TrapCode, ValType,
+};
+
+const ZERO_LEN_SENTINEL_PTR: u32 = 1;
+const MANIFEST_HINT: &str =
+    "Inspect plugin.toml and module exports (docs/data-structures.md §2.3: zero imports, ABI v1)";
+const RESOURCE_HINT: &str =
+    "Original block was left unmodified; reduce input size or check plugin fuel_limit / memory_limit_bytes";
+const EXEC_HINT: &str = "Original block was left unmodified; inspect plugin output and error details";
+
+fn invalid_manifest(msg: impl Into<String>) -> CoreError {
+    CoreError::new(ErrorCode::PluginInvalidManifest, msg, MANIFEST_HINT)
+}
+
+fn resource_exceeded(msg: impl Into<String>) -> CoreError {
+    CoreError::new(ErrorCode::PluginResourceExceeded, msg, RESOURCE_HINT)
+}
+
+fn execution_failed(msg: impl Into<String>) -> CoreError {
+    CoreError::new(ErrorCode::PluginExecutionFailed, msg, EXEC_HINT)
+}
+
+/// Resolve the local plugin directory (`docs/data-structures.md` §4.1):
+/// 1. `MYNOTE_PLUGINS_DIR` environment variable override when set and non-empty;
+/// 2. Windows: `%LOCALAPPDATA%\mynote\plugins` (fallback `%USERPROFILE%\AppData\Local\mynote\plugins`);
+/// 3. Unix (`macOS` / `Linux`): `${XDG_CONFIG_HOME:-~/.config}/mynote/plugins`.
+pub fn default_plugins_dir() -> Option<PathBuf> {
+    if let Ok(explicit) = std::env::var("MYNOTE_PLUGINS_DIR") {
+        let trimmed = explicit.trim();
+        if !trimmed.is_empty() {
+            return Some(PathBuf::from(trimmed));
+        }
+    }
+    #[cfg(windows)]
+    {
+        if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
+            if !local_app_data.trim().is_empty() {
+                return Some(PathBuf::from(local_app_data).join("mynote").join("plugins"));
+            }
+        }
+        if let Ok(user_profile) = std::env::var("USERPROFILE") {
+            if !user_profile.trim().is_empty() {
+                return Some(
+                    PathBuf::from(user_profile)
+                        .join("AppData")
+                        .join("Local")
+                        .join("mynote")
+                        .join("plugins"),
+                );
+            }
+        }
+        if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
+            if !xdg.trim().is_empty() {
+                return Some(PathBuf::from(xdg).join("mynote").join("plugins"));
+            }
+        }
+        None
+    }
+    #[cfg(not(windows))]
+    {
+        if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
+            if !xdg.trim().is_empty() {
+                return Some(PathBuf::from(xdg).join("mynote").join("plugins"));
+            }
+        }
+        std::env::var("HOME")
+            .ok()
+            .filter(|h| !h.trim().is_empty())
+            .map(|h| PathBuf::from(h).join(".config").join("mynote").join("plugins"))
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct DiscoveredPlugin {
+    pub manifest: PluginManifestV1,
+    pub plugin_dir: PathBuf,
+    pub manifest_path: PathBuf,
+    pub wasm_size_bytes: Option<u64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginDiagnostic {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plugin_id: Option<String>,
+    pub manifest_path: String,
+    pub code: ErrorCode,
+    pub message: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PluginSummaryDto {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    pub runtime: String,
+    pub tier2_capable: bool,
+    pub slots: Vec<PluginSlot>,
+    pub contributes: PluginContributes,
+    #[serde(default)]
+    pub options: Vec<PluginOptionDef>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wasm_size_bytes: Option<u64>,
+    pub status: String,
+}
+
+impl PluginSummaryDto {
+    pub fn from_discovered(item: &DiscoveredPlugin) -> Self {
+        let safe_options: Vec<PluginOptionDef> = item
+            .manifest
+            .options
+            .iter()
+            .map(|opt| {
+                let mut clean = opt.clone();
+                if clean.kind == PluginOptionKind::Secret {
+                    clean.default = None;
+                }
+                clean
+            })
+            .collect();
+        Self {
+            id: item.manifest.id.to_string(),
+            name: item.manifest.name.clone(),
+            version: item.manifest.version.clone(),
+            description: item.manifest.description.clone(),
+            runtime: item.manifest.runtime.kind_str().to_string(),
+            tier2_capable: item.manifest.tier2_capable(),
+            slots: item.manifest.slots.clone(),
+            contributes: item.manifest.contributes.clone(),
+            options: safe_options,
+            wasm_size_bytes: item.wasm_size_bytes,
+            status: "valid".to_string(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PluginDiscoveryReport {
+    pub plugins_dir: Option<String>,
+    pub plugins: Vec<PluginSummaryDto>,
+    pub errors: Vec<PluginDiagnostic>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct WasmInvokeRequest {
+    pub plugin_id: String,
+    pub slot: PluginSlot,
+    pub action: String,
+    pub content: String,
+    pub lang: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub block_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub buffer_id: Option<String>,
+    pub args: BTreeMap<String, serde_json::Value>,
+}
+
+#[derive(Clone, Debug)]
+pub struct WasmInvokeOutcome {
+    pub result: PluginResult,
+    pub fuel_consumed: u64,
+    pub final_memory_bytes: usize,
+    pub cache_hit: bool,
+}
+
+#[derive(Serialize)]
+struct GuestInvokeEnvelope<'a> {
+    v: u32,
+    plugin_id: &'a str,
+    slot: PluginSlot,
+    action: &'a str,
+    content: &'a str,
+    lang: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    block_id: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    buffer_id: Option<&'a str>,
+    args: &'a BTreeMap<String, serde_json::Value>,
+}
+
+#[derive(Clone)]
+struct CachedWasmModule {
+    mtime_ns: Option<u128>,
+    size: u64,
+    blake3_hash: [u8; 32],
+    module: Module,
+}
+
+struct StoreState {
+    limits: StoreLimits,
+}
+
+/// Lazy zero-import `wasmi 2.0.3` host and manifest registry.
+///
+/// Startup overhead when no plugin is invoked is strictly `O(1)` (`OnceLock::new()` + empty `Mutex`),
+/// performing zero directory scans and zero `wasmi::Engine` allocations until first plugin access.
+pub struct WasmPluginHost {
+    plugins_dir_override: Option<PathBuf>,
+    engine: OnceLock<Engine>,
+    module_cache: Mutex<HashMap<PathBuf, CachedWasmModule>>,
+    instantiation_count: AtomicUsize,
+    compilation_count: AtomicUsize,
+}
+
+impl Default for WasmPluginHost {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Invocation parameters for [`WasmPluginHost::invoke_installed_plugin`].
+#[derive(Debug, Clone)]
+pub struct InstalledInvokeParams<'a> {
+    pub slot: PluginSlot,
+    pub action: &'a str,
+    pub content: &'a str,
+    pub lang: &'a str,
+    pub block_id: Option<&'a str>,
+    pub buffer_id: Option<&'a str>,
+    pub caller_args: &'a BTreeMap<String, serde_json::Value>,
+}
+
+impl WasmPluginHost {
+    pub fn new() -> Self {
+        Self {
+            plugins_dir_override: None,
+            engine: OnceLock::new(),
+            module_cache: Mutex::new(HashMap::new()),
+            instantiation_count: AtomicUsize::new(0),
+            compilation_count: AtomicUsize::new(0),
+        }
+    }
+
+    pub fn with_plugins_dir(dir: PathBuf) -> Self {
+        Self {
+            plugins_dir_override: Some(dir),
+            engine: OnceLock::new(),
+            module_cache: Mutex::new(HashMap::new()),
+            instantiation_count: AtomicUsize::new(0),
+            compilation_count: AtomicUsize::new(0),
+        }
+    }
+
+    pub fn plugins_dir(&self) -> Option<PathBuf> {
+        self.plugins_dir_override.clone().or_else(default_plugins_dir)
+    }
+
+    pub fn instantiation_count(&self) -> usize {
+        self.instantiation_count.load(Ordering::SeqCst)
+    }
+
+    pub fn compilation_count(&self) -> usize {
+        self.compilation_count.load(Ordering::SeqCst)
+    }
+
+    pub fn is_engine_initialized(&self) -> bool {
+        self.engine.get().is_some()
+    }
+
+    fn engine(&self) -> &Engine {
+        self.engine.get_or_init(|| {
+            let mut config = Config::default();
+            config.consume_fuel(true);
+            config.wasm_multi_memory(false);
+            config.compilation_mode(CompilationMode::LazyTranslation);
+            Engine::new(&config)
+        })
+    }
+
+    /// Parse, validate, and statically gate a Core WASM module BEFORE instantiation (`INV-PLUGIN-ZERO-IMPORT`):
+    /// 1. Validates WebAssembly binary structure (`wasm_multi_memory(false)` rejects multi-memory);
+    /// 2. Hard-asserts `module.imports().len() == 0` BEFORE any `Store` or `Instance` is constructed;
+    /// 3. Verifies required Core WASM 3-Export ABI v1 export signatures (`memory`, `mynote_abi_version`,
+    ///    `mynote_alloc`, `mynote_invoke`, and optional `mynote_dealloc`).
+    pub fn compile_and_verify_zero_import(&self, wasm_bytes: &[u8]) -> Result<Module, CoreError> {
+        let engine = self.engine();
+        self.compilation_count.fetch_add(1, Ordering::SeqCst);
+        let module = Module::new(engine, wasm_bytes)
+            .map_err(|e| invalid_manifest(format!("WASM bytecode validation failed: {e}")))?;
+
+        let import_count = module.imports().len();
+        if import_count != 0 {
+            let sample: Vec<String> = module
+                .imports()
+                .take(8)
+                .map(|imp| format!("{}::{}", imp.module(), imp.name()))
+                .collect();
+            return Err(invalid_manifest(format!(
+                "INV-PLUGIN-ZERO-IMPORT violated: WASM module declares {import_count} forbidden import(s): [{}]",
+                sample.join(", ")
+            )));
+        }
+
+        let mut has_memory = false;
+        let mut has_abi_ver = false;
+        let mut has_alloc = false;
+        let mut has_invoke = false;
+
+        for exp in module.exports() {
+            match exp.name() {
+                "memory" => match exp.ty() {
+                    ExternType::Memory(_) => has_memory = true,
+                    other => {
+                        return Err(invalid_manifest(format!(
+                            "export 'memory' must be a linear memory, got {other:?}"
+                        )));
+                    }
+                },
+                "mynote_abi_version" => match exp.ty() {
+                    ExternType::Func(ft) if ft.params().is_empty() && ft.results() == [ValType::I32] => {
+                        has_abi_ver = true;
+                    }
+                    _ => {
+                        return Err(invalid_manifest(
+                            "export 'mynote_abi_version' must have signature () -> i32",
+                        ));
+                    }
+                },
+                "mynote_alloc" => match exp.ty() {
+                    ExternType::Func(ft)
+                        if ft.params() == [ValType::I32] && ft.results() == [ValType::I32] =>
+                    {
+                        has_alloc = true;
+                    }
+                    _ => {
+                        return Err(invalid_manifest(
+                            "export 'mynote_alloc' must have signature (i32) -> i32",
+                        ));
+                    }
+                },
+                "mynote_invoke" => match exp.ty() {
+                    ExternType::Func(ft)
+                        if ft.params() == [ValType::I32, ValType::I32] && ft.results() == [ValType::I64] =>
+                    {
+                        has_invoke = true;
+                    }
+                    _ => {
+                        return Err(invalid_manifest(
+                            "export 'mynote_invoke' must have signature (i32, i32) -> i64",
+                        ));
+                    }
+                },
+                "mynote_dealloc" => match exp.ty() {
+                    ExternType::Func(ft)
+                        if ft.params() == [ValType::I32, ValType::I32] && ft.results().is_empty() => {}
+                    _ => {
+                        return Err(invalid_manifest(
+                            "optional export 'mynote_dealloc' must have signature (i32, i32) -> ()",
+                        ));
+                    }
+                },
+                _ => {}
+            }
+        }
+
+        if !has_memory || !has_abi_ver || !has_alloc || !has_invoke {
+            let mut missing = Vec::new();
+            if !has_memory {
+                missing.push("memory");
+            }
+            if !has_abi_ver {
+                missing.push("mynote_abi_version");
+            }
+            if !has_alloc {
+                missing.push("mynote_alloc");
+            }
+            if !has_invoke {
+                missing.push("mynote_invoke");
+            }
+            return Err(invalid_manifest(format!(
+                "WASM module missing required Core WASM 3-Export ABI symbol(s): {}",
+                missing.join(", ")
+            )));
+        }
+
+        Ok(module)
+    }
+
+    fn validate_runtime_bounds(fuel_limit: u64, memory_limit_bytes: u32) -> Result<(), CoreError> {
+        if fuel_limit == 0 || fuel_limit > MAX_WASM_FUEL_LIMIT {
+            return Err(invalid_manifest(format!(
+                "fuel_limit ({fuel_limit}) must be within 1..={MAX_WASM_FUEL_LIMIT}"
+            )));
+        }
+        if !(WASM_PAGE_BYTES..=MAX_WASM_MEMORY_LIMIT_BYTES).contains(&memory_limit_bytes)
+            || !memory_limit_bytes.is_multiple_of(WASM_PAGE_BYTES)
+        {
+            return Err(invalid_manifest(format!(
+                "memory_limit_bytes ({memory_limit_bytes}) must be a 64 KiB multiple within {WASM_PAGE_BYTES}..={MAX_WASM_MEMORY_LIMIT_BYTES}"
+            )));
+        }
+        Ok(())
+    }
+
+    fn new_bounded_store(
+        &self,
+        fuel_limit: u64,
+        memory_limit_bytes: u32,
+    ) -> Result<Store<StoreState>, CoreError> {
+        Self::validate_runtime_bounds(fuel_limit, memory_limit_bytes)?;
+        let limits = StoreLimitsBuilder::new()
+            .memory_size(memory_limit_bytes as usize)
+            .memories(1)
+            .tables(2)
+            .table_elements(4_096)
+            .instances(1)
+            .trap_on_grow_failure(true)
+            .build();
+        let mut store = Store::new(self.engine(), StoreState { limits });
+        store.limiter(|state| &mut state.limits);
+        store
+            .set_fuel(fuel_limit)
+            .map_err(|e| execution_failed(format!("wasmi set_fuel failed: {e}")))?;
+        Ok(store)
+    }
+
+    fn probe_abi_version(
+        &self,
+        module: &Module,
+        fuel_limit: u64,
+        memory_limit_bytes: u32,
+    ) -> Result<(), CoreError> {
+        let mut store = self.new_bounded_store(fuel_limit, memory_limit_bytes)?;
+        self.instantiation_count.fetch_add(1, Ordering::SeqCst);
+        let instance = Instance::new(&mut store, module, &[])
+            .map_err(|e| classify_wasmi_error("WASM instantiation", e))?;
+        let fn_abi = instance
+            .get_typed_func::<(), u32>(&store, "mynote_abi_version")
+            .map_err(|e| invalid_manifest(format!("invalid 'mynote_abi_version' export: {e}")))?;
+        let abi_ver = fn_abi
+            .call(&mut store, ())
+            .map_err(|e| classify_wasmi_error("mynote_abi_version", e))?;
+        if abi_ver != PLUGIN_WASM_ABI_VERSION {
+            return Err(invalid_manifest(format!(
+                "unsupported WASM plugin ABI version {abi_ver} (expected {PLUGIN_WASM_ABI_VERSION})"
+            )));
+        }
+        Ok(())
+    }
+
+    /// Resolve a `module_rel_path` inside `plugin_dir`, rejecting traversal and symlink escapes.
+    pub fn resolve_safe_wasm_path(plugin_dir: &Path, module_rel_path: &str) -> Result<PathBuf, CoreError> {
+        validate_plugin_rel_path("module_rel_path", module_rel_path)?;
+        let canon_dir = fs::canonicalize(plugin_dir).map_err(|e| {
+            invalid_manifest(format!(
+                "cannot resolve plugin directory '{}': {e}",
+                plugin_dir.display()
+            ))
+        })?;
+        let candidate = plugin_dir.join(module_rel_path);
+        if !candidate.exists() {
+            return Err(invalid_manifest(format!(
+                "WASM module '{}' not found inside '{}'",
+                module_rel_path,
+                plugin_dir.display()
+            )));
+        }
+        let canon_wasm = fs::canonicalize(&candidate).map_err(|e| {
+            invalid_manifest(format!(
+                "cannot canonicalize WASM module '{}': {e}",
+                candidate.display()
+            ))
+        })?;
+        if !canon_wasm.starts_with(&canon_dir) || !canon_wasm.is_file() {
+            return Err(invalid_manifest(format!(
+                "WASM module '{}' escapes plugin directory boundary",
+                module_rel_path
+            )));
+        }
+        Ok(canon_wasm)
+    }
+
+    /// Load, validate (`INV-PLUGIN-ZERO-IMPORT` + `mynote_abi_version() == 1`), and cache a
+    /// compiled `wasmi::Module` keyed by `(canonical_path, mtime_ns, size, blake3)`.
+    pub fn load_cached_wasm_file(
+        &self,
+        wasm_path: &Path,
+        fuel_limit: u64,
+        memory_limit_bytes: u32,
+    ) -> Result<(Module, Vec<u8>, bool), CoreError> {
+        Self::validate_runtime_bounds(fuel_limit, memory_limit_bytes)?;
+        let meta = fs::metadata(wasm_path).map_err(|e| {
+            invalid_manifest(format!(
+                "failed to stat WASM module '{}': {e}",
+                wasm_path.display()
+            ))
+        })?;
+        let size = meta.len();
+        let mtime_ns = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_nanos());
+        let bytes = fs::read(wasm_path).map_err(|e| {
+            invalid_manifest(format!(
+                "failed to read WASM module '{}': {e}",
+                wasm_path.display()
+            ))
+        })?;
+        let digest = *blake3::hash(&bytes).as_bytes();
+
+        {
+            let guard = self.module_cache.lock().unwrap();
+            if let Some(entry) = guard.get(wasm_path) {
+                if entry.size == size && entry.mtime_ns == mtime_ns && entry.blake3_hash == digest {
+                    return Ok((entry.module.clone(), bytes, true));
+                }
+            }
+        }
+
+        let module = self.compile_and_verify_zero_import(&bytes)?;
+        self.probe_abi_version(&module, fuel_limit, memory_limit_bytes)?;
+
+        {
+            let mut guard = self.module_cache.lock().unwrap();
+            guard.insert(
+                wasm_path.to_path_buf(),
+                CachedWasmModule {
+                    mtime_ns,
+                    size,
+                    blake3_hash: digest,
+                    module: module.clone(),
+                },
+            );
+        }
+
+        Ok((module, bytes, false))
+    }
+
+    /// Directly execute raw `.wasm` bytes in a fresh bounded `Store` (used by unit & security-gate tests).
+    pub fn invoke_wasm_bytes(
+        &self,
+        wasm_bytes: &[u8],
+        fuel_limit: u64,
+        memory_limit_bytes: u32,
+        req: &WasmInvokeRequest,
+    ) -> Result<WasmInvokeOutcome, CoreError> {
+        let module = self.compile_and_verify_zero_import(wasm_bytes)?;
+        self.invoke_compiled_module(&module, fuel_limit, memory_limit_bytes, req, false)
+    }
+
+    fn invoke_compiled_module(
+        &self,
+        module: &Module,
+        fuel_limit: u64,
+        memory_limit_bytes: u32,
+        req: &WasmInvokeRequest,
+        cache_hit: bool,
+    ) -> Result<WasmInvokeOutcome, CoreError> {
+        let mut store = self.new_bounded_store(fuel_limit, memory_limit_bytes)?;
+        self.instantiation_count.fetch_add(1, Ordering::SeqCst);
+        let instance = Instance::new(&mut store, module, &[])
+            .map_err(|e| classify_wasmi_error("WASM instantiation", e))?;
+
+        let memory: Memory = instance
+            .get_memory(&store, "memory")
+            .ok_or_else(|| invalid_manifest("WASM module missing exported 'memory'"))?;
+        let fn_abi = instance
+            .get_typed_func::<(), u32>(&store, "mynote_abi_version")
+            .map_err(|e| invalid_manifest(format!("invalid 'mynote_abi_version': {e}")))?;
+        let fn_alloc = instance
+            .get_typed_func::<u32, u32>(&store, "mynote_alloc")
+            .map_err(|e| invalid_manifest(format!("invalid 'mynote_alloc': {e}")))?;
+        let fn_invoke = instance
+            .get_typed_func::<(u32, u32), u64>(&store, "mynote_invoke")
+            .map_err(|e| invalid_manifest(format!("invalid 'mynote_invoke': {e}")))?;
+        let fn_dealloc = instance
+            .get_typed_func::<(u32, u32), ()>(&store, "mynote_dealloc")
+            .ok();
+
+        let abi_ver = fn_abi
+            .call(&mut store, ())
+            .map_err(|e| classify_wasmi_error("mynote_abi_version", e))?;
+        if abi_ver != PLUGIN_WASM_ABI_VERSION {
+            return Err(invalid_manifest(format!(
+                "unsupported WASM plugin ABI version {abi_ver} (expected {PLUGIN_WASM_ABI_VERSION})"
+            )));
+        }
+
+        let envelope = GuestInvokeEnvelope {
+            v: PLUGIN_WASM_ABI_VERSION,
+            plugin_id: &req.plugin_id,
+            slot: req.slot,
+            action: &req.action,
+            content: &req.content,
+            lang: &req.lang,
+            block_id: req.block_id.as_deref(),
+            buffer_id: req.buffer_id.as_deref(),
+            args: &req.args,
+        };
+        let req_bytes = serde_json::to_vec(&envelope)
+            .map_err(|e| execution_failed(format!("failed to serialize plugin request JSON: {e}")))?;
+        let req_len = u32::try_from(req_bytes.len())
+            .map_err(|_| resource_exceeded("plugin request payload exceeds u32::MAX"))?;
+
+        let req_ptr = if req_len == 0 {
+            ZERO_LEN_SENTINEL_PTR
+        } else {
+            let ptr = fn_alloc
+                .call(&mut store, req_len)
+                .map_err(|e| classify_wasmi_error("mynote_alloc", e))?;
+            if ptr == 0 {
+                return Err(resource_exceeded(
+                    "mynote_alloc returned null (0) for non-empty request",
+                ));
+            }
+            let req_end = (ptr as usize)
+                .checked_add(req_len as usize)
+                .ok_or_else(|| execution_failed("mynote_alloc pointer + length overflowed"))?;
+            let mem_len = memory.data(&store).len();
+            if req_end > mem_len {
+                return Err(execution_failed(format!(
+                    "mynote_alloc range {}..{req_end} exceeds Guest linear memory ({mem_len} B)",
+                    ptr
+                )));
+            }
+            memory
+                .write(&mut store, ptr as usize, &req_bytes)
+                .map_err(|e| execution_failed(format!("Guest linear memory write out of bounds: {e}")))?;
+            ptr
+        };
+
+        let packed = fn_invoke
+            .call(&mut store, (req_ptr, req_len))
+            .map_err(|e| classify_wasmi_error("mynote_invoke", e))?;
+        let (resp_ptr, resp_len) = unpack_abi_ptr_len(packed);
+
+        let resp_bytes = if resp_len == 0 {
+            Vec::new()
+        } else {
+            let mem_slice = memory.data(&store);
+            let start = resp_ptr as usize;
+            let end = start
+                .checked_add(resp_len as usize)
+                .ok_or_else(|| execution_failed("plugin response pointer + length overflowed"))?;
+            if end > mem_slice.len() {
+                return Err(execution_failed(format!(
+                    "plugin response slice {start}..{end} exceeds Guest linear memory ({} B)",
+                    mem_slice.len()
+                )));
+            }
+            mem_slice[start..end].to_vec()
+        };
+
+        if let Some(dealloc) = &fn_dealloc {
+            if req_len > 0 {
+                let _ = dealloc.call(&mut store, (req_ptr, req_len));
+            }
+            if resp_len > 0 {
+                let _ = dealloc.call(&mut store, (resp_ptr, resp_len));
+            }
+        }
+
+        let result = PluginResult::from_json_bytes(&resp_bytes)?;
+        let non_empty_input = !req.content.is_empty();
+        result.validate_for_slot(req.slot, non_empty_input)?;
+        if non_empty_input
+            && matches!(
+                &result,
+                PluginResult::ReplaceContent { content, .. } if content.is_empty()
+            )
+        {
+            return Err(execution_failed(
+                "plugin returned empty ReplaceContent for non-empty input (zero-byte fuse)",
+            ));
+        }
+
+        let remaining_fuel = store.get_fuel().unwrap_or(fuel_limit);
+        let fuel_consumed = fuel_limit.saturating_sub(remaining_fuel);
+        let final_memory_bytes = memory.data_size(&store);
+
+        Ok(WasmInvokeOutcome {
+            result,
+            fuel_consumed,
+            final_memory_bytes,
+            cache_hit,
+        })
+    }
+
+    /// Lazily scan `<plugins_dir>/*/plugin.toml`, validating manifests and WASM zero-import / ABI v1 gates.
+    pub fn discover_all(&self) -> (Vec<DiscoveredPlugin>, Vec<PluginDiagnostic>) {
+        let Some(base_dir) = self.plugins_dir() else {
+            return (Vec::new(), Vec::new());
+        };
+        if !base_dir.exists() {
+            return (Vec::new(), Vec::new());
+        }
+        let rd = match fs::read_dir(&base_dir) {
+            Ok(r) => r,
+            Err(e) => {
+                return (
+                    Vec::new(),
+                    vec![PluginDiagnostic {
+                        plugin_id: None,
+                        manifest_path: base_dir.display().to_string(),
+                        code: ErrorCode::PluginInvalidManifest,
+                        message: format!("cannot read plugins directory '{}': {e}", base_dir.display()),
+                    }],
+                );
+            }
+        };
+
+        let mut subdirs: Vec<PathBuf> = rd
+            .filter_map(Result::ok)
+            .map(|e| e.path())
+            .filter(|p| p.is_dir())
+            .collect();
+        subdirs.sort();
+
+        let mut valid_by_id: BTreeMap<String, DiscoveredPlugin> = BTreeMap::new();
+        let mut errors = Vec::new();
+
+        for plugin_dir in subdirs {
+            let manifest_path = plugin_dir.join("plugin.toml");
+            if !manifest_path.is_file() {
+                continue;
+            }
+            match self.load_and_verify_plugin_dir(&plugin_dir, &manifest_path) {
+                Ok(disc) => {
+                    let id_str = disc.manifest.id.to_string();
+                    if let Some(prev) = valid_by_id.get(&id_str) {
+                        errors.push(PluginDiagnostic {
+                            plugin_id: Some(id_str.clone()),
+                            manifest_path: manifest_path.display().to_string(),
+                            code: ErrorCode::PluginInvalidManifest,
+                            message: format!(
+                                "duplicate plugin id '{}' (already defined at '{}')",
+                                id_str,
+                                prev.manifest_path.display()
+                            ),
+                        });
+                    } else {
+                        valid_by_id.insert(id_str, disc);
+                    }
+                }
+                Err((maybe_id, err)) => {
+                    errors.push(PluginDiagnostic {
+                        plugin_id: maybe_id,
+                        manifest_path: manifest_path.display().to_string(),
+                        code: err.code(),
+                        message: err.message().to_string(),
+                    });
+                }
+            }
+        }
+
+        (valid_by_id.into_values().collect(), errors)
+    }
+
+    pub fn discovery_report(&self) -> PluginDiscoveryReport {
+        let dir_str = self.plugins_dir().map(|p| p.display().to_string());
+        let (discovered, errors) = self.discover_all();
+        let plugins = discovered.iter().map(PluginSummaryDto::from_discovered).collect();
+        PluginDiscoveryReport {
+            plugins_dir: dir_str,
+            plugins,
+            errors,
+        }
+    }
+
+    fn load_and_verify_plugin_dir(
+        &self,
+        plugin_dir: &Path,
+        manifest_path: &Path,
+    ) -> Result<DiscoveredPlugin, (Option<String>, CoreError)> {
+        let raw_toml = fs::read_to_string(manifest_path).map_err(|e| {
+            (
+                None,
+                invalid_manifest(format!("failed to read '{}': {e}", manifest_path.display())),
+            )
+        })?;
+        let manifest = PluginManifestV1::from_toml_str(&raw_toml).map_err(|e| (None, e))?;
+        let pid_str = manifest.id.to_string();
+
+        let wasm_size_bytes = match &manifest.runtime {
+            PluginRuntime::Wasm {
+                module_rel_path,
+                fuel_limit,
+                memory_limit_bytes,
+                ..
+            } => {
+                let wasm_path = Self::resolve_safe_wasm_path(plugin_dir, module_rel_path)
+                    .map_err(|e| (Some(pid_str.clone()), e))?;
+                let (_module, bytes, _hit) = self
+                    .load_cached_wasm_file(&wasm_path, *fuel_limit, *memory_limit_bytes)
+                    .map_err(|e| (Some(pid_str.clone()), e))?;
+                Some(bytes.len() as u64)
+            }
+            PluginRuntime::Exec { .. } => None,
+        };
+
+        Ok(DiscoveredPlugin {
+            manifest,
+            plugin_dir: plugin_dir.to_path_buf(),
+            manifest_path: manifest_path.to_path_buf(),
+            wasm_size_bytes,
+        })
+    }
+
+    /// Locate a specific plugin's manifest by `plugin_id` (`O(1)` fast path on `<plugins_dir>/<id>/plugin.toml`,
+    /// falling back to scanning immediate subdirectories). Does NOT execute WASM yet so locked-block checks
+    /// can run prior to instantiation while still surfacing `PLUGIN_INVALID_MANIFEST` on malformed manifests.
+    pub fn find_plugin_manifest(&self, raw_id: &str) -> Result<(PluginManifestV1, PathBuf), CoreError> {
+        let target_id = PluginId::parse(raw_id)?;
+        let Some(base_dir) = self.plugins_dir() else {
+            return Err(CoreError::new(
+                ErrorCode::NotFound,
+                format!(
+                    "plugin '{}' not found (no plugins directory configured)",
+                    target_id
+                ),
+                "Install plugins under ~/.config/mynote/plugins/<id>/plugin.toml or set MYNOTE_PLUGINS_DIR",
+            ));
+        };
+        if !base_dir.exists() {
+            return Err(CoreError::new(
+                ErrorCode::NotFound,
+                format!(
+                    "plugin '{}' not found ('{}' does not exist)",
+                    target_id,
+                    base_dir.display()
+                ),
+                "Run 'mynote ext ls' to inspect installed plugins",
+            ));
+        }
+
+        let direct_dir = base_dir.join(target_id.as_str());
+        let direct_manifest = direct_dir.join("plugin.toml");
+        if direct_manifest.is_file() {
+            let raw = fs::read_to_string(&direct_manifest).map_err(|e| {
+                invalid_manifest(format!("failed to read '{}': {e}", direct_manifest.display()))
+            })?;
+            let manifest = PluginManifestV1::from_toml_str(&raw)?;
+            if manifest.id == target_id {
+                return Ok((manifest, direct_dir));
+            }
+        }
+
+        let rd = fs::read_dir(&base_dir).map_err(|e| {
+            invalid_manifest(format!("cannot read plugins dir '{}': {e}", base_dir.display()))
+        })?;
+        let mut subdirs: Vec<PathBuf> = rd
+            .filter_map(Result::ok)
+            .map(|e| e.path())
+            .filter(|p| p.is_dir() && *p != direct_dir)
+            .collect();
+        subdirs.sort();
+
+        for sub in subdirs {
+            let mp = sub.join("plugin.toml");
+            if !mp.is_file() {
+                continue;
+            }
+            let raw = fs::read_to_string(&mp)
+                .map_err(|e| invalid_manifest(format!("failed to read '{}': {e}", mp.display())))?;
+            if let Ok(manifest) = PluginManifestV1::from_toml_str(&raw) {
+                if manifest.id == target_id {
+                    return Ok((manifest, sub));
+                }
+            }
+        }
+
+        Err(CoreError::new(
+            ErrorCode::NotFound,
+            format!("plugin '{}' is not installed", target_id),
+            "Run 'mynote ext ls' to list installed plugins",
+        ))
+    }
+
+    /// Execute an installed Tier 1 WASM plugin described by `(manifest, plugin_dir)`.
+    pub fn invoke_installed_plugin(
+        &self,
+        manifest: &PluginManifestV1,
+        plugin_dir: &Path,
+        params: &InstalledInvokeParams<'_>,
+    ) -> Result<WasmInvokeOutcome, CoreError> {
+        let (module_rel_path, fuel_limit, memory_limit_bytes) = match &manifest.runtime {
+            PluginRuntime::Wasm {
+                module_rel_path,
+                fuel_limit,
+                memory_limit_bytes,
+                ..
+            } => (module_rel_path.as_str(), *fuel_limit, *memory_limit_bytes),
+            PluginRuntime::Exec { .. } => {
+                return Err(execution_failed(format!(
+                    "plugin '{}' uses runtime = 'exec' (external subprocess host lands in M5-P4)",
+                    manifest.id
+                )));
+            }
+        };
+
+        let wasm_path = Self::resolve_safe_wasm_path(plugin_dir, module_rel_path)?;
+        let (module, _bytes, cache_hit) =
+            self.load_cached_wasm_file(&wasm_path, fuel_limit, memory_limit_bytes)?;
+
+        let merged_args = merge_option_defaults(&manifest.options, params.caller_args);
+        let req = WasmInvokeRequest {
+            plugin_id: manifest.id.to_string(),
+            slot: params.slot,
+            action: params.action.to_string(),
+            content: params.content.to_string(),
+            lang: params.lang.to_string(),
+            block_id: params.block_id.map(str::to_string),
+            buffer_id: params.buffer_id.map(str::to_string),
+            args: merged_args,
+        };
+        self.invoke_compiled_module(&module, fuel_limit, memory_limit_bytes, &req, cache_hit)
+    }
+
+    /// Read raw `.wasm` bytes ONLY when `runtime == "wasm"`, `tier2_capable == true`,
+    /// `module.imports().is_empty()`, and `mynote_abi_version() == 1` (`GET /v1/local/plugins/:id/module.wasm`).
+    pub fn read_tier2_verified_wasm_bytes(&self, raw_id: &str) -> Result<Vec<u8>, CoreError> {
+        let (manifest, plugin_dir) = self.find_plugin_manifest(raw_id)?;
+        let (module_rel_path, fuel_limit, memory_limit_bytes, tier2_capable) = match &manifest.runtime {
+            PluginRuntime::Wasm {
+                module_rel_path,
+                fuel_limit,
+                memory_limit_bytes,
+                tier2_capable,
+            } => (
+                module_rel_path.as_str(),
+                *fuel_limit,
+                *memory_limit_bytes,
+                *tier2_capable,
+            ),
+            PluginRuntime::Exec { .. } => {
+                return Err(invalid_manifest(format!(
+                    "plugin '{}' uses runtime = 'exec' and cannot serve a Tier 2 WASM module",
+                    manifest.id
+                )));
+            }
+        };
+        if !tier2_capable {
+            return Err(invalid_manifest(format!(
+                "plugin '{}' does not declare tier2_capable = true",
+                manifest.id
+            )));
+        }
+        let wasm_path = Self::resolve_safe_wasm_path(&plugin_dir, module_rel_path)?;
+        let (_module, bytes, _hit) =
+            self.load_cached_wasm_file(&wasm_path, fuel_limit, memory_limit_bytes)?;
+        Ok(bytes)
+    }
+
+    /// Auto-discover an installed `transform` WASM plugin matching `(lang, action)`
+    /// (`docs/interface-contracts.md` §2.3: lower priority than built-in Layer 1, higher than `formatters.toml`).
+    pub fn try_run_matching_transform(
+        &self,
+        input: &str,
+        lang: &str,
+        action: Option<&str>,
+    ) -> Result<Option<(PluginId, String, Option<String>)>, CoreError> {
+        let Some(base_dir) = self.plugins_dir() else {
+            return Ok(None);
+        };
+        if !base_dir.exists() {
+            return Ok(None);
+        }
+        let Ok(rd) = fs::read_dir(&base_dir) else {
+            return Ok(None);
+        };
+        let mut subdirs: Vec<PathBuf> = rd
+            .filter_map(Result::ok)
+            .map(|e| e.path())
+            .filter(|p| p.is_dir())
+            .collect();
+        subdirs.sort();
+
+        for sub in subdirs {
+            let mp = sub.join("plugin.toml");
+            if !mp.is_file() {
+                continue;
+            }
+            let Ok(raw) = fs::read_to_string(&mp) else {
+                continue;
+            };
+            let Ok(manifest) = PluginManifestV1::from_toml_str(&raw) else {
+                continue;
+            };
+            if !matches!(manifest.runtime, PluginRuntime::Wasm { .. })
+                || !manifest.slots.contains(&PluginSlot::Transform)
+            {
+                continue;
+            }
+
+            let matched_action: Option<String> = if let Some(act) = action {
+                let plugin_qualified = act
+                    .split_once([':', '/'])
+                    .filter(|(pid, _)| pid.eq_ignore_ascii_case(manifest.id.as_str()))
+                    .map(|(_, tid)| tid);
+                let target_act = plugin_qualified.unwrap_or(act);
+                manifest
+                    .contributes
+                    .transforms
+                    .iter()
+                    .find(|t| {
+                        let id_matches = t.id.eq_ignore_ascii_case(target_act)
+                            || (plugin_qualified.is_none()
+                                && manifest.contributes.transforms.len() == 1
+                                && manifest.id.as_str().eq_ignore_ascii_case(act));
+                        let lang_ok = t.languages.is_empty()
+                            || lang.is_empty()
+                            || t.languages.iter().any(|l| l.eq_ignore_ascii_case(lang))
+                            || plugin_qualified.is_some();
+                        id_matches && lang_ok
+                    })
+                    .map(|t| t.id.clone())
+            } else {
+                manifest
+                    .contributes
+                    .transforms
+                    .iter()
+                    .find(|t| t.languages.iter().any(|l| l.eq_ignore_ascii_case(lang)))
+                    .map(|t| t.id.clone())
+            };
+
+            let Some(chosen_action) = matched_action else {
+                continue;
+            };
+
+            let empty_args = BTreeMap::new();
+            let out = self.invoke_installed_plugin(
+                &manifest,
+                &sub,
+                &InstalledInvokeParams {
+                    slot: PluginSlot::Transform,
+                    action: &chosen_action,
+                    content: input,
+                    lang,
+                    block_id: None,
+                    buffer_id: None,
+                    caller_args: &empty_args,
+                },
+            )?;
+
+            return match out.result {
+                PluginResult::ReplaceContent {
+                    content,
+                    lang: new_lang,
+                } => Ok(Some((manifest.id, content, new_lang))),
+                PluginResult::Toast { message, .. } => Err(CoreError::new(
+                    ErrorCode::FormatSyntaxError,
+                    format!("transform plugin '{}' reported error: {message}", manifest.id),
+                    "Fix input syntax; original block was NOT modified",
+                )),
+                other => Err(execution_failed(format!(
+                    "transform plugin '{}' returned unsupported result kind (expected replace_content): {other:?}",
+                    manifest.id
+                ))),
+            };
+        }
+
+        Ok(None)
+    }
+}
+
+/// Resolve `(PluginSlot, action_id)` from optional caller parameters and `manifest.contributes`.
+pub fn resolve_invocation_target(
+    manifest: &PluginManifestV1,
+    explicit_slot: Option<PluginSlot>,
+    explicit_action: Option<&str>,
+) -> Result<(PluginSlot, String), CoreError> {
+    if let Some(slot) = explicit_slot {
+        if !manifest.slots.contains(&slot) {
+            return Err(CoreError::new(
+                ErrorCode::InvalidArgument,
+                format!(
+                    "plugin '{}' does not declare '{}' slot (declared: {:?})",
+                    manifest.id,
+                    slot.as_str(),
+                    manifest.slots
+                ),
+                "Inspect supported slots via 'mynote ext ls --json'",
+            ));
+        }
+        if let Some(act) = explicit_action.filter(|s| !s.trim().is_empty()) {
+            return Ok((slot, act.trim().to_string()));
+        }
+        let default_id = match slot {
+            PluginSlot::Command => manifest.contributes.commands.first().map(|c| c.id.clone()),
+            PluginSlot::Transform => manifest.contributes.transforms.first().map(|t| t.id.clone()),
+            PluginSlot::Inspector => manifest.contributes.inspectors.first().map(|i| i.id.clone()),
+            PluginSlot::Reactor => manifest.contributes.reactors.first().map(|r| r.id.clone()),
+        }
+        .unwrap_or_else(|| "default".to_string());
+        return Ok((slot, default_id));
+    }
+
+    if let Some(act) = explicit_action.filter(|s| !s.trim().is_empty()) {
+        let act = act.trim();
+        if manifest.contributes.commands.iter().any(|c| c.id == act) {
+            return Ok((PluginSlot::Command, act.to_string()));
+        }
+        if manifest.contributes.transforms.iter().any(|t| t.id == act) {
+            return Ok((PluginSlot::Transform, act.to_string()));
+        }
+        if manifest.contributes.inspectors.iter().any(|i| i.id == act) {
+            return Ok((PluginSlot::Inspector, act.to_string()));
+        }
+        if manifest.contributes.reactors.iter().any(|r| r.id == act) {
+            return Ok((PluginSlot::Reactor, act.to_string()));
+        }
+        return Ok((manifest.slots[0], act.to_string()));
+    }
+
+    if let Some(c) = manifest.contributes.commands.first() {
+        return Ok((PluginSlot::Command, c.id.clone()));
+    }
+    if let Some(t) = manifest.contributes.transforms.first() {
+        return Ok((PluginSlot::Transform, t.id.clone()));
+    }
+    if let Some(i) = manifest.contributes.inspectors.first() {
+        return Ok((PluginSlot::Inspector, i.id.clone()));
+    }
+    if let Some(r) = manifest.contributes.reactors.first() {
+        return Ok((PluginSlot::Reactor, r.id.clone()));
+    }
+    Ok((manifest.slots[0], "default".to_string()))
+}
+
+/// Parse CLI `--arg key=value` flags into a JSON map (attempting typed bool/number JSON literals
+/// when unambiguous, otherwise preserving strings).
+pub fn parse_cli_kv_args(raw_pairs: &[String]) -> Result<BTreeMap<String, serde_json::Value>, CoreError> {
+    let mut map = BTreeMap::new();
+    for item in raw_pairs {
+        let Some((raw_k, raw_v)) = item.split_once('=') else {
+            return Err(CoreError::new(
+                ErrorCode::InvalidArgument,
+                format!("invalid --arg '{item}': expected KEY=VAL"),
+                "Pass plugin arguments as --arg key=value",
+            ));
+        };
+        let key = raw_k.trim();
+        if key.is_empty() {
+            return Err(CoreError::new(
+                ErrorCode::InvalidArgument,
+                format!("invalid --arg '{item}': key cannot be empty"),
+                "Pass plugin arguments as --arg key=value",
+            ));
+        }
+        let val = match raw_v {
+            "true" => serde_json::Value::Bool(true),
+            "false" => serde_json::Value::Bool(false),
+            _ => {
+                if let Ok(i) = raw_v.parse::<i64>() {
+                    serde_json::Value::Number(i.into())
+                } else if let Ok(f) = raw_v.parse::<f64>() {
+                    serde_json::Number::from_f64(f)
+                        .map(serde_json::Value::Number)
+                        .unwrap_or_else(|| serde_json::Value::String(raw_v.to_string()))
+                } else {
+                    serde_json::Value::String(raw_v.to_string())
+                }
+            }
+        };
+        map.insert(key.to_string(), val);
+    }
+    Ok(map)
+}
+
+fn merge_option_defaults(
+    defs: &[PluginOptionDef],
+    caller_args: &BTreeMap<String, serde_json::Value>,
+) -> BTreeMap<String, serde_json::Value> {
+    let mut out = BTreeMap::new();
+    for def in defs {
+        if def.kind == PluginOptionKind::Secret {
+            continue;
+        }
+        if let Some(ref d) = def.default {
+            out.insert(def.key.clone(), d.clone());
+        }
+    }
+    for (k, v) in caller_args {
+        out.insert(k.clone(), v.clone());
+    }
+    out
+}
+
+fn classify_wasmi_error(stage: &str, err: WasmiError) -> CoreError {
+    if let Some(trap_code) = err.as_trap_code() {
+        if matches!(trap_code, TrapCode::OutOfFuel | TrapCode::GrowthOperationLimited) {
+            return resource_exceeded(format!("{stage} exceeded resource limit ({trap_code:?}): {err}"));
+        }
+        return execution_failed(format!("{stage} trapped ({trap_code:?}): {err}"));
+    }
+    let msg = err.to_string();
+    let lower = msg.to_ascii_lowercase();
+    if lower.contains("fuel")
+        || lower.contains("limiter")
+        || lower.contains("limited")
+        || lower.contains("memory")
+        || lower.contains("grow")
+        || lower.contains("allocation")
+        || lower.contains("exceed")
+        || lower.contains("pages")
+    {
+        return resource_exceeded(format!("{stage} hit resource limit: {msg}"));
+    }
+    execution_failed(format!("{stage} failed: {msg}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mynote_core::plugin::{DEFAULT_WASM_FUEL_LIMIT, DEFAULT_WASM_MEMORY_LIMIT_BYTES};
+
+    fn invoke_raw_abi_envelope(wasm_bytes: &[u8], raw_json: &[u8]) -> PluginResult {
+        let host = WasmPluginHost::new();
+        let module = host.compile_and_verify_zero_import(wasm_bytes).unwrap();
+        let mut store = host
+            .new_bounded_store(DEFAULT_WASM_FUEL_LIMIT, DEFAULT_WASM_MEMORY_LIMIT_BYTES)
+            .unwrap();
+        let instance = Instance::new(&mut store, &module, &[]).unwrap();
+        let memory = instance.get_memory(&store, "memory").unwrap();
+        let fn_alloc = instance
+            .get_typed_func::<u32, u32>(&store, "mynote_alloc")
+            .unwrap();
+        let fn_invoke = instance
+            .get_typed_func::<(u32, u32), u64>(&store, "mynote_invoke")
+            .unwrap();
+        let req_len = raw_json.len() as u32;
+        let ptr = fn_alloc.call(&mut store, req_len).unwrap();
+        memory.write(&mut store, ptr as usize, raw_json).unwrap();
+        let packed = fn_invoke.call(&mut store, (ptr, req_len)).unwrap();
+        let (resp_ptr, resp_len) = unpack_abi_ptr_len(packed);
+        let resp_bytes = memory.data(&store)[resp_ptr as usize..(resp_ptr + resp_len) as usize].to_vec();
+        PluginResult::from_json_bytes(&resp_bytes).unwrap()
+    }
+
+    #[test]
+    fn reference_wasm_json_parsers_decode_surrogate_pairs_and_reject_lone_surrogates() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .to_path_buf();
+        let calc_wasm = fs::read(root.join("plugins/calc/calc.wasm")).unwrap();
+        let json_wasm = fs::read(root.join("plugins/json-inspect/json_inspect.wasm")).unwrap();
+
+        // Direct ASCII-escaped surrogate pair in raw request JSON sent to `calc.wasm`
+        let calc_ok = invoke_raw_abi_envelope(
+            &calc_wasm,
+            br#"{"v":1,"plugin_id":"calc","slot":"transform","action":"eval-replace","content":"1e6 + 5 # \ud83d\ude80","lang":"calc","args":{}}"#,
+        );
+        match calc_ok {
+            PluginResult::ReplaceContent { content, .. } => {
+                assert_eq!(content, "1e6 + 5 = 1000005");
+            }
+            other => panic!("expected ReplaceContent from calc.wasm, got {other:?}"),
+        }
+
+        // Lone high surrogate and high+BMP escape in raw request JSON to `calc.wasm` must fail with Toast error
+        for bad_req in [
+            &br#"{"v":1,"plugin_id":"calc","slot":"transform","action":"eval-replace","content":"\ud83d","lang":"calc","args":{}}"#[..],
+            &br#"{"v":1,"plugin_id":"calc","slot":"transform","action":"eval-replace","content":"\ud83d\u0041","lang":"calc","args":{}}"#[..],
+            &br#"{"v":1,"plugin_id":"calc","slot":"transform","action":"eval-replace","content":"\ude80","lang":"calc","args":{}}"#[..],
+        ] {
+            match invoke_raw_abi_envelope(&calc_wasm, bad_req) {
+                PluginResult::Toast { message, .. } => {
+                    assert!(
+                        message.contains("invalid surrogate"),
+                        "unexpected calc error toast: {message}"
+                    );
+                }
+                other => panic!("expected error Toast for lone surrogate, got {other:?}"),
+            }
+        }
+
+        // Direct ASCII-escaped surrogate pair in raw request JSON sent to `json_inspect.wasm`
+        let ji_ok = invoke_raw_abi_envelope(
+            &json_wasm,
+            br#"{"v":1,"plugin_id":"json-inspect","slot":"transform","action":"canonical-json","content":"{\"k\":\"\\ud83d\\ude80\",\"note\":\"\ud834\udd1e\"}","lang":"json","args":{"compact":true}}"#,
+        );
+        match ji_ok {
+            PluginResult::ReplaceContent { content, .. } => {
+                assert_eq!(content, "{\"k\":\"🚀\",\"note\":\"𝄞\"}");
+            }
+            other => panic!("expected ReplaceContent from json_inspect.wasm, got {other:?}"),
+        }
+    }
+}

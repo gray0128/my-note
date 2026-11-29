@@ -1,8 +1,8 @@
 //! Clap CLI command tree (`docs/interface-contracts.md` §2.3, `docs/architecture-proposal.md` §5.5).
 
 use crate::help::{
-    ADD_AFTER_HELP, BLOCK_AFTER_HELP, CLIP_AFTER_HELP, FORMAT_AFTER_HELP, TOP_LEVEL_HELP, TRASH_AFTER_HELP,
-    WATCH_AFTER_HELP,
+    ADD_AFTER_HELP, BLOCK_AFTER_HELP, CLIP_AFTER_HELP, EXT_AFTER_HELP, FORMAT_AFTER_HELP, TOP_LEVEL_HELP,
+    TRASH_AFTER_HELP, WATCH_AFTER_HELP,
 };
 use clap::{Args, CommandFactory, Parser, Subcommand};
 use std::path::PathBuf;
@@ -84,6 +84,13 @@ pub enum Commands {
     /// Format a block in-place or act as a pure stdin->stdout filter
     #[command(after_help = FORMAT_AFTER_HELP)]
     Format(FormatArgs),
+
+    /// List or execute local zero-import WASM / external plugins (M5-P2)
+    #[command(after_help = EXT_AFTER_HELP)]
+    Ext {
+        #[command(subcommand)]
+        action: ExtCommand,
+    },
 
     /// Import notes from external tools (Heynote ∞∞∞ migration)
     Import {
@@ -443,6 +450,49 @@ pub struct FormatArgs {
     /// Expected head op_id when formatting a block in-place
     #[arg(long = "expected-head", value_name = "OP_ID")]
     pub expected_heads: Vec<String>,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ExtCommand {
+    /// List discovered plugin manifests and validation diagnostics
+    Ls,
+
+    /// Execute a plugin action against a Tier 1 block, stdin, or standalone
+    Run {
+        /// Installed plugin ID (matches ^[a-z0-9][a-z0-9_-]{1,39}$)
+        plugin_id: String,
+
+        /// Optional contribution action/command/transform/inspector ID
+        action_id: Option<String>,
+
+        /// Explicit command/action ID alias (same as positional [ACTION_ID])
+        #[arg(long = "command", alias = "action", value_name = "ID")]
+        command: Option<String>,
+
+        /// Optional explicit capability slot: transform, command, or inspector
+        #[arg(long, value_name = "SLOT")]
+        slot: Option<String>,
+
+        /// Target Tier 1 block ULID (locked Tier 2 blocks exit 5 BLOCK_LOCKED)
+        #[arg(long, value_name = "BLOCK_ID", conflicts_with = "stdin")]
+        block: Option<String>,
+
+        /// Read UTF-8 input content from stdin
+        #[arg(long)]
+        stdin: bool,
+
+        /// Override input language tag (defaults to block lang or "text")
+        #[arg(long, value_name = "LANG")]
+        lang: Option<String>,
+
+        /// Expected current head op_id(s) when mutating --block (auto-populated on single-leaf blocks when omitted)
+        #[arg(long = "expected-head", value_name = "OP_ID")]
+        expected_heads: Vec<String>,
+
+        /// Pass key=value option/argument to the plugin (repeatable)
+        #[arg(long = "arg", value_name = "KEY=VAL")]
+        args: Vec<String>,
+    },
 }
 
 #[derive(Debug, Subcommand)]

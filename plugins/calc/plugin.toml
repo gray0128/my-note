@@ -1,0 +1,36 @@
+schema_version = 1
+id = "calc"
+name = "Scratchpad Calculator"
+version = "0.1.0"
+description = "Zero-import reactive math evaluator for inline gutter annotations, variable tables, and expression formatting."
+slots = ["transform", "command", "inspector"]
+runtime = "wasm"
+module_rel_path = "calc.wasm"
+tier2_capable = true
+
+[[options]]
+key = "precision"
+kind = "number"
+label = "Decimal Precision"
+description = "Maximum fractional digits (0..=8)"
+default = 8
+
+[[contributes.transforms]]
+id = "eval-replace"
+title = "Evaluate Math Expressions"
+languages = ["calc"]
+
+[[contributes.commands]]
+id = "eval-replace"
+title = "Append Inline Math Results"
+languages = ["text", "markdown", "calc"]
+
+[[contributes.commands]]
+id = "eval-table"
+title = "Evaluate Expressions as Table"
+languages = ["text", "markdown", "calc"]
+
+[[contributes.inspectors]]
+id = "eval-gutter"
+title = "Inline Math Gutter"
+languages = ["text", "markdown", "calc"]

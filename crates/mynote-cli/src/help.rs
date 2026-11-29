@@ -18,6 +18,7 @@ QUERY:
 
 TRANSFORM & OPS:
   format      Format a block or stdin (json/sql/yaml/xml/md + external CLIs)
+  ext         List or run zero-import WASM / external plugins
   sync        Inspect sync status or explicitly push/pull
   vault       Lock/unlock sensitive blocks (TTY / client-side decryption)
   device      Bootstrap, pair/refresh (one-time claim code), list, or revoke
@@ -148,6 +149,24 @@ EXAMPLES:
   mynote watch --jsonl
   mynote watch --buf scratch --clip --jsonl
   mynote watch --buf scratch --max-events 5 --jsonl";
+
+pub const EXT_AFTER_HELP: &str = "\
+SECURITY & ISOLATION:
+  'mynote ext' runs zero-import Core WASM plugins (wasmi 2.0.3, fuel + 16 MiB StoreLimits).
+  Locked Tier 2 blocks ALWAYS exit 5 (BLOCK_LOCKED) on CLI; mutating actions record actor = \"plugin:<id>\".
+
+EXIT CODES:
+  0  Success
+  2  INVALID_ARGUMENT | PLUGIN_INVALID_MANIFEST (non-empty WASM imports or invalid plugin.toml)
+  3  NOT_FOUND | IN_TRASH
+  4  HEAD_MISMATCH | CONFLICT_PRESENT
+  5  BLOCK_LOCKED (locked Tier 2 block refused)
+  7  PLUGIN_RESOURCE_EXCEEDED | PLUGIN_EXECUTION_FAILED (zero writes; original block untouched)
+
+EXAMPLES:
+  mynote ext ls --json
+  mynote ext run calc eval-gutter --block <id> --json
+  echo '{\"b\":1,\"a\":2}' | mynote ext run json-inspect canonical-json --stdin";
 
 pub fn render_topic(topic: &str) -> Option<&'static str> {
     match topic.to_ascii_lowercase().as_str() {

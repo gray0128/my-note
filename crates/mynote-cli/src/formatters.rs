@@ -338,15 +338,79 @@ fn load_external_spec(lang: &str) -> Result<Option<ExternalFormatterSpec>, CoreE
         .map(|(_, v)| v.clone()))
 }
 
-/// Format snippet via Layer 1 built-in core, falling back to Layer 2 external formatter
-/// ONLY when no `--action` is specified and a matching entry exists in `formatters.toml`.
-pub fn format_content(input: &str, lang: &str, action: Option<&str>) -> Result<String, CoreError> {
-    if action.is_none() {
-        if let Some(spec) = load_external_spec(lang)? {
-            return run_external_formatter(&spec, input);
-        }
+#[derive(Clone, Debug)]
+pub struct FormatOutcome {
+    pub formatted: String,
+    pub plugin_id: Option<mynote_core::plugin::PluginId>,
+    pub new_lang: Option<String>,
+}
+
+/// Format snippet via:
+/// 1. Layer 1 built-in core (`format_snippet`);
+/// 2. Auto-discovered Tier 1 zero-import `transform` WASM plugin (`M5-P2`, higher priority than `formatters.toml`);
+/// 3. Layer 2 external `formatters.toml` subprocess (when no `--action` is specified).
+pub fn format_content_with_host(
+    input: &str,
+    lang: &str,
+    action: Option<&str>,
+    plugin_host: &crate::wasm_host::WasmPluginHost,
+) -> Result<FormatOutcome, CoreError> {
+    if let Some(act) = action {
+        return match format_snippet(input, lang, Some(act)) {
+            Ok(formatted) => Ok(FormatOutcome {
+                formatted,
+                plugin_id: None,
+                new_lang: None,
+            }),
+            Err(l1_err) if l1_err.code() == ErrorCode::InvalidArgument => {
+                if let Some((pid, formatted, new_lang)) =
+                    plugin_host.try_run_matching_transform(input, lang, Some(act))?
+                {
+                    return Ok(FormatOutcome {
+                        formatted,
+                        plugin_id: Some(pid),
+                        new_lang,
+                    });
+                }
+                Err(l1_err)
+            }
+            Err(other) => Err(other),
+        };
     }
-    format_snippet(input, lang, action)
+
+    match format_snippet(input, lang, None) {
+        Ok(formatted) => Ok(FormatOutcome {
+            formatted,
+            plugin_id: None,
+            new_lang: None,
+        }),
+        Err(l1_err) if l1_err.code() == ErrorCode::InvalidArgument => {
+            if let Some((pid, formatted, new_lang)) =
+                plugin_host.try_run_matching_transform(input, lang, None)?
+            {
+                return Ok(FormatOutcome {
+                    formatted,
+                    plugin_id: Some(pid),
+                    new_lang,
+                });
+            }
+            if let Some(spec) = load_external_spec(lang)? {
+                let formatted = run_external_formatter(&spec, input)?;
+                return Ok(FormatOutcome {
+                    formatted,
+                    plugin_id: None,
+                    new_lang: None,
+                });
+            }
+            Err(l1_err)
+        }
+        Err(other) => Err(other),
+    }
+}
+
+pub fn format_content(input: &str, lang: &str, action: Option<&str>) -> Result<String, CoreError> {
+    let host = crate::wasm_host::WasmPluginHost::new();
+    format_content_with_host(input, lang, action, &host).map(|o| o.formatted)
 }
 
 #[cfg(not(windows))]
