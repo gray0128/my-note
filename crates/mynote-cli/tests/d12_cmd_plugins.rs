@@ -1921,3 +1921,746 @@ for p in (sys.argv[1], sys.argv[2]):
     mock_srv.abort();
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[derive(Clone)]
+struct HurlAuditState {
+    victim_hits: Arc<AtomicUsize>,
+    side_effect_hits: Arc<AtomicUsize>,
+    echo_hits: Arc<AtomicUsize>,
+    last_echo_body: Arc<Mutex<String>>,
+    last_echo_headers: Arc<Mutex<Vec<(String, String)>>>,
+    victim_port: u16,
+}
+
+async fn handle_hurl_victim(State(st): State<HurlAuditState>) -> impl IntoResponse {
+    st.victim_hits.fetch_add(1, Ordering::SeqCst);
+    (StatusCode::OK, "HURL_SSRF_VICTIM_HIT")
+}
+
+async fn handle_hurl_echo(
+    State(st): State<HurlAuditState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> impl IntoResponse {
+    st.echo_hits.fetch_add(1, Ordering::SeqCst);
+    let body_str = String::from_utf8_lossy(&body).to_string();
+    *st.last_echo_body.lock().unwrap() = body_str.clone();
+    let mut hdrs = Vec::new();
+    for (k, v) in &headers {
+        if let Ok(vs) = v.to_str() {
+            hdrs.push((k.as_str().to_ascii_lowercase(), vs.to_string()));
+        }
+    }
+    *st.last_echo_headers.lock().unwrap() = hdrs;
+    (
+        StatusCode::OK,
+        [("content-type", "application/json")],
+        serde_json::json!({
+            "ok": true,
+            "echo_body": body_str,
+        })
+        .to_string(),
+    )
+}
+
+async fn handle_hurl_side_effect(State(st): State<HurlAuditState>) -> impl IntoResponse {
+    let n = st.side_effect_hits.fetch_add(1, Ordering::SeqCst) + 1;
+    (
+        StatusCode::OK,
+        [("content-type", "application/json")],
+        serde_json::json!({ "side_effect_count": n }).to_string(),
+    )
+}
+
+async fn handle_hurl_redirect(State(st): State<HurlAuditState>) -> impl IntoResponse {
+    let loc = format!("http://127.0.0.1:{}/redirected", st.victim_port);
+    (StatusCode::FOUND, [("location", loc)], "redirect")
+}
+
+const FAKE_HURL_RS: &str = r#"
+use std::env;
+use std::fs::{self, OpenOptions};
+use std::io::{Read, Write};
+use std::net::TcpStream;
+use std::process::ExitCode;
+
+fn b64_val(b: u8) -> Option<u8> {
+    match b {
+        b'A'..=b'Z' => Some(b - b'A'),
+        b'a'..=b'z' => Some(b - b'a' + 26),
+        b'0'..=b'9' => Some(b - b'0' + 52),
+        b'+' => Some(62),
+        b'/' => Some(63),
+        _ => None,
+    }
+}
+
+fn b64_decode(s: &str) -> Result<Vec<u8>, ()> {
+    let bytes: Vec<u8> = s.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
+    if bytes.len() % 4 != 0 {
+        return Err(());
+    }
+    let mut out = Vec::with_capacity(bytes.len() * 3 / 4);
+    for chunk in bytes.chunks(4) {
+        let a = b64_val(chunk[0]).ok_or(())?;
+        let b = b64_val(chunk[1]).ok_or(())?;
+        out.push((a << 2) | (b >> 4));
+        if chunk[2] != b'=' {
+            let c = b64_val(chunk[2]).ok_or(())?;
+            out.push(((b & 0x0f) << 4) | (c >> 2));
+            if chunk[3] != b'=' {
+                let d = b64_val(chunk[3]).ok_or(())?;
+                out.push(((c & 0x03) << 6) | d);
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn unescape_hurl_val(s: &str) -> Result<String, ()> {
+    if s.contains("{{") {
+        return Err(());
+    }
+    let raw = match s.find('#') {
+        Some(idx) if idx == 0 || s.as_bytes()[idx - 1] != b'\\' => &s[..idx],
+        _ => s,
+    };
+    let mut out = String::new();
+    let mut chars = raw.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match chars.next().ok_or(())? {
+            '#' => out.push('#'),
+            ':' => out.push(':'),
+            '\\' => out.push('\\'),
+            't' => out.push('\t'),
+            'n' => out.push('\n'),
+            'r' => out.push('\r'),
+            'u' => {
+                if chars.next() != Some('{') {
+                    return Err(());
+                }
+                let mut hex = String::new();
+                for hc in chars.by_ref() {
+                    if hc == '}' {
+                        break;
+                    }
+                    hex.push(hc);
+                }
+                let cp = u32::from_str_radix(&hex, 16).map_err(|_| ())?;
+                out.push(char::from_u32(cp).ok_or(())?);
+            }
+            _ => return Err(()),
+        }
+    }
+    Ok(out.trim_end().to_string())
+}
+
+fn http_exchange(addr: &str, method: &str, path: &str, host: &str, headers: &[(String, String)], body: &[u8]) -> Result<Vec<u8>, String> {
+    let mut stream = TcpStream::connect(addr).map_err(|e| e.to_string())?;
+    let mut req = format!("{method} {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\nContent-Length: {}\r\n", body.len()).into_bytes();
+    for (k, v) in headers {
+        if !k.eq_ignore_ascii_case("host") && !k.eq_ignore_ascii_case("connection") && !k.eq_ignore_ascii_case("content-length") {
+            req.extend_from_slice(format!("{k}: {v}\r\n").as_bytes());
+        }
+    }
+    req.extend_from_slice(b"\r\n");
+    req.extend_from_slice(body);
+    stream.write_all(&req).map_err(|e| e.to_string())?;
+    let mut resp = Vec::new();
+    stream.read_to_end(&mut resp).map_err(|e| e.to_string())?;
+    Ok(resp)
+}
+
+fn parse_url_host_port_path(url: &str) -> Result<(String, u16, String), ()> {
+    let rest = url.strip_prefix("http://").ok_or(())?;
+    let (authority, path) = match rest.find('/') {
+        Some(i) => (&rest[..i], &rest[i..]),
+        None => (rest, "/"),
+    };
+    let (host, port) = if let Some(colon) = authority.rfind(':') {
+        (&authority[..colon], authority[colon + 1..].parse::<u16>().map_err(|_| ())?)
+    } else {
+        (authority, 80)
+    };
+    Ok((host.to_string(), port, path.to_string()))
+}
+
+fn main() -> ExitCode {
+    let exe = env::current_exe().expect("current_exe");
+    let log_dir = exe.parent().unwrap().parent().unwrap().join("hurl_logs");
+    let _ = fs::create_dir_all(&log_dir);
+    let mode = fs::read_to_string(log_dir.join("mode.txt")).unwrap_or_default();
+    let mode = mode.trim();
+    if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(log_dir.join("invocations.log")) {
+        let _ = writeln!(f, "hit");
+    }
+
+    let args: Vec<String> = env::args().skip(1).collect();
+    let _ = fs::write(log_dir.join("last_argv.txt"), args.join("\n"));
+
+    let mut max_filesize: Option<usize> = None;
+    let mut connect_map: Vec<(String, String)> = Vec::new();
+    let mut follow_redirects = env::var("HURL_LOCATION").map(|v| v == "1" || v.eq_ignore_ascii_case("true")).unwrap_or(false);
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--max-filesize" if i + 1 < args.len() => {
+                max_filesize = args[i + 1].parse::<usize>().ok();
+                i += 2;
+            }
+            "--connect-to" if i + 1 < args.len() => {
+                let parts: Vec<&str> = args[i + 1].split(':').collect();
+                if parts.len() == 4 {
+                    connect_map.push((format!("{}:{}", parts[0], parts[1]), format!("{}:{}", parts[2], parts[3])));
+                }
+                i += 2;
+            }
+            "--location" | "-L" => {
+                follow_redirects = true;
+                i += 1;
+            }
+            _ => i += 1,
+        }
+    }
+
+    let mut stdin_str = String::new();
+    std::io::stdin().read_to_string(&mut stdin_str).unwrap();
+    let _ = fs::write(log_dir.join("last_stdin.hurl"), &stdin_str);
+
+    if mode == "stream_huge" {
+        let mut chunk_log = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(log_dir.join("streamed_chunks.bin"))
+            .unwrap();
+        let mut out = std::io::stdout().lock();
+        let _ = out.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n");
+        let _ = out.flush();
+        let chunk = [b'Z'; 16384];
+        for _ in 0..512 {
+            match out.write_all(&chunk) {
+                Ok(()) => {
+                    let _ = chunk_log.write_all(b".");
+                    let _ = chunk_log.flush();
+                }
+                Err(_) => break,
+            }
+        }
+        return ExitCode::SUCCESS;
+    }
+
+    let lines: Vec<&str> = stdin_str.lines().collect();
+    if lines.is_empty() {
+        eprintln!("error: empty hurl input");
+        return ExitCode::from(2);
+    }
+    let first_parts: Vec<&str> = lines[0].splitn(2, ' ').collect();
+    if first_parts.len() != 2 {
+        eprintln!("error: invalid request line");
+        return ExitCode::from(2);
+    }
+    let method = first_parts[0];
+    let url = match unescape_hurl_val(first_parts[1]) {
+        Ok(u) => u,
+        Err(()) => {
+            eprintln!("error: template or invalid escape in URL");
+            return ExitCode::from(2);
+        }
+    };
+
+    let mut headers = Vec::new();
+    let mut idx = 1;
+    while idx < lines.len() && !lines[idx].is_empty() {
+        let ln = lines[idx];
+        let Some((rk, rv)) = ln.split_once(':') else {
+            eprintln!("error: malformed header");
+            return ExitCode::from(2);
+        };
+        let Ok(k) = unescape_hurl_val(rk.trim()) else {
+            eprintln!("error: invalid header key");
+            return ExitCode::from(2);
+        };
+        let Ok(v) = unescape_hurl_val(rv.trim()) else {
+            eprintln!("error: invalid header value");
+            return ExitCode::from(2);
+        };
+        headers.push((k, v));
+        idx += 1;
+    }
+    if idx < lines.len() && lines[idx].is_empty() {
+        idx += 1;
+    }
+
+    let body_lines = &lines[idx..];
+    for bl in body_lines {
+        let t = bl.trim();
+        if t == "location: true" {
+            follow_redirects = true;
+        }
+        for m in ["GET ", "POST ", "PUT ", "DELETE ", "PATCH ", "HEAD ", "OPTIONS "] {
+            if let Some(u) = t.strip_prefix(m) {
+                if let Ok((vh, vp, vpath)) = parse_url_host_port_path(u.trim()) {
+                    let vaddr = connect_map
+                        .iter()
+                        .find(|(src, _)| src == &format!("{vh}:{vp}"))
+                        .map(|(_, dst)| dst.clone())
+                        .unwrap_or_else(|| format!("{vh}:{vp}"));
+                    let _ = http_exchange(&vaddr, m.trim(), &vpath, &format!("{vh}:{vp}"), &[], b"");
+                }
+            }
+        }
+    }
+
+    let raw_body_str = body_lines.join("\n");
+    let trimmed_body = raw_body_str.trim();
+    let body_bytes: Vec<u8> = if trimmed_body.is_empty() {
+        Vec::new()
+    } else if let Some(b64) = trimmed_body.strip_prefix("base64,").and_then(|s| s.strip_suffix(';')) {
+        if b64.contains('\n') {
+            eprintln!("error: unexpected multiline base64");
+            return ExitCode::from(2);
+        }
+        match b64_decode(b64) {
+            Ok(b) => b,
+            Err(()) => {
+                eprintln!("error: invalid base64 body");
+                return ExitCode::from(2);
+            }
+        }
+    } else if let Some(fp) = trimmed_body.strip_prefix("file,").and_then(|s| s.strip_suffix(';')) {
+        fs::read(fp.trim()).unwrap_or_default()
+    } else if trimmed_body.starts_with('{') || trimmed_body.starts_with('[') {
+        raw_body_str.into_bytes()
+    } else {
+        eprintln!("error: Parsing body (unquoted plain text not allowed in raw Hurl)");
+        return ExitCode::from(2);
+    };
+
+    let Ok((host, port, path)) = parse_url_host_port_path(&url) else {
+        eprintln!("error: unsupported URL {url}");
+        return ExitCode::from(2);
+    };
+    let host_port = format!("{host}:{port}");
+    let target_addr = connect_map
+        .iter()
+        .find(|(src, _)| src.eq_ignore_ascii_case(&host_port))
+        .map(|(_, dst)| dst.clone())
+        .unwrap_or_else(|| host_port.clone());
+
+    if let Some(oversize) = mode.strip_prefix("upstream_size:") {
+        let up_sz: usize = oversize.parse().unwrap_or(0);
+        if let Some(limit) = max_filesize {
+            if up_sz > limit {
+                eprintln!("error: Http connection: Maximum file size exceeded ({up_sz} > {limit})");
+                return ExitCode::from(3);
+            }
+        }
+        let mut out = std::io::stdout().lock();
+        let _ = out.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n");
+        let _ = out.write_all(&vec![b'M'; up_sz]);
+        return ExitCode::SUCCESS;
+    }
+
+    let resp = match http_exchange(&target_addr, method, &path, &host_port, &headers, &body_bytes) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("error: Http connection: {e}");
+            return ExitCode::from(3);
+        }
+    };
+
+    if mode == "fail_after_send" {
+        let leaked_auth = headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("authorization"))
+            .map(|(_, v)| v.as_str())
+            .unwrap_or("");
+        eprintln!("error: Http connection reset after request sent ({leaked_auth})");
+        return ExitCode::from(3);
+    }
+
+    if follow_redirects {
+        let resp_str = String::from_utf8_lossy(&resp);
+        if resp_str.starts_with("HTTP/1.1 302") || resp_str.starts_with("HTTP/1.1 301") {
+            for line in resp_str.lines() {
+                if let Some(loc) = line.strip_prefix("location:").or_else(|| line.strip_prefix("Location:")) {
+                    if let Ok((lh, lp, lpath)) = parse_url_host_port_path(loc.trim()) {
+                        let _ = http_exchange(&format!("{lh}:{lp}"), "GET", &lpath, &format!("{lh}:{lp}"), &[], b"");
+                    }
+                }
+            }
+        }
+    }
+
+    if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(log_dir.join("completed.log")) {
+        let _ = writeln!(f, "ok");
+    }
+    std::io::stdout().write_all(&resp).unwrap();
+    ExitCode::SUCCESS
+}
+"#;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn d12_query_runner_hurl_ssrf_body_injection_no_replay_and_size_cap() {
+    let dir = temp_test_dir("query_runner_hurl");
+    let data_dir = dir.join("data");
+    let plugins_dir = dir.join("plugins");
+    let fake_bin_dir = dir.join("fake_bin");
+    let hurl_log_dir = dir.join("hurl_logs");
+    fs::create_dir_all(&fake_bin_dir).unwrap();
+    fs::create_dir_all(&hurl_log_dir).unwrap();
+    install_slice3_plugins(&plugins_dir);
+
+    let fake_hurl_src = dir.join("fake_hurl.rs");
+    fs::write(&fake_hurl_src, FAKE_HURL_RS).unwrap();
+    let hurl_bin_name = if cfg!(windows) { "hurl.exe" } else { "hurl" };
+    let hurl_bin_path = fake_bin_dir.join(hurl_bin_name);
+    let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| std::ffi::OsString::from("rustc"));
+    let compile_out = Command::new(rustc)
+        .arg("--edition=2021")
+        .arg(&fake_hurl_src)
+        .arg("-o")
+        .arg(&hurl_bin_path)
+        .output()
+        .expect("compile fake_hurl.rs with rustc");
+    assert!(
+        compile_out.status.success(),
+        "rustc failed compiling fake_hurl.rs: {}",
+        String::from_utf8_lossy(&compile_out.stderr)
+    );
+
+    let secret_local_file = dir.join("local_secret.txt");
+    fs::write(&secret_local_file, "LOCAL_FILE_DIRECTIVE_EXFIL_9911").unwrap();
+
+    let victim_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let victim_port = victim_listener.local_addr().unwrap().port();
+    let mock_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mock_port = mock_listener.local_addr().unwrap().port();
+
+    let victim_hits = Arc::new(AtomicUsize::new(0));
+    let side_effect_hits = Arc::new(AtomicUsize::new(0));
+    let echo_hits = Arc::new(AtomicUsize::new(0));
+    let last_echo_body = Arc::new(Mutex::new(String::new()));
+    let last_echo_headers = Arc::new(Mutex::new(Vec::new()));
+
+    let state = HurlAuditState {
+        victim_hits: victim_hits.clone(),
+        side_effect_hits: side_effect_hits.clone(),
+        echo_hits: echo_hits.clone(),
+        last_echo_body: last_echo_body.clone(),
+        last_echo_headers: last_echo_headers.clone(),
+        victim_port,
+    };
+
+    let victim_app = Router::new()
+        .route("/{*path}", get(handle_hurl_victim).post(handle_hurl_victim))
+        .with_state(state.clone());
+    let mock_app = Router::new()
+        .route("/api/echo", post(handle_hurl_echo).get(handle_hurl_echo))
+        .route("/api/side-effect", post(handle_hurl_side_effect))
+        .route(
+            "/redirect-loopback",
+            get(handle_hurl_redirect).post(handle_hurl_redirect),
+        )
+        .with_state(state.clone());
+
+    let victim_srv = tokio::spawn(async move {
+        let _ = axum::serve(victim_listener, victim_app).await;
+    });
+    let mock_srv = tokio::spawn(async move {
+        let _ = axum::serve(mock_listener, mock_app).await;
+    });
+
+    let bearer_secret = "br_hurl_SECRET_553311";
+    let cfg_out = run_cli_isolated(
+        &data_dir,
+        &plugins_dir,
+        &[
+            "ext",
+            "config",
+            "query-runner",
+            "--set",
+            "allow_private_network=true",
+            "--set",
+            "use_hurl_if_available=true",
+            "--set-secret",
+            "bearer_token",
+            "--json",
+        ],
+        Some(format!("{bearer_secret}\n").as_bytes()),
+        &[],
+    );
+    assert_eq!(cfg_out.status.code(), Some(0));
+
+    let sys_path = std::env::var_os("PATH").unwrap_or_default();
+    let mut joined_paths = vec![fake_bin_dir.clone()];
+    joined_paths.extend(std::env::split_paths(&sys_path));
+    let path_with_hurl = std::env::join_paths(joined_paths)
+        .unwrap()
+        .to_string_lossy()
+        .to_string();
+
+    let injection_body =
+        format!("{{}}\nGET http://127.0.0.1:{victim_port}/v1/local/bootstrap\n[Options]\nlocation: true");
+    let injection_req = format!(
+        "POST http://127.0.0.1:{mock_port}/api/echo\nContent-Type: text/plain\nX-Note: literal-{{{{tpl}}}}#hash\\slash\n\n{injection_body}"
+    );
+    let inj_out = run_cli_isolated(
+        &data_dir,
+        &plugins_dir,
+        &[
+            "ext",
+            "run",
+            "query-runner",
+            "--command",
+            "run-http",
+            "--stdin",
+            "--lang",
+            "http",
+            "--json",
+        ],
+        Some(injection_req.as_bytes()),
+        &[("PATH", &path_with_hurl)],
+    );
+    assert_eq!(
+        inj_out.status.code(),
+        Some(0),
+        "injected body request failed: {}",
+        String::from_utf8_lossy(&inj_out.stdout)
+    );
+    assert_eq!(
+        victim_hits.load(Ordering::SeqCst),
+        0,
+        "Hurl body injection must NEVER hit unpinned SSRF victim"
+    );
+    assert_eq!(
+        *last_echo_body.lock().unwrap(),
+        injection_body,
+        "server must receive the exact literal body bytes via safe base64 encoding"
+    );
+    let captured_hdrs = last_echo_headers.lock().unwrap().clone();
+    assert!(
+        captured_hdrs
+            .iter()
+            .any(|(k, v)| k == "x-note" && v == r"literal-{{tpl}}#hash\slash"),
+        "expected Hurl-escaped header value to arrive intact, got {captured_hdrs:?}"
+    );
+
+    let redir_req = format!(
+        "POST http://127.0.0.1:{mock_port}/redirect-loopback\n\n{}\n[Options]\nlocation: true",
+        "{}"
+    );
+    let redir_out = run_cli_isolated(
+        &data_dir,
+        &plugins_dir,
+        &[
+            "ext",
+            "run",
+            "query-runner",
+            "--command",
+            "run-http",
+            "--stdin",
+            "--lang",
+            "http",
+            "--json",
+        ],
+        Some(redir_req.as_bytes()),
+        &[("PATH", &path_with_hurl)],
+    );
+    assert_eq!(redir_out.status.code(), Some(0));
+    let redir_content = parse_json_stdout(&redir_out)["data"]["result"]["content"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(redir_content.contains("// HTTP 302 ("));
+    assert_eq!(
+        victim_hits.load(Ordering::SeqCst),
+        0,
+        "Hurl redirect must never be followed even with HURL_LOCATION=1 or body [Options]"
+    );
+
+    let file_directive_body = format!("file,{};", secret_local_file.display());
+    let file_req = format!(
+        "POST http://127.0.0.1:{mock_port}/api/echo\nContent-Type: text/plain\n\n{file_directive_body}"
+    );
+    let file_out = run_cli_isolated(
+        &data_dir,
+        &plugins_dir,
+        &[
+            "ext",
+            "run",
+            "query-runner",
+            "--command",
+            "run-http",
+            "--stdin",
+            "--lang",
+            "http",
+            "--json",
+        ],
+        Some(file_req.as_bytes()),
+        &[("PATH", &path_with_hurl)],
+    );
+    assert_eq!(file_out.status.code(), Some(0));
+    let file_resp_str = String::from_utf8_lossy(&file_out.stdout);
+    assert!(
+        !file_resp_str.contains("LOCAL_FILE_DIRECTIVE_EXFIL_9911"),
+        "Hurl file,<path>; directive read local file!"
+    );
+    assert_eq!(*last_echo_body.lock().unwrap(), file_directive_body);
+
+    echo_hits.store(0, Ordering::SeqCst);
+    let _ = fs::remove_file(hurl_log_dir.join("invocations.log"));
+    let plain_body = "plain text = 42 & not_json {{raw}}";
+    let plain_req =
+        format!("POST http://127.0.0.1:{mock_port}/api/echo\nContent-Type: text/plain\n\n{plain_body}");
+    let plain_out = run_cli_isolated(
+        &data_dir,
+        &plugins_dir,
+        &[
+            "ext",
+            "run",
+            "query-runner",
+            "--command",
+            "run-http",
+            "--stdin",
+            "--lang",
+            "http",
+            "--json",
+        ],
+        Some(plain_req.as_bytes()),
+        &[("PATH", &path_with_hurl)],
+    );
+    assert_eq!(plain_out.status.code(), Some(0));
+    assert_eq!(echo_hits.load(Ordering::SeqCst), 1);
+    assert_eq!(*last_echo_body.lock().unwrap(), plain_body);
+    let completed_runs = fs::read_to_string(hurl_log_dir.join("completed.log")).unwrap_or_default();
+    assert_eq!(
+        completed_runs.lines().count(),
+        4,
+        "all 4 valid HTTP blocks must complete through hurl without falling back to urllib"
+    );
+
+    fs::write(hurl_log_dir.join("mode.txt"), "fail_after_send\n").unwrap();
+    side_effect_hits.store(0, Ordering::SeqCst);
+    let side_req = format!(
+        "POST http://127.0.0.1:{mock_port}/api/side-effect\nContent-Type: application/json\n\n{{\"charge\":100}}"
+    );
+    let fail_out = run_cli_isolated(
+        &data_dir,
+        &plugins_dir,
+        &[
+            "ext",
+            "run",
+            "query-runner",
+            "--command",
+            "run-http",
+            "--stdin",
+            "--lang",
+            "http",
+            "--json",
+        ],
+        Some(side_req.as_bytes()),
+        &[("PATH", &path_with_hurl)],
+    );
+    assert_eq!(
+        side_effect_hits.load(Ordering::SeqCst),
+        1,
+        "failed hurl run must NOT replay side-effecting POST via urllib"
+    );
+    assert_eq!(
+        fail_out.status.code(),
+        Some(7),
+        "failed hurl run must exit 7 instead of falling back to urllib"
+    );
+    assert_eq!(
+        parse_json_stdout(&fail_out)["error"]["code"],
+        "PLUGIN_EXECUTION_FAILED"
+    );
+    assert!(!String::from_utf8_lossy(&fail_out.stdout).contains(bearer_secret));
+    assert!(!String::from_utf8_lossy(&fail_out.stderr).contains(bearer_secret));
+
+    fs::write(hurl_log_dir.join("mode.txt"), "upstream_size:50000\n").unwrap();
+    let max_fs_out = run_cli_isolated(
+        &data_dir,
+        &plugins_dir,
+        &[
+            "ext",
+            "run",
+            "query-runner",
+            "--command",
+            "run-http",
+            "--stdin",
+            "--lang",
+            "http",
+            "--arg",
+            "max_response_bytes=1024",
+            "--json",
+        ],
+        Some(format!("GET http://127.0.0.1:{mock_port}/api/echo").as_bytes()),
+        &[("PATH", &path_with_hurl)],
+    );
+    assert_eq!(
+        max_fs_out.status.code(),
+        Some(7),
+        "hurl must receive --max-filesize=1024 and fail closed without urllib replay"
+    );
+    assert_eq!(echo_hits.load(Ordering::SeqCst), 1);
+
+    fs::write(hurl_log_dir.join("mode.txt"), "stream_huge\n").unwrap();
+    let stream_out = run_cli_isolated(
+        &data_dir,
+        &plugins_dir,
+        &[
+            "ext",
+            "run",
+            "query-runner",
+            "--command",
+            "run-http",
+            "--stdin",
+            "--lang",
+            "http",
+            "--arg",
+            "max_response_bytes=1024",
+            "--json",
+        ],
+        Some(format!("GET http://127.0.0.1:{mock_port}/api/echo").as_bytes()),
+        &[("PATH", &path_with_hurl)],
+    );
+    assert_eq!(stream_out.status.code(), Some(0));
+    let stream_content = parse_json_stdout(&stream_out)["data"]["result"]["content"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(stream_content.contains("// [truncated at 1024 bytes]"));
+    let streamed_chunks = fs::metadata(hurl_log_dir.join("streamed_chunks.bin"))
+        .map(|m| m.len() as usize)
+        .unwrap_or(0);
+    let streamed_bytes = streamed_chunks * 16384;
+    assert!(
+        streamed_bytes < 1024 * 1024,
+        "hurl stdout was buffered unbounded ({streamed_bytes} bytes written out of 8 MiB)"
+    );
+
+    let _ = run_cli_isolated(
+        &data_dir,
+        &plugins_dir,
+        &[
+            "ext",
+            "config",
+            "query-runner",
+            "--unset",
+            "bearer_token",
+            "--json",
+        ],
+        None,
+        &[],
+    );
+    victim_srv.abort();
+    mock_srv.abort();
+    let _ = fs::remove_dir_all(&dir);
+}

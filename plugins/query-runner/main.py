@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
+import base64
 from dataclasses import dataclass
 import http.client
 import ipaddress
@@ -15,6 +16,7 @@ import sqlite3
 import ssl
 import subprocess
 import sys
+import threading
 import time
 from typing import Any
 import unicodedata
@@ -25,6 +27,10 @@ import urllib.request
 ALLOWED_HTTP_METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"})
 HTTP_VERSION_RE = re.compile(r"^HTTP/\d+(?:\.\d+)?$", re.ASCII)
 HEADER_NAME_RE = re.compile(r"^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$", re.ASCII)
+HURL_BARE_KEY_CHARS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-.")
+HURL_VALUE_ESCAPES = str.maketrans({"\\": "\\\\", "#": "\\#", "{": "\\u{7b}", "}": "\\u{7d}", "\t": "\\t"})
+MAX_HURL_HEADER_BYTES = 65536
+MAX_HURL_STDERR_BYTES = 16384
 SQL_TOKEN_RE = re.compile(
     r"--[^\n]*(?:\n|$)|/\*[\s\S]*?\*/|'(?:''|[^'])*'|\"(?:\"\"|[^\"])*\"|`(?:``|[^`])*`|\[[^\]]*\]|;|[^;'\"`\[/-]+|.",
 )
@@ -514,70 +520,216 @@ def _format_http_output(
     return out_lang, scrub_secret(combined, bearer_token)
 
 
-def _try_run_via_hurl(
+def _escape_hurl_key(name: str) -> str:
+    return "".join(
+        ch if ch in HURL_BARE_KEY_CHARS else ("\\" + ch if ch in "#:\\" else f"\\u{{{ord(ch):x}}}")
+        for ch in name
+    )
+
+
+def _build_hurl_script(parsed: ParsedHttpRequest, headers: list[tuple[str, str]]) -> bytes:
+    if parsed.method not in ALLOWED_HTTP_METHODS:
+        raise RunnerError(f"unsupported HTTP method '{parsed.method}'")
+    wire_url = urllib.parse.urldefrag(parsed.url).url
+    if any(ord(c) <= 0x20 or ord(c) == 0x7F for c in wire_url):
+        raise RunnerError("HTTP request URL contains forbidden whitespace or control characters")
+
+    hurl_lines = [f"{parsed.method} {wire_url.translate(HURL_VALUE_ESCAPES)}"]
+    for k, v in headers:
+        if not k or not HEADER_NAME_RE.match(k) or "\r" in k or "\n" in k:
+            raise RunnerError(f"invalid HTTP header name '{k}'")
+        if any((ord(c) < 0x20 and c != "\t") or ord(c) == 0x7F for c in v):
+            raise RunnerError(f"HTTP header '{k}' contains forbidden control characters")
+        hurl_lines.append(f"{_escape_hurl_key(k)}: {v.translate(HURL_VALUE_ESCAPES)}")
+
+    if parsed.body != "":
+        b64_body = base64.b64encode(parsed.body.encode("utf-8")).decode("ascii")
+        hurl_lines.extend(["", f"base64,{b64_body};"])
+    return ("\n".join(hurl_lines) + "\n").encode("utf-8")
+
+
+def _parse_status_code_from_block(data: bytes | bytearray, start: int, end: int) -> int | None:
+    hdr_text = bytes(data[start:end]).decode("iso-8859-1", errors="replace")
+    first_line = next((ln.strip("\r") for ln in hdr_text.split("\n") if ln.strip("\r")), "")
+    parts = first_line.split()
+    if len(parts) < 2 or not HTTP_VERSION_RE.match(parts[0].upper()) or not parts[1].isdigit():
+        return None
+    code = int(parts[1])
+    return code if 100 <= code <= 599 else None
+
+
+def _locate_final_hurl_headers(data: bytes | bytearray) -> tuple[int, int, int] | None:
+    offset = 0
+    while True:
+        rn, nn = data.find(b"\r\n\r\n", offset), data.find(b"\n\n", offset)
+        if rn == -1 and nn == -1:
+            return None
+        hdr_end, next_offset = (rn, rn + 4) if (rn != -1 and (nn == -1 or rn <= nn)) else (nn, nn + 2)
+        code = _parse_status_code_from_block(data, offset, hdr_end)
+        if code is not None and 100 <= code < 200 and code != 101:
+            offset = next_offset
+            continue
+        return offset, hdr_end, next_offset
+
+
+def _close_quietly(pipe: Any) -> None:
+    try:
+        pipe.close()
+    except OSError:
+        pass
+
+
+def _run_via_hurl(
     hurl_bin: str,
     parsed: ParsedHttpRequest,
     headers: list[tuple[str, str]],
     target: ResolvedTarget,
     opts: RunnerOptions,
-) -> tuple[str, str] | None:
+) -> tuple[str, str]:
+    validate_ip_address(str(target.sockaddr[0]), opts.allow_private_network)
     pinned_ip = str(target.sockaddr[0]).split("%", 1)[0]
     connect_ip = f"[{pinned_ip}]" if isinstance(ipaddress.ip_address(pinned_ip), ipaddress.IPv6Address) else pinned_ip
     connect_host = f"[{parsed.hostname}]" if ":" in parsed.hostname else parsed.hostname
 
-    hurl_lines = [f"{parsed.method} {parsed.url}"] + [f"{k}: {v}" for k, v in headers]
-    if parsed.body:
-        hurl_lines.extend(["", parsed.body])
+    connect_to_args = ["--connect-to", f"{connect_host}:{parsed.port}:{connect_ip}:{parsed.port}"]
+    stripped_host = parsed.hostname.rstrip(".")
+    if stripped_host and stripped_host != parsed.hostname:
+        alt_host = f"[{stripped_host}]" if ":" in stripped_host else stripped_host
+        connect_to_args.extend(["--connect-to", f"{alt_host}:{parsed.port}:{connect_ip}:{parsed.port}"])
+
+    script_bytes = _build_hurl_script(parsed, headers)
+    hurl_env = {
+        k: v
+        for k, v in os.environ.items()
+        if not k.upper().startswith("HURL_") and not k.upper().endswith("_PROXY")
+    }
+    cmd = [
+        hurl_bin,
+        "--include",
+        "--no-color",
+        "--no-proxy",
+        "*",
+        *connect_to_args,
+        "--max-filesize",
+        str(opts.max_response_bytes),
+        "--max-time",
+        str(max(1, int(math.ceil(opts.http_timeout_sec)))),
+    ]
+    popen_kwargs: dict[str, Any] = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if os.name == "nt" else {}
 
     started = time.monotonic()
+    deadline = started + opts.http_timeout_sec + 2.0
     try:
-        proc = subprocess.run(
-            [
-                hurl_bin,
-                "--include",
-                "--no-color",
-                "--no-proxy",
-                "*",
-                "--connect-to",
-                f"{connect_host}:{parsed.port}:{connect_ip}:{parsed.port}",
-                "--max-time",
-                str(max(1, int(math.ceil(opts.http_timeout_sec)))),
-            ],
-            input=("\n".join(hurl_lines) + "\n").encode("utf-8"),
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            timeout=opts.http_timeout_sec + 2.0,
-            check=False,
+        proc = subprocess.Popen(
+            cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=hurl_env, **popen_kwargs
         )
-    except (OSError, subprocess.TimeoutExpired):
-        return None
-    if proc.returncode != 0:
-        return None
+    except OSError as exc:
+        raise RunnerError(f"failed to start hurl: {exc}") from exc
+
+    stdout_buf, stderr_buf = bytearray(), bytearray()
+    flags = {"header_overflow": False, "body_capped": False}
+
+    def _write_stdin() -> None:
+        assert proc.stdin is not None
+        try:
+            proc.stdin.write(script_bytes)
+        except OSError:
+            pass
+        finally:
+            _close_quietly(proc.stdin)
+
+    def _read_stdout() -> None:
+        assert proc.stdout is not None
+        try:
+            while chunk := proc.stdout.read(16384):
+                stdout_buf.extend(chunk)
+                loc = _locate_final_hurl_headers(stdout_buf)
+                if loc is None:
+                    if len(stdout_buf) > MAX_HURL_HEADER_BYTES:
+                        flags["header_overflow"] = True
+                        del stdout_buf[MAX_HURL_HEADER_BYTES:]
+                        proc.kill()
+                        break
+                else:
+                    hdr_start, hdr_end, body_start = loc
+                    if len(stdout_buf) - body_start > opts.max_response_bytes:
+                        if _parse_status_code_from_block(stdout_buf, hdr_start, hdr_end) is not None:
+                            flags["body_capped"] = True
+                        del stdout_buf[body_start + opts.max_response_bytes + 1 :]
+                        proc.kill()
+                        break
+        finally:
+            _close_quietly(proc.stdout)
+
+    def _read_stderr() -> None:
+        assert proc.stderr is not None
+        try:
+            while chunk := proc.stderr.read(8192):
+                if len(stderr_buf) < MAX_HURL_STDERR_BYTES:
+                    stderr_buf.extend(chunk[: MAX_HURL_STDERR_BYTES - len(stderr_buf)])
+        finally:
+            _close_quietly(proc.stderr)
+
+    threads = [
+        threading.Thread(target=_write_stdin, daemon=True),
+        threading.Thread(target=_read_stdout, daemon=True),
+        threading.Thread(target=_read_stderr, daemon=True),
+    ]
+    for t in threads:
+        t.start()
+
+    timed_out = False
+    try:
+        proc.wait(timeout=max(0.1, deadline - time.monotonic()))
+    except subprocess.TimeoutExpired:
+        timed_out = True
+        proc.kill()
+        try:
+            proc.wait(timeout=2.0)
+        except subprocess.TimeoutExpired:
+            pass
+    for t in threads:
+        t.join(timeout=1.0)
+
+    if flags["header_overflow"]:
+        raise RunnerError(f"HTTP response headers from hurl exceeded {MAX_HURL_HEADER_BYTES} bytes")
+    if timed_out:
+        raise RunnerError(f"HTTP request via hurl timed out after {opts.http_timeout_sec:g}s")
+    if proc.returncode != 0 and not flags["body_capped"]:
+        detail = scrub_secret(bytes(stderr_buf).decode("utf-8", errors="replace").strip(), opts.bearer_token)
+        summary = " | ".join(ln.strip() for ln in detail.splitlines() if ln.strip()) or f"exit code {proc.returncode}"
+        raise RunnerError(f"HTTP request via hurl failed: {summary}")
 
     elapsed_ms = int(round((time.monotonic() - started) * 1000))
-    sep = b"\r\n\r\n" if b"\r\n\r\n" in proc.stdout else (b"\n\n" if b"\n\n" in proc.stdout else None)
-    if sep is None:
-        return None
-    hdr_raw, body_bytes = proc.stdout.split(sep, 1)
-    hdr_lines = [ln.strip("\r") for ln in hdr_raw.decode("iso-8859-1", errors="replace").split("\n") if ln.strip("\r")]
-    if not hdr_lines or len(hdr_lines[0].split()) < 2 or not hdr_lines[0].split()[1].isdigit():
-        return None
+    loc = _locate_final_hurl_headers(stdout_buf)
+    if loc is None:
+        raise RunnerError("hurl returned incomplete HTTP response headers")
+    hdr_start, hdr_end, body_start = loc
+    status_code = _parse_status_code_from_block(stdout_buf, hdr_start, hdr_end)
+    if status_code is None:
+        raise RunnerError("hurl returned malformed HTTP status line")
 
-    ctype, loc = "", None
+    hdr_lines = [
+        ln.strip("\r")
+        for ln in bytes(stdout_buf[hdr_start:hdr_end]).decode("iso-8859-1", errors="replace").split("\n")
+        if ln.strip("\r")
+    ]
+    ctype, redir_loc = "", None
     for hline in hdr_lines[1:]:
         if ":" in hline:
             hk, hv = hline.split(":", 1)
-            if hk.strip().lower() == "content-type":
+            hk_low = hk.strip().lower()
+            if hk_low == "content-type":
                 ctype = hv.strip()
-            elif hk.strip().lower() == "location":
-                loc = hv.strip()
+            elif hk_low == "location":
+                redir_loc = hv.strip()
 
     return _format_http_output(
-        status=int(hdr_lines[0].split()[1]),
+        status=status_code,
         elapsed_ms=elapsed_ms,
         content_type=ctype,
-        location=loc,
-        raw_bytes=body_bytes,
+        location=redir_loc,
+        raw_bytes=bytes(stdout_buf[body_start:]),
         max_response_bytes=opts.max_response_bytes,
         bearer_token=opts.bearer_token,
     )
@@ -593,70 +745,63 @@ def execute_run_http(content: str, block_id: str | None, opts: RunnerOptions) ->
     if not any(k.lower() == "user-agent" for k, _ in final_headers):
         final_headers.append(("User-Agent", "mynote-query-runner/0.1"))
 
-    if opts.use_hurl_if_available:
-        hurl_bin = _resolve_safe_hurl_binary()
-        if hurl_bin is not None:
-            hurl_res = _try_run_via_hurl(hurl_bin, parsed, final_headers, targets[0], opts)
-            if hurl_res is not None:
-                out_lang, out_content = hurl_res
-                res: dict[str, Any] = {"kind": "insert_block", "lang": out_lang, "content": out_content}
-                if block_id is not None:
-                    res["after_block_id"] = block_id
-                return res
-
-    opener = urllib.request.build_opener(
-        urllib.request.ProxyHandler({}),
-        NoRedirectHandler(),
-        PinnedHTTPHandler(opts.http_timeout_sec, targets, opts.allow_private_network, parsed.hostname, parsed.port),
-        PinnedHTTPSHandler(opts.http_timeout_sec, targets, opts.allow_private_network, parsed.hostname, parsed.port),
-    )
-
-    if parsed.body != "":
-        data_bytes: bytes | None = parsed.body.encode("utf-8")
-    elif parsed.method in ("POST", "PUT", "PATCH"):
-        data_bytes = b""
+    hurl_bin = _resolve_safe_hurl_binary() if opts.use_hurl_if_available else None
+    if hurl_bin is not None:
+        out_lang, out_content = _run_via_hurl(hurl_bin, parsed, final_headers, targets[0], opts)
     else:
-        data_bytes = None
+        opener = urllib.request.build_opener(
+            urllib.request.ProxyHandler({}),
+            NoRedirectHandler(),
+            PinnedHTTPHandler(opts.http_timeout_sec, targets, opts.allow_private_network, parsed.hostname, parsed.port),
+            PinnedHTTPSHandler(opts.http_timeout_sec, targets, opts.allow_private_network, parsed.hostname, parsed.port),
+        )
+        if parsed.body != "":
+            data_bytes: bytes | None = parsed.body.encode("utf-8")
+        elif parsed.method in ("POST", "PUT", "PATCH"):
+            data_bytes = b""
+        else:
+            data_bytes = None
 
-    req = urllib.request.Request(parsed.url, data=data_bytes, method=parsed.method)
-    for k, v in final_headers:
-        req.add_unredirected_header(k, v)
+        req = urllib.request.Request(parsed.url, data=data_bytes, method=parsed.method)
+        for k, v in final_headers:
+            req.add_unredirected_header(k, v)
 
-    started = time.monotonic()
-    try:
-        with opener.open(req, timeout=opts.http_timeout_sec) as resp:
-            elapsed_ms = int(round((time.monotonic() - started) * 1000))
-            status_code = int(getattr(resp, "status", None) or resp.getcode())
-            ctype = resp.headers.get("Content-Type", "")
-            loc = resp.headers.get("Location")
-            raw_bytes = resp.read(opts.max_response_bytes + 1)
-    except urllib.error.HTTPError as http_err:
+        started = time.monotonic()
         try:
-            elapsed_ms = int(round((time.monotonic() - started) * 1000))
-            status_code = int(http_err.code)
-            ctype = http_err.headers.get("Content-Type", "") if http_err.headers else ""
-            loc = http_err.headers.get("Location") if http_err.headers else None
-            raw_bytes = http_err.read(opts.max_response_bytes + 1)
-        finally:
-            http_err.close()
-    except RunnerError:
-        raise
-    except urllib.error.URLError as url_err:
-        if isinstance(url_err.reason, RunnerError):
-            raise url_err.reason from url_err
-        raise RunnerError(f"HTTP request failed: {url_err.reason}") from url_err
-    except (OSError, http.client.HTTPException, ssl.SSLError) as exc:
-        raise RunnerError(f"HTTP request failed: {exc}") from exc
+            with opener.open(req, timeout=opts.http_timeout_sec) as resp:
+                elapsed_ms = int(round((time.monotonic() - started) * 1000))
+                status_code = int(getattr(resp, "status", None) or resp.getcode())
+                ctype = resp.headers.get("Content-Type", "")
+                loc = resp.headers.get("Location")
+                raw_bytes = resp.read(opts.max_response_bytes + 1)
+        except urllib.error.HTTPError as http_err:
+            try:
+                elapsed_ms = int(round((time.monotonic() - started) * 1000))
+                status_code = int(http_err.code)
+                ctype = http_err.headers.get("Content-Type", "") if http_err.headers else ""
+                loc = http_err.headers.get("Location") if http_err.headers else None
+                raw_bytes = http_err.read(opts.max_response_bytes + 1)
+            finally:
+                http_err.close()
+        except RunnerError:
+            raise
+        except urllib.error.URLError as url_err:
+            if isinstance(url_err.reason, RunnerError):
+                raise url_err.reason from url_err
+            raise RunnerError(f"HTTP request failed: {url_err.reason}") from url_err
+        except (OSError, http.client.HTTPException, ssl.SSLError) as exc:
+            raise RunnerError(f"HTTP request failed: {exc}") from exc
 
-    out_lang, out_content = _format_http_output(
-        status=status_code,
-        elapsed_ms=elapsed_ms,
-        content_type=ctype,
-        location=loc,
-        raw_bytes=raw_bytes,
-        max_response_bytes=opts.max_response_bytes,
-        bearer_token=opts.bearer_token,
-    )
+        out_lang, out_content = _format_http_output(
+            status=status_code,
+            elapsed_ms=elapsed_ms,
+            content_type=ctype,
+            location=loc,
+            raw_bytes=raw_bytes,
+            max_response_bytes=opts.max_response_bytes,
+            bearer_token=opts.bearer_token,
+        )
+
     result: dict[str, Any] = {"kind": "insert_block", "lang": out_lang, "content": out_content}
     if block_id is not None:
         result["after_block_id"] = block_id
