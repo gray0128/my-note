@@ -781,29 +781,24 @@ title = "Attempt Forbidden Buf Create"
             continue;
         };
         let frame: Value = serde_json::from_str(&txt).unwrap();
-        match frame["type"].as_str() {
-            Some("buffers_changed") => {
-                if frame["upserted"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .any(|b| b["id"] == live_drops_buf_id && b["name"] == "live-drops")
-                {
-                    saw_buffers_idx.get_or_insert(step);
-                }
-            }
-            Some("blocks_changed") => {
-                if frame["upserted"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .any(|b| b["id"] == live_drops_blk_id)
-                {
-                    saw_blocks_idx.get_or_insert(step);
-                    break;
-                }
-            }
-            _ => {}
+        let frame_type = frame["type"].as_str().unwrap_or("");
+        if frame_type == "buffers_changed"
+            && frame["upserted"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|b| b["id"] == live_drops_buf_id && b["name"] == "live-drops")
+        {
+            saw_buffers_idx.get_or_insert(step);
+        } else if frame_type == "blocks_changed"
+            && frame["upserted"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|b| b["id"] == live_drops_blk_id)
+        {
+            saw_blocks_idx.get_or_insert(step);
+            break;
         }
     }
     let buf_i = saw_buffers_idx.expect("expected buffers_changed frame for 'live-drops'");
@@ -858,31 +853,27 @@ title = "Attempt Forbidden Buf Create"
             continue;
         };
         let frame: Value = serde_json::from_str(&txt).unwrap();
-        match frame["type"].as_str() {
-            Some("buffers_changed") => {
-                if let Some(found) = frame["upserted"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .find(|b| b["name"] == "live-board")
-                {
-                    live_board_buf_id = found["id"].as_str().unwrap().to_string();
-                    ipc_buf_idx.get_or_insert(step);
-                }
+        let frame_type = frame["type"].as_str().unwrap_or("");
+        if frame_type == "buffers_changed" {
+            if let Some(found) = frame["upserted"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|b| b["name"] == "live-board")
+            {
+                live_board_buf_id = found["id"].as_str().unwrap().to_string();
+                ipc_buf_idx.get_or_insert(step);
             }
-            Some("blocks_changed") => {
-                if !live_board_buf_id.is_empty()
-                    && frame["upserted"]
-                        .as_array()
-                        .unwrap()
-                        .iter()
-                        .any(|b| b["buffer_id"] == live_board_buf_id)
-                {
-                    ipc_blk_idx.get_or_insert(step);
-                    break;
-                }
-            }
-            _ => {}
+        } else if frame_type == "blocks_changed"
+            && !live_board_buf_id.is_empty()
+            && frame["upserted"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|b| b["buffer_id"] == live_board_buf_id)
+        {
+            ipc_blk_idx.get_or_insert(step);
+            break;
         }
     }
     assert!(

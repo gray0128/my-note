@@ -572,18 +572,10 @@ pub fn resolve_mynote_bin_with(
     for dir in &candidate_dirs {
         for &bin_name in bin_names {
             let cand = dir.join(bin_name);
-            let exists_exec = if cand.is_file() {
-                #[cfg(unix)]
-                {
-                    is_unix_executable(&cand)
-                }
-                #[cfg(not(unix))]
-                {
-                    true
-                }
-            } else {
-                false
-            };
+            #[cfg(unix)]
+            let exists_exec = is_unix_executable(&cand);
+            #[cfg(not(unix))]
+            let exists_exec = cand.is_file();
             if exists_exec {
                 let resolved = strip_verbatim_prefix(&fs::canonicalize(&cand).unwrap_or(cand));
                 validate_executable_target(&resolved.to_string_lossy())
