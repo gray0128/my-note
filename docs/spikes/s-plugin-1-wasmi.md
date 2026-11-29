@@ -1,6 +1,6 @@
 # S-Plugin-1 实测报告：`wasmi 2.0.3` 二进制体积增量与零导入 3-Export 双宿主基准（Issue #76）
 
-- **状态**：**PASS（macOS `arm64` 真机 `wasmi 2.0.3` + Playwright Chromium `159` / WebKit `27.2` `'self'` Web Worker 全部验证通过；Linux / Windows Release 体积待对应 CI 补记）**
+- **状态**：**PASS（macOS `arm64` 真机 `wasmi 2.0.3` + Playwright Chromium `159` / WebKit `27.2` `'self'` Web Worker 全部验证通过；Windows `x86_64-pc-windows-msvc` Release `mynote.exe` `12.99 MiB < 15 MiB` `[已测]` 与三平台 CI 常驻全绿已补记）**
 - **核心结论（支撑启动 `M5-P1..P4`）**：
   1. **揭露既有单二进制超预算根因，测准 `wasmi 2.0.3` 真实增量与 `< 15 MiB` 收敛路径**：
      - 未修改 `origin/main`（`v0.3.3`，`lto = "thin", strip = true`，含 `RustEmbed` 前端）实测已达 **`18,807,456 B`（`17.936 MiB`）** `[已测]`，在接入插件前已超出 `< 15 MiB`（`15,728,640 B`）`[目标]` 达 `+2.936 MiB`（源于 M3 内嵌未压缩 `web/dist` `3.127 MiB` 与 M4 `image` 编解码器）。
@@ -94,11 +94,11 @@ uv run --with playwright python3 spikes/s-plugin-1-wasmi/bench_worker.py --runs 
 
 ---
 
-## 5. 给 M5-P2 / M5-P3 正式实现的工程守则与待补测项
+## 5. 给 M5-P2 / M5-P3 正式实现的工程守则与三平台 CI 实测补记
 
 1. **锁定 `wasmi` 依赖特性集**：`crates/mynote-cli/Cargo.toml` 必须采用 `wasmi = { version = "2.0.3", default-features = false, features = ["std", "validate", "portable-dispatch"] }`，严禁省略 `"validate"`（防 `new_unchecked` UB）或省略 `"portable-dispatch"`（防 `lto = "thin"` 下尾调用失效栈溢出杀死 Daemon），并同步在根 `Cargo.toml` 评估启用 `opt-level = "z", lto = true, codegen-units = 1` 将单二进制拉回 `10.42 MiB`（`< 15 MiB`）。
 2. **`StoreLimits` 四联防与单次调用新 `Store`**：`StoreLimitsBuilder::new().memory_size(limit).memories(1).tables(2).table_elements(4096).instances(1).trap_on_grow_failure(true)` 配合 `config.wasm_multi_memory(false)`，既堵住多线性内存配额绕过（`10,000 × 16 MiB` 默认上限漏洞），又确保忽略 `memory.grow == -1` 的恶意外挂当场 trap；由于缓存 `Module` 后每次新建 `Store + Instance` 仅增加 **`~38 µs`**（`228.7 µs` vs `190.7 µs` `[已测]`），M5-P2 应采用**缓存 `Module`（按文件 `(mtime, size, blake3)` 索引）+ 每次调用新建 `Store`**，彻底杜绝跨块内存残留。
 3. **浏览器 `'self'` Web Worker 必须前置执行 Section-5 线性内存钳制**：原生 `WebAssembly.instantiate(mod, {})` 对模块内部自行定义并导出的无上限 `(memory 1)` 不设 `16 MiB` 护栏（实测 `oom_grow_bomb.wasm` 在未钳制 V8/JSC 中直接扩至 `18.81 MiB` `[已测]`）。`web/src/plugins/worker.ts` 必须在 `WebAssembly.compile` 前解析 Section 5：拒绝 `memory_count > 1` 或 `initial > max_pages`，并将未声明或超限的 `maximum` 覆写为 `max_pages`（默认 `256` 页 = `16 MiB`）。
 4. **0 字节分配与释放边界契约**：Rust `GlobalAlloc::alloc` 传入 `size == 0` 属未定义行为，官方参考插件模板的 `mynote_alloc(0)` 必须返回非零哨兵指针（如 `1`）且 `mynote_dealloc` 对 `len == 0` 直接跳过；宿主在 `req_len == 0` 时不写内存、直接传 `(sentinel_ptr, 0)`。
 5. **Fuel 预算与大块分级**：纯解释器 `wasmi` 处理 `15.25 KiB` 复杂 JSON AST 重排消耗约 `23.36M` fuel（`10.57 ms` `[已测]`），默认 `fuel_limit = 50,000,000` 可覆盖约 `32 KiB` 结构化转换；`M5-P2` 宿主上限建议定为 `200,000,000`（约 `350 ms`），供重度 `transform` 插件在 `plugin.toml` 中按需声明。
-6. **跨平台待补记项**：Linux `x86_64-unknown-linux-gnu` 与 Windows `x86_64-pc-windows-msvc` 的 Release 二进制体积增量列为 `[待 M5-W1 / M5-P2 三平台 CI 实测补记]`。
+6. **跨平台 CI 实测补记（M5-W3 / M5-P4）**：Windows `x86_64-pc-windows-msvc` 剥离后 Release 单二进制 `mynote.exe` 实测为 **`12.99 MiB`**（`13,619,712 B` `< 15 MiB` `[目标]`，整包 ZIP `5.46 MiB` / `5,720,858 B`）`[已测]`；含 `wasmi 2.0.3` 零导入宿主与 `SEC-10` 端到端取证门禁的完整工作区已在 `ubuntu-latest`（`x86_64-unknown-linux-gnu`）、`macos-latest`（`aarch64-apple-darwin`）与 `windows-latest`（`x86_64-pc-windows-msvc`）三平台 CI 常驻全绿通过 `[已测]`。

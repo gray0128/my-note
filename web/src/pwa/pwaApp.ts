@@ -67,6 +67,13 @@ import {
   type PwaCredentials,
 } from "./idb";
 import { consumeShareHandoffCache } from "./shareHandoff";
+import {
+  decodePairingQrFromImageBlob,
+  qrErrorMessageKey,
+  startLiveQrScanner,
+  type QrScanErrorKind,
+  type QrScannerController,
+} from "./qrScanner";
 
 const MOBILE_VAULT_IDLE_MS = 5 * 60 * 1000;
 const isPageHidden = (): boolean => document.visibilityState === "hidden";
@@ -204,7 +211,7 @@ export class MobilePwaApp {
   private swReloadWired = false;
   private syncStatus: PwaSyncStatus = { kind: "idle" };
   private toastTimer: number | null = null;
-  private activeMediaStream: MediaStream | null = null;
+  private activeQrController: QrScannerController | null = null;
   private qrCancelToken = 0;
 
   private themeMenu!: ThemeMenuHandle;
@@ -952,6 +959,28 @@ export class MobilePwaApp {
     const input = document.createElement("input");
     input.className = "input pwa-pair-input";
     input.placeholder = "mynote-pair:v1:...";
+    const qrActions = document.createElement("div");
+    qrActions.className = "pwa-onboard-actions";
+    const qrBtn = document.createElement("button");
+    qrBtn.type = "button";
+    qrBtn.className = "btn btn-sm btn-has-icon";
+    qrBtn.dataset.testid = "pwa-refresh-scan-qr-btn";
+    const qrLbl = document.createElement("span");
+    qrLbl.textContent = t("pwa.scanQr");
+    qrBtn.append(createIcon("qr-code", "xs"), qrLbl);
+    const photoLabel = document.createElement("label");
+    photoLabel.className = "btn btn-sm btn-has-icon pwa-file-label pwa-qr-photo-btn";
+    photoLabel.dataset.testid = "pwa-refresh-qr-photo-btn";
+    const photoInput = document.createElement("input");
+    photoInput.type = "file";
+    photoInput.accept = "image/*";
+    photoInput.className = "sr-only";
+    photoInput.dataset.testid = "pwa-refresh-qr-photo-input";
+    const photoLbl = document.createElement("span");
+    photoLbl.textContent = t("pwa.scanQrPhoto");
+    photoLabel.append(createIcon("image", "xs"), photoLbl, photoInput);
+    qrActions.append(qrBtn, photoLabel);
+    const qrHost = document.createElement("div");
     const row = document.createElement("div");
     row.className = "pwa-row-end";
     const cancel = document.createElement("button");
@@ -964,11 +993,20 @@ export class MobilePwaApp {
     submit.className = "btn btn-primary";
     submit.textContent = t("pwa.refreshKeysSubmit");
     submit.disabled = true;
-    input.addEventListener("input", () => {
+    const syncRefreshActionState = (): void => {
       submit.disabled = input.value.trim().length === 0;
+    };
+    input.addEventListener("input", syncRefreshActionState);
+    qrBtn.addEventListener("click", () => this.startQrScanner(qrHost, input, syncRefreshActionState, true));
+    photoInput.addEventListener("change", () => {
+      const file = photoInput.files?.[0];
+      photoInput.value = "";
+      if (file) {
+        void this.handleQrPhotoFile(file, qrHost, input, syncRefreshActionState, true);
+      }
     });
     row.append(cancel, submit);
-    form.append(input, row);
+    form.append(input, qrActions, qrHost, row);
     form.addEventListener("submit", (ev) => {
       ev.preventDefault();
       if (input.value.trim()) void this.handlePairSubmit(input.value.trim(), true);
@@ -979,6 +1017,9 @@ export class MobilePwaApp {
   }
 
   private closeModal(): void {
+    if (this.activeQrController && !this.modalBackdropEl.classList.contains("hidden")) {
+      this.stopCamera();
+    }
     if (this.activeModalObjectUrl) {
       URL.revokeObjectURL(this.activeModalObjectUrl);
       this.activeModalObjectUrl = null;
@@ -992,9 +1033,9 @@ export class MobilePwaApp {
 
   private stopCamera(): void {
     this.qrCancelToken++;
-    if (this.activeMediaStream) {
-      for (const tTrack of this.activeMediaStream.getTracks()) tTrack.stop();
-      this.activeMediaStream = null;
+    if (this.activeQrController) {
+      this.activeQrController.stop();
+      this.activeQrController = null;
     }
   }
 
@@ -1392,9 +1433,30 @@ export class MobilePwaApp {
     };
     input.addEventListener("input", syncPairActionState);
     btnRow.append(qrBtn, pairBtn);
+
+    const photoLabel = document.createElement("label");
+    photoLabel.className = "btn btn-ghost btn-sm btn-has-icon pwa-file-label pwa-qr-photo-btn";
+    photoLabel.dataset.testid = "pwa-qr-photo-btn";
+    const photoInput = document.createElement("input");
+    photoInput.type = "file";
+    photoInput.accept = "image/*";
+    photoInput.className = "sr-only";
+    photoInput.dataset.testid = "pwa-qr-photo-input";
+    const photoLbl = document.createElement("span");
+    photoLbl.textContent = t("pwa.scanQrPhoto");
+    photoLabel.append(createIcon("image", "xs"), photoLbl, photoInput);
+
     const qrHost = document.createElement("div");
-    qrBtn.addEventListener("click", () => void this.startQrScanner(qrHost, input));
-    form.append(input, btnRow, qrHost);
+    qrHost.dataset.testid = "pwa-qr-host";
+    qrBtn.addEventListener("click", () => this.startQrScanner(qrHost, input, syncPairActionState, false));
+    photoInput.addEventListener("change", () => {
+      const file = photoInput.files?.[0];
+      photoInput.value = "";
+      if (file) {
+        void this.handleQrPhotoFile(file, qrHost, input, syncPairActionState, false);
+      }
+    });
+    form.append(input, btnRow, photoLabel, qrHost);
     form.addEventListener("submit", (ev) => {
       ev.preventDefault();
       if (input.value.trim()) void this.handlePairSubmit(input.value.trim(), false);
@@ -1408,71 +1470,67 @@ export class MobilePwaApp {
     this.mainEl.appendChild(card);
   }
 
-  private async startQrScanner(host: HTMLElement, targetInput: HTMLInputElement): Promise<void> {
+  private renderQrError(host: HTMLElement, kind: QrScanErrorKind): void {
+    const msg = document.createElement("p");
+    msg.className = "pwa-qr-error";
+    msg.dataset.testid = "pwa-qr-error";
+    msg.dataset.errorKind = kind;
+    msg.setAttribute("role", "alert");
+    msg.append(createIcon("alert-triangle", "xs"), document.createTextNode(t(qrErrorMessageKey(kind))));
+    host.replaceChildren(msg);
+  }
+
+  private startQrScanner(
+    host: HTMLElement,
+    targetInput: HTMLInputElement,
+    syncActionState?: () => void,
+    isRefresh = false,
+  ): void {
+    this.stopCamera();
+    const token = this.qrCancelToken;
+    this.activeQrController = startLiveQrScanner({
+      host,
+      stopButtonLabel: t("pwa.stopCamera"),
+      isPageHidden,
+      onDetected: async (code) => {
+        if (token !== this.qrCancelToken || isPageHidden()) return;
+        this.activeQrController = null;
+        targetInput.value = code;
+        syncActionState?.();
+        await this.handlePairSubmit(code, isRefresh);
+      },
+      onError: (kind) => {
+        if (token !== this.qrCancelToken) return;
+        this.activeQrController = null;
+        this.renderQrError(host, kind);
+      },
+      onStop: () => {
+        if (token === this.qrCancelToken) {
+          this.activeQrController = null;
+        }
+      },
+    });
+  }
+
+  private async handleQrPhotoFile(
+    file: Blob,
+    host: HTMLElement,
+    targetInput: HTMLInputElement,
+    syncActionState?: () => void,
+    isRefresh = false,
+  ): Promise<void> {
     this.stopCamera();
     const token = this.qrCancelToken;
     host.replaceChildren();
-    const BD = (globalThis as unknown as { BarcodeDetector?: new (opts: { formats: string[] }) => { detect(v: HTMLVideoElement): Promise<{ rawValue: string }[]> } }).BarcodeDetector;
-    if (!navigator.mediaDevices?.getUserMedia || !BD) {
-      const msg = document.createElement("p");
-      msg.className = "muted";
-      msg.textContent = t("pwa.qrUnavailable");
-      host.appendChild(msg);
+    const code = await decodePairingQrFromImageBlob(file);
+    if (token !== this.qrCancelToken || isPageHidden()) return;
+    if (!code) {
+      this.renderQrError(host, "invalid_qr_image");
       return;
     }
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" } });
-      if (token !== this.qrCancelToken || isPageHidden()) {
-        for (const tr of stream.getTracks()) tr.stop();
-        return;
-      }
-      this.activeMediaStream = stream;
-      const video = document.createElement("video");
-      video.className = "qr-video";
-      video.muted = true;
-      video.setAttribute("muted", "true");
-      video.setAttribute("playsinline", "true");
-      video.srcObject = stream;
-      await video.play();
-      if (token !== this.qrCancelToken || isPageHidden()) {
-        this.stopCamera();
-        return;
-      }
-      const stopBtn = document.createElement("button");
-      stopBtn.type = "button";
-      stopBtn.className = "btn btn-sm";
-      stopBtn.textContent = t("pwa.stopCamera");
-      stopBtn.addEventListener("click", () => {
-        this.stopCamera();
-        host.replaceChildren();
-      });
-      host.append(video, stopBtn);
-      const detector = new BD({ formats: ["qr_code"] });
-      const tick = async () => {
-        if (token !== this.qrCancelToken || !this.activeMediaStream) return;
-        try {
-          const hits = await detector.detect(video);
-          const found = hits.find((h) => h.rawValue.startsWith("mynote-pair:v1:"));
-          if (found) {
-            this.stopCamera();
-            host.replaceChildren();
-            targetInput.value = found.rawValue;
-            await this.handlePairSubmit(found.rawValue, false);
-            return;
-          }
-        } catch {
-          // continue scanning
-        }
-        if (token === this.qrCancelToken && this.activeMediaStream) window.setTimeout(() => void tick(), 250);
-      };
-      void tick();
-    } catch {
-      this.stopCamera();
-      const msg = document.createElement("p");
-      msg.className = "muted";
-      msg.textContent = t("pwa.qrDenied");
-      host.appendChild(msg);
-    }
+    targetInput.value = code;
+    syncActionState?.();
+    await this.handlePairSubmit(code, isRefresh);
   }
 
   private renderReadOnlyBlock(blk: MobileBlockView): HTMLElement {

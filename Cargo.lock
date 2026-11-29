@@ -1431,7 +1431,7 @@ dependencies = [
 
 [[package]]
 name = "mynote-cli"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -1466,7 +1466,7 @@ dependencies = [
 
 [[package]]
 name = "mynote-core"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "argon2",
  "base64 0.22.1",
@@ -1498,7 +1498,7 @@ dependencies = [
 
 [[package]]
 name = "mynote-store"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "base64 0.22.1",
  "blake3",
@@ -1515,7 +1515,7 @@ dependencies = [
 
 [[package]]
 name = "mynote-wasm"
-version = "0.5.0"
+version = "0.5.1"
 dependencies = [
  "base64 0.22.1",
  "getrandom 0.4.3",

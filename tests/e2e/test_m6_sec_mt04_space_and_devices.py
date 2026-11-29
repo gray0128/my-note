@@ -37,12 +37,14 @@ import re
 import select
 import shutil
 import socket
+import struct
 import subprocess
 import tempfile
 import threading
 import time
 import urllib.error
 import urllib.request
+import zlib
 from pathlib import Path
 from playwright.sync_api import sync_playwright
 
@@ -61,6 +63,37 @@ def encode_space_locator_py(sync_url: str, space_id: str) -> str:
     raw = json.dumps({"v": 1, "u": sync_url.rstrip("/"), "space_id": space_id}, separators=(",", ":")).encode("utf-8")
     b64u = base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
     return f"mynote-space:v1:{b64u}"
+
+
+def rasterize_qr_svg_to_png(svg_markup: str, scale: int = 8) -> bytes:
+    """Rasterize Desktop `render_svg_qr` `<svg viewBox='0 0 dim dim'><path d='M...h...v1...'/></svg>` to lossless PNG."""
+    vb = re.search(r'viewBox="0 0 (\d+) (\d+)"', svg_markup)
+    path_m = re.search(r'<path[^>]*\bd="([^"]+)"', svg_markup)
+    assert vb and path_m, f"invalid Desktop QR SVG markup: {svg_markup[:200]}"
+    dim = int(vb.group(1))
+    grid = [[255] * dim for _ in range(dim)]
+    for mx, my, run in re.findall(r"M(\d+) (\d+)h(\d+)v1h-\d+z", path_m.group(1)):
+        x0, y0, w = int(mx), int(my), int(run)
+        for dx in range(w):
+            grid[y0][x0 + dx] = 0
+
+    px = dim * scale
+    raw_rows = bytearray()
+    for y in range(px):
+        src_row = grid[y // scale]
+        row_bytes = bytearray([0])  # PNG filter type 0 (None)
+        for x in range(px):
+            lum = src_row[x // scale]
+            row_bytes.extend((lum, lum, lum, 255))
+        raw_rows.extend(row_bytes)
+
+    def png_chunk(tag: bytes, payload: bytes) -> bytes:
+        crc = zlib.crc32(tag + payload) & 0xFFFFFFFF
+        return struct.pack(">I", len(payload)) + tag + payload + struct.pack(">I", crc)
+
+    ihdr = struct.pack(">IIBBBBB", px, px, 8, 6, 0, 0, 0)
+    idat = zlib.compress(bytes(raw_rows), 9)
+    return b"\x89PNG\r\n\x1a\n" + png_chunk(b"IHDR", ihdr) + png_chunk(b"IDAT", idat) + png_chunk(b"IEND", b"")
 
 
 def run_pty_cmd(
@@ -822,22 +855,61 @@ def main() -> None:
                       csp: window.__cspViolations || [],
                       styleCount: document.querySelector('[data-testid="devices-modal"]')?.querySelectorAll('[style]').length ?? -1,
                       code: document.querySelector('[data-testid="devices-pairing-code"]')?.textContent?.trim() || '',
+                      svgHtml: document.querySelector('[data-testid="devices-qr-svg-host"] svg.devices-qr-svg')?.outerHTML || '',
                     })"""
                 )
                 assert wk_qr["csp"] == [], f"WebKit CSP violations: {wk_qr['csp']}"
                 assert wk_qr["styleCount"] == 0, f"inline style= found in modal: {wk_qr}"
                 pwa_pair_code = wk_qr["code"]
                 assert pwa_pair_code.startswith("mynote-pair:v1:")
+                qr_png_bytes = rasterize_qr_svg_to_png(wk_qr["svgHtml"])
+                assert len(qr_png_bytes) > 200, "expected non-empty rasterized PNG of Desktop pairing QR"
                 ctx_a_wk.close()
 
                 ctx_pwa = webkit.new_context()
                 page_pwa = ctx_pwa.new_page()
+                pwa_script_urls: list[str] = []
+                page_pwa.on(
+                    "response",
+                    lambda r: pwa_script_urls.append(r.url) if "/assets/" in r.url and r.url.endswith(".js") else None,
+                )
+                page_pwa.add_init_script(
+                    """
+                    window.__cspViolations = [];
+                    document.addEventListener("securitypolicyviolation", (e) => {
+                      window.__cspViolations.push(`${e.violatedDirective}:${e.blockedURI}`);
+                    });
+                    """
+                )
                 page_pwa.goto(relay_url, wait_until="networkidle", timeout=20000)
-                page_pwa.fill('[data-testid="pwa-pair-input"]', pwa_pair_code)
-                page_pwa.click('[data-testid="pwa-pair-submit"]')
+                page_pwa.wait_for_selector('[data-testid="pwa-qr-photo-input"]', timeout=10000)
+                assert page_pwa.evaluate("() => typeof window.BarcodeDetector") == "undefined", (
+                    "Expected real headless WebKit to lack native window.BarcodeDetector"
+                )
+                assert not any("/assets/jsqr-" in u for u in pwa_script_urls), (
+                    f"jsqr chunk MUST NOT load eagerly on initial PWA boot, saw: {pwa_script_urls}"
+                )
+
+                # Upload real rasterized Desktop pairing QR PNG into Mobile WebKit PWA photo-QR fallback (#97)
+                page_pwa.set_input_files(
+                    '[data-testid="pwa-qr-photo-input"]',
+                    {"name": "desktop-pairing-qr.png", "mimeType": "image/png", "buffer": qr_png_bytes},
+                )
                 page_pwa.wait_for_function(
                     '() => document.body.innerText.includes("M6_4_OFFLINE_NOTE_BEFORE_CREATE")',
                     timeout=20000,
+                )
+                assert any("/assets/jsqr-" in u for u in pwa_script_urls), (
+                    f"Expected Mobile WebKit PWA to lazy-load /assets/jsqr-*.js when decoding QR photo, saw: {pwa_script_urls}"
+                )
+                pwa_qr_hygiene = page_pwa.evaluate(
+                    """() => ({
+                      csp: window.__cspViolations || [],
+                      styleCount: document.querySelectorAll('[style]').length,
+                    })"""
+                )
+                assert pwa_qr_hygiene == {"csp": [], "styleCount": 0}, (
+                    f"Mobile WebKit PWA QR pairing CSP/style hygiene failed: {pwa_qr_hygiene}"
                 )
 
                 # Verify all 7 IndexedDB stores exist and are populated in invited space
