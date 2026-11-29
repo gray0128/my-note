@@ -1179,20 +1179,27 @@ fn handle_device_claim(
         Ok(r) => r,
         Err(err) => return emit_error(&err, mode, empty_meta(started), quiet),
     };
-    // Perform an immediate pull so synced notes/keys hydrate cleanly right after claim
-    if let Ok(mut store) = LocalStore::open(data_dir) {
+    let daemon_poked = matches!(
+        try_send_ipc(
+            data_dir,
+            &LocalIpcRequest::Poke { fast_flush: true },
+            Duration::from_secs(2),
+        ),
+        Ok(Some(ref r)) if r.ok
+    );
+    if daemon_poked {
+        let _ = try_send_ipc(
+            data_dir,
+            &LocalIpcRequest::SyncNow { wait: true },
+            Duration::from_secs(15),
+        );
+    } else if let Ok(mut store) = LocalStore::open(data_dir) {
         if let Ok(Some(creds)) = store.load_credentials() {
             if let Ok(client) = RelayClient::from_credentials(&creds) {
                 let _ = run_async(client.run_sync_round(&mut store, creds.scope != "read-write"));
             }
         }
     }
-    // Notify any already-running local daemon to hot-reload SMKs, credentials, and WS loop
-    let _ = try_send_ipc(
-        data_dir,
-        &LocalIpcRequest::Poke { fast_flush: true },
-        Duration::from_secs(2),
-    );
     match mode {
         OutputMode::Json | OutputMode::Jsonl => emit_json(&receipt, empty_meta(started)),
         OutputMode::Human => println!(
@@ -2965,6 +2972,7 @@ fn handle_device(
             Ok(0)
         }
         DeviceCommand::Refresh { device_id } => {
+            let dev_id = DeviceId::parse(&device_id)?;
             require_tty(non_interactive, "device refresh")?;
             if mode != OutputMode::Human {
                 return Err(CoreError::new(
@@ -2982,7 +2990,7 @@ fn handle_device(
             let target_scope = run_async(client.list_devices())
                 .map_err(|e| on_relay_err(store, e))?
                 .into_iter()
-                .find(|d| d.device_id == device_id)
+                .find(|d| d.device_id == dev_id.as_str())
                 .map(|d| d.scope)
                 .unwrap_or_else(|| "read-write".to_string());
             let clip_key_opt = match target_scope.as_str() {
@@ -3000,7 +3008,7 @@ fn handle_device(
                 store.current_smks_for_pairing()
             };
             let ticket = run_async(client.create_refresh_ticket_with_clip(
-                &device_id,
+                dev_id.as_str(),
                 &target_scope,
                 smks,
                 clip_key_opt,
@@ -3063,6 +3071,7 @@ fn handle_device(
             device_id,
             confirm_self,
         } => {
+            let dev_id = DeviceId::parse(&device_id)?;
             let creds = load_active_credentials_or_err(
                 store,
                 "sync relay is offline or not configured",
@@ -3071,11 +3080,11 @@ fn handle_device(
             let client = RelayClient::from_credentials(&creds)?;
             let target_info = run_async(client.list_devices())
                 .ok()
-                .and_then(|devs| devs.into_iter().find(|d| d.device_id == device_id));
+                .and_then(|devs| devs.into_iter().find(|d| d.device_id == dev_id.as_str()));
             let revoked_scope = target_info.as_ref().map(|d| d.scope.clone());
-            let receipt = run_async(client.revoke_device_with_options(&device_id, confirm_self))
+            let receipt = run_async(client.revoke_device_with_options(dev_id.as_str(), confirm_self))
                 .map_err(|e| on_relay_err(store, e))?;
-            if !receipt.cancelled_pending_claim && device_id == store.device_id().as_str() {
+            if !receipt.cancelled_pending_claim && dev_id.as_str() == store.device_id().as_str() {
                 let _ =
                     store.mark_device_revoked(receipt.revoked_at_ms.unwrap_or_else(|| now_ms_cli() as i64));
                 let _ = try_send_ipc(

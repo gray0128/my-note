@@ -196,9 +196,7 @@ pub(super) async fn handle_list_devices(State(state): State<Arc<DaemonState>>) -
     match client.list_devices_with_quota().await {
         Ok(mut resp) => {
             for d in &mut resp.devices {
-                if d.device_id == current_device_id {
-                    d.is_current = true;
-                }
+                d.is_current = d.device_id == current_device_id;
             }
             let refreshed_sync_state = state.store.lock().unwrap().sync_state_label().to_string();
             ok_json(serde_json::json!({

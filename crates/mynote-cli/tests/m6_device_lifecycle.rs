@@ -86,6 +86,7 @@ struct SharedMock {
     inner: Arc<Mutex<MockM6Relay>>,
     http_hits: Arc<AtomicUsize>,
     ws_hits: Arc<AtomicUsize>,
+    clip_wipe_hits: Arc<AtomicUsize>,
 }
 
 fn auth_dev(headers: &HeaderMap, state: &MockM6Relay) -> Result<MockDev, (StatusCode, Value)> {
@@ -534,8 +535,30 @@ fn build_mock_m6_router(shared: SharedMock) -> Router {
                             return (st, Json(b)).into_response();
                         }
                         let mut acked = Vec::new();
+                        if let Some(recs) = body["key_records"].as_array() {
+                            for r in recs {
+                                let kid = r["key_id"].as_str().unwrap_or("");
+                                g.key_records.retain(|old| old["key_id"].as_str() != Some(kid));
+                                g.key_records.push(json!({
+                                    "key_id": r["key_id"],
+                                    "wrap_gen": r["wrap_gen"],
+                                    "key_record_b64": r["key_record_b64"],
+                                    "created_at_ms": r["created_at_ms"].as_i64().unwrap_or(1_795_000_000_000),
+                                }));
+                            }
+                        }
                         if let Some(ops) = body["ops"].as_array() {
                             for op in ops {
+                                let oid = op["op_id"].as_str().unwrap_or("");
+                                if let Some(existing) =
+                                    g.ops.iter().find(|o| o["op_id"].as_str() == Some(oid))
+                                {
+                                    acked.push(json!({
+                                        "op_id": op["op_id"],
+                                        "seq": existing["seq"],
+                                    }));
+                                    continue;
+                                }
                                 let seq = (g.ops.len() + 1) as i64;
                                 g.ops.push(json!({
                                     "seq": seq,
@@ -607,6 +630,8 @@ fn build_mock_m6_router(shared: SharedMock) -> Router {
                         if let Some(recs) = body["key_records"].as_array() {
                             for r in recs {
                                 acked_ids.push(r["key_id"].clone());
+                                let kid = r["key_id"].as_str().unwrap_or("");
+                                g.key_records.retain(|old| old["key_id"].as_str() != Some(kid));
                                 g.key_records.push(json!({
                                     "key_id": r["key_id"],
                                     "wrap_gen": r["wrap_gen"],
@@ -621,10 +646,15 @@ fn build_mock_m6_router(shared: SharedMock) -> Router {
                         if !body["key_material"]["clip_key"].is_null() && body["key_material"]["clip_key"].is_object() {
                             g.clip_key = Some(body["key_material"]["clip_key"].clone());
                         }
+                        let kr_gen = g
+                            .keyring
+                            .as_ref()
+                            .and_then(|k| k["gen"].as_i64())
+                            .unwrap_or(1);
                         Json(json!({
                             "ok": true,
                             "acked_key_ids": acked_ids,
-                            "key_material_gens": { "keyring": 1, "clip_key": 1 }
+                            "key_material_gens": { "keyring": kr_gen, "clip_key": 1 }
                         }))
                         .into_response()
                     }
@@ -654,6 +684,26 @@ fn build_mock_m6_router(shared: SharedMock) -> Router {
                                 "item_count": 0,
                                 "item_limit": 1000,
                             }
+                        }))
+                        .into_response()
+                    }
+                }
+            })
+            .delete({
+                let s = shared.clone();
+                move |headers: HeaderMap| {
+                    let s = s.clone();
+                    async move {
+                        s.http_hits.fetch_add(1, Ordering::SeqCst);
+                        s.clip_wipe_hits.fetch_add(1, Ordering::SeqCst);
+                        let g = s.inner.lock().unwrap();
+                        if let Err((st, b)) = auth_dev(&headers, &g) {
+                            return (st, Json(b)).into_response();
+                        }
+                        Json(json!({
+                            "ok": true,
+                            "deleted_count": 42,
+                            "freed_bytes": 1024,
                         }))
                         .into_response()
                     }
@@ -771,6 +821,7 @@ async fn m6_1_local_daemon_devices_nonce_qr_and_cli_no_self_lockout() {
         })),
         http_hits: Arc::new(AtomicUsize::new(0)),
         ws_hits: Arc::new(AtomicUsize::new(0)),
+        clip_wipe_hits: Arc::new(AtomicUsize::new(0)),
     };
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let relay_port = listener.local_addr().unwrap().port();
@@ -837,6 +888,108 @@ async fn m6_1_local_daemon_devices_nonce_qr_and_cli_no_self_lockout() {
     assert_eq!(refused_json["ok"], false);
     assert_eq!(refused_json["error"]["code"], "LAST_ADMIN_DEVICE_REFUSED");
 
+    // 2b. URL path-traversal / query-injection guard on `rename_device` + `revoke_device_with_options` + CLI `device revoke`,
+    //     AND phantom-admin `INV-MT-NO-SELF-LOCKOUT` bypass cleanup when an `add` ticket is claimed into an active store!
+    {
+        let store_a = LocalStore::open(&dir_a).unwrap();
+        let creds_a = store_a.load_credentials().unwrap().unwrap();
+        let client_a = RelayClient::from_credentials(&creds_a).unwrap();
+        let hits_pre_guard = shared.http_hits.load(Ordering::SeqCst);
+        assert_eq!(
+            client_a
+                .rename_device("../clip?scope=all", "pwned")
+                .await
+                .unwrap_err()
+                .code(),
+            ErrorCode::InvalidArgument
+        );
+        assert_eq!(
+            client_a
+                .revoke_device_with_options("../clip?scope=all", false)
+                .await
+                .unwrap_err()
+                .code(),
+            ErrorCode::InvalidArgument
+        );
+        assert_eq!(
+            client_a
+                .revoke_device_with_options(&format!("{dev_a_id}?confirm_self=true"), false)
+                .await
+                .unwrap_err()
+                .code(),
+            ErrorCode::InvalidArgument
+        );
+        assert_eq!(
+            shared.http_hits.load(Ordering::SeqCst),
+            hits_pre_guard,
+            "malformed device_id must be rejected locally with ZERO relay HTTP requests"
+        );
+        assert_eq!(shared.clip_wipe_hits.load(Ordering::SeqCst), 0);
+
+        let dir_a_trav = dir_a.clone();
+        let out_trav = tokio::task::spawn_blocking(move || {
+            Command::new(bin())
+                .arg("--data-dir")
+                .arg(&dir_a_trav)
+                .args(["device", "revoke", "../clip?scope=all", "--json"])
+                .stdin(Stdio::null())
+                .output()
+                .unwrap()
+        })
+        .await
+        .unwrap();
+        assert_eq!(out_trav.status.code(), Some(2));
+        let trav_json: Value = serde_json::from_slice(&out_trav.stdout).unwrap();
+        assert_eq!(trav_json["error"]["code"], "INVALID_ARGUMENT");
+        assert_eq!(
+            shared.clip_wipe_hits.load(Ordering::SeqCst),
+            0,
+            "mynote device revoke '../clip?scope=all' MUST NEVER hit DELETE /v1/clip"
+        );
+
+        // Create a `read-write` pairing ticket and mistakenly run `claim_pairing_code` against ALREADY-ACTIVE `dir_a`:
+        // local install MUST fail with `InvalidArgument` AND best-effort self-revoke the newly claimed phantom device
+        // so `active_devices` stays 1 and `Desktop-A` still CANNOT self-revoke (`INV-MT-NO-SELF-LOCKOUT`)!
+        let phantom_ticket = client_a
+            .create_pairing_ticket(
+                "Accidental-Claim",
+                "read-write",
+                store_a.current_smks_for_pairing(),
+                None,
+            )
+            .await
+            .unwrap();
+        let phantom_err = RelayClient::claim_pairing_code(&phantom_ticket.pairing_code, &dir_a)
+            .await
+            .unwrap_err();
+        assert_eq!(phantom_err.code(), ErrorCode::InvalidArgument);
+
+        let listed_after_phantom = client_a.list_devices_with_quota().await.unwrap();
+        let phantom_row = listed_after_phantom
+            .devices
+            .iter()
+            .find(|d| d.device_id == phantom_ticket.device_id)
+            .expect("phantom device row on relay");
+        assert_eq!(
+            phantom_row.status, "revoked",
+            "refused local claim must self-revoke the newly claimed phantom device on the relay"
+        );
+        assert_eq!(
+            listed_after_phantom.space_quota.unwrap().active_devices,
+            1,
+            "failed claim must NOT leak an active_devices quota slot"
+        );
+        let self_rev_after_phantom = client_a
+            .revoke_device_with_options(&dev_a_id, true)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            self_rev_after_phantom.code(),
+            ErrorCode::LastAdminDeviceRefused,
+            "INV-MT-NO-SELF-LOCKOUT must still refuse revoking the sole real active desktop"
+        );
+    }
+
     // 3. Start local Daemon on desktop A and open two independent HttpOnly browser sessions.
     let daemon_a = start_daemon(DaemonConfig {
         data_dir: dir_a.clone(),
@@ -876,8 +1029,14 @@ async fn m6_1_local_daemon_devices_nonce_qr_and_cli_no_self_lockout() {
     );
     let list_val: Value = serde_json::from_str(&list_text).unwrap();
     assert_eq!(list_val["data"]["current_device_id"], dev_a_id);
-    assert_eq!(list_val["data"]["devices"][0]["status"], "active");
-    assert_eq!(list_val["data"]["devices"][0]["is_current"], true);
+    let dev_a_entry = list_val["data"]["devices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["device_id"] == dev_a_id)
+        .expect("dev_a_id present in devices list");
+    assert_eq!(dev_a_entry["status"], "active");
+    assert_eq!(dev_a_entry["is_current"], true);
     assert_eq!(list_val["data"]["space_quota"]["active_devices"], 1);
 
     // 5. `POST /v1/local/devices/actions/commit` without valid session `confirm_nonce` -> 428 UI_CONFIRMATION_REQUIRED!
@@ -1292,20 +1451,263 @@ async fn m6_1_local_daemon_devices_nonce_qr_and_cli_no_self_lockout() {
         "revoked desktop must make ZERO cloud WS reconnect attempts"
     );
 
-    daemon_b.shutdown();
-
-    // Re-bootstrapping Desktop-B clears `device_revoked_at_ms` automatically!
+    // 10. Revoked-desktop in-place re-pairing (`claim_pairing_code`) + `LocalIpcRequest::Poke` live reload
+    //     on running `daemon_b` (verifying incompatible space/URL rejection + phantom cleanup, SMK gen merge,
+    //     `device_id` + `hlc_clock` live refresh, offline note sync, and `is_current` / `is_self` accuracy)!
+    let dir_foreign = temp_dir("foreign_space");
     {
-        let sb = LocalStore::open(&dir_b).unwrap();
-        RelayClient::bootstrap_device(&relay_url, "boot-m6-1", &sb, "Rejoined-B", false)
+        let foreign_store = LocalStore::open(&dir_foreign).unwrap();
+        let creds_a = daemon_a
+            .state
+            .store
+            .lock()
+            .unwrap()
+            .load_credentials()
+            .unwrap()
+            .unwrap();
+        let client_a = RelayClient::from_credentials(&creds_a).unwrap();
+
+        // 10a. Mismatched `sync_url` rejected locally without touching `dir_b`
+        let bad_url_err = LocalStore::open_for_claim(
+            &dir_b,
+            mynote_core::ids::DeviceId::from_random_bytes([0x99; 10]),
+            &foreign_store.current_smks_for_pairing(),
+            "https://unrelated-relay.example",
+            "mnt_unused",
+            "read-write",
+        )
+        .err()
+        .expect("mismatched sync_url must fail");
+        assert_eq!(bad_url_err.code(), ErrorCode::InvalidArgument);
+
+        // 10b. Ticket with disjoint SMK keyring (different vault/space) rejected on revoked `dir_b`
+        //      AND its newly claimed `read-write` token is best-effort self-revoked on the relay!
+        let foreign_ticket = client_a
+            .create_pairing_ticket(
+                "Wrong-Vault-B",
+                "read-write",
+                foreign_store.current_smks_for_pairing(),
+                None,
+            )
             .await
             .unwrap();
-        assert!(!sb.is_device_revoked());
-        assert_ne!(sb.sync_state_label(), "device_revoked");
+        let foreign_claim_err = RelayClient::claim_pairing_code(&foreign_ticket.pairing_code, &dir_b)
+            .await
+            .unwrap_err();
+        assert_eq!(foreign_claim_err.code(), ErrorCode::InvalidArgument);
+        assert!(
+            daemon_b.state.store.lock().unwrap().is_device_revoked(),
+            "failed incompatible re-pair must leave dir_b in device_revoked state"
+        );
+        let devs_after_foreign = client_a.list_devices().await.unwrap();
+        assert_eq!(
+            devs_after_foreign
+                .iter()
+                .find(|d| d.device_id == foreign_ticket.device_id)
+                .unwrap()
+                .status,
+            "revoked",
+            "rejected incompatible claim on revoked desktop must self-revoke phantom device"
+        );
     }
 
+    // 10c. Rotate SMK on Desktop-A to gen=2 and write a new block while Desktop-B is revoked,
+    //      then generate a real pairing ticket via `/v1/local/devices/actions/{prepare,commit}` (NO BOOTSTRAP_TOKEN!)
+    let block_on_a_gen2 = {
+        let mut sa = daemon_a.state.store.lock().unwrap();
+        let (gen2, _kid2) = sa.rotate_smk().unwrap();
+        assert_eq!(gen2, 2);
+        sa.add_block(
+            "scratch",
+            "written on A under smk_gen_2 while B was revoked",
+            Some("markdown"),
+            None,
+            "human",
+            None,
+        )
+        .unwrap()
+        .block_id
+    };
+    daemon_a.state.run_cloud_sync_now().await.unwrap();
+
+    let prep_repair_b = http
+        .post(format!(
+            "http://127.0.0.1:{port_a}/v1/local/devices/actions/prepare"
+        ))
+        .header(HOST, &host_hdr)
+        .header(ORIGIN, &origin_hdr)
+        .header(COOKIE, &cookie_1)
+        .json(&json!({ "action": "add", "device_name": "Desktop-B-Rejoined", "scope": "read-write" }))
+        .send()
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    let commit_repair_b = http
+        .post(format!(
+            "http://127.0.0.1:{port_a}/v1/local/devices/actions/commit"
+        ))
+        .header(HOST, &host_hdr)
+        .header(ORIGIN, &origin_hdr)
+        .header(COOKIE, &cookie_1)
+        .json(&json!({ "confirm_nonce": prep_repair_b["data"]["confirm_nonce"] }))
+        .send()
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    let repair_code = commit_repair_b["data"]["pairing_code"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let new_dev_b_id = commit_repair_b["data"]["device_id"].as_str().unwrap().to_string();
+    assert_ne!(new_dev_b_id, dev_b_id);
+
+    // Claim `repair_code` in-place on `dir_b` while `daemon_b` is STILL RUNNING, then send `Poke`!
+    let pre_repair_max_hlc = daemon_b.state.store.lock().unwrap().last_hlc_string().unwrap();
+    let repair_receipt = RelayClient::claim_pairing_code(&repair_code, &dir_b)
+        .await
+        .expect("claim_pairing_code must re-pair revoked desktop in-place");
+    assert_eq!(repair_receipt.kind, "add");
+    assert_eq!(repair_receipt.device_id, new_dev_b_id);
+    assert_eq!(repair_receipt.smk_generations, 2);
+
+    let dir_b_poke = dir_b.clone();
+    let poke_res = tokio::task::spawn_blocking(move || {
+        try_send_ipc(
+            &dir_b_poke,
+            &LocalIpcRequest::Poke { fast_flush: true },
+            Duration::from_secs(3),
+        )
+    })
+    .await
+    .unwrap()
+    .unwrap()
+    .expect("daemon_b IPC reachable");
+    assert!(poke_res.ok);
+
+    // Running `daemon_b` MUST have refreshed `device_id`, `hlc_clock`, SMKs, and cleared `device_revoked`!
+    {
+        let sb = daemon_b.state.store.lock().unwrap();
+        assert!(!sb.is_device_revoked());
+        assert_ne!(sb.sync_state_label(), "device_revoked");
+        assert_eq!(sb.device_id().as_str(), new_dev_b_id);
+    }
+
+    // Sync `daemon_b` -> pulls & decrypts A's smk_gen_2 block AND pushes B's offline pre/post-revoke blocks!
+    daemon_b.state.run_cloud_sync_now().await.unwrap();
+    daemon_a.state.run_cloud_sync_now().await.unwrap();
+    {
+        let sb = daemon_b.state.store.lock().unwrap();
+        assert_eq!(
+            sb.get_block(&block_on_a_gen2).unwrap().content.as_deref(),
+            Some("written on A under smk_gen_2 while B was revoked")
+        );
+        assert_eq!(
+            sb.get_block(&local_block_on_b).unwrap().content.as_deref(),
+            Some("never wipe local desktop notes")
+        );
+        assert!(dir_b.join("mirror").join("scratch.md").exists());
+        assert!(dir_b.join("clip_cache").join("cached.txt").exists());
+    }
+    {
+        let sa = daemon_a.state.store.lock().unwrap();
+        assert_eq!(
+            sa.get_block(&local_block_on_b).unwrap().content.as_deref(),
+            Some("never wipe local desktop notes"),
+            "Desktop-A must decrypt offline blocks authored under Desktop-B's pre-revoke device_id"
+        );
+    }
+
+    // Verify `GET /v1/local/devices` and `prepare` (`is_self`) on running `daemon_b` use `new_dev_b_id`!
+    let port_b = daemon_b.port;
+    let cookie_b = exchange_local_cookie(&dir_b, port_b).await;
+    let host_b = format!("localhost:{port_b}");
+    let origin_b = format!("http://localhost:{port_b}");
+    let list_b_val: Value = http
+        .get(format!("http://127.0.0.1:{port_b}/v1/local/devices"))
+        .header(HOST, &host_b)
+        .header(COOKIE, &cookie_b)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(list_b_val["ok"], true);
+    assert_eq!(list_b_val["data"]["current_device_id"], new_dev_b_id);
+    let b_devs = list_b_val["data"]["devices"].as_array().unwrap();
+    let new_b_entry = b_devs.iter().find(|d| d["device_id"] == new_dev_b_id).unwrap();
+    let old_b_entry = b_devs.iter().find(|d| d["device_id"] == dev_b_id).unwrap();
+    assert_eq!(new_b_entry["is_current"], true);
+    assert_eq!(new_b_entry["status"], "active");
+    assert_eq!(old_b_entry["is_current"], false);
+    assert_eq!(old_b_entry["status"], "revoked");
+
+    let prep_self_on_b = http
+        .post(format!(
+            "http://127.0.0.1:{port_b}/v1/local/devices/actions/prepare"
+        ))
+        .header(HOST, &host_b)
+        .header(ORIGIN, &origin_b)
+        .header(COOKIE, &cookie_b)
+        .json(&json!({
+            "action": "revoke",
+            "device_id": new_dev_b_id,
+            "reason": "retire",
+            "confirm_self": false
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        prep_self_on_b.status(),
+        StatusCode::BAD_REQUEST,
+        "running daemon_b must recognize new_dev_b_id as is_self after Poke"
+    );
+
+    // Verify new local ops on running `daemon_b` after `Poke` carry `new_dev_b_id` in both `device_id` and `hlc`!
+    let post_repair_blk_id = {
+        let mut sb = daemon_b.state.store.lock().unwrap();
+        let rcpt = sb
+            .add_block(
+                "scratch",
+                "authored under new_dev_b_id after Poke",
+                Some("text"),
+                None,
+                "human",
+                None,
+            )
+            .unwrap();
+        let snap = sb.export_engine_snapshot().unwrap();
+        let oid = mynote_core::ids::OpId::parse(&rcpt.op_id).unwrap();
+        let rec = snap.ops.get(&oid).unwrap();
+        assert_eq!(rec.device_id.as_str(), new_dev_b_id);
+        assert_eq!(rec.hlc.device_id.as_str(), new_dev_b_id);
+        assert!(rec.hlc.canonical_string() > pre_repair_max_hlc);
+        rcpt.block_id
+    };
+    daemon_b.state.run_cloud_sync_now().await.unwrap();
+    daemon_a.state.run_cloud_sync_now().await.unwrap();
+    assert_eq!(
+        daemon_a
+            .state
+            .store
+            .lock()
+            .unwrap()
+            .get_block(&post_repair_blk_id)
+            .unwrap()
+            .content
+            .as_deref(),
+        Some("authored under new_dev_b_id after Poke")
+    );
+
+    daemon_b.shutdown();
     daemon_a.shutdown();
     server.abort();
+    let _ = std::fs::remove_dir_all(&dir_foreign);
     let _ = std::fs::remove_dir_all(&dir_a);
     let _ = std::fs::remove_dir_all(&dir_b);
 }

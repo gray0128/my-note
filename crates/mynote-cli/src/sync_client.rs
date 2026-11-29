@@ -10,7 +10,7 @@ use mynote_core::crypto::{
     decrypt_pairing_ticket, encrypt_pairing_ticket, PairingPayloadV1, SmkGenerationBytes,
 };
 use mynote_core::error::{CoreError, ErrorCode};
-use mynote_core::ids::{ClipKid, DeviceId, JournalEpoch, KeyId, MarkId, OpId};
+use mynote_core::ids::{ClipId, ClipKid, DeviceId, JournalEpoch, KeyId, MarkId, OpId};
 use mynote_core::model::{DeviceScope, KeyRecordRow, ShredMarkRow, ShredMarkState};
 use mynote_core::sync::{
     step, AckedOp, KeyTableSyncDto, PushRequestDto, RemoteEnvelopeRow, ShredResultDto, SyncCommand, SyncEvent,
@@ -688,7 +688,7 @@ impl RelayClient {
             "pair_id": pair_id,
             "ciphertext_b64": b64.encode(&ct),
         });
-        let path = format!("/v1/devices/{}/refresh", target_device_id);
+        let path = format!("/v1/devices/{}/refresh", dev_id.as_str());
         let res = self
             .add_headers(self.http.post(self.endpoint(&path)).json(&body))
             .send()
@@ -767,14 +767,24 @@ impl RelayClient {
                     "Generate a fresh pairing code",
                 )
             })?;
-            let _store = LocalStore::open_for_claim(
+            if let Err(local_err) = LocalStore::open_for_claim(
                 data_dir,
                 payload.device_id.clone(),
                 &payload.smks,
                 &payload.sync_url,
                 token,
                 &scope,
-            )?;
+            ) {
+                Self::best_effort_cleanup_uninstalled_claim(
+                    &payload.sync_url,
+                    &sync_url,
+                    payload.device_id.as_str(),
+                    token,
+                    data_dir,
+                )
+                .await;
+                return Err(local_err);
+            }
         }
         Ok(ClaimReceipt {
             kind,
@@ -783,6 +793,48 @@ impl RelayClient {
             sync_url: payload.sync_url,
             smk_generations: smk_count,
         })
+    }
+
+    async fn best_effort_cleanup_uninstalled_claim(
+        payload_sync_url: &str,
+        code_sync_url: &str,
+        claimed_device_id: &str,
+        claimed_token: &str,
+        data_dir: &std::path::Path,
+    ) {
+        let target_url = if payload_sync_url.trim().is_empty() {
+            code_sync_url
+        } else {
+            payload_sync_url
+        };
+        if let Ok(self_client) = Self::new(target_url, Some(claimed_token.to_string())) {
+            if self_client
+                .revoke_device_with_options(claimed_device_id, true)
+                .await
+                .is_ok()
+            {
+                return;
+            }
+        }
+        let norm_target = target_url.trim().trim_end_matches('/');
+        let existing_creds = if data_dir.join("mynote.db").exists()
+            && data_dir.join("smk_keyring.local.json").exists()
+        {
+            LocalStore::open(data_dir)
+                .ok()
+                .filter(|s| !s.is_device_revoked())
+                .and_then(|s| s.load_credentials().ok().flatten())
+                .filter(|c| c.scope == "read-write" && c.sync_url.trim().trim_end_matches('/') == norm_target)
+        } else {
+            None
+        };
+        if let Some(creds) = existing_creds {
+            if let Ok(admin_client) = Self::from_credentials(&creds) {
+                let _ = admin_client
+                    .revoke_device_with_options(claimed_device_id, false)
+                    .await;
+            }
+        }
     }
 
     pub async fn list_devices_with_quota(&self) -> Result<DevicesListResponse, CoreError> {
@@ -820,6 +872,7 @@ impl RelayClient {
     }
 
     pub async fn rename_device(&self, device_id: &str, device_name: &str) -> Result<String, CoreError> {
+        let dev_id = DeviceId::parse(device_id)?;
         let trimmed = device_name.trim();
         if trimmed.is_empty() || trimmed.chars().count() > 64 {
             return Err(CoreError::new(
@@ -828,7 +881,7 @@ impl RelayClient {
                 "Provide a non-empty device name up to 64 characters",
             ));
         }
-        let path = format!("/v1/devices/{device_id}");
+        let path = format!("/v1/devices/{}", dev_id.as_str());
         let body = serde_json::json!({ "device_name": trimmed });
         let res = self
             .add_headers(self.http.patch(self.endpoint(&path)).json(&body))
@@ -850,10 +903,11 @@ impl RelayClient {
         device_id: &str,
         confirm_self: bool,
     ) -> Result<RevokeDeviceReceipt, CoreError> {
+        let dev_id = DeviceId::parse(device_id)?;
         let path = if confirm_self {
-            format!("/v1/devices/{device_id}?confirm_self=true")
+            format!("/v1/devices/{}?confirm_self=true", dev_id.as_str())
         } else {
-            format!("/v1/devices/{device_id}")
+            format!("/v1/devices/{}", dev_id.as_str())
         };
         let res = self
             .add_headers(self.http.delete(self.endpoint(&path)))
@@ -874,7 +928,7 @@ impl RelayClient {
             Some(val["revoked_at_ms"].as_i64().unwrap_or(now_ms() as i64))
         };
         Ok(RevokeDeviceReceipt {
-            device_id: val["device_id"].as_str().unwrap_or(device_id).to_string(),
+            device_id: val["device_id"].as_str().unwrap_or(dev_id.as_str()).to_string(),
             cancelled_pending_claim: cancelled_pending,
             revoked_at_ms,
         })
@@ -2320,7 +2374,8 @@ impl RelayClient {
 
     /// `GET /v1/clip/:clip_id/blob`: fetch raw `MNC1` (`payload_type=1`) blob from R2 via Worker.
     pub async fn clip_get_blob(&self, clip_id: &str) -> Result<RemoteClipBlob, CoreError> {
-        let path = format!("/v1/clip/{clip_id}/blob");
+        let cid = ClipId::parse(clip_id)?;
+        let path = format!("/v1/clip/{cid}/blob");
         let res = self
             .add_headers(self.http.get(self.endpoint(&path)))
             .send()
@@ -2405,9 +2460,20 @@ impl RelayClient {
         scope: Option<&str>,
     ) -> Result<CloudClipDeleteReceipt, CoreError> {
         let path = match clip_id {
-            Some(id) => format!("/v1/clip/{id}"),
+            Some(id) => {
+                let cid = ClipId::parse(id)?;
+                format!("/v1/clip/{cid}")
+            }
             None => match scope {
-                Some(sc) => format!("/v1/clip?scope={sc}"),
+                Some("cloud") => "/v1/clip?scope=cloud".to_string(),
+                Some("all") => "/v1/clip?scope=all".to_string(),
+                Some(other) => {
+                    return Err(CoreError::new(
+                        ErrorCode::InvalidArgument,
+                        format!("invalid clip delete scope '{other}'"),
+                        "Use 'cloud' or 'all'",
+                    ));
+                }
                 None => "/v1/clip".to_string(),
             },
         };
