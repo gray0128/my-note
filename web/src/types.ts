@@ -1,6 +1,12 @@
 /** DTOs mirroring `docs/interface-contracts.md` §3.2 & §3.3. */
 
-export type SyncStateLabel = "synced" | "syncing" | "pending_offline" | "unconfigured" | "conflict_present";
+export type SyncStateLabel =
+  | "synced"
+  | "syncing"
+  | "pending_offline"
+  | "unconfigured"
+  | "conflict_present"
+  | "device_revoked";
 
 export interface BufferDto {
   id: string;
@@ -445,5 +451,90 @@ export interface PluginInvokeResponse {
   readonly receipt: Record<string, unknown> | null;
   readonly block?: BlockDto;
 }
+
+// ---------- M6 Device Lifecycle & Space Quota Contracts (`docs/interface-contracts.md` §3.2 & §4.2) ----------
+
+export type DeviceScopeValue = "read-write" | "read+clip" | "read" | "clip-write";
+export type DeviceStatusValue = "pending_claim" | "active" | "revoked";
+export type DeviceRevokeReason = "retire" | "lost_or_stolen";
+export type RecommendedFollowup = "keyring_rotate" | "clip_rotate" | "both" | "none";
+
+export interface DeviceInfoDto {
+  readonly device_id: string;
+  readonly device_name: string;
+  readonly scope: DeviceScopeValue | string;
+  readonly status: DeviceStatusValue;
+  readonly online: boolean;
+  readonly is_current: boolean;
+  readonly pending_ticket_expires_at_ms: number | null;
+  readonly last_pulled_seq: number;
+  readonly last_seen_at_ms: number | null;
+  readonly created_at_ms: number;
+  readonly claimed_at_ms: number | null;
+  readonly revoked_at_ms: number | null;
+}
+
+export interface SpaceQuotaDto {
+  readonly active_devices: number;
+  readonly max_devices: number | null;
+  readonly ops_bytes_used: number;
+  readonly ops_bytes_limit: number | null;
+  readonly clip_bytes_used: number;
+  readonly clip_bytes_limit: number | null;
+}
+
+export interface LocalDevicesListResponse {
+  readonly current_device_id: string;
+  readonly space_id: string;
+  readonly space_locator: string | null;
+  readonly sync_url: string | null;
+  readonly sync_state: SyncStateLabel | string;
+  readonly unclaimed_fresh: boolean;
+  readonly devices: readonly DeviceInfoDto[];
+  readonly space_quota: SpaceQuotaDto | null;
+}
+
+export type DeviceActionPrepareInput =
+  | { readonly action: "add"; readonly device_name: string; readonly scope: DeviceScopeValue }
+  | { readonly action: "refresh"; readonly device_id: string; readonly scope?: DeviceScopeValue | string }
+  | {
+      readonly action: "revoke";
+      readonly device_id: string;
+      readonly scope?: DeviceScopeValue | string;
+      readonly reason: DeviceRevokeReason;
+      readonly confirm_self?: boolean;
+    }
+  | { readonly action: "cancel_ticket"; readonly device_id: string }
+  | { readonly action: "rename"; readonly device_id: string; readonly device_name: string };
+
+export interface DeviceActionPrepareResponse {
+  readonly confirm_nonce: string;
+  readonly expires_in_ms: number;
+  readonly expires_at_ms: number;
+  readonly summary: Record<string, unknown>;
+}
+
+export type DeviceActionCommitResponse =
+  | {
+      readonly action: "add" | "refresh";
+      readonly device_id: string;
+      readonly scope: string;
+      readonly expires_at_ms: number;
+      readonly pairing_code: string;
+      readonly qr_svg: string;
+    }
+  | {
+      readonly action: "revoke" | "cancel_ticket";
+      readonly device_id: string;
+      readonly cancelled_pending_claim: boolean;
+      readonly revoked_at_ms: number | null;
+      readonly recommended_followup: RecommendedFollowup;
+    }
+  | {
+      readonly action: "rename";
+      readonly device_id: string;
+      readonly device_name: string;
+    };
+
 
 

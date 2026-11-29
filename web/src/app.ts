@@ -1,5 +1,6 @@
 import { LocalApiError, type LocalApiClient, type Tier2WritePayload } from "./api";
 import { ClipDrawerController } from "./components/clipDrawer";
+import { DevicesModalController } from "./components/devicesModal";
 import {
   createLocaleSwitch,
   createThemeMenu,
@@ -147,6 +148,7 @@ export class MyNoteApp {
   private shortcutsBtnEl!: HTMLButtonElement;
   private shortcutsBtnLabelEl!: HTMLSpanElement;
   private clipDrawer!: ClipDrawerController;
+  private devicesModal!: DevicesModalController;
   private lastClipCount = 0;
   private initialDaemonVersion: string | null = null;
   private alertStackEl!: HTMLElement;
@@ -253,6 +255,7 @@ export class MyNoteApp {
     this.themeMenu?.destroy();
     this.localeSwitch?.destroy();
     this.clipDrawer?.destroy();
+    this.devicesModal?.destroy();
     this.pluginViewModal.destroy();
     this.pluginHost.destroy();
     this.lockVaultNow({ skipFlush: true, silent: true });
@@ -487,7 +490,7 @@ export class MyNoteApp {
     syncLabel.textContent = t("sync.localOnly");
     this.syncPillEl.append(this.syncIconEl, syncLabel);
     this.syncPillEl.title = t("sync.title");
-    this.syncPillEl.addEventListener("click", () => void this.triggerSyncNow());
+    this.syncPillEl.addEventListener("click", () => this.openDevicesModal());
     this.renderSyncPill();
 
     this.themeMenu = createThemeMenu();
@@ -847,6 +850,13 @@ export class MyNoteApp {
     this.toastEl.setAttribute("role", "status");
     this.toastEl.setAttribute("aria-live", "polite");
 
+    this.devicesModal = new DevicesModalController({
+      api: this.api,
+      getSyncStatus: () => this.syncStatus,
+      onSyncNow: () => this.triggerSyncNow(),
+      showToast: (msg, isError) => this.showToast(msg, isError),
+    });
+
     this.root.append(
       topbar,
       this.alertStackEl,
@@ -857,8 +867,14 @@ export class MyNoteApp {
       this.pluginViewModal.backdropEl,
       this.shortcutsBackdropEl,
       this.clipDrawer.previewBackdropEl,
+      this.devicesModal.dialogEl,
       this.toastEl,
     );
+  }
+
+  public openDevicesModal(): void {
+    this.closeCommandPalette();
+    void this.devicesModal.open();
   }
 
   private applyLocale(): void {
@@ -931,6 +947,7 @@ export class MyNoteApp {
       this.renderCommandPaletteList();
     }
     this.pluginViewModal.refreshLocale();
+    this.devicesModal.refreshLocale();
 
     // In-place update across all block cards without unmounting CM6 views or clearing Vault RAM
     this.stream.refreshLocale();
@@ -949,6 +966,8 @@ export class MyNoteApp {
       if (!this.dialogBackdropEl.classList.contains("hidden")) {
         this.closeDialog();
       }
+      this.devicesModal.scrubSensitiveState();
+      this.devicesModal.close();
       this.closeCommandPalette();
       this.pluginHost.scrubTier2State();
       this.pluginViewModal.scrubIfTier2();
@@ -968,6 +987,8 @@ export class MyNoteApp {
     if (!this.dialogBackdropEl.classList.contains("hidden")) {
       this.closeDialog();
     }
+    this.devicesModal.scrubSensitiveState();
+    this.devicesModal.close();
     this.closeCommandPalette();
     this.pluginHost.scrubTier2State();
     this.pluginViewModal.scrubIfTier2();
@@ -995,16 +1016,22 @@ export class MyNoteApp {
     const shortcutsOpen = !this.shortcutsBackdropEl.classList.contains("hidden");
     const cmdOpen = this.isCommandPaletteOpen();
     const pluginViewOpen = this.pluginViewModal.isOpen();
+    const devicesOpen = this.devicesModal.isOpen();
     const modalOpen =
       !this.modalBackdropEl.classList.contains("hidden") ||
       !this.dialogBackdropEl.classList.contains("hidden") ||
       cmdOpen ||
       pluginViewOpen ||
+      devicesOpen ||
       shortcutsOpen;
     if (!mod) {
       if (ev.key === "Escape") {
         if (this.clipDrawer.isPreviewOpen()) {
           this.clipDrawer.closeImagePreview();
+          return;
+        }
+        if (devicesOpen) {
+          this.devicesModal.close();
           return;
         }
         if (pluginViewOpen) {
@@ -1223,6 +1250,13 @@ export class MyNoteApp {
         label.textContent = t("sync.conflict");
         this.syncPillEl.title = t("sync.title");
         break;
+      case "device_revoked":
+        this.syncPillEl.classList.remove("is-quiet");
+        setIcon("shield-alert");
+        label.className = "sync-label";
+        label.textContent = t("sync.revoked");
+        this.syncPillEl.title = t("sync.revokedTitle");
+        break;
       default:
         this.syncPillEl.classList.add("is-quiet");
         setQuietDot();
@@ -1333,6 +1367,15 @@ export class MyNoteApp {
       });
     } else {
       this.alerts.delete("NEEDS_VAULT_REKEY");
+    }
+    if (status.sync_state === "device_revoked") {
+      this.alerts.set("DEVICE_REVOKED", {
+        type: "alert",
+        code: "DEVICE_REVOKED",
+        details: {},
+      });
+    } else {
+      this.alerts.delete("DEVICE_REVOKED");
     }
     this.renderAlerts();
   }
@@ -1455,6 +1498,14 @@ export class MyNoteApp {
         btn.textContent = t("alert.refreshPage");
         btn.addEventListener("click", () => window.location.reload());
         div.appendChild(btn);
+      } else if (alert.code === "DEVICE_REVOKED") {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "btn btn-icon";
+        btn.dataset.testid = "alert-open-devices-btn";
+        btn.textContent = t("devices.openBtn");
+        btn.addEventListener("click", () => this.openDevicesModal());
+        div.appendChild(btn);
       }
       this.alertStackEl.appendChild(div);
     }
@@ -1563,7 +1614,17 @@ export class MyNoteApp {
         this.syncStatus.last_seq = frame.last_seq;
         if (frame.pending_ops !== undefined) this.syncStatus.pending_ops = frame.pending_ops;
       }
+      if (frame.state === "device_revoked") {
+        this.alerts.set("DEVICE_REVOKED", { type: "alert", code: "DEVICE_REVOKED", details: {} });
+        this.renderAlerts();
+      } else if (this.alerts.has("DEVICE_REVOKED")) {
+        this.alerts.delete("DEVICE_REVOKED");
+        this.renderAlerts();
+      }
       this.renderSyncPill();
+      if (this.devicesModal.isOpen()) {
+        void this.devicesModal.refresh();
+      }
     } else if (frame.type === "vault_header_changed") {
       this.vaultHeader = frame.vault_header;
       this.renderVaultBtn();
@@ -1572,6 +1633,9 @@ export class MyNoteApp {
     } else if (frame.type === "alert") {
       this.alerts.set(frame.code, frame);
       this.renderAlerts();
+      if (frame.code === "DEVICE_REVOKED" && this.devicesModal.isOpen()) {
+        void this.devicesModal.refresh();
+      }
       if (frame.code === "CLIP_SECRET_BLOCKED") {
         const pattern =
           typeof frame.details.pattern === "string"
@@ -4274,6 +4338,18 @@ export class MyNoteApp {
         title: t("shortcuts.itemToggleClip"),
         shortcut: SHORTCUT_CLIPBOARD,
         run: () => this.toggleClipDrawer(),
+      },
+      {
+        id: "devices-sync",
+        icon: "monitor",
+        title: t("devices.cmdTitle"),
+        run: () => this.openDevicesModal(),
+      },
+      {
+        id: "sync-now",
+        icon: "refresh-cw",
+        title: t("devices.syncNow"),
+        run: () => this.triggerSyncNow(),
       },
       {
         id: "vault",

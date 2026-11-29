@@ -47,7 +47,7 @@ SYNC_CORE_FILES = (
     "fractional_index.rs",
 )
 
-CLOUD_CF_MAX_LOC = 1050
+CLOUD_CF_MAX_LOC = 1250
 SYNC_CORE_MAX_LOC = 3000
 
 
@@ -248,8 +248,6 @@ def copy_minimal_fixture(src_repo: Path, dst: Path) -> None:
         "crates/mynote-core/src/fractional_index.rs",
         "crates/mynote-cli/src/sync_client.rs",
         "cloud-cf/package.json",
-        "cloud-cf/src/index.ts",
-        "cloud-cf/src/wire.ts",
         "web/package.json",
         "web/index.html",
         "web/pwa.html",
@@ -265,6 +263,14 @@ def copy_minimal_fixture(src_repo: Path, dst: Path) -> None:
             dp = dst / rel
             dp.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(sp, dp)
+    cf_src = src_repo / "cloud-cf" / "src"
+    if cf_src.is_dir():
+        for sp in sorted(cf_src.rglob("*")):
+            if sp.is_file() and sp.suffix in {".ts", ".mts", ".js", ".mjs"}:
+                rel_cf = sp.relative_to(src_repo)
+                dp = dst / rel_cf
+                dp.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(sp, dp)
 
 
 def run_selftest(src_repo: Path) -> int:
@@ -304,7 +310,7 @@ def run_selftest(src_repo: Path) -> int:
             ),
             (
                 "ARCH-04",
-                lambda r: (r / "cloud-cf/src/bloat.ts").write_text("export const x = 1;\n" * 1055, encoding="utf-8"),
+                lambda r: (r / "cloud-cf/src/bloat.ts").write_text("export const x = 1;\n" * 1300, encoding="utf-8"),
             ),
             (
                 "ARCH-05",

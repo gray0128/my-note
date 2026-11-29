@@ -3,8 +3,8 @@
 //! `VACUUM INTO` backups, Heynote import (`M1-5`), SMK rotation, and offline restore (`INV-RECOVERY`).
 
 use crate::credentials::{
-    exclude_from_os_backups, load_device_credentials, save_device_credentials, write_atomic_0600,
-    DeviceCredentials,
+    delete_device_credentials, exclude_from_os_backups, load_device_credentials, save_device_credentials,
+    write_atomic_0600, DeviceCredentials,
 };
 use crate::heynote::{load_heynote_path, ParsedHeynoteBuffer};
 use crate::schema::{init_connection, vacuum_into};
@@ -791,7 +791,9 @@ impl LocalStore {
     }
 
     pub fn sync_state_label(&self) -> &'static str {
-        if self.pending_op_count() > 0 {
+        if self.is_device_revoked() {
+            "device_revoked"
+        } else if self.pending_op_count() > 0 {
             "pending_offline"
         } else if self.has_any_conflict() {
             "conflict_present"
@@ -4184,8 +4186,102 @@ impl LocalStore {
     pub fn save_credentials(&self, creds: &DeviceCredentials) -> Result<(), CoreError> {
         save_device_credentials(&self.data_dir, creds)?;
         self.set_local_meta("sync_url", &creds.sync_url)?;
+        self.set_local_meta("last_sync_url", &creds.sync_url)?;
         self.set_local_meta("device_scope", &creds.scope)?;
+        self.clear_device_revoked()?;
         Ok(())
+    }
+
+    pub fn device_revoked_at_ms(&self) -> Option<i64> {
+        self.get_local_meta("device_revoked_at_ms")
+            .and_then(|s| s.parse::<i64>().ok())
+    }
+
+    pub fn is_device_revoked(&self) -> bool {
+        self.device_revoked_at_ms().is_some()
+    }
+
+    /// Record desktop device revocation (`F-MT-04`, `docs/sync-protocol.md` §10.5 (2)):
+    /// NEVER deletes SQLite tables, `clip_cache/`, or `mirror/`; erases only secret `device_token`
+    /// while preserving `sync_url` / `last_sync_url` and setting `device_revoked_at_ms`.
+    pub fn mark_device_revoked(&self, now_ms_val: i64) -> Result<(), CoreError> {
+        let preserved_url = load_device_credentials(&self.data_dir)
+            .ok()
+            .flatten()
+            .map(|c| c.sync_url.clone())
+            .or_else(|| self.get_local_meta("sync_url"))
+            .or_else(|| self.get_local_meta("last_sync_url"));
+        delete_device_credentials(&self.data_dir);
+        if let Some(url) = preserved_url.filter(|u| !u.trim().is_empty()) {
+            self.set_local_meta("sync_url", &url)?;
+            self.set_local_meta("last_sync_url", &url)?;
+        }
+        self.set_local_meta("device_revoked_at_ms", &now_ms_val.max(1).to_string())?;
+        Ok(())
+    }
+
+    pub fn clear_device_revoked(&self) -> Result<(), CoreError> {
+        self.conn
+            .execute("DELETE FROM local_meta WHERE key = 'device_revoked_at_ms'", [])
+            .map_err(|e| {
+                CoreError::new(
+                    ErrorCode::IntegrityError,
+                    e.to_string(),
+                    "clear device_revoked_at_ms",
+                )
+            })?;
+        Ok(())
+    }
+
+    /// `UnclaimedFresh` predicate (`docs/data-structures.md` §4.1, `F-MT-01`):
+    /// true iff `sync_url IS NULL`, `device_revoked_at_ms IS NULL`, `blocks` == 0, `clip_items` == 0,
+    /// `buffers` has at most the single initial `"scratch"` buffer, and `sync_ops` has at most that 1 buffer CREATE.
+    pub fn is_unclaimed_fresh(&self) -> bool {
+        if self.get_local_meta("sync_url").is_some() || self.is_device_revoked() {
+            return false;
+        }
+        let block_count: i64 = self
+            .conn
+            .query_row("SELECT COUNT(*) FROM blocks", [], |r| r.get(0))
+            .unwrap_or(1);
+        if block_count != 0 {
+            return false;
+        }
+        let clip_count: i64 = self
+            .conn
+            .query_row("SELECT COUNT(*) FROM clip_items", [], |r| r.get(0))
+            .unwrap_or(1);
+        if clip_count != 0 {
+            return false;
+        }
+        let non_scratch_bufs: i64 = self
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM buffers WHERE name != 'scratch' OR state != 'ACTIVE'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(1);
+        let total_bufs: i64 = self
+            .conn
+            .query_row("SELECT COUNT(*) FROM buffers", [], |r| r.get(0))
+            .unwrap_or(2);
+        if non_scratch_bufs != 0 || total_bufs > 1 {
+            return false;
+        }
+        let total_ops: i64 = self
+            .conn
+            .query_row("SELECT COUNT(*) FROM sync_ops", [], |r| r.get(0))
+            .unwrap_or(2);
+        let non_buf_create_ops: i64 = self
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM sync_ops WHERE entity_type != 'buffer' OR op_type != 'CREATE'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(1);
+        total_ops <= 1 && non_buf_create_ops == 0
     }
 
     pub fn current_smks_for_pairing(&self) -> Vec<SmkGenerationBytes> {

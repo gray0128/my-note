@@ -1,0 +1,1288 @@
+import { LocalApiError, type LocalApiClient } from "../api";
+import { formatClipBytes } from "../clipUtils";
+import { formatHistoryTimestamp, formatLocalDateTime, t } from "../i18n";
+import { createIcon } from "../icons";
+import type {
+  DeviceActionPrepareResponse,
+  DeviceInfoDto,
+  DeviceRevokeReason,
+  DeviceScopeValue,
+  LocalDevicesListResponse,
+  RecommendedFollowup,
+  SpaceQuotaDto,
+  SyncStatusDto,
+} from "../types";
+
+const SVG_NS = "http://www.w3.org/2000/svg";
+const SAFE_VIEWBOX_RE = /^[-0-9.\s]+$/;
+const SAFE_LENGTH_RE = /^[0-9.%-]+$/;
+const SAFE_HEX_COLOR_RE = /^#[0-9a-fA-F]{3,8}$/;
+const SAFE_PATH_D_RE = /^[MmLlHhVvZz0-9.,\s-]+$/;
+const SAFE_RENDERING_VALUES = new Set(["crispEdges", "geometricPrecision", "optimizeSpeed", "auto"]);
+
+/**
+ * Parse and reconstruct a pure-local `<svg>` QR code with a strict element & attribute allowlist
+ * (`modern-web-guidance`: `sanitize-untrusted-html`, `SEC-03` / `SEC-06` CSP zero-inline-style).
+ *
+ * - Allows ONLY `<svg>`, `<rect>`, and `<path>` elements created via `document.createElementNS`.
+ * - Strips `<script>`, `<style>`, `<foreignObject>`, `<image>`, `<use>`, `<a>`, event handlers (`on*`),
+ *   inline `style=` attributes, and non-hex `fill` values (`url(...)`).
+ */
+export function sanitizeQrSvgElement(rawSvg: string): SVGSVGElement | null {
+  if (!rawSvg || typeof rawSvg !== "string") return null;
+  const parser = new DOMParser();
+  const doc = parser.parseFromString(rawSvg, "image/svg+xml");
+  if (doc.querySelector("parsererror")) return null;
+  const root = doc.documentElement;
+  if (!root || root.tagName.toLowerCase() !== "svg") return null;
+
+  const outSvg = document.createElementNS(SVG_NS, "svg");
+  outSvg.setAttribute("class", "devices-qr-svg");
+  outSvg.setAttribute("role", "img");
+  outSvg.setAttribute("aria-label", t("devices.title"));
+
+  const viewBox = root.getAttribute("viewBox")?.trim() ?? "";
+  if (!viewBox || !SAFE_VIEWBOX_RE.test(viewBox)) return null;
+  outSvg.setAttribute("viewBox", viewBox);
+
+  const shapeRendering = root.getAttribute("shape-rendering")?.trim() ?? "";
+  if (shapeRendering && SAFE_RENDERING_VALUES.has(shapeRendering)) {
+    outSvg.setAttribute("shape-rendering", shapeRendering);
+  } else {
+    outSvg.setAttribute("shape-rendering", "crispEdges");
+  }
+
+  const appendAllowedChildren = (srcParent: Element, dstParent: SVGElement): void => {
+    for (const child of Array.from(srcParent.children)) {
+      const tag = child.tagName.toLowerCase();
+      if (tag === "rect") {
+        const rect = document.createElementNS(SVG_NS, "rect");
+        for (const attr of ["x", "y", "width", "height", "rx"] as const) {
+          const val = child.getAttribute(attr)?.trim();
+          if (val && SAFE_LENGTH_RE.test(val)) {
+            rect.setAttribute(attr, val);
+          }
+        }
+        const fill = child.getAttribute("fill")?.trim();
+        if (fill && SAFE_HEX_COLOR_RE.test(fill)) {
+          rect.setAttribute("fill", fill);
+        }
+        dstParent.appendChild(rect);
+      } else if (tag === "path") {
+        const d = child.getAttribute("d")?.trim();
+        if (!d || !SAFE_PATH_D_RE.test(d)) continue;
+        const path = document.createElementNS(SVG_NS, "path");
+        path.setAttribute("d", d);
+        const fill = child.getAttribute("fill")?.trim();
+        if (fill && SAFE_HEX_COLOR_RE.test(fill)) {
+          path.setAttribute("fill", fill);
+        }
+        dstParent.appendChild(path);
+      } else if (tag === "g") {
+        appendAllowedChildren(child, dstParent);
+      }
+      // All other elements (<script>, <style>, <foreignObject>, <a>, <image>, etc.) are dropped.
+    }
+  };
+
+  appendAllowedChildren(root, outSvg);
+  if (outSvg.children.length === 0) return null;
+  return outSvg;
+}
+
+export interface DevicesModalOptions {
+  readonly api: LocalApiClient;
+  readonly getSyncStatus: () => SyncStatusDto | null;
+  readonly onSyncNow: () => Promise<void>;
+  readonly showToast: (msg: string, isError?: boolean) => void;
+}
+
+type ModalSubPanel =
+  | { readonly kind: "none" }
+  | { readonly kind: "add"; name: string; scope: DeviceScopeValue }
+  | {
+      readonly kind: "qr";
+      readonly mode: "add" | "refresh";
+      readonly deviceId: string;
+      readonly scope: string;
+      readonly expiresAtMs: number;
+      readonly pairingCode: string;
+      readonly qrSvg: string;
+    }
+  | {
+      readonly kind: "revoke";
+      readonly device: DeviceInfoDto;
+      reason: DeviceRevokeReason;
+      confirmSelf: boolean;
+      prepared: DeviceActionPrepareResponse | null;
+    };
+
+function isPointInsideRect(ev: PointerEvent, rect: DOMRect): boolean {
+  if (rect.width === 0 && rect.height === 0) return true;
+  return (
+    ev.clientX >= rect.left &&
+    ev.clientX <= rect.right &&
+    ev.clientY >= rect.top &&
+    ev.clientY <= rect.bottom
+  );
+}
+
+function formatScopeLabel(scope: string): string {
+  switch (scope) {
+    case "read-write":
+      return t("devices.scopeReadWrite");
+    case "read+clip":
+      return t("devices.scopeReadClip");
+    case "read":
+      return t("devices.scopeRead");
+    case "clip-write":
+      return t("devices.scopeClipWrite");
+    default:
+      return scope;
+  }
+}
+
+export class DevicesModalController {
+  public readonly dialogEl: HTMLDialogElement;
+
+  private headerTitleEl!: HTMLHeadingElement;
+  private headerMetaEl!: HTMLElement;
+  private syncNowBtnEl!: HTMLButtonElement;
+  private syncNowLabelEl!: HTMLSpanElement;
+  private addBtnEl!: HTMLButtonElement;
+  private addBtnLabelEl!: HTMLSpanElement;
+  private closeBtnEl!: HTMLButtonElement;
+  private bodyEl!: HTMLElement;
+
+  private loading = false;
+  private syncBusy = false;
+  private actionBusy = false;
+  private modeState: "ready" | "unconfigured" | "revoked" | "error" = "unconfigured";
+  private data: LocalDevicesListResponse | null = null;
+  private errorDetails: Record<string, unknown> | null = null;
+  private errorMessage: string | null = null;
+  private inlineError: string | null = null;
+  private activeFollowup: RecommendedFollowup = "none";
+  private subPanel: ModalSubPanel = { kind: "none" };
+  private renamingDeviceId: string | null = null;
+  private renameDraft = "";
+  private pointerDownOutside = false;
+  private loadSeq = 0;
+
+  constructor(private readonly opts: DevicesModalOptions) {
+    this.dialogEl = document.createElement("dialog");
+    this.dialogEl.className = "modal devices-modal";
+    this.dialogEl.dataset.testid = "devices-modal";
+    this.dialogEl.setAttribute("aria-labelledby", "devices-modal-title");
+
+    this.buildChrome();
+    this.bindDialogEvents();
+  }
+
+  private buildChrome(): void {
+    const header = document.createElement("div");
+    header.className = "devices-modal-header";
+
+    const titleWrap = document.createElement("div");
+    titleWrap.className = "devices-modal-title-wrap";
+
+    this.headerTitleEl = document.createElement("h2");
+    this.headerTitleEl.id = "devices-modal-title";
+    this.headerTitleEl.className = "devices-modal-title";
+    this.headerTitleEl.textContent = t("devices.title");
+
+    this.headerMetaEl = document.createElement("div");
+    this.headerMetaEl.className = "devices-modal-meta";
+
+    titleWrap.append(this.headerTitleEl, this.headerMetaEl);
+
+    const actions = document.createElement("div");
+    actions.className = "devices-modal-header-actions";
+
+    this.syncNowBtnEl = document.createElement("button");
+    this.syncNowBtnEl.type = "button";
+    this.syncNowBtnEl.className = "btn btn-sm btn-has-icon";
+    this.syncNowBtnEl.dataset.testid = "devices-sync-now-btn";
+    this.syncNowLabelEl = document.createElement("span");
+    this.syncNowLabelEl.textContent = t("devices.syncNow");
+    this.syncNowBtnEl.append(createIcon("refresh-cw", "xs"), this.syncNowLabelEl);
+    this.syncNowBtnEl.addEventListener("click", () => void this.handleSyncNowClick());
+
+    this.addBtnEl = document.createElement("button");
+    this.addBtnEl.type = "button";
+    this.addBtnEl.className = "btn btn-primary btn-sm btn-has-icon";
+    this.addBtnEl.dataset.testid = "devices-add-btn";
+    this.addBtnLabelEl = document.createElement("span");
+    this.addBtnLabelEl.textContent = t("devices.addBtn");
+    this.addBtnEl.append(createIcon("plus", "xs"), this.addBtnLabelEl);
+    this.addBtnEl.addEventListener("click", () => {
+      if (this.modeState !== "ready") return;
+      this.inlineError = null;
+      this.subPanel = { kind: "add", name: "", scope: "read+clip" };
+      this.renderBody();
+      const input = this.bodyEl.querySelector<HTMLInputElement>('[data-testid="devices-add-name"]');
+      input?.focus();
+    });
+
+    this.closeBtnEl = document.createElement("button");
+    this.closeBtnEl.type = "button";
+    this.closeBtnEl.className = "btn btn-ghost btn-icon btn-icon-only";
+    this.closeBtnEl.dataset.testid = "devices-modal-close";
+    this.closeBtnEl.setAttribute("autofocus", "");
+    this.closeBtnEl.setAttribute("aria-label", t("topbar.close"));
+    this.closeBtnEl.title = t("topbar.close");
+    const sr = document.createElement("span");
+    sr.className = "sr-only";
+    sr.textContent = t("topbar.close");
+    this.closeBtnEl.append(createIcon("x", "xs"), sr);
+    this.closeBtnEl.addEventListener("click", () => this.close());
+
+    actions.append(this.syncNowBtnEl, this.addBtnEl, this.closeBtnEl);
+    header.append(titleWrap, actions);
+
+    this.bodyEl = document.createElement("div");
+    this.bodyEl.className = "devices-modal-body";
+
+    this.dialogEl.append(header, this.bodyEl);
+  }
+
+  private bindDialogEvents(): void {
+    // Pointerdown + pointerup bounding-rect light-dismiss (`modern-web-guidance/dialog`)
+    this.dialogEl.addEventListener("pointerdown", (ev) => {
+      this.pointerDownOutside =
+        ev.target === this.dialogEl && !isPointInsideRect(ev, this.dialogEl.getBoundingClientRect());
+    });
+    this.dialogEl.addEventListener("pointerup", (ev) => {
+      if (
+        this.pointerDownOutside &&
+        ev.target === this.dialogEl &&
+        !isPointInsideRect(ev, this.dialogEl.getBoundingClientRect())
+      ) {
+        this.pointerDownOutside = false;
+        this.close();
+        return;
+      }
+      this.pointerDownOutside = false;
+    });
+    this.dialogEl.addEventListener("close", () => {
+      this.onDialogClosed();
+    });
+  }
+
+  private onDialogClosed(): void {
+    this.subPanel = { kind: "none" };
+    this.renamingDeviceId = null;
+    this.renameDraft = "";
+    this.inlineError = null;
+    this.pointerDownOutside = false;
+  }
+
+  isOpen(): boolean {
+    return this.dialogEl.open || this.dialogEl.hasAttribute("open");
+  }
+
+  async open(): Promise<void> {
+    this.dialogEl.returnValue = "";
+    this.inlineError = null;
+    if (!this.isOpen()) {
+      if (typeof this.dialogEl.showModal === "function") {
+        try {
+          this.dialogEl.showModal();
+        } catch {
+          this.dialogEl.setAttribute("open", "");
+        }
+      } else {
+        this.dialogEl.setAttribute("open", "");
+      }
+    }
+    await this.refresh();
+  }
+
+  close(): void {
+    if (!this.isOpen()) return;
+    if (typeof this.dialogEl.close === "function" && this.dialogEl.open) {
+      this.dialogEl.close();
+    } else {
+      this.dialogEl.removeAttribute("open");
+      this.onDialogClosed();
+    }
+  }
+
+  /** Wipe one-time pairing codes & QR SVGs immediately on tab hide (`SEC-03`). */
+  scrubSensitiveState(): void {
+    if (this.subPanel.kind === "qr") {
+      this.subPanel = { kind: "none" };
+      if (this.isOpen()) {
+        this.renderBody();
+      }
+    }
+  }
+
+  refreshLocale(): void {
+    this.headerTitleEl.textContent = t("devices.title");
+    this.syncNowLabelEl.textContent = this.syncBusy ? t("devices.syncing") : t("devices.syncNow");
+    this.addBtnLabelEl.textContent = t("devices.addBtn");
+    this.closeBtnEl.setAttribute("aria-label", t("topbar.close"));
+    this.closeBtnEl.title = t("topbar.close");
+    const sr = this.closeBtnEl.querySelector<HTMLElement>(".sr-only");
+    if (sr) sr.textContent = t("topbar.close");
+    if (this.isOpen()) {
+      this.renderHeaderMeta();
+      this.renderBody();
+    }
+  }
+
+  destroy(): void {
+    this.close();
+  }
+
+  async refresh(): Promise<void> {
+    const seq = ++this.loadSeq;
+    const status = this.opts.getSyncStatus();
+    if (!this.opts.api.listDevices) {
+      this.modeState = status?.sync_state === "device_revoked" ? "revoked" : "unconfigured";
+      this.data = null;
+      this.errorDetails = null;
+      this.loading = false;
+      this.renderHeaderMeta();
+      this.renderBody();
+      return;
+    }
+
+    this.loading = true;
+    this.renderHeaderMeta();
+    this.renderBody();
+    try {
+      const res = await this.opts.api.listDevices();
+      if (seq !== this.loadSeq) return;
+      this.data = res;
+      this.modeState = "ready";
+      this.errorDetails = null;
+      this.errorMessage = null;
+    } catch (e) {
+      if (seq !== this.loadSeq) return;
+      this.data = null;
+      if (e instanceof LocalApiError) {
+        this.errorDetails = e.body.details ?? null;
+        this.errorMessage = e.body.message;
+        if (e.body.code === "DEVICE_REVOKED") {
+          this.modeState = "revoked";
+        } else if (e.body.code === "SYNC_OFFLINE") {
+          this.modeState = "unconfigured";
+        } else {
+          this.modeState = "error";
+        }
+      } else {
+        this.modeState = status?.sync_state === "device_revoked" ? "revoked" : "error";
+        this.errorMessage = e instanceof Error ? e.message : String(e);
+      }
+    } finally {
+      if (seq === this.loadSeq) {
+        this.loading = false;
+        this.renderHeaderMeta();
+        this.renderBody();
+      }
+    }
+  }
+
+  private async handleSyncNowClick(): Promise<void> {
+    if (this.syncBusy || this.modeState === "revoked") return;
+    this.syncBusy = true;
+    this.syncNowBtnEl.disabled = true;
+    this.syncNowLabelEl.textContent = t("devices.syncing");
+    try {
+      await this.opts.onSyncNow();
+      await this.refresh();
+    } finally {
+      this.syncBusy = false;
+      this.renderHeaderMeta();
+      this.syncNowLabelEl.textContent = t("devices.syncNow");
+    }
+  }
+
+  private renderHeaderMeta(): void {
+    this.headerMetaEl.replaceChildren();
+    const canManage = this.modeState === "ready" && !this.loading;
+    this.addBtnEl.disabled = !canManage;
+    this.syncNowBtnEl.disabled =
+      this.syncBusy || this.modeState === "revoked" || this.modeState === "unconfigured";
+
+    const spaceId =
+      this.data?.space_id ??
+      (typeof this.errorDetails?.space_id === "string" ? this.errorDetails.space_id : null);
+    const syncUrl =
+      this.data?.sync_url ??
+      (typeof this.errorDetails?.sync_url === "string" ? this.errorDetails.sync_url : null);
+
+    if (spaceId) {
+      const chip = document.createElement("span");
+      chip.className = "devices-meta-chip";
+      chip.textContent = spaceId;
+      this.headerMetaEl.appendChild(chip);
+    }
+    if (syncUrl) {
+      let hostLabel = syncUrl;
+      try {
+        hostLabel = new URL(syncUrl).host || syncUrl;
+      } catch {
+        // keep raw
+      }
+      const hostSpan = document.createElement("span");
+      hostSpan.className = "devices-meta-url";
+      hostSpan.textContent = hostLabel;
+      this.headerMetaEl.appendChild(hostSpan);
+    }
+  }
+
+  private renderBody(): void {
+    this.bodyEl.replaceChildren();
+
+    if (this.activeFollowup !== "none") {
+      this.bodyEl.appendChild(this.renderFollowupBanner(this.activeFollowup));
+    }
+
+    if (this.inlineError) {
+      const errBanner = document.createElement("div");
+      errBanner.className = "devices-callout devices-callout-error";
+      errBanner.dataset.testid = "devices-inline-error";
+      errBanner.setAttribute("role", "alert");
+      const msg = document.createElement("span");
+      msg.textContent = this.inlineError;
+      errBanner.append(createIcon("alert-triangle", "xs"), msg);
+      this.bodyEl.appendChild(errBanner);
+    }
+
+    if (this.loading && !this.data) {
+      const loadingEl = document.createElement("div");
+      loadingEl.className = "modal-empty";
+      loadingEl.textContent = t("devices.loading");
+      this.bodyEl.appendChild(loadingEl);
+      return;
+    }
+
+    if (this.modeState === "revoked") {
+      this.bodyEl.appendChild(this.renderRevokedCallout());
+      return;
+    }
+
+    if (this.modeState === "unconfigured") {
+      this.bodyEl.appendChild(this.renderUnconfiguredCallout());
+      return;
+    }
+
+    if (this.modeState === "error" || !this.data) {
+      const errBox = document.createElement("div");
+      errBox.className = "devices-callout devices-callout-error";
+      errBox.textContent = this.errorMessage ?? "Failed to load devices";
+      this.bodyEl.appendChild(errBox);
+      return;
+    }
+
+    if (this.data.space_quota) {
+      this.bodyEl.appendChild(this.renderSpaceQuota(this.data.space_quota));
+    }
+
+    if (this.subPanel.kind === "add") {
+      this.bodyEl.appendChild(this.renderAddPanel(this.subPanel));
+    } else if (this.subPanel.kind === "qr") {
+      this.bodyEl.appendChild(this.renderQrPanel(this.subPanel));
+    } else if (this.subPanel.kind === "revoke") {
+      this.bodyEl.appendChild(this.renderRevokePanel(this.subPanel));
+    }
+
+    this.bodyEl.appendChild(this.renderDevicesList(this.data.devices));
+  }
+
+  private renderFollowupBanner(followup: RecommendedFollowup): HTMLElement {
+    const box = document.createElement("div");
+    box.className = "devices-callout devices-callout-warn";
+    box.dataset.testid = "devices-followup-banner";
+
+    const head = document.createElement("div");
+    head.className = "devices-callout-head";
+    const title = document.createElement("strong");
+    title.textContent = t("devices.followupTitle");
+    const dismiss = document.createElement("button");
+    dismiss.type = "button";
+    dismiss.className = "btn btn-sm";
+    dismiss.dataset.testid = "devices-followup-dismiss";
+    dismiss.textContent = t("alert.dismiss");
+    dismiss.addEventListener("click", () => {
+      this.activeFollowup = "none";
+      this.renderBody();
+    });
+    head.append(title, dismiss);
+    box.appendChild(head);
+
+    if (followup === "keyring_rotate" || followup === "both") {
+      const p = document.createElement("p");
+      p.className = "devices-callout-text";
+      p.textContent = t("devices.followupKeyring");
+      const pre = document.createElement("pre");
+      pre.className = "devices-cli-code";
+      pre.textContent = "mynote keyring rotate";
+      box.append(p, pre);
+    }
+    if (followup === "clip_rotate" || followup === "both") {
+      const p = document.createElement("p");
+      p.className = "devices-callout-text";
+      p.textContent = t("devices.followupClip");
+      const pre = document.createElement("pre");
+      pre.className = "devices-cli-code";
+      pre.textContent = "mynote clip rotate-key";
+      box.append(p, pre);
+    }
+    return box;
+  }
+
+  private renderRevokedCallout(): HTMLElement {
+    const box = document.createElement("section");
+    box.className = "devices-callout devices-callout-error";
+    box.dataset.testid = "devices-revoked-callout";
+
+    const head = document.createElement("div");
+    head.className = "devices-callout-title-row";
+    const h3 = document.createElement("h3");
+    h3.textContent = t("devices.revokedTitle");
+    head.append(createIcon("shield-alert", "sm"), h3);
+
+    const body = document.createElement("p");
+    body.className = "devices-callout-text";
+    body.textContent = t("devices.revokedBody");
+
+    const hint = document.createElement("p");
+    hint.className = "devices-callout-text";
+    hint.textContent = t("devices.revokedHint");
+
+    const pre = document.createElement("pre");
+    pre.className = "devices-cli-code";
+    pre.textContent = "mynote device claim";
+
+    box.append(head, body, hint, pre);
+    return box;
+  }
+
+  private renderUnconfiguredCallout(): HTMLElement {
+    const box = document.createElement("section");
+    box.className = "devices-callout";
+    box.dataset.testid = "devices-unconfigured-callout";
+
+    const head = document.createElement("div");
+    head.className = "devices-callout-title-row";
+    const h3 = document.createElement("h3");
+    h3.textContent = t("devices.unconfiguredTitle");
+    head.append(createIcon("monitor", "sm"), h3);
+
+    const body = document.createElement("p");
+    body.className = "devices-callout-text";
+    body.textContent = t("devices.unconfiguredBody");
+
+    const pre = document.createElement("pre");
+    pre.className = "devices-cli-code";
+    pre.textContent = "mynote device bootstrap --url https://<your-worker>.workers.dev\n# or join an existing space:\nmynote device claim";
+
+    box.append(head, body, pre);
+    return box;
+  }
+
+  private renderSpaceQuota(quota: SpaceQuotaDto): HTMLElement {
+    const grid = document.createElement("div");
+    grid.className = "devices-quota-grid";
+    grid.dataset.testid = "devices-space-quota";
+
+    const unlimited = t("devices.unlimited");
+    const mkCell = (label: string, val: string): HTMLElement => {
+      const cell = document.createElement("div");
+      cell.className = "devices-quota-cell";
+      const k = document.createElement("span");
+      k.className = "devices-quota-label";
+      k.textContent = label;
+      const v = document.createElement("span");
+      v.className = "devices-quota-value";
+      v.textContent = val;
+      cell.append(k, v);
+      return cell;
+    };
+
+    const devText =
+      quota.max_devices !== null
+        ? `${quota.active_devices} / ${quota.max_devices}`
+        : `${quota.active_devices} / ${unlimited}`;
+    const opsUsed = formatClipBytes(quota.ops_bytes_used) || "0 B";
+    const opsText =
+      quota.ops_bytes_limit !== null
+        ? `${opsUsed} / ${formatClipBytes(quota.ops_bytes_limit)}`
+        : `${opsUsed} / ${unlimited}`;
+    const clipUsed = formatClipBytes(quota.clip_bytes_used) || "0 B";
+    const clipText =
+      quota.clip_bytes_limit !== null
+        ? `${clipUsed} / ${formatClipBytes(quota.clip_bytes_limit)}`
+        : `${clipUsed} / ${unlimited}`;
+
+    grid.append(
+      mkCell(t("devices.quotaDevices"), devText),
+      mkCell(t("devices.quotaOps"), opsText),
+      mkCell(t("devices.quotaClip"), clipText),
+    );
+    return grid;
+  }
+
+  private renderAddPanel(panel: Extract<ModalSubPanel, { kind: "add" }>): HTMLElement {
+    const section = document.createElement("section");
+    section.className = "devices-subpanel";
+    section.dataset.testid = "devices-add-panel";
+
+    const h3 = document.createElement("h3");
+    h3.className = "devices-subpanel-title";
+    h3.textContent = t("devices.addPanelTitle");
+
+    const form = document.createElement("form");
+    form.className = "devices-form";
+
+    const nameLabel = document.createElement("label");
+    nameLabel.className = "devices-field-label";
+    nameLabel.textContent = t("devices.nameLabel");
+
+    const nameInput = document.createElement("input");
+    nameInput.type = "text";
+    nameInput.className = "input";
+    nameInput.maxLength = 64;
+    nameInput.placeholder = t("devices.namePlaceholder");
+    nameInput.value = panel.name;
+    nameInput.dataset.testid = "devices-add-name";
+
+    const scopeLabel = document.createElement("div");
+    scopeLabel.className = "devices-field-label";
+    scopeLabel.textContent = t("devices.scopeLabel");
+
+    const scopeGrid = document.createElement("div");
+    scopeGrid.className = "devices-scope-grid";
+    const scopes: readonly DeviceScopeValue[] = ["read+clip", "read-write", "read", "clip-write"];
+    for (const sc of scopes) {
+      const optLabel = document.createElement("label");
+      optLabel.className = `devices-scope-option${panel.scope === sc ? " is-selected" : ""}`;
+      optLabel.dataset.testid = `devices-scope-option-${sc}`;
+      const radio = document.createElement("input");
+      radio.type = "radio";
+      radio.name = "mynote-device-scope";
+      radio.value = sc;
+      radio.checked = panel.scope === sc;
+      radio.addEventListener("change", () => {
+        if (radio.checked) {
+          panel.scope = sc;
+          for (const el of scopeGrid.querySelectorAll(".devices-scope-option")) {
+            el.classList.remove("is-selected");
+          }
+          optLabel.classList.add("is-selected");
+        }
+      });
+      const txt = document.createElement("span");
+      txt.textContent = formatScopeLabel(sc);
+      optLabel.append(radio, txt);
+      scopeGrid.appendChild(optLabel);
+    }
+
+    const btnRow = document.createElement("div");
+    btnRow.className = "devices-form-actions";
+
+    const cancelBtn = document.createElement("button");
+    cancelBtn.type = "button";
+    cancelBtn.className = "btn btn-sm";
+    cancelBtn.dataset.testid = "devices-add-cancel";
+    cancelBtn.textContent = t("common.cancel");
+    cancelBtn.addEventListener("click", () => {
+      this.subPanel = { kind: "none" };
+      this.inlineError = null;
+      this.renderBody();
+    });
+
+    const submitBtn = document.createElement("button");
+    submitBtn.type = "submit";
+    submitBtn.className = "btn btn-primary btn-sm btn-has-icon";
+    submitBtn.dataset.testid = "devices-add-submit";
+    submitBtn.disabled = this.actionBusy || panel.name.trim().length === 0;
+    const submitSpan = document.createElement("span");
+    submitSpan.textContent = this.actionBusy ? t("devices.generatingQr") : t("devices.generateQr");
+    submitBtn.append(createIcon("qr-code", "xs"), submitSpan);
+
+    nameInput.addEventListener("input", () => {
+      panel.name = nameInput.value;
+      submitBtn.disabled = this.actionBusy || panel.name.trim().length === 0;
+    });
+
+    btnRow.append(cancelBtn, submitBtn);
+    form.append(nameLabel, nameInput, scopeLabel, scopeGrid, btnRow);
+
+    form.addEventListener("submit", (ev) => {
+      ev.preventDefault();
+      const trimmed = panel.name.trim();
+      if (!trimmed || this.actionBusy) return;
+      void this.executeAddOrRefresh({
+        action: "add",
+        device_name: trimmed,
+        scope: panel.scope,
+      });
+    });
+
+    section.append(h3, form);
+    return section;
+  }
+
+  private renderQrPanel(panel: Extract<ModalSubPanel, { kind: "qr" }>): HTMLElement {
+    const section = document.createElement("section");
+    section.className = "devices-subpanel devices-qr-panel";
+    section.dataset.testid = "devices-qr-panel";
+
+    const head = document.createElement("div");
+    head.className = "devices-qr-head";
+    const h3 = document.createElement("h3");
+    h3.className = "devices-subpanel-title";
+    h3.textContent = panel.mode === "add" ? t("devices.addPanelTitle") : t("devices.refreshPanelTitle");
+
+    const expBadge = document.createElement("span");
+    expBadge.className = "devices-badge";
+    expBadge.textContent = t("devices.expiresAt", { time: formatLocalDateTime(panel.expiresAtMs) });
+    head.append(h3, expBadge);
+
+    const note = document.createElement("p");
+    note.className = "devices-callout-text";
+    note.textContent = t("devices.qrInstruction");
+
+    const qrLayout = document.createElement("div");
+    qrLayout.className = "devices-qr-layout";
+
+    const qrHost = document.createElement("div");
+    qrHost.className = "devices-qr-svg-host";
+    qrHost.dataset.testid = "devices-qr-svg-host";
+    const safeSvg = sanitizeQrSvgElement(panel.qrSvg);
+    if (safeSvg) {
+      qrHost.appendChild(safeSvg);
+    }
+
+    const codeSide = document.createElement("div");
+    codeSide.className = "devices-qr-code-side";
+
+    const metaRow = document.createElement("div");
+    metaRow.className = "devices-qr-meta";
+    const idChip = document.createElement("code");
+    idChip.textContent = panel.deviceId;
+    const scopeChip = document.createElement("span");
+    scopeChip.className = "devices-badge";
+    scopeChip.textContent = formatScopeLabel(panel.scope);
+    metaRow.append(idChip, scopeChip);
+
+    const codePre = document.createElement("pre");
+    codePre.className = "devices-pairing-code";
+    codePre.dataset.testid = "devices-pairing-code";
+    codePre.textContent = panel.pairingCode;
+
+    const actions = document.createElement("div");
+    actions.className = "devices-form-actions";
+
+    const copyBtn = document.createElement("button");
+    copyBtn.type = "button";
+    copyBtn.className = "btn btn-primary btn-sm btn-has-icon";
+    copyBtn.dataset.testid = "devices-copy-code-btn";
+    const copySpan = document.createElement("span");
+    copySpan.textContent = t("devices.copyCode");
+    copyBtn.append(createIcon("copy", "xs"), copySpan);
+    copyBtn.addEventListener("click", () => {
+      if (navigator.clipboard?.writeText) {
+        void navigator.clipboard.writeText(panel.pairingCode).then(
+          () => this.opts.showToast(t("devices.copiedCode")),
+          () => this.opts.showToast(t("block.toastClipboardUnavailable"), true),
+        );
+      } else {
+        this.opts.showToast(t("block.toastClipboardUnavailable"), true);
+      }
+    });
+
+    const doneBtn = document.createElement("button");
+    doneBtn.type = "button";
+    doneBtn.className = "btn btn-sm";
+    doneBtn.dataset.testid = "devices-qr-done-btn";
+    doneBtn.textContent = t("devices.done");
+    doneBtn.addEventListener("click", () => {
+      this.subPanel = { kind: "none" };
+      void this.refresh();
+    });
+
+    actions.append(copyBtn, doneBtn);
+    codeSide.append(metaRow, codePre, actions);
+    qrLayout.append(qrHost, codeSide);
+
+    section.append(head, note, qrLayout);
+    return section;
+  }
+
+  private renderRevokePanel(panel: Extract<ModalSubPanel, { kind: "revoke" }>): HTMLElement {
+    const section = document.createElement("section");
+    section.className = "devices-subpanel devices-revoke-panel";
+    section.dataset.testid = "devices-revoke-panel";
+
+    const h3 = document.createElement("h3");
+    h3.className = "devices-subpanel-title";
+    h3.textContent = t("devices.revokeTitle", { name: panel.device.device_name || panel.device.device_id });
+
+    const reasonLabel = document.createElement("div");
+    reasonLabel.className = "devices-field-label";
+    reasonLabel.textContent = t("devices.revokeReasonLabel");
+
+    const reasonStack = document.createElement("div");
+    reasonStack.className = "devices-reason-stack";
+
+    const mkReasonOption = (
+      val: DeviceRevokeReason,
+      title: string,
+      hintText: string,
+      testId: string,
+    ): HTMLElement => {
+      const lbl = document.createElement("label");
+      lbl.className = `devices-reason-option${panel.reason === val ? " is-selected" : ""}`;
+      lbl.dataset.testid = testId;
+      const radio = document.createElement("input");
+      radio.type = "radio";
+      radio.name = "mynote-revoke-reason";
+      radio.value = val;
+      radio.checked = panel.reason === val;
+      radio.addEventListener("change", () => {
+        if (radio.checked) {
+          panel.reason = val;
+          panel.prepared = null;
+          this.inlineError = null;
+          this.renderBody();
+        }
+      });
+      const textWrap = document.createElement("div");
+      textWrap.className = "devices-reason-text";
+      const tSpan = document.createElement("strong");
+      tSpan.textContent = title;
+      const hSpan = document.createElement("span");
+      hSpan.textContent = hintText;
+      textWrap.append(tSpan, hSpan);
+      lbl.append(radio, textWrap);
+      return lbl;
+    };
+
+    reasonStack.append(
+      mkReasonOption("retire", t("devices.reasonRetire"), t("devices.reasonRetireHint"), "revoke-reason-retire"),
+      mkReasonOption("lost_or_stolen", t("devices.reasonLost"), t("devices.reasonLostHint"), "revoke-reason-lost"),
+    );
+
+    section.append(h3, reasonLabel, reasonStack);
+
+    if (panel.device.is_current) {
+      const selfLabel = document.createElement("label");
+      selfLabel.className = "devices-self-confirm";
+      const cb = document.createElement("input");
+      cb.type = "checkbox";
+      cb.checked = panel.confirmSelf;
+      cb.dataset.testid = "revoke-confirm-self";
+      cb.addEventListener("change", () => {
+        panel.confirmSelf = cb.checked;
+        panel.prepared = null;
+        this.inlineError = null;
+        this.renderBody();
+      });
+      const txt = document.createElement("span");
+      txt.textContent = t("devices.confirmSelfLabel");
+      selfLabel.append(cb, txt);
+      section.appendChild(selfLabel);
+    }
+
+    if (panel.prepared) {
+      const summaryBox = document.createElement("div");
+      summaryBox.className = "devices-confirm-summary";
+      summaryBox.dataset.testid = "devices-revoke-summary";
+      const sTitle = document.createElement("div");
+      sTitle.className = "devices-confirm-summary-label";
+      sTitle.textContent = t("devices.confirmSummaryLabel");
+      const sDesc = document.createElement("div");
+      sDesc.className = "devices-confirm-summary-desc";
+      sDesc.textContent =
+        typeof panel.prepared.summary.description === "string"
+          ? panel.prepared.summary.description
+          : `${panel.device.device_id} (${panel.reason})`;
+      summaryBox.append(sTitle, sDesc);
+      section.appendChild(summaryBox);
+    }
+
+    const actions = document.createElement("div");
+    actions.className = "devices-form-actions";
+
+    const cancelBtn = document.createElement("button");
+    cancelBtn.type = "button";
+    cancelBtn.className = "btn btn-sm";
+    cancelBtn.dataset.testid = "devices-revoke-cancel-btn";
+    cancelBtn.textContent = t("common.cancel");
+    cancelBtn.addEventListener("click", () => {
+      this.subPanel = { kind: "none" };
+      this.inlineError = null;
+      this.renderBody();
+    });
+    actions.appendChild(cancelBtn);
+
+    if (!panel.prepared) {
+      const prepBtn = document.createElement("button");
+      prepBtn.type = "button";
+      prepBtn.className = "btn btn-danger btn-sm";
+      prepBtn.dataset.testid = "devices-revoke-prepare-btn";
+      prepBtn.disabled = this.actionBusy || (panel.device.is_current && !panel.confirmSelf);
+      prepBtn.textContent = t("devices.reviewRevoke");
+      prepBtn.addEventListener("click", () => void this.prepareRevoke(panel));
+      actions.appendChild(prepBtn);
+    } else {
+      const commitBtn = document.createElement("button");
+      commitBtn.type = "button";
+      commitBtn.className = "btn btn-danger btn-sm";
+      commitBtn.dataset.testid = "devices-revoke-commit-btn";
+      commitBtn.disabled = this.actionBusy;
+      commitBtn.textContent = t("devices.confirmRevoke");
+      commitBtn.addEventListener("click", () => void this.commitRevoke(panel));
+      actions.appendChild(commitBtn);
+    }
+
+    section.appendChild(actions);
+    return section;
+  }
+
+  private renderDevicesList(devices: readonly DeviceInfoDto[]): HTMLElement {
+    const wrap = document.createElement("div");
+    wrap.className = "devices-list-wrap";
+    wrap.dataset.testid = "devices-list";
+
+    const activeOrPending = devices.filter((d) => d.status !== "revoked");
+    const revoked = devices.filter((d) => d.status === "revoked");
+
+    const list = document.createElement("div");
+    list.className = "devices-list";
+    for (const dev of activeOrPending) {
+      list.appendChild(this.renderDeviceRow(dev));
+    }
+    wrap.appendChild(list);
+
+    if (revoked.length > 0) {
+      const details = document.createElement("details");
+      details.className = "devices-revoked-group";
+      const summary = document.createElement("summary");
+      summary.textContent = t("devices.revokedSection", { count: revoked.length });
+      const revList = document.createElement("div");
+      revList.className = "devices-list";
+      for (const dev of revoked) {
+        revList.appendChild(this.renderDeviceRow(dev));
+      }
+      details.append(summary, revList);
+      wrap.appendChild(details);
+    }
+
+    return wrap;
+  }
+
+  private renderDeviceRow(dev: DeviceInfoDto): HTMLElement {
+    const row = document.createElement("div");
+    row.className = `device-row${dev.is_current ? " is-current" : ""}${dev.status === "revoked" ? " is-revoked" : ""}`;
+    row.dataset.testid = `device-row-${dev.device_id}`;
+
+    const main = document.createElement("div");
+    main.className = "device-row-main";
+
+    const topLine = document.createElement("div");
+    topLine.className = "device-row-top";
+
+    const dot = document.createElement("span");
+    dot.className = `device-online-dot${dev.online ? " is-online" : ""}`;
+    dot.dataset.testid = `device-online-${dev.device_id}`;
+    dot.dataset.online = String(dev.online);
+    dot.title = dev.online ? t("devices.online") : t("devices.offline");
+
+    topLine.appendChild(dot);
+
+    if (this.renamingDeviceId === dev.device_id) {
+      const renameForm = document.createElement("form");
+      renameForm.className = "device-rename-form";
+      const inp = document.createElement("input");
+      inp.type = "text";
+      inp.className = "input device-rename-input";
+      inp.maxLength = 64;
+      inp.value = this.renameDraft;
+      inp.dataset.testid = `device-rename-input-${dev.device_id}`;
+      inp.addEventListener("input", () => {
+        this.renameDraft = inp.value;
+      });
+      const saveBtn = document.createElement("button");
+      saveBtn.type = "submit";
+      saveBtn.className = "btn btn-primary btn-sm";
+      saveBtn.dataset.testid = `device-rename-save-${dev.device_id}`;
+      saveBtn.textContent = t("devices.save");
+      const cancelBtn = document.createElement("button");
+      cancelBtn.type = "button";
+      cancelBtn.className = "btn btn-sm";
+      cancelBtn.textContent = t("common.cancel");
+      cancelBtn.addEventListener("click", () => {
+        this.renamingDeviceId = null;
+        this.renameDraft = "";
+        this.renderBody();
+      });
+      renameForm.append(inp, saveBtn, cancelBtn);
+      renameForm.addEventListener("submit", (ev) => {
+        ev.preventDefault();
+        void this.executeRename(dev.device_id, this.renameDraft);
+      });
+      topLine.appendChild(renameForm);
+    } else {
+      const nameSpan = document.createElement("span");
+      nameSpan.className = "device-row-name";
+      nameSpan.textContent = dev.device_name || dev.device_id;
+      topLine.appendChild(nameSpan);
+
+      if (dev.is_current) {
+        const curBadge = document.createElement("span");
+        curBadge.className = "devices-badge devices-badge-current";
+        curBadge.dataset.testid = `device-current-badge-${dev.device_id}`;
+        curBadge.textContent = t("devices.thisDevice");
+        topLine.appendChild(curBadge);
+      }
+
+      const scopeBadge = document.createElement("span");
+      scopeBadge.className = "devices-badge";
+      scopeBadge.textContent = dev.scope;
+      topLine.appendChild(scopeBadge);
+
+      if (dev.status === "pending_claim") {
+        const pendBadge = document.createElement("span");
+        pendBadge.className = "devices-badge devices-badge-warn";
+        pendBadge.textContent = t("devices.statusPending");
+        topLine.appendChild(pendBadge);
+      } else if (dev.status === "revoked") {
+        const revBadge = document.createElement("span");
+        revBadge.className = "devices-badge devices-badge-danger";
+        revBadge.textContent = t("devices.statusRevoked");
+        topLine.appendChild(revBadge);
+      }
+    }
+
+    const subLine = document.createElement("div");
+    subLine.className = "device-row-sub";
+    const idCode = document.createElement("code");
+    idCode.textContent = dev.device_id;
+    const onlineTxt = document.createElement("span");
+    onlineTxt.textContent = dev.online ? t("devices.online") : t("devices.offline");
+    subLine.append(idCode, document.createTextNode(" · "), onlineTxt);
+
+    if (dev.status === "pending_claim" && dev.pending_ticket_expires_at_ms) {
+      subLine.append(
+        document.createTextNode(
+          ` · ${t("devices.expiresAt", { time: formatLocalDateTime(dev.pending_ticket_expires_at_ms) })}`,
+        ),
+      );
+    } else if (dev.last_seen_at_ms) {
+      subLine.append(document.createTextNode(` · ${formatHistoryTimestamp(dev.last_seen_at_ms)}`));
+    }
+
+    main.append(topLine, subLine);
+    row.appendChild(main);
+
+    if (dev.status !== "revoked" && this.renamingDeviceId !== dev.device_id) {
+      const actions = document.createElement("div");
+      actions.className = "device-row-actions";
+
+      const renameBtn = document.createElement("button");
+      renameBtn.type = "button";
+      renameBtn.className = "btn btn-ghost btn-sm";
+      renameBtn.dataset.testid = `device-rename-${dev.device_id}`;
+      renameBtn.textContent = t("devices.rename");
+      renameBtn.addEventListener("click", () => {
+        this.renamingDeviceId = dev.device_id;
+        this.renameDraft = dev.device_name;
+        this.inlineError = null;
+        this.renderBody();
+        const inp = this.bodyEl.querySelector<HTMLInputElement>(
+          `[data-testid="device-rename-input-${dev.device_id}"]`,
+        );
+        inp?.focus();
+      });
+      actions.appendChild(renameBtn);
+
+      if (dev.status === "pending_claim") {
+        const cancelTicketBtn = document.createElement("button");
+        cancelTicketBtn.type = "button";
+        cancelTicketBtn.className = "btn btn-danger btn-sm";
+        cancelTicketBtn.dataset.testid = `device-cancel-${dev.device_id}`;
+        cancelTicketBtn.disabled = this.actionBusy;
+        cancelTicketBtn.textContent = t("devices.cancelTicket");
+        cancelTicketBtn.addEventListener("click", () => void this.executeCancelTicket(dev.device_id));
+        actions.appendChild(cancelTicketBtn);
+      } else {
+        if (!dev.is_current) {
+          const refreshBtn = document.createElement("button");
+          refreshBtn.type = "button";
+          refreshBtn.className = "btn btn-ghost btn-sm";
+          refreshBtn.dataset.testid = `device-refresh-${dev.device_id}`;
+          refreshBtn.disabled = this.actionBusy;
+          refreshBtn.textContent = t("devices.refreshKeys");
+          refreshBtn.addEventListener("click", () =>
+            void this.executeAddOrRefresh({
+              action: "refresh",
+              device_id: dev.device_id,
+              scope: dev.scope,
+            }),
+          );
+          actions.appendChild(refreshBtn);
+        }
+
+        const revokeBtn = document.createElement("button");
+        revokeBtn.type = "button";
+        revokeBtn.className = "btn btn-ghost btn-sm device-revoke-btn";
+        revokeBtn.dataset.testid = `device-revoke-${dev.device_id}`;
+        revokeBtn.disabled = this.actionBusy;
+        revokeBtn.textContent = t("devices.revoke");
+        revokeBtn.addEventListener("click", () => {
+          this.inlineError = null;
+          this.subPanel = {
+            kind: "revoke",
+            device: dev,
+            reason: "retire",
+            confirmSelf: false,
+            prepared: null,
+          };
+          this.renderBody();
+        });
+        actions.appendChild(revokeBtn);
+      }
+
+      row.appendChild(actions);
+    }
+
+    return row;
+  }
+
+  private async executeAddOrRefresh(
+    input:
+      | { readonly action: "add"; readonly device_name: string; readonly scope: DeviceScopeValue }
+      | { readonly action: "refresh"; readonly device_id: string; readonly scope: string },
+  ): Promise<void> {
+    if (!this.opts.api.prepareDeviceAction || !this.opts.api.commitDeviceAction) return;
+    this.actionBusy = true;
+    this.inlineError = null;
+    this.renderBody();
+    try {
+      const prep = await this.opts.api.prepareDeviceAction(input);
+      const committed = await this.opts.api.commitDeviceAction({ confirm_nonce: prep.confirm_nonce });
+      if (committed.action === "add" || committed.action === "refresh") {
+        this.subPanel = {
+          kind: "qr",
+          mode: committed.action,
+          deviceId: committed.device_id,
+          scope: committed.scope,
+          expiresAtMs: committed.expires_at_ms,
+          pairingCode: committed.pairing_code,
+          qrSvg: committed.qr_svg,
+        };
+      }
+      await this.refresh();
+    } catch (e) {
+      this.inlineError = e instanceof Error ? e.message : String(e);
+      this.renderBody();
+    } finally {
+      this.actionBusy = false;
+      this.renderBody();
+    }
+  }
+
+  private async executeRename(deviceId: string, rawName: string): Promise<void> {
+    if (!this.opts.api.prepareDeviceAction || !this.opts.api.commitDeviceAction) return;
+    const trimmed = rawName.trim();
+    if (!trimmed) return;
+    this.actionBusy = true;
+    this.inlineError = null;
+    try {
+      const prep = await this.opts.api.prepareDeviceAction({
+        action: "rename",
+        device_id: deviceId,
+        device_name: trimmed,
+      });
+      const res = await this.opts.api.commitDeviceAction({ confirm_nonce: prep.confirm_nonce });
+      this.renamingDeviceId = null;
+      this.renameDraft = "";
+      if (res.action === "rename") {
+        this.opts.showToast(t("devices.toastRenamed", { name: res.device_name }));
+      }
+      await this.refresh();
+    } catch (e) {
+      this.inlineError = e instanceof Error ? e.message : String(e);
+      this.renderBody();
+    } finally {
+      this.actionBusy = false;
+      this.renderBody();
+    }
+  }
+
+  private async executeCancelTicket(deviceId: string): Promise<void> {
+    if (!this.opts.api.prepareDeviceAction || !this.opts.api.commitDeviceAction) return;
+    this.actionBusy = true;
+    this.inlineError = null;
+    this.renderBody();
+    try {
+      const prep = await this.opts.api.prepareDeviceAction({
+        action: "cancel_ticket",
+        device_id: deviceId,
+      });
+      await this.opts.api.commitDeviceAction({ confirm_nonce: prep.confirm_nonce });
+      this.opts.showToast(t("devices.toastCancelledTicket"));
+      await this.refresh();
+    } catch (e) {
+      this.inlineError = e instanceof Error ? e.message : String(e);
+      this.renderBody();
+    } finally {
+      this.actionBusy = false;
+      this.renderBody();
+    }
+  }
+
+  private async prepareRevoke(panel: Extract<ModalSubPanel, { kind: "revoke" }>): Promise<void> {
+    if (!this.opts.api.prepareDeviceAction) return;
+    this.actionBusy = true;
+    this.inlineError = null;
+    this.renderBody();
+    try {
+      const prep = await this.opts.api.prepareDeviceAction({
+        action: "revoke",
+        device_id: panel.device.device_id,
+        scope: panel.device.scope,
+        reason: panel.reason,
+        confirm_self: panel.confirmSelf,
+      });
+      panel.prepared = prep;
+    } catch (e) {
+      this.inlineError = e instanceof Error ? e.message : String(e);
+    } finally {
+      this.actionBusy = false;
+      this.renderBody();
+    }
+  }
+
+  private async commitRevoke(panel: Extract<ModalSubPanel, { kind: "revoke" }>): Promise<void> {
+    if (!this.opts.api.commitDeviceAction || !panel.prepared) return;
+    this.actionBusy = true;
+    this.inlineError = null;
+    this.renderBody();
+    try {
+      const res = await this.opts.api.commitDeviceAction({
+        confirm_nonce: panel.prepared.confirm_nonce,
+      });
+      this.subPanel = { kind: "none" };
+      if (res.action === "revoke" || res.action === "cancel_ticket") {
+        this.activeFollowup = res.recommended_followup;
+        this.opts.showToast(t("devices.toastRevoked", { id: res.device_id }));
+      }
+      await this.refresh();
+    } catch (e) {
+      panel.prepared = null;
+      this.inlineError = e instanceof Error ? e.message : String(e);
+      this.renderBody();
+    } finally {
+      this.actionBusy = false;
+      this.renderBody();
+    }
+  }
+}

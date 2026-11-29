@@ -574,8 +574,13 @@ pub enum DeviceCommand {
     Claim,
     /// List registered devices
     Ls,
-    /// Revoke a registered device
-    Revoke { device_id: String },
+    /// Revoke a registered device or cancel an unclaimed pairing ticket
+    Revoke {
+        device_id: String,
+        /// Explicitly confirm revoking this current device when another active read-write desktop exists
+        #[arg(long)]
+        confirm_self: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]

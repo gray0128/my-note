@@ -143,15 +143,14 @@ pub(super) fn handle_clip(
                 }
             };
 
-            let Some(creds) = store.load_credentials()? else {
-                return Err(CoreError::new(
-                    ErrorCode::SyncOffline,
-                    "sync relay is offline or not configured on this device",
-                    "Configure Cloudflare relay via 'mynote device bootstrap --url <https://...>' before using 'mynote clip push'",
-                ));
-            };
+            let creds = load_active_credentials_or_err(
+                store,
+                "sync relay is offline or not configured on this device",
+                "Configure Cloudflare relay via 'mynote device bootstrap --url <https://...>' before using 'mynote clip push'",
+            )?;
             let client = RelayClient::from_credentials(&creds)?;
-            let (clip_kid, clip_key, _gen) = run_async(ensure_clip_key(store, &client))?;
+            let (clip_kid, clip_key, _gen) =
+                run_async(ensure_clip_key(store, &client)).map_err(|e| on_relay_err(store, e))?;
             let now = now_ms_cli();
             let clip_id = store.next_clip_id(now)?;
             let device_id = store.device_id().clone();
@@ -496,15 +495,13 @@ pub(super) fn handle_clip(
             raw,
             out,
         } => {
-            let Some(creds) = store.load_credentials()? else {
-                return Err(CoreError::new(
-                    ErrorCode::SyncOffline,
-                    "sync relay is offline or not configured on this device",
-                    "Configure Cloudflare relay via 'mynote device bootstrap' before using 'mynote clip pull'",
-                ));
-            };
+            let creds = load_active_credentials_or_err(
+                store,
+                "sync relay is offline or not configured on this device",
+                "Configure Cloudflare relay via 'mynote device bootstrap' before using 'mynote clip pull'",
+            )?;
             let client = RelayClient::from_credentials(&creds)?;
-            let _ = run_async(sync_cloud_clips_cli(store, &client))?;
+            let _ = run_async(sync_cloud_clips_cli(store, &client)).map_err(|e| on_relay_err(store, e))?;
 
             let row = match clip_id.as_deref() {
                 Some(id) => store.get_clip_item(id)?,
@@ -800,7 +797,8 @@ pub(super) fn handle_clip(
                     }
                 };
                 let client = RelayClient::from_credentials(&creds)?;
-                let rec = run_async(client.clip_prune(before_ms, keep, kind.as_deref(), dry_run))?;
+                let rec = run_async(client.clip_prune(before_ms, keep, kind.as_deref(), dry_run))
+                    .map_err(|e| on_relay_err(store, e))?;
                 cloud_res = Some(rec);
             }
 
@@ -843,7 +841,8 @@ pub(super) fn handle_clip(
                 };
                 let client = RelayClient::from_credentials(&creds)?;
                 let relay_scope = if scope == "all" { "all" } else { "cloud" };
-                let rec = run_async(client.clip_delete_scoped(None, Some(relay_scope)))?;
+                let rec = run_async(client.clip_delete_scoped(None, Some(relay_scope)))
+                    .map_err(|e| on_relay_err(store, e))?;
                 cloud_deleted = rec.deleted_count;
                 cloud_freed = rec.freed_bytes;
                 cloud_quota = rec.quota;
@@ -1045,15 +1044,14 @@ pub(super) fn handle_clip(
 
         ClipCommand::RotateKey { wipe_local } => {
             require_tty(non_interactive, "clip rotate-key")?;
-            let Some(creds) = store.load_credentials()? else {
-                return Err(CoreError::new(
-                    ErrorCode::SyncOffline,
-                    "clip rotate-key requires a configured sync relay",
-                    "Configure cloud sync via 'mynote device bootstrap' first",
-                ));
-            };
+            let creds = load_active_credentials_or_err(
+                store,
+                "clip rotate-key requires a configured sync relay",
+                "Configure cloud sync via 'mynote device bootstrap' first",
+            )?;
             let client = RelayClient::from_credentials(&creds)?;
-            let (new_kid, new_gen) = run_async(rotate_clip_key_with_options(store, &client, wipe_local))?;
+            let (new_kid, new_gen) = run_async(rotate_clip_key_with_options(store, &client, wipe_local))
+                .map_err(|e| on_relay_err(store, e))?;
             let _ = try_send_ipc(
                 store.data_dir(),
                 &LocalIpcRequest::ClipPoke {
@@ -1378,7 +1376,7 @@ fn resolve_clip_bytes_cli(
             "Configure sync relay and run 'mynote clip pull'",
         )
     })?;
-    let remote_blob = run_async(client.clip_get_blob(&row.clip_id))?;
+    let remote_blob = run_async(client.clip_get_blob(&row.clip_id)).map_err(|e| on_relay_err(store, e))?;
     let cid = ClipId::parse(&row.clip_id)?;
     let ckid = ClipKid::parse(&row.clip_kid)?;
     let author_dev = DeviceId::parse(&row.device_id)?;
