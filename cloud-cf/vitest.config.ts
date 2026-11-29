@@ -8,6 +8,7 @@ export default defineConfig({
       miniflare: {
         bindings: {
           BOOTSTRAP_TOKEN: "test-bootstrap-secret-token",
+          SPACE_MASTER_SECRET: "test-space-master-secret-for-workerd-m6-3-32b!",
           ALLOW_TEST_HOOKS: "1",
         },
       },

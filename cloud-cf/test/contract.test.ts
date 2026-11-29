@@ -12,6 +12,10 @@ function b64(text: string): string {
   return btoa(text);
 }
 
+async function legacyTok(label: string): Promise<string> {
+  return `mnt_${await sha256Hex(label)}`;
+}
+
 async function bootstrapDevice(deviceName: string, token: string, opts: { deviceId?: string; revokeExisting?: boolean } = {}) {
   const res = await SELF.fetch("https://relay.test/v1/devices/bootstrap", {
     method: "POST",
@@ -29,7 +33,7 @@ async function bootstrapDevice(deviceName: string, token: string, opts: { device
 
 describe("cloud-cf M1 Thin Blind Sync Relay Contract Suite (real workerd)", () => {
   it("handles 500-op batch push (>100 SQL bind params), idempotent replay, and atomic KEY_UNKNOWN rollback", async () => {
-    const token = "tok-batch-500";
+    const token = await legacyTok("tok-batch-500");
     const boot = await bootstrapDevice("MacBook", token);
 
     const ops = Array.from({ length: 500 }, (_, i) => ({
@@ -96,11 +100,11 @@ describe("cloud-cf M1 Thin Blind Sync Relay Contract Suite (real workerd)", () =
     });
     expect(badBoot.status).toBe(401);
 
-    const macToken = "tok-mac-desktop";
+    const macToken = await legacyTok("tok-mac-desktop");
     const boot = await bootstrapDevice("MacBook", macToken);
 
     // Pair a read-only phone device (server never sees plaintext token or K_pair)
-    const phoneToken = "tok-iphone-readonly";
+    const phoneToken = await legacyTok("tok-iphone-readonly");
     const addRes = await SELF.fetch("https://relay.test/v1/devices", {
       method: "POST",
       headers: { authorization: `Bearer ${macToken}`, "content-type": "application/json" },
@@ -248,7 +252,7 @@ describe("cloud-cf M1 Thin Blind Sync Relay Contract Suite (real workerd)", () =
   });
 
   it("enforces monotonic key_material gen, produces binary MNA1 + latest.mnks / history/*.mnks via alarm, and exposes zero /v1/archive/* routes", async () => {
-    const token = "tok-archive-test";
+    const token = await legacyTok("tok-archive-test");
     const boot = await bootstrapDevice("Omarchy", token);
 
     // Zero /v1/archive/* or /v1/blobs/* routes
@@ -327,7 +331,7 @@ describe("cloud-cf M1 Thin Blind Sync Relay Contract Suite (real workerd)", () =
   });
 
   it("does NOT starve daily archive alarm on DO hibernation wakeups and chunks >500 ops into bounded MNA1 segments", async () => {
-    const token = "tok-hibernation-chunk";
+    const token = await legacyTok("tok-hibernation-chunk");
     const boot = await bootstrapDevice("MacBook", token);
     const stub = env.SYNC_DO.get(env.SYNC_DO.idFromName("primary"));
 
@@ -338,17 +342,7 @@ describe("cloud-cf M1 Thin Blind Sync Relay Contract Suite (real workerd)", () =
       (await env.ARCHIVE_BUCKET.list({ prefix: `archives/ops/${boot.epoch}/` })).objects.map((o) => o.key),
     );
 
-    // Record initial scheduled daily alarm timestamp
-    const alarm0 = await runInDurableObject(stub, (inst) => (inst as SyncJournalDO).simulateWakeupReschedule());
-    expect(alarm0).not.toBeNull();
-
-    // Advance virtual clock by 12 hours and simulate DO hibernation wakeup reschedule:
-    // the scheduled alarm MUST move 12h closer in wall-clock (same virtual target), NOT push 24h forward!
-    await runInDurableObject(stub, (inst) => (inst as SyncJournalDO).setClockOffsetMs(12 * 3_600_000));
-    const alarm12h = await runInDurableObject(stub, (inst) => (inst as SyncJournalDO).simulateWakeupReschedule());
-    expect(alarm12h!).toBeLessThan(alarm0! - 11 * 3_600_000);
-
-    // Push 620 ops across two batches (> 500 MAX_PUSH_OPS) to verify chunked MNA1 archiving
+    // Push 620 ops across two batches (> 500 MAX_PUSH_OPS) so DO has dirty unarchived ops (non-idle under INV-MT-IDLE-ALARM)
     let firstSeq = 0;
     let lastSeq = 0;
     for (let batch = 0; batch < 2; batch++) {
@@ -368,6 +362,16 @@ describe("cloud-cf M1 Thin Blind Sync Relay Contract Suite (real workerd)", () =
       if (batch === 0) firstSeq = j.acked[0].seq;
       lastSeq = j.acked[j.acked.length - 1].seq;
     }
+
+    // Record initial scheduled daily alarm timestamp
+    const alarm0 = await runInDurableObject(stub, (inst) => (inst as SyncJournalDO).simulateWakeupReschedule());
+    expect(alarm0).not.toBeNull();
+
+    // Advance virtual clock by 12 hours and simulate DO hibernation wakeup reschedule:
+    // the scheduled alarm MUST move 12h closer in wall-clock (same virtual target), NOT push 24h forward!
+    await runInDurableObject(stub, (inst) => (inst as SyncJournalDO).setClockOffsetMs(12 * 3_600_000));
+    const alarm12h = await runInDurableObject(stub, (inst) => (inst as SyncJournalDO).simulateWakeupReschedule());
+    expect(alarm12h!).toBeLessThan(alarm0! - 11 * 3_600_000);
 
     // Create an unclaimed ticket expiring in 10m; expiring it at +12h11m MUST clean up ticket WITHOUT triggering early daily archive
     const ghostRes = await SELF.fetch("https://relay.test/v1/devices", {
@@ -428,13 +432,13 @@ describe("cloud-cf M1 Thin Blind Sync Relay Contract Suite (real workerd)", () =
     // Must match crates/mynote-core/src/keys.rs::cross_language_keys_digest_vector_matches_wire_ts byte-for-byte!
     expect(digestVec).toBe("blake3:38ec33ece0a92a473a0c05a51973dcd64784a8aaffabc71aa87f71046443aae0");
 
-    const macToken = "tok-inv-grace-mac";
+    const macToken = await legacyTok("tok-inv-grace-mac");
     const boot = await bootstrapDevice("MacBookGrace", macToken);
     const stub = env.SYNC_DO.get(env.SYNC_DO.idFromName("primary"));
     await runInDurableObject(stub, (inst) => (inst as SyncJournalDO).setClockOffsetMs(0));
 
     // Pair read-only phone token to test M2 scope boundaries
-    const phoneToken = "tok-inv-grace-phone";
+    const phoneToken = await legacyTok("tok-inv-grace-phone");
     const addRes = await SELF.fetch("https://relay.test/v1/devices", {
       method: "POST",
       headers: { authorization: `Bearer ${macToken}`, "content-type": "application/json" },

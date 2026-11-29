@@ -17,6 +17,10 @@ function b64(text: string): string {
   return btoa(text);
 }
 
+async function legacyTok(label: string): Promise<string> {
+  return `mnt_${await sha256Hex(label)}`;
+}
+
 function bytesToB64(b: Uint8Array): string {
   let s = "";
   for (let i = 0; i < b.length; i++) s += String.fromCharCode(b[i]);
@@ -129,9 +133,9 @@ async function pairDevice(
 
 describe("M4a-2: Independent 100-item Clip Channel, 4-State Scopes, Streaming R2 & Live Migration", () => {
   it("INV-CLIP-ISOLATION: 105 mixed text + streaming blobs (incl. 10 MiB), eviction, 7d TTL alarm, DO rollback orphan cleanup, >10.5 MiB 413, and zero note/archive mutation", async () => {
-    const deskAToken = "tok-clip-iso-desk-a";
-    const deskBToken = "tok-clip-iso-desk-b";
-    const phoneToken = "tok-clip-iso-phone-rc";
+    const deskAToken = await legacyTok("tok-clip-iso-desk-a");
+    const deskBToken = await legacyTok("tok-clip-iso-desk-b");
+    const phoneToken = await legacyTok("tok-clip-iso-phone-rc");
     const boot = await bootstrapDevice("MacClip", deskAToken, { deviceId: "dev_clipmac00001" });
     await pairDevice(deskAToken, "OmarchyClip", "read-write", deskBToken);
     await pairDevice(deskAToken, "iPhoneClip", "read+clip", phoneToken);
@@ -514,10 +518,10 @@ describe("M4a-2: Independent 100-item Clip Channel, 4-State Scopes, Streaming R2
   });
 
   it("ephemeral: true performs 0 SQLite / 0 R2 writes, delivers only to other online read-write WS, and returns 409 NO_ONLINE_DESKTOP when none online", async () => {
-    const deskAToken = "tok-eph-desk-a";
-    const deskBToken = "tok-eph-desk-b";
-    const phoneToken = "tok-eph-phone-rc";
-    const scToken = "tok-eph-shortcut";
+    const deskAToken = await legacyTok("tok-eph-desk-a");
+    const deskBToken = await legacyTok("tok-eph-desk-b");
+    const phoneToken = await legacyTok("tok-eph-phone-rc");
+    const scToken = await legacyTok("tok-eph-shortcut");
     const stub = env.SYNC_DO.get(env.SYNC_DO.idFromName("primary"));
     await runInDurableObject(stub, (inst) => (inst as SyncJournalDO).setClockOffsetMs(0));
     await bootstrapDevice("MacEph", deskAToken, { deviceId: "dev_ephmaca00001" });
@@ -622,10 +626,10 @@ describe("M4a-2: Independent 100-item Clip Channel, 4-State Scopes, Streaming R2
   });
 
   it("SEC-09: enforces full 4-state token scope matrix across all note, key, shred, snapshot, device, WS, and clip endpoints", async () => {
-    const rwToken = "tok-sec09-rw";
-    const rcToken = "tok-sec09-readclip";
-    const cwToken = "tok-sec09-clipwrite";
-    const roToken = "tok-sec09-read";
+    const rwToken = await legacyTok("tok-sec09-rw");
+    const rcToken = await legacyTok("tok-sec09-readclip");
+    const cwToken = await legacyTok("tok-sec09-clipwrite");
+    const roToken = await legacyTok("tok-sec09-read");
 
     const boot = await bootstrapDevice("MacSec09", rwToken);
     const rcId = await pairDevice(rwToken, "PhoneRC", "read+clip", rcToken);
@@ -791,8 +795,8 @@ describe("M4a-2: Independent 100-item Clip Channel, 4-State Scopes, Streaming R2
   });
 
   it("POST /v1/keys supports monotonic clip_key CAS + clear_clips: true without altering computeKeysDigest", async () => {
-    const deskAToken = "tok-ck-desk-a";
-    const deskBToken = "tok-ck-desk-b";
+    const deskAToken = await legacyTok("tok-ck-desk-a");
+    const deskBToken = await legacyTok("tok-ck-desk-b");
     await bootstrapDevice("MacCK", deskAToken);
     await pairDevice(deskAToken, "OmarchyCK", "read-write", deskBToken);
 

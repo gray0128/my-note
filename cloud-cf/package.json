@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "wrangler dev",
+    "issue-invite": "node --experimental-strip-types scripts/issue-invite.ts",
     "test": "vitest run",
     "typecheck": "tsc --noEmit"
   },
