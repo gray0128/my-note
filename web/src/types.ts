@@ -524,6 +524,7 @@ export interface LocalSpaceCreateResponse {
   readonly epoch: string;
   readonly sync_url: string;
   readonly space_quota: SpaceQuotaDto | null;
+  readonly recovery_words?: string | null;
 }
 
 export interface LocalSpaceClaimResponse {

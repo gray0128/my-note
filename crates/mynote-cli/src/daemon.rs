@@ -85,6 +85,7 @@ pub struct DaemonState {
     pub sessions: Mutex<HashSet<String>>,
     pub trash_confirm_nonces: Mutex<HashMap<String, PendingTrashAction>>,
     pub device_confirm_nonces: Mutex<HashMap<String, PendingDeviceAction>>,
+    pub known_buffer_ids: Mutex<HashSet<String>>,
     pub ws_tx: broadcast::Sender<String>,
     pub ipc_event_tx: broadcast::Sender<IpcSubscribeEvent>,
     pub reactor_event_tx: broadcast::Sender<IpcSubscribeEvent>,
@@ -237,10 +238,21 @@ impl DaemonState {
             let store = self.store.lock().unwrap();
             store.list_buffers().unwrap_or_default()
         };
+        let mut del_set: HashSet<String> = deleted_ids.into_iter().collect();
+        {
+            let mut known = self.known_buffer_ids.lock().unwrap();
+            let current_ids: HashSet<String> = bufs.iter().map(|b| b.id.clone()).collect();
+            for old_id in known.difference(&current_ids) {
+                del_set.insert(old_id.clone());
+            }
+            *known = current_ids;
+        }
+        let mut merged_deleted: Vec<String> = del_set.into_iter().collect();
+        merged_deleted.sort();
         self.broadcast_json(serde_json::json!({
             "type": "buffers_changed",
             "upserted": bufs,
-            "deleted_ids": deleted_ids
+            "deleted_ids": merged_deleted
         }));
         self.broadcast_sync_and_trash();
     }
@@ -948,6 +960,12 @@ pub async fn start_daemon_with_clipboard_and_plugins_dir(
         store.load_credentials().ok().flatten()
     };
     let initial_watch_cfg = load_persisted_watch_config(&store);
+    let initial_buf_ids: HashSet<String> = store
+        .list_buffers()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|b| b.id)
+        .collect();
     let (creds_tx, creds_rx) = watch::channel(initial_creds);
     let (clip_watch_tx, _) = watch::channel(initial_watch_cfg.clone());
     let state = Arc::new(DaemonState {
@@ -957,6 +975,7 @@ pub async fn start_daemon_with_clipboard_and_plugins_dir(
         sessions: Mutex::new(HashSet::new()),
         trash_confirm_nonces: Mutex::new(HashMap::new()),
         device_confirm_nonces: Mutex::new(HashMap::new()),
+        known_buffer_ids: Mutex::new(initial_buf_ids),
         ws_tx,
         ipc_event_tx,
         reactor_event_tx,
@@ -3275,7 +3294,9 @@ async fn dispatch_ipc_request(state: &Arc<DaemonState>, req: LocalIpcRequest) ->
         LocalIpcRequest::Poke { fast_flush: _ } => {
             let (bufs_updated, new_creds, refreshed_blocks, refreshed_ipc_events) = {
                 let mut store = state.store.lock().unwrap();
+                let prev_device_id = store.device_id().clone();
                 let changed = store.reload_smks_from_disk().unwrap_or(false);
+                let device_changed = *store.device_id() != prev_device_id;
                 let (bufs_changed, blocks, ipc_events) = if changed {
                     let (bc, updated_ids) = store.rematerialize_unavailable().unwrap_or((false, Vec::new()));
                     let details: Vec<_> = updated_ids
@@ -3306,7 +3327,12 @@ async fn dispatch_ipc_request(state: &Arc<DaemonState>, req: LocalIpcRequest) ->
                 } else {
                     store.load_credentials().ok().flatten()
                 };
-                (bufs_changed, creds, blocks, ipc_events)
+                (
+                    bufs_changed || changed || device_changed,
+                    creds,
+                    blocks,
+                    ipc_events,
+                )
             };
             let has_creds = new_creds.is_some();
             if *state.creds_tx.borrow() != new_creds {

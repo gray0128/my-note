@@ -840,6 +840,16 @@ impl std::fmt::Debug for ClipWriteSecret {
     }
 }
 
+fn cleanup_fallback_after_keychain_store(stored_in_keychain: bool, fallback_path: &Path) -> bool {
+    if stored_in_keychain {
+        if fallback_path.exists() {
+            let _ = std::fs::remove_file(fallback_path);
+        }
+        return true;
+    }
+    false
+}
+
 pub fn save_clip_write_secret(data_dir: &Path, secret: &ClipWriteSecret) -> Result<(), CoreError> {
     let json = zeroize::Zeroizing::new(serde_json::to_string(secret).map_err(|e| {
         CoreError::new(
@@ -848,22 +858,20 @@ pub fn save_clip_write_secret(data_dir: &Path, secret: &ClipWriteSecret) -> Resu
             "serialize clip_write secret",
         )
     })?);
+    let fallback_path = data_dir.join("clip_write_key.local.json");
     if should_use_os_keychain(data_dir) {
         let acct = keychain_account(data_dir);
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
-        if os_store_secret("mynote.clip_write_secret", &acct, &json) {
-            return Ok(());
-        }
-        #[cfg(windows)]
-        if win_sec::win_cred_write("mynote.clip_write_secret", &acct, &json) {
+        if cleanup_fallback_after_keychain_store(
+            os_store_secret("mynote.clip_write_secret", &acct, &json),
+            &fallback_path,
+        ) {
             return Ok(());
         }
     }
-    let fallback_path = data_dir.join("clip_write_key.local.json");
     #[cfg(windows)]
     {
         use base64::Engine;
-        if let Ok(sealed) = win_sec::dpapi_protect(json.as_bytes()) {
+        if let Ok(sealed) = dpapi_protect(json.as_bytes()) {
             let env = DpapiEnvelope {
                 v: 1,
                 dpapi_b64: base64::engine::general_purpose::STANDARD.encode(sealed),
@@ -1007,5 +1015,43 @@ mod tests {
         let multiline = "{\n  \"sync_url\": \"https://note.example.com\",\n  \"device_token\": \"mnt_abc\",\n  \"scope\": \"read-write\"\n}";
         let hex_encoded: String = multiline.as_bytes().iter().map(|b| format!("{b:02x}")).collect();
         assert_eq!(decode_keychain_secret(&hex_encoded).as_deref(), Some(multiline));
+    }
+
+    #[test]
+    fn clip_write_secret_roundtrip_redacts_debug_and_cleans_stale_fallback() {
+        let mut rnd = [0u8; 8];
+        getrandom::fill(&mut rnd).unwrap();
+        let hex: String = rnd.iter().map(|b| format!("{b:02x}")).collect();
+        let dir = std::env::temp_dir().join(format!("mynote-cred-test-{hex}"));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let secret = ClipWriteSecret {
+            clip_kid: "01JDF900000000000000000077".to_string(),
+            clip_key_b64: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=".to_string(),
+        };
+        let dbg = format!("{secret:?}");
+        assert!(dbg.contains("01JDF900000000000000000077"));
+        assert!(!dbg.contains("AAAA"));
+        assert!(dbg.contains("<redacted>"));
+
+        save_clip_write_secret(&dir, &secret).unwrap();
+        let fallback_path = dir.join("clip_write_key.local.json");
+        assert!(fallback_path.exists());
+        let loaded = load_clip_write_secret(&dir).unwrap().expect("loaded secret");
+        assert_eq!(loaded, secret);
+
+        // If OS keychain store fails, fallback file must survive; once OS keychain store succeeds, stale fallback is removed.
+        assert!(!cleanup_fallback_after_keychain_store(false, &fallback_path));
+        assert!(fallback_path.exists());
+        assert!(cleanup_fallback_after_keychain_store(true, &fallback_path));
+        assert!(!fallback_path.exists());
+
+        save_clip_write_secret(&dir, &secret).unwrap();
+        assert!(fallback_path.exists());
+        delete_clip_write_secret(&dir);
+        assert!(!fallback_path.exists());
+        assert!(load_clip_write_secret(&dir).unwrap().is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

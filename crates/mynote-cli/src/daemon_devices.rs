@@ -775,15 +775,13 @@ pub(super) async fn handle_space_create(
         };
     drop(invite_code);
 
-    if let Err(e) =
-        state
-            .store
-            .lock()
-            .unwrap()
-            .bind_invited_space(&receipt.space_id, &receipt.space_locator, &creds)
-    {
-        return core_err_to_response(e);
-    }
+    let recovery_words_once = {
+        let mut store = state.store.lock().unwrap();
+        if let Err(e) = store.bind_invited_space(&receipt.space_id, &receipt.space_locator, &creds) {
+            return core_err_to_response(e);
+        }
+        store.initial_recovery_words.take().map(Zeroizing::new)
+    };
 
     drop(_cf);
     drop(_sf);
@@ -797,15 +795,56 @@ pub(super) async fn handle_space_create(
     state.broadcast_buffers_snapshot(Vec::new());
     state.broadcast_sync_and_trash();
 
-    ok_json(serde_json::json!({
-        "space_id": receipt.space_id,
-        "space_locator": receipt.space_locator,
-        "device_id": receipt.device_id,
-        "scope": receipt.scope,
-        "epoch": receipt.epoch,
-        "sync_url": receipt.sync_url,
-        "space_quota": receipt.space_quota,
-    }))
+    #[derive(serde::Serialize)]
+    struct LocalSpaceCreatePayload<'a> {
+        space_id: &'a str,
+        space_locator: &'a str,
+        device_id: &'a str,
+        scope: &'a str,
+        epoch: &'a str,
+        sync_url: &'a str,
+        space_quota: &'a Option<crate::sync_client::SpaceQuotaDto>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        recovery_words: Option<&'a str>,
+    }
+    #[derive(serde::Serialize)]
+    struct Envelope<'a> {
+        ok: bool,
+        data: LocalSpaceCreatePayload<'a>,
+        error: Option<()>,
+    }
+
+    let env = Envelope {
+        ok: true,
+        data: LocalSpaceCreatePayload {
+            space_id: &receipt.space_id,
+            space_locator: &receipt.space_locator,
+            device_id: &receipt.device_id,
+            scope: &receipt.scope,
+            epoch: &receipt.epoch,
+            sync_url: &receipt.sync_url,
+            space_quota: &receipt.space_quota,
+            recovery_words: recovery_words_once.as_deref().map(String::as_str),
+        },
+        error: None,
+    };
+    let body_bytes = match serde_json::to_vec(&env) {
+        Ok(b) => b,
+        Err(e) => {
+            return core_err_to_response(CoreError::new(
+                ErrorCode::IntegrityError,
+                e.to_string(),
+                "encode space create response",
+            ));
+        }
+    };
+    drop(recovery_words_once);
+    (
+        StatusCode::OK,
+        [(axum::http::header::CONTENT_TYPE, "application/json")],
+        body_bytes,
+    )
+        .into_response()
 }
 
 #[derive(Deserialize)]

@@ -1606,7 +1606,7 @@ export class MyNoteApp {
     } else if (frame.type === "buffers_changed") {
       const del = new Set(frame.deleted_ids);
       this.upsertBuffers(frame.upserted, frame.deleted_ids);
-      if (this.activeBufferId && del.has(this.activeBufferId)) {
+      if ((this.activeBufferId && del.has(this.activeBufferId)) || (!this.activeBufferId && this.buffers.length > 0)) {
         const fallback = this.buffers[0]?.id ?? null;
         if (fallback) {
           void this.switchBuffer(fallback);

@@ -257,13 +257,18 @@ def main() -> None:
     tmp_desk_a = tmp_root / "desk_a"
     tmp_desk_dirty = tmp_root / "desk_dirty"
     tmp_desk_b = tmp_root / "desk_b"
-    for d in (tmp_wrangler, tmp_creator, tmp_desk_dirty, tmp_desk_b):
+    tmp_ui_creator = tmp_root / "ui_creator"
+    tmp_desk_cli_claim = tmp_root / "desk_cli_claim"
+    tmp_clip_write = tmp_root / "clip_write_helper"
+    for d in (tmp_wrangler, tmp_creator, tmp_desk_dirty, tmp_desk_b, tmp_ui_creator, tmp_desk_cli_claim, tmp_clip_write):
         d.mkdir(parents=True, exist_ok=True)
 
     wrangler_log = tmp_root / "wrangler.log"
     daemon_a_log = tmp_root / "daemon_a.log"
     daemon_dirty_log = tmp_root / "daemon_dirty.log"
     daemon_b_log = tmp_root / "daemon_b.log"
+    daemon_ui_creator_log = tmp_root / "daemon_ui_creator.log"
+    daemon_cli_claim_log = tmp_root / "daemon_cli_claim.log"
 
     wrangler_bin = CLOUD_DIR / "node_modules" / ".bin" / "wrangler"
     assert wrangler_bin.exists(), f"wrangler missing at {wrangler_bin}"
@@ -272,10 +277,14 @@ def main() -> None:
     daemon_a_f = None
     daemon_dirty_f = None
     daemon_b_f = None
+    daemon_ui_creator_f = None
+    daemon_cli_claim_f = None
     wrangler: subprocess.Popen | None = None
     daemon_a: subprocess.Popen | None = None
     daemon_dirty: subprocess.Popen | None = None
     daemon_b: subprocess.Popen | None = None
+    daemon_ui_creator: subprocess.Popen | None = None
+    daemon_cli_claim: subprocess.Popen | None = None
     proxy: BootstrapCaptureProxy | None = None
 
     try:
@@ -533,10 +542,106 @@ def main() -> None:
         daemon_b_pid_before = daemon_b.pid
         wait_for_open_url(tmp_desk_b)
 
+        # Start fresh daemon for Desktop UI `POST /v1/local/space/create` one-time 24-word recovery bundle test
+        inv_ui_proc = subprocess.run(
+            [
+                "node",
+                "--experimental-strip-types",
+                "scripts/issue-invite.ts",
+                "--url",
+                relay_url,
+                "--label",
+                "Bob-UI-Fresh-Create",
+            ],
+            cwd=str(CLOUD_DIR),
+            env={**os.environ, "SPACE_MASTER_SECRET": space_master_secret},
+            text=True,
+            capture_output=True,
+            check=True,
+            timeout=15,
+        )
+        invite_code_ui = json.loads(inv_ui_proc.stdout)["invite_code"]
+        daemon_ui_creator_f = open(daemon_ui_creator_log, "w", encoding="utf-8")
+        daemon_ui_creator = subprocess.Popen(
+            [str(BIN), "--data-dir", str(tmp_ui_creator), "daemon", "--port", "0"],
+            stdin=subprocess.DEVNULL,
+            stdout=daemon_ui_creator_f,
+            stderr=subprocess.STDOUT,
+        )
+        wait_for_open_url(tmp_ui_creator)
+
+        # Start fresh unclaimed daemon for CLI `mynote device claim` + live `Poke` buffer snapshot test
+        daemon_cli_claim_f = open(daemon_cli_claim_log, "w", encoding="utf-8")
+        daemon_cli_claim = subprocess.Popen(
+            [str(BIN), "--data-dir", str(tmp_desk_cli_claim), "daemon", "--port", "0"],
+            stdin=subprocess.DEVNULL,
+            stdout=daemon_cli_claim_f,
+            stderr=subprocess.STDOUT,
+        )
+        wait_for_open_url(tmp_desk_cli_claim)
+
         with sync_playwright() as p:
             chromium = p.chromium.launch()
             webkit = p.webkit.launch()
             try:
+                # P0 Gate: Fresh daemon Desktop UI `POST /v1/local/space/create` returns 24-word recovery bundle
+                # ONCE alongside `space_locator` (never on bootstrap/listDevices, never logged) and scrubs on close!
+                open_url_ui_c, _ = wait_for_open_url(tmp_ui_creator)
+                ctx_ui_c = chromium.new_context()
+                page_ui_c = ctx_ui_c.new_page()
+                page_ui_c.goto(open_url_ui_c, wait_until="networkidle", timeout=20000)
+                pre_boot_check = page_ui_c.evaluate(
+                    """async () => {
+                      const b = await (await fetch("/v1/local/bootstrap")).text();
+                      const d = await (await fetch("/v1/local/devices")).text();
+                      return { hasWordsKey: b.includes("recovery_words") || d.includes("recovery_words") };
+                    }"""
+                )
+                assert pre_boot_check["hasWordsKey"] is False
+
+                page_ui_c.click('[data-testid="sync-pill"]')
+                page_ui_c.wait_for_selector('[data-testid="space-create-invite"]', timeout=10000)
+                page_ui_c.fill('[data-testid="space-create-invite"]', invite_code_ui)
+                page_ui_c.fill('[data-testid="space-create-name"]', "Bob-Fresh-UI")
+                page_ui_c.click('[data-testid="space-create-submit"]')
+                page_ui_c.wait_for_selector('[data-testid="space-recovery-words-value"]', timeout=15000)
+                ui_words = " ".join(
+                    (page_ui_c.text_content('[data-testid="space-recovery-words-value"]') or "").strip().split()
+                )
+                ui_locator = (page_ui_c.text_content('[data-testid="space-locator-value"]') or "").strip()
+                assert len(ui_words.split()) == 24, f"expected 24 words in UI space create card, got: {ui_words!r}"
+                assert ui_locator.startswith("mynote-space:v1:")
+
+                # Verify those 24 words genuinely unseal the fresh daemon's RecoveryKeyringV1 via `recovery drill`
+                rc_ui_drill, out_ui_drill = run_pty_cmd(
+                    tmp_ui_creator,
+                    ["recovery", "drill"],
+                    [("Enter 24-word recovery bundle for offline drill:", ui_words)],
+                )
+                assert rc_ui_drill == 0, f"recovery drill with UI-returned 24 words failed ({rc_ui_drill}):\n{out_ui_drill}"
+
+                # Verify never exposed on subsequent `/v1/local/devices` or `/v1/local/bootstrap` or daemon logs, and scrubbed on close
+                post_leak_check = page_ui_c.evaluate(
+                    """async (firstThreeWords) => {
+                      const b = await (await fetch("/v1/local/bootstrap")).text();
+                      const d = await (await fetch("/v1/local/devices")).text();
+                      return b.includes("recovery_words") || d.includes("recovery_words") || b.includes(firstThreeWords) || d.includes(firstThreeWords);
+                    }""",
+                    " ".join(ui_words.split()[:3]),
+                )
+                assert post_leak_check is False, "recovery_words MUST NEVER appear on bootstrap or listDevices"
+                page_ui_c.click('[data-testid="devices-modal-close"]')
+                assert page_ui_c.query_selector('[data-testid="space-recovery-words-value"]') is None
+                page_ui_c.click('[data-testid="sync-pill"]')
+                page_ui_c.wait_for_selector('[data-testid="devices-space-quota"]', timeout=10000)
+                assert page_ui_c.query_selector('[data-testid="space-recovery-words-value"]') is None
+                ctx_ui_c.close()
+                stop_proc(daemon_ui_creator)
+                daemon_ui_creator = None
+                daemon_ui_creator_f.flush()
+                ui_creator_logs = daemon_ui_creator_log.read_text(encoding="utf-8", errors="replace")
+                assert " ".join(ui_words.split()[:3]) not in ui_creator_logs, "24 words must NEVER be logged!"
+
                 # Open Desktop-A UI & generate `read-write` pairing ticket for Desktop-B
                 open_url_a, _ = wait_for_open_url(tmp_desk_a)
                 ctx_a = chromium.new_context()
@@ -653,7 +758,41 @@ def main() -> None:
                     f'() => document.body.innerText.includes("{b_canary}")',
                     timeout=15000,
                 )
-                print("[sec-mt-04] 3. Part ② passed: dirty store 409 guard + fresh daemon pre-join backup & live hot-swap")
+
+                # CLI `mynote device claim` on `UnclaimedFresh` daemon-initialized directory + live `Poke` WS refresh!
+                open_url_cli_c, _ = wait_for_open_url(tmp_desk_cli_claim)
+                ctx_cli_c = chromium.new_context()
+                page_cli_c = ctx_cli_c.new_page()
+                page_cli_c.goto(open_url_cli_c, wait_until="networkidle", timeout=20000)
+
+                page_a.click('[data-testid="devices-add-btn"]')
+                page_a.fill('[data-testid="devices-add-name"]', "Desktop-CLI-Claim")
+                page_a.click('[data-testid="devices-scope-option-read-write"]')
+                page_a.click('[data-testid="devices-add-submit"]')
+                page_a.wait_for_selector('[data-testid="devices-qr-svg-host"] svg.devices-qr-svg', timeout=10000)
+                cli_claim_pair_code = (
+                    page_a.text_content('[data-testid="devices-pairing-code"]') or ""
+                ).strip()
+                page_a.click('[data-testid="devices-qr-done-btn"]')
+
+                rc_cli_claim, out_cli_claim = run_pty_cmd(
+                    tmp_desk_cli_claim,
+                    ["--json", "device", "claim"],
+                    [("Paste pairing/refresh code", cli_claim_pair_code)],
+                )
+                assert rc_cli_claim == 0, (
+                    f"CLI `device claim` on UnclaimedFresh daemon dir failed ({rc_cli_claim}):\n{out_cli_claim}"
+                )
+                cli_claim_backups = list((tmp_desk_cli_claim / "backups").glob("pre-join-*.db"))
+                assert len(cli_claim_backups) >= 1 and cli_claim_backups[0].stat().st_size > 0
+                page_cli_c.wait_for_function(
+                    '() => document.body.innerText.includes("M6_4_OFFLINE_NOTE_BEFORE_CREATE")',
+                    timeout=15000,
+                )
+                ctx_cli_c.close()
+                stop_proc(daemon_cli_claim)
+                daemon_cli_claim = None
+                print("[sec-mt-04] 3. Part ② passed: dirty store 409 guard + UI & CLI UnclaimedFresh pre-join backup & live hot-swap")
 
                 # ------------------------------------------------------------------
                 # PART ③: Mobile WebKit PWA (`read+clip`) + `F-MT-03` ClipKey refresh +
@@ -727,7 +866,75 @@ def main() -> None:
                 assert idb_before["counts"]["device_keystore"] >= 1
                 assert idb_before["counts"]["blocks"] >= 1
 
-                # Refresh Desktop-A device list and revoke BOTH Mobile-Invited-PWA & Desktop-B
+                # Switch Mobile WebKit PWA to Clipboard tab and verify pre-rotation clip is decrypted
+                page_pwa.click('[data-testid="pwa-tab-clip"]')
+                page_pwa.wait_for_function(
+                    '() => (document.querySelector(\'[data-testid="pwa-clip-list"]\')?.innerText || "").includes("M6_4_INVITED_CLIP_ALPHA")',
+                    timeout=15000,
+                )
+
+                # Pair a `clip-write` helper (`0` SMKs, standalone `ClipWriteSecret`) on an `UnclaimedFresh` dir!
+                subprocess.run(
+                    [str(BIN), "--data-dir", str(tmp_clip_write), "--json", "ls"],
+                    check=True,
+                    capture_output=True,
+                    timeout=15,
+                )
+                page_a.click('[data-testid="devices-add-btn"]')
+                page_a.fill('[data-testid="devices-add-name"]', "Helper-ClipWrite")
+                page_a.click('[data-testid="devices-scope-option-clip-write"]')
+                page_a.click('[data-testid="devices-add-submit"]')
+                page_a.wait_for_selector('[data-testid="devices-qr-svg-host"] svg.devices-qr-svg', timeout=10000)
+                cw_pair_code = (page_a.text_content('[data-testid="devices-pairing-code"]') or "").strip()
+                page_a.click('[data-testid="devices-qr-done-btn"]')
+
+                rc_cw_claim, out_cw_claim = run_pty_cmd(
+                    tmp_clip_write,
+                    ["--json", "device", "claim"],
+                    [("Paste pairing/refresh code", cw_pair_code)],
+                )
+                assert rc_cw_claim == 0, f"clip-write claim failed ({rc_cw_claim}):\n{out_cw_claim}"
+                cw_secret_file = tmp_clip_write / "clip_write_key.local.json"
+                assert cw_secret_file.exists(), "expected ClipWriteSecret file in temp dir"
+                initial_cw_kid = json.loads(cw_secret_file.read_text(encoding="utf-8"))["clip_kid"]
+                cw_smk_file = json.loads((tmp_clip_write / "smk_keyring.local.json").read_text(encoding="utf-8"))
+                assert cw_smk_file["generations"] == {}, f"clip-write device MUST hold 0 SMKs, got: {cw_smk_file}"
+
+                subprocess.run(
+                    [str(BIN), "--data-dir", str(tmp_clip_write), "clip", "push", "--text", "M6_4_CLIP_WRITE_PRE_ROTATE"],
+                    check=True,
+                    capture_output=True,
+                    timeout=15,
+                )
+                pulled_pre = subprocess.run(
+                    [str(BIN), "--data-dir", str(tmp_desk_a), "clip", "pull", "--raw"],
+                    text=True,
+                    capture_output=True,
+                    check=True,
+                    timeout=15,
+                ).stdout
+                assert pulled_pre == "M6_4_CLIP_WRITE_PRE_ROTATE", f"expected pre-rotate clip-write payload, got {pulled_pre!r}"
+
+                # F-MT-03 Gate: Rotate ClipKey on Desktop-A -> push post-rotate clip -> refresh BOTH
+                # `Mobile-Invited-PWA` (`read+clip`, exercising `pwaApp.ts` `clipRotated` branch) AND
+                # `Helper-ClipWrite` (`clip-write`, exercising `ClipWriteSecret` refresh)!
+                rc_rot, out_rot = run_pty_cmd(
+                    tmp_desk_a,
+                    ["--json", "clip", "rotate-key"],
+                    [],
+                )
+                assert rc_rot == 0, f"clip rotate-key failed ({rc_rot}):\n{out_rot}"
+                rotated_clip_kid = json.loads(out_rot[out_rot.index("{") :])["data"]["clip_kid"]
+                assert rotated_clip_kid != initial_cw_kid
+
+                subprocess.run(
+                    [str(BIN), "--data-dir", str(tmp_desk_a), "clip", "push", "--text", "M6_4_POST_ROTATE_CLIP_BRAVO"],
+                    check=True,
+                    capture_output=True,
+                    timeout=15,
+                )
+
+                # Refresh Desktop-A device list to discover all device IDs
                 page_a.click('[data-testid="devices-sync-now-btn"]')
                 page_a.wait_for_timeout(500)
                 ids_map = page_a.evaluate(
@@ -738,6 +945,8 @@ def main() -> None:
                         const txt = row.textContent || '';
                         if (txt.includes('Mobile-Invited-PWA')) out.pwa = id;
                         if (txt.includes('Desktop-B')) out.deskB = id;
+                        if (txt.includes('Desktop-CLI-Claim')) out.deskCliClaim = id;
+                        if (txt.includes('Helper-ClipWrite')) out.clipWrite = id;
                         if (row.classList.contains('is-current')) out.deskA = id;
                       }
                       return out;
@@ -745,9 +954,80 @@ def main() -> None:
                 )
                 assert ids_map.get("pwa", "").startswith("dev_"), f"missing pwa row: {ids_map}"
                 assert ids_map.get("deskB", "").startswith("dev_"), f"missing deskB row: {ids_map}"
+                assert ids_map.get("deskCliClaim", "").startswith("dev_"), f"missing deskCliClaim row: {ids_map}"
+                assert ids_map.get("clipWrite", "").startswith("dev_"), f"missing clipWrite row: {ids_map}"
                 assert ids_map.get("deskA", "").startswith("dev_"), f"missing deskA row: {ids_map}"
 
-                # Revoke Mobile-Invited-PWA
+                # 1) Issue `device refresh` QR on Desktop-A for `Mobile-Invited-PWA` (`read+clip`) & apply in WebKit PWA
+                page_a.click(f'[data-testid="device-refresh-{ids_map["pwa"]}"]')
+                page_a.wait_for_selector('[data-testid="devices-qr-svg-host"] svg.devices-qr-svg', timeout=10000)
+                pwa_refresh_code = (page_a.text_content('[data-testid="devices-pairing-code"]') or "").strip()
+                assert pwa_refresh_code.startswith("mynote-pair:v1:")
+                page_a.click('[data-testid="devices-qr-done-btn"]')
+
+                page_pwa.click('[data-testid="pwa-keys-btn"]')
+                page_pwa.fill(".modal-card .pwa-pair-input", pwa_refresh_code)
+                page_pwa.click('.modal-card button[type="submit"]')
+                page_pwa.wait_for_function(
+                    """() => {
+                      const txt = document.querySelector('[data-testid="pwa-clip-list"]')?.innerText || "";
+                      return txt.includes("M6_4_POST_ROTATE_CLIP_BRAVO") && !txt.includes("M6_4_INVITED_CLIP_ALPHA");
+                    }""",
+                    timeout=15000,
+                )
+
+                # Bidirectional verification: send clip FROM refreshed WebKit PWA under rotated ClipKey -> pull on Desktop-A!
+                page_pwa.fill('[data-testid="pwa-clip-textarea"]', "M6_4_PWA_SENT_UNDER_ROTATED_KEY")
+                page_pwa.click('[data-testid="pwa-clip-send"]')
+                page_pwa.wait_for_function(
+                    '() => (document.querySelector(\'[data-testid="pwa-clip-list"]\')?.innerText || "").includes("M6_4_PWA_SENT_UNDER_ROTATED_KEY")',
+                    timeout=15000,
+                )
+                pulled_from_pwa = subprocess.run(
+                    [str(BIN), "--data-dir", str(tmp_desk_a), "clip", "pull", "--raw"],
+                    text=True,
+                    capture_output=True,
+                    check=True,
+                    timeout=15,
+                ).stdout
+                assert pulled_from_pwa == "M6_4_PWA_SENT_UNDER_ROTATED_KEY", (
+                    f"expected Desktop-A to decrypt PWA post-refresh clip, got {pulled_from_pwa!r}"
+                )
+
+                # 2) Issue `device refresh` QR on Desktop-A for `Helper-ClipWrite` (`clip-write`) & claim via CLI
+                page_a.click(f'[data-testid="device-refresh-{ids_map["clipWrite"]}"]')
+                page_a.wait_for_selector('[data-testid="devices-qr-svg-host"] svg.devices-qr-svg', timeout=10000)
+                cw_refresh_code = (page_a.text_content('[data-testid="devices-pairing-code"]') or "").strip()
+                page_a.click('[data-testid="devices-qr-done-btn"]')
+
+                rc_cw_ref, out_cw_ref = run_pty_cmd(
+                    tmp_clip_write,
+                    ["--json", "device", "claim"],
+                    [("Paste pairing/refresh code", cw_refresh_code)],
+                )
+                assert rc_cw_ref == 0, f"clip-write refresh claim failed ({rc_cw_ref}):\n{out_cw_ref}"
+                refreshed_cw_kid = json.loads(cw_secret_file.read_text(encoding="utf-8"))["clip_kid"]
+                assert refreshed_cw_kid == rotated_clip_kid
+                assert json.loads((tmp_clip_write / "smk_keyring.local.json").read_text(encoding="utf-8"))["generations"] == {}
+
+                subprocess.run(
+                    [str(BIN), "--data-dir", str(tmp_clip_write), "clip", "push", "--text", "M6_4_CLIP_WRITE_AFTER_REFRESH"],
+                    check=True,
+                    capture_output=True,
+                    timeout=15,
+                )
+                pulled_cw_after = subprocess.run(
+                    [str(BIN), "--data-dir", str(tmp_desk_a), "clip", "pull", "--raw"],
+                    text=True,
+                    capture_output=True,
+                    check=True,
+                    timeout=15,
+                ).stdout
+                assert pulled_cw_after == "M6_4_CLIP_WRITE_AFTER_REFRESH", (
+                    f"expected post-refresh clip-write payload, got {pulled_cw_after!r}"
+                )
+
+                # Revoke Mobile-Invited-PWA, Helper-ClipWrite, Desktop-CLI-Claim, and Desktop-B
                 page_a.click(f'[data-testid="device-revoke-{ids_map["pwa"]}"]')
                 page_a.click('[data-testid="revoke-reason-lost"]')
                 page_a.click('[data-testid="devices-revoke-prepare-btn"]')
@@ -755,12 +1035,12 @@ def main() -> None:
                 page_a.click('[data-testid="devices-revoke-commit-btn"]')
                 page_a.wait_for_selector('[data-testid="devices-followup-banner"]', timeout=10000)
 
-                # Revoke Desktop-B
-                page_a.click(f'[data-testid="device-revoke-{ids_map["deskB"]}"]')
-                page_a.click('[data-testid="devices-revoke-prepare-btn"]')
-                page_a.wait_for_selector('[data-testid="devices-revoke-commit-btn"]', timeout=10000)
-                page_a.click('[data-testid="devices-revoke-commit-btn"]')
-                page_a.wait_for_timeout(400)
+                for target_key in ("clipWrite", "deskCliClaim", "deskB"):
+                    page_a.click(f'[data-testid="device-revoke-{ids_map[target_key]}"]')
+                    page_a.click('[data-testid="devices-revoke-prepare-btn"]')
+                    page_a.wait_for_selector('[data-testid="devices-revoke-commit-btn"]', timeout=10000)
+                    page_a.click('[data-testid="devices-revoke-commit-btn"]')
+                    page_a.wait_for_timeout(300)
 
                 # Verify `LAST_ADMIN_DEVICE_REFUSED` (HTTP 409) when Desktop-A (now sole admin!) attempts self-revoke
                 last_admin_check = page_a.evaluate(
@@ -863,11 +1143,13 @@ def main() -> None:
                 proxy.stop()
             except Exception:
                 pass
+        stop_proc(daemon_cli_claim)
+        stop_proc(daemon_ui_creator)
         stop_proc(daemon_b)
         stop_proc(daemon_dirty)
         stop_proc(daemon_a)
         stop_proc(wrangler)
-        for fh in (daemon_b_f, daemon_dirty_f, daemon_a_f, wrangler_f):
+        for fh in (daemon_cli_claim_f, daemon_ui_creator_f, daemon_b_f, daemon_dirty_f, daemon_a_f, wrangler_f):
             if fh is not None:
                 try:
                     fh.close()

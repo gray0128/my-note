@@ -2823,6 +2823,39 @@ impl RelayClient {
     }
 }
 
+fn unwrap_clip_write_secret(
+    data_dir: &std::path::Path,
+) -> Result<Option<mynote_store::UnwrappedClipKey>, CoreError> {
+    let Some(sec) = mynote_store::load_clip_write_secret(data_dir)? else {
+        return Ok(None);
+    };
+    let ck = ClipKid::parse(&sec.clip_kid)?;
+    let decoded = Zeroizing::new(
+        base64::engine::general_purpose::STANDARD
+            .decode(&sec.clip_key_b64)
+            .map_err(|e| {
+                CoreError::new(
+                    ErrorCode::IntegrityError,
+                    format!("corrupt clip_write ClipKey base64: {e}"),
+                    "Refresh clip-write pairing code",
+                )
+            })?,
+    );
+    if decoded.len() != 32 {
+        return Err(CoreError::new(
+            ErrorCode::IntegrityError,
+            format!(
+                "corrupt clip_write ClipKey length {} (expected 32)",
+                decoded.len()
+            ),
+            "Refresh clip-write pairing code",
+        ));
+    }
+    let mut key_arr = Zeroizing::new([0u8; 32]);
+    key_arr.copy_from_slice(&decoded);
+    Ok(Some((ck, key_arr, 1)))
+}
+
 /// Ensure a valid `(ClipKid, ClipKey, gen)` exists locally and on the relay.
 /// Syncs from remote `GET /v1/keys` if already published by another desktop, otherwise mints
 /// a fresh `gen = 1` `ClipKey`, wraps it with current SMK, pushes to `POST /v1/keys`, and persists locally.
@@ -2833,32 +2866,8 @@ pub async fn ensure_clip_key(
     if let Some(local) = store.unwrap_local_clip_key()? {
         return Ok(local);
     }
-    if let Some(sec) = mynote_store::load_clip_write_secret(store.data_dir())? {
-        let ck = ClipKid::parse(&sec.clip_kid)?;
-        let decoded = Zeroizing::new(
-            base64::engine::general_purpose::STANDARD
-                .decode(&sec.clip_key_b64)
-                .map_err(|e| {
-                    CoreError::new(
-                        ErrorCode::IntegrityError,
-                        format!("corrupt clip_write ClipKey base64: {e}"),
-                        "Refresh clip-write pairing code",
-                    )
-                })?,
-        );
-        if decoded.len() != 32 {
-            return Err(CoreError::new(
-                ErrorCode::IntegrityError,
-                format!(
-                    "corrupt clip_write ClipKey length {} (expected 32)",
-                    decoded.len()
-                ),
-                "Refresh clip-write pairing code",
-            ));
-        }
-        let mut key_arr = Zeroizing::new([0u8; 32]);
-        key_arr.copy_from_slice(&decoded);
-        return Ok((ck, key_arr, 1));
+    if let Some(cw) = unwrap_clip_write_secret(store.data_dir())? {
+        return Ok(cw);
     }
     if let Some((gen, blob)) = client.fetch_remote_clip_key().await? {
         store.upsert_clip_key_material(gen, &blob, now_ms() as i64)?;
@@ -2891,8 +2900,15 @@ pub async fn ensure_clip_key_with_mutex(
     store_mutex: &Mutex<LocalStore>,
     client: &RelayClient,
 ) -> Result<mynote_store::UnwrappedClipKey, CoreError> {
-    if let Some(local) = store_mutex.lock().unwrap().unwrap_local_clip_key()? {
-        return Ok(local);
+    let data_dir = {
+        let store = store_mutex.lock().unwrap();
+        if let Some(local) = store.unwrap_local_clip_key()? {
+            return Ok(local);
+        }
+        store.data_dir().to_path_buf()
+    };
+    if let Some(cw) = unwrap_clip_write_secret(&data_dir)? {
+        return Ok(cw);
     }
     if let Some((gen, blob)) = client.fetch_remote_clip_key().await? {
         let store = store_mutex.lock().unwrap();

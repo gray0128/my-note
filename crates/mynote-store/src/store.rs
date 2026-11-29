@@ -655,6 +655,9 @@ impl LocalStore {
                 }
                 self.hlc_clock = Self::build_hlc_clock_for_device(disk_dev.clone(), &priors);
                 self.device_id = disk_dev;
+                if let Some(mut w) = self.initial_recovery_words.take() {
+                    zeroize::Zeroize::zeroize(&mut w);
+                }
             }
         }
         let path = self.data_dir.join("smk_keyring.local.json");
@@ -4164,46 +4167,33 @@ impl LocalStore {
         let db_path = data_dir.join("mynote.db");
         let smk_path = data_dir.join("smk_keyring.local.json");
         if db_path.exists() || smk_path.exists() {
-            let can_repair_revoked = db_path.exists()
-                && smk_path.exists()
-                && rusqlite::Connection::open_with_flags(
-                    &db_path,
-                    rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-                )
-                .ok()
-                .is_some_and(|ro| {
-                    let has_dev: Option<String> = ro
-                        .query_row("SELECT value FROM local_meta WHERE key = 'device_id'", [], |r| {
-                            r.get(0)
-                        })
-                        .optional()
-                        .ok()
-                        .flatten();
-                    let rev_ms: Option<i64> = ro
-                        .query_row(
-                            "SELECT value FROM local_meta WHERE key = 'device_revoked_at_ms'",
-                            [],
-                            |r| r.get::<_, String>(0),
-                        )
-                        .optional()
-                        .ok()
-                        .flatten()
-                        .and_then(|s| s.parse::<i64>().ok());
-                    has_dev.is_some() && rev_ms.is_some()
-                });
-            if !can_repair_revoked {
-                return Err(CoreError::new(
-                    ErrorCode::InvalidArgument,
-                    format!(
-                        "target data directory '{}' is already initialized; refusing to overwrite existing local data",
-                        data_dir.display()
-                    ),
-                    "Use an empty --data-dir for claiming a new device, or use 'mynote device refresh' for an existing device",
-                ));
+            if db_path.exists() && smk_path.exists() {
+                if let Ok(mut store) = Self::open(&data_dir) {
+                    if store.is_device_revoked() {
+                        store.re_pair_revoked_in_place(device_id, smks_in, sync_url, device_token, scope)?;
+                        return Ok(store);
+                    }
+                    if store.is_unclaimed_fresh() {
+                        store.replace_unclaimed_for_claim(
+                            now_ms(),
+                            device_id,
+                            smks_in,
+                            sync_url,
+                            device_token,
+                            scope,
+                        )?;
+                        return Ok(store);
+                    }
+                }
             }
-            let mut store = Self::open(&data_dir)?;
-            store.re_pair_revoked_in_place(device_id, smks_in, sync_url, device_token, scope)?;
-            return Ok(store);
+            return Err(CoreError::new(
+                ErrorCode::InvalidArgument,
+                format!(
+                    "target data directory '{}' is already initialized; refusing to overwrite existing local data",
+                    data_dir.display()
+                ),
+                "Use an empty --data-dir for claiming a new device, or use 'mynote device refresh' for an existing device",
+            ));
         }
         let backups_dir = data_dir.join("backups");
         let mirror_dir = data_dir.join("mirror");
@@ -4633,7 +4623,7 @@ impl LocalStore {
                 "Export your local notes or start with a fresh --data-dir before joining another space",
             ));
         }
-        if smks_in.is_empty() {
+        if smks_in.is_empty() && scope != "clip-write" {
             return Err(CoreError::new(
                 ErrorCode::IntegrityError,
                 "pairing payload contains zero SMK generations",
@@ -4651,7 +4641,10 @@ impl LocalStore {
         let backup_path = self.create_pre_join_backup(ts_ms)?;
 
         let mut next_smks = BTreeMap::new();
-        let mut latest_kid = smks_in[0].smk_kid;
+        let mut latest_kid = smks_in
+            .first()
+            .map(|e| e.smk_kid)
+            .unwrap_or_else(|| SmkKid::from_ulid(Ulid::ZERO));
         for entry in smks_in {
             next_smks.insert(entry.smk_kid, Zeroizing::new(entry.key));
             if entry.smk_kid > latest_kid {
@@ -4735,7 +4728,9 @@ impl LocalStore {
         self.hlc_clock = Self::build_hlc_clock_for_device(new_device_id, &[]);
         self.current_smk_kid = latest_kid;
         self.smks = next_smks;
-        self.initial_recovery_words = None;
+        if let Some(mut w) = self.initial_recovery_words.take() {
+            zeroize::Zeroize::zeroize(&mut w);
+        }
         self.refresh_mirror()?;
         Ok(backup_path)
     }
@@ -4897,7 +4892,9 @@ impl LocalStore {
         self.hlc_clock = Self::build_hlc_clock_for_device(init.device_id, &[]);
         self.current_smk_kid = init.current_smk_kid;
         self.smks = next_smks;
-        self.initial_recovery_words = None;
+        if let Some(mut w) = self.initial_recovery_words.take() {
+            zeroize::Zeroize::zeroize(&mut w);
+        }
         self.refresh_mirror()?;
         Ok(backup_path)
     }
@@ -8538,5 +8535,83 @@ mod tests {
         let _ = std::fs::remove_dir_all(&out_auto);
         let _ = std::fs::remove_dir_all(&out_ambig);
         let _ = std::fs::remove_dir_all(&out_explicit);
+    }
+
+    #[test]
+    fn open_for_claim_swaps_unclaimed_fresh_store_with_pre_join_backup_including_clip_write() {
+        let dir_rw = temp_dir("claim_unclaimed_rw");
+        let fresh_rw = LocalStore::open(&dir_rw).unwrap();
+        assert!(fresh_rw.initial_recovery_words.is_some());
+        assert!(fresh_rw.is_unclaimed_fresh());
+        let old_dev = fresh_rw.device_id().clone();
+        drop(fresh_rw);
+
+        let smk_in = SmkGenerationBytes {
+            smk_kid: SmkKid::from_ulid(Ulid::from_parts(1_795_000_000_000, [0x11; 10])),
+            key: [0x42; 32],
+        };
+        let claimed_dev = DeviceId::from_random_bytes([0x22; 10]);
+        let sp_id =
+            mynote_core::space::InvitedSpaceId::parse("sp_0123456789abcdef-fedcba9876543210").unwrap();
+        let tok = mynote_core::space::format_device_token(
+            &mynote_core::space::SpaceId::Invited(sp_id.clone()),
+            &[0x33; 32],
+        );
+
+        let swapped = LocalStore::open_for_claim(
+            &dir_rw,
+            claimed_dev.clone(),
+            std::slice::from_ref(&smk_in),
+            "https://sync.mynote.test",
+            &tok,
+            "read-write",
+        )
+        .expect("open_for_claim must swap UnclaimedFresh daemon store");
+        assert_ne!(swapped.device_id(), &old_dev);
+        assert_eq!(swapped.device_id(), &claimed_dev);
+        assert!(swapped.initial_recovery_words.is_none());
+        assert_eq!(swapped.space_id(), sp_id.as_str());
+        assert!(swapped.space_locator().is_some());
+        let backups: Vec<_> = std::fs::read_dir(dir_rw.join("backups"))
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().starts_with("pre-join-"))
+            .collect();
+        assert_eq!(backups.len(), 1, "expected pre-join-*.db backup");
+        drop(swapped);
+
+        // clip-write claim on an UnclaimedFresh store has 0 SMK generations and MUST also succeed with backup.
+        let dir_cw = temp_dir("claim_unclaimed_cw");
+        let fresh_cw = LocalStore::open(&dir_cw).unwrap();
+        assert!(fresh_cw.is_unclaimed_fresh());
+        drop(fresh_cw);
+
+        let cw_dev = DeviceId::from_random_bytes([0x44; 10]);
+        let cw_tok = mynote_core::space::format_device_token(
+            &mynote_core::space::SpaceId::Invited(sp_id),
+            &[0x55; 32],
+        );
+        let swapped_cw = LocalStore::open_for_claim(
+            &dir_cw,
+            cw_dev.clone(),
+            &[],
+            "https://sync.mynote.test",
+            &cw_tok,
+            "clip-write",
+        )
+        .expect("open_for_claim must permit empty smks_in when scope == clip-write");
+        assert_eq!(swapped_cw.device_id(), &cw_dev);
+        assert!(swapped_cw.current_smks_for_pairing().is_empty());
+        assert!(swapped_cw.initial_recovery_words.is_none());
+        let cw_backups: Vec<_> = std::fs::read_dir(dir_cw.join("backups"))
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().starts_with("pre-join-"))
+            .collect();
+        assert_eq!(cw_backups.len(), 1);
+        drop(swapped_cw);
+
+        let _ = std::fs::remove_dir_all(&dir_rw);
+        let _ = std::fs::remove_dir_all(&dir_cw);
     }
 }

@@ -175,6 +175,7 @@ export class DevicesModalController {
   private onboardRecoveryWords = "";
   private onboardRevokeExisting = false;
   private createdSpaceLocator: string | null = null;
+  private createdRecoveryWords: string | null = null;
   private pointerDownOutside = false;
   private loadSeq = 0;
 
@@ -279,12 +280,27 @@ export class DevicesModalController {
   }
 
   private onDialogClosed(): void {
+    const hadSecrets =
+      this.subPanel.kind === "qr" ||
+      this.createdRecoveryWords !== null ||
+      this.onboardInviteCode.length > 0 ||
+      this.onboardPairingCode.length > 0 ||
+      this.onboardRecoveryWords.length > 0;
     this.subPanel = { kind: "none" };
     this.renamingDeviceId = null;
     this.renameDraft = "";
+    this.createdRecoveryWords = null;
     this.clearSensitiveOnboardingInputs();
     this.inlineError = null;
     this.pointerDownOutside = false;
+    for (const secretEl of this.bodyEl.querySelectorAll<HTMLElement>(
+      '[data-testid="space-recovery-words-value"], [data-testid="devices-pairing-code"]',
+    )) {
+      secretEl.textContent = "";
+    }
+    if (hadSecrets) {
+      this.renderBody();
+    }
   }
 
   private clearSensitiveOnboardingInputs(): void {
@@ -316,11 +332,11 @@ export class DevicesModalController {
 
   close(): void {
     if (!this.isOpen()) return;
+    this.onDialogClosed();
     if (typeof this.dialogEl.close === "function" && this.dialogEl.open) {
       this.dialogEl.close();
     } else {
       this.dialogEl.removeAttribute("open");
-      this.onDialogClosed();
     }
   }
 
@@ -328,14 +344,21 @@ export class DevicesModalController {
   scrubSensitiveState(): void {
     const hadSecrets =
       this.subPanel.kind === "qr" ||
+      this.createdRecoveryWords !== null ||
       this.onboardInviteCode.length > 0 ||
       this.onboardPairingCode.length > 0 ||
       this.onboardRecoveryWords.length > 0;
     this.clearSensitiveOnboardingInputs();
+    this.createdRecoveryWords = null;
     if (this.subPanel.kind === "qr") {
       this.subPanel = { kind: "none" };
     }
-    if (hadSecrets && this.isOpen()) {
+    for (const secretEl of this.bodyEl.querySelectorAll<HTMLElement>(
+      '[data-testid="space-recovery-words-value"], [data-testid="devices-pairing-code"]',
+    )) {
+      secretEl.textContent = "";
+    }
+    if (hadSecrets) {
       this.renderBody();
     }
   }
@@ -512,8 +535,10 @@ export class DevicesModalController {
       return;
     }
 
-    if (this.createdSpaceLocator) {
-      this.bodyEl.appendChild(this.renderLocatorCard(this.createdSpaceLocator));
+    if (this.createdSpaceLocator || this.createdRecoveryWords) {
+      this.bodyEl.appendChild(
+        this.renderLocatorCard(this.createdSpaceLocator ?? this.data.space_locator ?? "", this.createdRecoveryWords),
+      );
     }
 
     if (this.data.space_quota) {
@@ -611,7 +636,7 @@ export class DevicesModalController {
     }
   }
 
-  private renderLocatorCard(locator: string): HTMLElement {
+  private renderLocatorCard(locator: string, recoveryWords: string | null): HTMLElement {
     const card = document.createElement("section");
     card.className = "devices-callout devices-callout-warn";
     card.dataset.testid = "space-locator-card";
@@ -619,40 +644,73 @@ export class DevicesModalController {
     const head = document.createElement("div");
     head.className = "devices-callout-head";
     const title = document.createElement("strong");
-    title.textContent = t("devices.spaceLocatorCardTitle");
+    title.textContent = recoveryWords ? t("devices.spaceRecoveryCardTitle") : t("devices.spaceLocatorCardTitle");
     const dismiss = document.createElement("button");
     dismiss.type = "button";
     dismiss.className = "btn btn-sm";
     dismiss.dataset.testid = "space-locator-dismiss-btn";
     dismiss.textContent = t("alert.dismiss");
     dismiss.addEventListener("click", () => {
+      for (const secretEl of card.querySelectorAll<HTMLElement>('[data-testid="space-recovery-words-value"]')) {
+        secretEl.textContent = "";
+      }
       this.createdSpaceLocator = null;
+      this.createdRecoveryWords = null;
       this.renderBody();
     });
     head.append(title, dismiss);
-
-    const body = document.createElement("p");
-    body.className = "devices-callout-text";
-    body.textContent = t("devices.spaceLocatorCardBody");
-
-    const pre = document.createElement("pre");
-    pre.className = "devices-pairing-code";
-    pre.dataset.testid = "space-locator-value";
-    pre.textContent = locator;
+    card.appendChild(head);
 
     const actions = document.createElement("div");
     actions.className = "devices-form-actions";
-    const copyBtn = document.createElement("button");
-    copyBtn.type = "button";
-    copyBtn.className = "btn btn-primary btn-sm btn-has-icon";
-    copyBtn.dataset.testid = "space-locator-copy-btn";
-    const copyLbl = document.createElement("span");
-    copyLbl.textContent = t("devices.copyLocator");
-    copyBtn.append(createIcon("copy", "xs"), copyLbl);
-    copyBtn.addEventListener("click", () => this.copyToClipboard(locator, t("devices.copiedLocator")));
-    actions.appendChild(copyBtn);
 
-    card.append(head, body, pre, actions);
+    if (recoveryWords) {
+      const wordsNotice = document.createElement("p");
+      wordsNotice.className = "devices-callout-text";
+      wordsNotice.textContent = t("devices.spaceRecoveryWordsNotice");
+
+      const wordsPre = document.createElement("pre");
+      wordsPre.className = "devices-pairing-code";
+      wordsPre.dataset.testid = "space-recovery-words-value";
+      wordsPre.textContent = recoveryWords;
+
+      const copyWordsBtn = document.createElement("button");
+      copyWordsBtn.type = "button";
+      copyWordsBtn.className = "btn btn-primary btn-sm btn-has-icon";
+      copyWordsBtn.dataset.testid = "space-recovery-words-copy-btn";
+      const copyWordsLbl = document.createElement("span");
+      copyWordsLbl.textContent = t("devices.copyRecoveryWords");
+      copyWordsBtn.append(createIcon("copy", "xs"), copyWordsLbl);
+      copyWordsBtn.addEventListener("click", () =>
+        this.copyToClipboard(recoveryWords, t("devices.copiedRecoveryWords")),
+      );
+      actions.appendChild(copyWordsBtn);
+      card.append(wordsNotice, wordsPre);
+    }
+
+    if (locator) {
+      const body = document.createElement("p");
+      body.className = "devices-callout-text";
+      body.textContent = t("devices.spaceLocatorCardBody");
+
+      const pre = document.createElement("pre");
+      pre.className = "devices-pairing-code";
+      pre.dataset.testid = "space-locator-value";
+      pre.textContent = locator;
+
+      const copyBtn = document.createElement("button");
+      copyBtn.type = "button";
+      copyBtn.className = recoveryWords ? "btn btn-sm btn-has-icon" : "btn btn-primary btn-sm btn-has-icon";
+      copyBtn.dataset.testid = "space-locator-copy-btn";
+      const copyLbl = document.createElement("span");
+      copyLbl.textContent = t("devices.copyLocator");
+      copyBtn.append(createIcon("copy", "xs"), copyLbl);
+      copyBtn.addEventListener("click", () => this.copyToClipboard(locator, t("devices.copiedLocator")));
+      actions.appendChild(copyBtn);
+      card.append(body, pre);
+    }
+
+    card.appendChild(actions);
     return card;
   }
 
@@ -1625,6 +1683,10 @@ export class DevicesModalController {
       });
       this.clearSensitiveOnboardingInputs();
       this.createdSpaceLocator = res.space_locator;
+      this.createdRecoveryWords =
+        typeof res.recovery_words === "string" && res.recovery_words.trim().length > 0
+          ? res.recovery_words.trim()
+          : null;
       this.opts.showToast(t("devices.toastSpaceCreated", { id: res.space_id }));
       await this.opts.onSpaceJoined?.();
       await this.refresh();
