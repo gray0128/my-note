@@ -16,7 +16,7 @@ describe("Shared DST/Worker Protocol Scenarios (F-12)", () => {
     let previousEpoch = "";
 
     for (const dev of scenario.devices) {
-      const tok = `tok_${dev.device_id}`;
+      const tok = `mnt_${await sha256Hex(`tok_${dev.device_id}`)}`;
       tokens.set(dev.device_id, tok);
       const res = await SELF.fetch("https://relay.test/v1/devices/bootstrap", {
         method: "POST",
@@ -121,7 +121,7 @@ describe("Shared DST/Worker Protocol Scenarios (F-12)", () => {
     let clockOffset = 0;
 
     for (const dev of m2Scenario.devices) {
-      const tok = `tok_m2_${dev.device_id}`;
+      const tok = `mnt_${await sha256Hex(`tok_m2_${dev.device_id}`)}`;
       tokens.set(dev.device_id, tok);
       const res = await SELF.fetch("https://relay.test/v1/devices/bootstrap", {
         method: "POST",
