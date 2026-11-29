@@ -173,6 +173,8 @@ pub struct PluginDiscoveryReport {
     pub plugins_dir: Option<String>,
     pub plugins: Vec<PluginSummaryDto>,
     pub errors: Vec<PluginDiagnostic>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub reactor_stats: BTreeMap<String, crate::exec_host::ReactorPluginStats>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -186,6 +188,8 @@ pub struct WasmInvokeRequest {
     pub block_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub buffer_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub event: Option<serde_json::Value>,
     pub args: BTreeMap<String, serde_json::Value>,
 }
 
@@ -195,6 +199,8 @@ pub struct WasmInvokeOutcome {
     pub fuel_consumed: u64,
     pub final_memory_bytes: usize,
     pub cache_hit: bool,
+    pub exec_pid: Option<u32>,
+    pub reused_worker: Option<bool>,
 }
 
 #[derive(Serialize)]
@@ -209,6 +215,8 @@ struct GuestInvokeEnvelope<'a> {
     block_id: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     buffer_id: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    event: Option<&'a serde_json::Value>,
     args: &'a BTreeMap<String, serde_json::Value>,
 }
 
@@ -224,16 +232,19 @@ struct StoreState {
     limits: StoreLimits,
 }
 
-/// Lazy zero-import `wasmi 2.0.3` host and manifest registry.
+/// Lazy zero-import `wasmi 2.0.3` + Level 1 `exec` dual-runtime host and manifest registry.
 ///
 /// Startup overhead when no plugin is invoked is strictly `O(1)` (`OnceLock::new()` + empty `Mutex`),
-/// performing zero directory scans and zero `wasmi::Engine` allocations until first plugin access.
+/// performing zero directory scans, zero `wasmi::Engine` allocations, and zero subprocess spawns
+/// until first plugin access.
 pub struct WasmPluginHost {
     plugins_dir_override: Option<PathBuf>,
+    data_dir_override: Option<PathBuf>,
     engine: OnceLock<Engine>,
     module_cache: Mutex<HashMap<PathBuf, CachedWasmModule>>,
     instantiation_count: AtomicUsize,
     compilation_count: AtomicUsize,
+    exec_host: crate::exec_host::ExecPluginHost,
 }
 
 impl Default for WasmPluginHost {
@@ -251,6 +262,10 @@ pub struct InstalledInvokeParams<'a> {
     pub lang: &'a str,
     pub block_id: Option<&'a str>,
     pub buffer_id: Option<&'a str>,
+    pub is_locked: bool,
+    pub requires_clip_read: bool,
+    pub requires_clip_write: bool,
+    pub event: Option<&'a serde_json::Value>,
     pub caller_args: &'a BTreeMap<String, serde_json::Value>,
 }
 
@@ -258,25 +273,57 @@ impl WasmPluginHost {
     pub fn new() -> Self {
         Self {
             plugins_dir_override: None,
+            data_dir_override: None,
             engine: OnceLock::new(),
             module_cache: Mutex::new(HashMap::new()),
             instantiation_count: AtomicUsize::new(0),
             compilation_count: AtomicUsize::new(0),
+            exec_host: crate::exec_host::ExecPluginHost::new(),
         }
     }
 
     pub fn with_plugins_dir(dir: PathBuf) -> Self {
         Self {
             plugins_dir_override: Some(dir),
+            data_dir_override: None,
             engine: OnceLock::new(),
             module_cache: Mutex::new(HashMap::new()),
             instantiation_count: AtomicUsize::new(0),
             compilation_count: AtomicUsize::new(0),
+            exec_host: crate::exec_host::ExecPluginHost::new(),
+        }
+    }
+
+    pub fn with_data_dir(data_dir: PathBuf) -> Self {
+        Self {
+            plugins_dir_override: None,
+            data_dir_override: Some(data_dir),
+            engine: OnceLock::new(),
+            module_cache: Mutex::new(HashMap::new()),
+            instantiation_count: AtomicUsize::new(0),
+            compilation_count: AtomicUsize::new(0),
+            exec_host: crate::exec_host::ExecPluginHost::new(),
+        }
+    }
+
+    pub fn with_plugins_and_data_dir(plugins_dir: Option<PathBuf>, data_dir: PathBuf) -> Self {
+        Self {
+            plugins_dir_override: plugins_dir,
+            data_dir_override: Some(data_dir),
+            engine: OnceLock::new(),
+            module_cache: Mutex::new(HashMap::new()),
+            instantiation_count: AtomicUsize::new(0),
+            compilation_count: AtomicUsize::new(0),
+            exec_host: crate::exec_host::ExecPluginHost::new(),
         }
     }
 
     pub fn plugins_dir(&self) -> Option<PathBuf> {
         self.plugins_dir_override.clone().or_else(default_plugins_dir)
+    }
+
+    pub fn data_dir(&self) -> Option<&Path> {
+        self.data_dir_override.as_deref()
     }
 
     pub fn instantiation_count(&self) -> usize {
@@ -285,6 +332,32 @@ impl WasmPluginHost {
 
     pub fn compilation_count(&self) -> usize {
         self.compilation_count.load(Ordering::SeqCst)
+    }
+
+    pub fn exec_spawn_count(&self) -> usize {
+        self.exec_host.spawn_count()
+    }
+
+    pub fn exec_invocation_count(&self) -> usize {
+        self.exec_host.invocation_count()
+    }
+
+    pub fn active_exec_worker_count(&self) -> usize {
+        self.exec_host.active_worker_count()
+    }
+
+    pub fn reactor_stats(&self, plugin_id: &str) -> crate::exec_host::ReactorPluginStats {
+        self.exec_host.reactor_limiter().stats_for(plugin_id)
+    }
+
+    pub fn record_reactor_error(&self, plugin_id: &PluginId, err: &CoreError) {
+        self.exec_host
+            .reactor_limiter()
+            .record_runtime_error(plugin_id, err);
+    }
+
+    pub fn shutdown(&self) {
+        self.exec_host.shutdown();
     }
 
     pub fn is_engine_initialized(&self) -> bool {
@@ -620,6 +693,7 @@ impl WasmPluginHost {
             lang: &req.lang,
             block_id: req.block_id.as_deref(),
             buffer_id: req.buffer_id.as_deref(),
+            event: req.event.as_ref(),
             args: &req.args,
         };
         let req_bytes = serde_json::to_vec(&envelope)
@@ -708,6 +782,8 @@ impl WasmPluginHost {
             fuel_consumed,
             final_memory_bytes,
             cache_hit,
+            exec_pid: None,
+            reused_worker: None,
         })
     }
 
@@ -785,10 +861,12 @@ impl WasmPluginHost {
         let dir_str = self.plugins_dir().map(|p| p.display().to_string());
         let (discovered, errors) = self.discover_all();
         let plugins = discovered.iter().map(PluginSummaryDto::from_discovered).collect();
+        let reactor_stats = self.exec_host.reactor_limiter().all_stats();
         PluginDiscoveryReport {
             plugins_dir: dir_str,
             plugins,
             errors,
+            reactor_stats,
         }
     }
 
@@ -820,7 +898,11 @@ impl WasmPluginHost {
                     .map_err(|e| (Some(pid_str.clone()), e))?;
                 Some(bytes.len() as u64)
             }
-            PluginRuntime::Exec { .. } => None,
+            PluginRuntime::Exec { entry, .. } => {
+                crate::exec_host::validate_exec_entry_files(plugin_dir, entry)
+                    .map_err(|e| (Some(pid_str.clone()), e))?;
+                None
+            }
         };
 
         Ok(DiscoveredPlugin {
@@ -901,44 +983,83 @@ impl WasmPluginHost {
         ))
     }
 
-    /// Execute an installed Tier 1 WASM plugin described by `(manifest, plugin_dir)`.
+    /// Execute an installed Tier 1 plugin (`wasm` via `wasmi` or `exec` via `ExecPluginHost`).
     pub fn invoke_installed_plugin(
         &self,
         manifest: &PluginManifestV1,
         plugin_dir: &Path,
         params: &InstalledInvokeParams<'_>,
     ) -> Result<WasmInvokeOutcome, CoreError> {
-        let (module_rel_path, fuel_limit, memory_limit_bytes) = match &manifest.runtime {
+        if params.is_locked {
+            return Err(CoreError::new(
+                ErrorCode::BlockLocked,
+                format!(
+                    "SEC-10 guard: host plugin '{}' cannot execute on locked Tier 2 Vault blocks",
+                    manifest.id
+                ),
+                "Execute Tier 2-capable WASM plugins inside the isolated desktop Web Worker",
+            ));
+        }
+
+        if params.slot == PluginSlot::Reactor {
+            self.exec_host.reactor_limiter().check_and_record(&manifest.id)?;
+        }
+
+        let merged_args = merge_option_defaults(&manifest.options, params.caller_args);
+
+        match &manifest.runtime {
             PluginRuntime::Wasm {
                 module_rel_path,
                 fuel_limit,
                 memory_limit_bytes,
                 ..
-            } => (module_rel_path.as_str(), *fuel_limit, *memory_limit_bytes),
-            PluginRuntime::Exec { .. } => {
-                return Err(execution_failed(format!(
-                    "plugin '{}' uses runtime = 'exec' (external subprocess host lands in M5-P4)",
-                    manifest.id
-                )));
+            } => {
+                let wasm_path = Self::resolve_safe_wasm_path(plugin_dir, module_rel_path)?;
+                let (module, _bytes, cache_hit) =
+                    self.load_cached_wasm_file(&wasm_path, *fuel_limit, *memory_limit_bytes)?;
+
+                let req = WasmInvokeRequest {
+                    plugin_id: manifest.id.to_string(),
+                    slot: params.slot,
+                    action: params.action.to_string(),
+                    content: params.content.to_string(),
+                    lang: params.lang.to_string(),
+                    block_id: params.block_id.map(str::to_string),
+                    buffer_id: params.buffer_id.map(str::to_string),
+                    event: params.event.cloned(),
+                    args: merged_args,
+                };
+                self.invoke_compiled_module(&module, *fuel_limit, *memory_limit_bytes, &req, cache_hit)
             }
-        };
-
-        let wasm_path = Self::resolve_safe_wasm_path(plugin_dir, module_rel_path)?;
-        let (module, _bytes, cache_hit) =
-            self.load_cached_wasm_file(&wasm_path, fuel_limit, memory_limit_bytes)?;
-
-        let merged_args = merge_option_defaults(&manifest.options, params.caller_args);
-        let req = WasmInvokeRequest {
-            plugin_id: manifest.id.to_string(),
-            slot: params.slot,
-            action: params.action.to_string(),
-            content: params.content.to_string(),
-            lang: params.lang.to_string(),
-            block_id: params.block_id.map(str::to_string),
-            buffer_id: params.buffer_id.map(str::to_string),
-            args: merged_args,
-        };
-        self.invoke_compiled_module(&module, fuel_limit, memory_limit_bytes, &req, cache_hit)
+            PluginRuntime::Exec { .. } => {
+                let exec_out = self.exec_host.invoke_exec_plugin(
+                    manifest,
+                    plugin_dir,
+                    &crate::exec_host::ExecInvokeParams {
+                        slot: params.slot,
+                        action: params.action,
+                        content: params.content,
+                        lang: params.lang,
+                        block_id: params.block_id,
+                        buffer_id: params.buffer_id,
+                        is_locked: params.is_locked,
+                        requires_clip_read: params.requires_clip_read,
+                        requires_clip_write: params.requires_clip_write,
+                        event: params.event,
+                        merged_args: &merged_args,
+                        data_dir: self.data_dir(),
+                    },
+                )?;
+                Ok(WasmInvokeOutcome {
+                    result: exec_out.result,
+                    fuel_consumed: 0,
+                    final_memory_bytes: 0,
+                    cache_hit: false,
+                    exec_pid: Some(exec_out.pid),
+                    reused_worker: Some(exec_out.reused_worker),
+                })
+            }
+        }
     }
 
     /// Read raw `.wasm` bytes ONLY when `runtime == "wasm"`, `tier2_capable == true`,
@@ -976,13 +1097,25 @@ impl WasmPluginHost {
         Ok(bytes)
     }
 
-    /// Auto-discover an installed `transform` WASM plugin matching `(lang, action)`
-    /// (`docs/interface-contracts.md` §2.3: lower priority than built-in Layer 1, higher than `formatters.toml`).
+    /// Auto-discover an installed `transform` plugin matching `(lang, action)`
+    /// (`docs/interface-contracts.md` §2.3 & §2.4: lower priority than built-in Layer 1,
+    /// `wasm` preferred over `exec`, higher priority than legacy `formatters.toml`).
     pub fn try_run_matching_transform(
         &self,
         input: &str,
         lang: &str,
         action: Option<&str>,
+    ) -> Result<Option<(PluginId, String, Option<String>)>, CoreError> {
+        self.try_run_matching_transform_ctx(input, lang, action, None, false)
+    }
+
+    pub fn try_run_matching_transform_ctx(
+        &self,
+        input: &str,
+        lang: &str,
+        action: Option<&str>,
+        block_ctx: Option<(&str, &str)>,
+        for_stored_block: bool,
     ) -> Result<Option<(PluginId, String, Option<String>)>, CoreError> {
         let Some(base_dir) = self.plugins_dir() else {
             return Ok(None);
@@ -1000,6 +1133,7 @@ impl WasmPluginHost {
             .collect();
         subdirs.sort();
 
+        let mut candidates: Vec<(PluginManifestV1, PathBuf)> = Vec::new();
         for sub in subdirs {
             let mp = sub.join("plugin.toml");
             if !mp.is_file() {
@@ -1011,12 +1145,16 @@ impl WasmPluginHost {
             let Ok(manifest) = PluginManifestV1::from_toml_str(&raw) else {
                 continue;
             };
-            if !matches!(manifest.runtime, PluginRuntime::Wasm { .. })
-                || !manifest.slots.contains(&PluginSlot::Transform)
-            {
-                continue;
+            if manifest.slots.contains(&PluginSlot::Transform) {
+                candidates.push((manifest, sub));
             }
+        }
+        candidates.sort_by_key(|(m, _)| match m.runtime {
+            PluginRuntime::Wasm { .. } => 0u8,
+            PluginRuntime::Exec { .. } => 1u8,
+        });
 
+        for (manifest, sub) in candidates {
             let matched_action: Option<String> = if let Some(act) = action {
                 let plugin_qualified = act
                     .split_once([':', '/'])
@@ -1053,6 +1191,11 @@ impl WasmPluginHost {
             };
 
             let empty_args = BTreeMap::new();
+            let (blk_id, buf_id) = match (block_ctx, for_stored_block) {
+                (Some((bid, bfid)), _) => (Some(bid), Some(bfid)),
+                (None, true) => (Some("__stored_block__"), None),
+                (None, false) => (None, None),
+            };
             let out = self.invoke_installed_plugin(
                 &manifest,
                 &sub,
@@ -1061,8 +1204,12 @@ impl WasmPluginHost {
                     action: &chosen_action,
                     content: input,
                     lang,
-                    block_id: None,
-                    buffer_id: None,
+                    block_id: blk_id,
+                    buffer_id: buf_id,
+                    is_locked: false,
+                    requires_clip_read: false,
+                    requires_clip_write: false,
+                    event: None,
                     caller_args: &empty_args,
                 },
             )?;
@@ -1085,6 +1232,57 @@ impl WasmPluginHost {
         }
 
         Ok(None)
+    }
+
+    /// Lazily scan `<plugins_dir>/*/plugin.toml` for manifests declaring `PluginSlot::Reactor`
+    /// that subscribe to `event_kind`, WITHOUT eagerly initializing `wasmi::Engine` for non-reactor plugins.
+    pub fn discover_reactor_plugins_for_event(
+        &self,
+        event_kind: mynote_core::plugin::ReactorEventKind,
+    ) -> Vec<(PluginManifestV1, PathBuf, Vec<String>)> {
+        let Some(base_dir) = self.plugins_dir() else {
+            return Vec::new();
+        };
+        if !base_dir.exists() {
+            return Vec::new();
+        }
+        let Ok(rd) = fs::read_dir(&base_dir) else {
+            return Vec::new();
+        };
+        let mut subdirs: Vec<PathBuf> = rd
+            .filter_map(Result::ok)
+            .map(|e| e.path())
+            .filter(|p| p.is_dir())
+            .collect();
+        subdirs.sort();
+
+        let mut matched = Vec::new();
+        for sub in subdirs {
+            let mp = sub.join("plugin.toml");
+            if !mp.is_file() {
+                continue;
+            }
+            let Ok(raw) = fs::read_to_string(&mp) else {
+                continue;
+            };
+            let Ok(manifest) = PluginManifestV1::from_toml_str(&raw) else {
+                continue;
+            };
+            if !manifest.slots.contains(&PluginSlot::Reactor) {
+                continue;
+            }
+            let action_ids: Vec<String> = manifest
+                .contributes
+                .reactors
+                .iter()
+                .filter(|r| r.events.contains(&event_kind))
+                .map(|r| r.id.clone())
+                .collect();
+            if !action_ids.is_empty() {
+                matched.push((manifest, sub, action_ids));
+            }
+        }
+        matched
     }
 }
 

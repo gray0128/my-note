@@ -6,7 +6,7 @@ use crate::cli::{
     TrashCommand, VaultCommand, WatchArgs,
 };
 use crate::daemon::{run_daemon_foreground, DaemonConfig};
-use crate::formatters::{format_content, format_content_with_host};
+use crate::formatters::{format_block_content_with_host, format_content, format_content_with_host};
 use crate::help::render_topic;
 use crate::local_ipc::{
     subscribe_ipc, try_send_ipc, ApplyMeta, ApplyRequest, LocalIpcRequest, LocalIpcResponse,
@@ -186,6 +186,17 @@ pub fn resolve_data_dir(cli_override: Option<PathBuf>) -> PathBuf {
 }
 
 fn resolve_actor(cli_override: Option<String>) -> String {
+    // When spawned inside a Level 1 `exec` plugin subprocess, ALWAYS stamp `actor = "plugin:<id>"`
+    // regardless of any `--actor` CLI flag passed by the child script (`SEC-10`).
+    if let Ok(exec_pid) = std::env::var(crate::exec_host::ENV_EXEC_PLUGIN_ID) {
+        let trimmed = exec_pid.trim();
+        if !trimmed.is_empty() {
+            if let Ok(pid) = mynote_core::plugin::PluginId::parse(trimmed) {
+                return pid.actor_tag();
+            }
+            return format!("plugin:{trimmed}");
+        }
+    }
     if let Some(a) = cli_override {
         return a;
     }
@@ -195,6 +206,91 @@ fn resolve_actor(cli_override: Option<String>) -> String {
         }
     }
     "human".to_string()
+}
+
+fn enforce_cli_exec_plugin_guard(cmd: &Commands) -> Result<(), CoreError> {
+    let Ok(raw_pid) = std::env::var(crate::exec_host::ENV_EXEC_PLUGIN_ID) else {
+        return Ok(());
+    };
+    let trimmed = raw_pid.trim();
+    if trimmed.is_empty() {
+        return Ok(());
+    }
+    let pid = mynote_core::plugin::PluginId::parse(trimmed)?;
+    let scopes_raw = std::env::var(crate::exec_host::ENV_EXEC_SCOPES).unwrap_or_default();
+    let scopes = crate::exec_host::parse_scopes_env(&scopes_raw);
+
+    use crate::cli::ClipCommand;
+    use mynote_core::plugin::ExecScope;
+
+    match cmd {
+        Commands::Help { .. } => Ok(()),
+        Commands::Vault { .. } => Err(CoreError::new(
+            ErrorCode::BlockLocked,
+            format!("SEC-10 guard: exec plugin '{pid}' cannot invoke Vault commands"),
+            "Exec plugins never access Tier 2 Vault keys or locked blocks",
+        )),
+        Commands::Add(_) => crate::exec_host::enforce_exec_scope(&pid, &scopes, ExecScope::BlockInsert),
+        Commands::Ls(_)
+        | Commands::Search(_)
+        | Commands::Buf {
+            action: BufCommand::Ls,
+        } => crate::exec_host::enforce_exec_scope(&pid, &scopes, ExecScope::BlockRead),
+        Commands::Block { action } => match action {
+            BlockCommand::Get { .. } | BlockCommand::History { .. } => {
+                crate::exec_host::enforce_exec_scope(&pid, &scopes, ExecScope::BlockRead)
+            }
+            BlockCommand::Update { .. }
+            | BlockCommand::Append { .. }
+            | BlockCommand::Move { .. }
+            | BlockCommand::Resolve { .. }
+            | BlockCommand::Revert { .. }
+            | BlockCommand::Delete { .. } => {
+                crate::exec_host::enforce_exec_scope(&pid, &scopes, ExecScope::BlockRead)?;
+                crate::exec_host::enforce_exec_scope(&pid, &scopes, ExecScope::BlockWrite)
+            }
+        },
+        Commands::Format(args) => {
+            if args.id.is_some() {
+                crate::exec_host::enforce_exec_scope(&pid, &scopes, ExecScope::BlockRead)?;
+                crate::exec_host::enforce_exec_scope(&pid, &scopes, ExecScope::BlockWrite)
+            } else {
+                Ok(())
+            }
+        }
+        Commands::Clip { action } => match action {
+            #[cfg(target_os = "linux")]
+            ClipCommand::ServeWayland => Ok(()),
+            ClipCommand::Pull { .. } | ClipCommand::History { .. } | ClipCommand::Stats => {
+                crate::exec_host::enforce_exec_scope(&pid, &scopes, ExecScope::ClipRead)
+            }
+            ClipCommand::Push { .. }
+            | ClipCommand::Prune { .. }
+            | ClipCommand::Clear { .. }
+            | ClipCommand::Undo => crate::exec_host::enforce_exec_scope(&pid, &scopes, ExecScope::ClipWrite),
+            ClipCommand::Promote { .. } => {
+                crate::exec_host::enforce_exec_scope(&pid, &scopes, ExecScope::ClipRead)?;
+                crate::exec_host::enforce_exec_scope(&pid, &scopes, ExecScope::BlockInsert)
+            }
+            ClipCommand::RotateKey { .. } | ClipCommand::Watch { .. } => Err(CoreError::new(
+                ErrorCode::PluginExecutionFailed,
+                format!("exec plugin '{pid}' cannot rotate ClipKey or reconfigure clipboard watch"),
+                "Only human operators may rotate keys or change watch settings",
+            )),
+        },
+        Commands::Trash {
+            action: TrashCommand::Ls,
+        } => crate::exec_host::enforce_exec_scope(&pid, &scopes, ExecScope::BlockRead),
+        Commands::Trash {
+            action: TrashCommand::Restore { .. },
+        } => crate::exec_host::enforce_exec_scope(&pid, &scopes, ExecScope::BlockWrite),
+        Commands::Trash { .. } => Ok(()),
+        other => Err(CoreError::new(
+            ErrorCode::PluginExecutionFailed,
+            format!("exec plugin '{pid}' is not permitted to invoke CLI command '{other:?}'"),
+            "Return declarative PluginResult JSON on stdout instead of invoking privileged CLI subcommands",
+        )),
+    }
 }
 
 fn is_interactive_tty(non_interactive: bool) -> bool {
@@ -551,6 +647,10 @@ fn execute(cli: Cli, mode: OutputMode, started: Instant) -> i32 {
     let non_interactive = cli.non_interactive;
     let data_dir = resolve_data_dir(cli.data_dir);
     let actor = resolve_actor(cli.actor);
+
+    if let Err(scope_err) = enforce_cli_exec_plugin_guard(&cli.command) {
+        return emit_error(&scope_err, mode, empty_meta(started), quiet);
+    }
 
     // Handle commands that MUST NOT open or mutate the database first
     match &cli.command {
@@ -1120,7 +1220,7 @@ fn handle_add(
         .unwrap_or_else(|| mynote_store::store::sniff_language(&raw_text));
     let mut effective_actor = actor.to_string();
     let final_text = if args.format {
-        let host = crate::wasm_host::WasmPluginHost::new();
+        let host = crate::wasm_host::WasmPluginHost::with_data_dir(store.data_dir().to_path_buf());
         let outcome = format_content_with_host(&raw_text, &effective_lang, None, &host)?;
         if let Some(pid) = outcome.plugin_id {
             effective_actor = pid.actor_tag();
@@ -2174,8 +2274,15 @@ fn handle_format_block(
         )
     })?;
     let lang = args.lang.as_deref().unwrap_or(&detail.lang);
-    let host = crate::wasm_host::WasmPluginHost::new();
-    let outcome = format_content_with_host(&current, lang, args.action.as_deref(), &host)?;
+    let host = crate::wasm_host::WasmPluginHost::with_data_dir(store.data_dir().to_path_buf());
+    let outcome = format_block_content_with_host(
+        &current,
+        lang,
+        args.action.as_deref(),
+        &id,
+        &detail.buffer_id,
+        &host,
+    )?;
     let effective_actor = outcome
         .plugin_id
         .as_ref()

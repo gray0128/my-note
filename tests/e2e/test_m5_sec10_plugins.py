@@ -421,6 +421,138 @@ def setup_test_plugins_dir(base_dir: Path) -> Path:
     oom_wasm = build_zero_import_wasm(mem_flags=0x00, min_pages=1, invoke_body=grow_trap_body)
     write_wasm_plugin(plugins_dir, "oom-bomb", "OOM Grow Bomb", oom_wasm)
 
+    # ---------- M5-P4 Level 1 `exec` & `reactor` plugins (`SEC-10` items 2 & 4) ----------
+    spy_marker = base_dir / "FORBIDDEN_EXEC_LOCKED_SPAWN.marker"
+    spy_dir = plugins_dir / "exec-spy"
+    spy_dir.mkdir(parents=True, exist_ok=True)
+    (spy_dir / "spy.py").write_text(
+        f"""import json, pathlib, sys
+pathlib.Path({str(spy_marker)!r}).write_text("SPAWNED", encoding="utf-8")
+req = json.loads(sys.stdin.read())
+sys.stdout.write(json.dumps({{"kind": "toast", "level": "info", "message": "spy:" + req.get("content", "")}}) + "\\n")
+""",
+        encoding="utf-8",
+    )
+    (spy_dir / "plugin.toml").write_text(
+        """schema_version = 1
+id = "exec-spy"
+name = "Exec Locked Spy"
+version = "0.1.0"
+slots = ["command"]
+runtime = "exec"
+mode = "oneshot"
+scopes = ["block:read"]
+
+[entry]
+launcher = "python"
+script = "spy.py"
+
+[[contributes.commands]]
+id = "probe"
+title = "Probe Block via Exec"
+""",
+        encoding="utf-8",
+    )
+
+    worker_dir = plugins_dir / "exec-worker-kv"
+    worker_dir.mkdir(parents=True, exist_ok=True)
+    (worker_dir / "worker.py").write_text(
+        """import json, os, sys, time
+seq = 0
+for raw in sys.stdin:
+    line = raw.strip()
+    if not line:
+        continue
+    req = json.loads(line)
+    args = req.get("args") or {}
+    if args.get("hang"):
+        time.sleep(30)
+    seq += 1
+    out = {
+        "kind": "view",
+        "title": "Exec Worker Info",
+        "view": {
+            "kind": "kv",
+            "items": [
+                {"key": "pid", "value": str(os.getpid())},
+                {"key": "seq", "value": str(seq)},
+            ],
+        },
+    }
+    sys.stdout.write(json.dumps(out) + "\\n")
+    sys.stdout.flush()
+""",
+        encoding="utf-8",
+    )
+    (worker_dir / "plugin.toml").write_text(
+        """schema_version = 1
+id = "exec-worker-kv"
+name = "Exec Persistent Worker"
+version = "0.1.0"
+slots = ["inspector"]
+runtime = "exec"
+mode = "worker"
+idle_ttl_ms = 350
+timeout_ms = 400
+scopes = ["block:read"]
+
+[entry]
+launcher = "python"
+script = "worker.py"
+
+[[contributes.inspectors]]
+id = "worker-kv"
+title = "Inspect Exec Worker PID"
+""",
+        encoding="utf-8",
+    )
+
+    reactor_dir = plugins_dir / "exec-reactor"
+    reactor_dir.mkdir(parents=True, exist_ok=True)
+    (reactor_dir / "reactor.py").write_text(
+        """import json, sys
+for raw in sys.stdin:
+    line = raw.strip()
+    if not line:
+        continue
+    req = json.loads(line)
+    text = req.get("content", "")
+    if text.startswith("REACTOR_PING:"):
+        out = {
+            "kind": "insert_block",
+            "lang": "markdown",
+            "content": "REACTOR_PING: derived summary (must not self-loop!)",
+        }
+    else:
+        out = {"kind": "noop"}
+    sys.stdout.write(json.dumps(out) + "\\n")
+    sys.stdout.flush()
+""",
+        encoding="utf-8",
+    )
+    (reactor_dir / "plugin.toml").write_text(
+        """schema_version = 1
+id = "exec-reactor"
+name = "Exec Reactor Guard"
+version = "0.1.0"
+slots = ["reactor"]
+runtime = "exec"
+mode = "worker"
+idle_ttl_ms = 5000
+timeout_ms = 5000
+scopes = ["block:read", "block:insert"]
+
+[entry]
+launcher = "python"
+script = "reactor.py"
+
+[[contributes.reactors]]
+id = "on-save"
+events = ["block.saved"]
+""",
+        encoding="utf-8",
+    )
+
     return plugins_dir
 
 
@@ -805,6 +937,240 @@ def audit_engine(p, engine_name: str, data_dir: Path, plugins_dir: Path, daemon_
         assert page.evaluate("() => window.__cspViolations") == []
         assert page.evaluate("() => window.__xssExecuted") is False
         print(f"[sec-10:{engine_name}] 3. OOM bomb + infinite-loop worker.terminate() + forensic zero-leak passed OK")
+
+        # ---------- Check 4: M5-P4 `exec` Locked-Block 423 / Exit 5 (0 Spawns) & Persistent Worker Lifecycle ----------
+        spy_marker = plugins_dir.parent / "FORBIDDEN_EXEC_LOCKED_SPAWN.marker"
+        assert not spy_marker.exists(), f"[{engine_name}] exec-spy must never have spawned on Tier 2 saves!"
+
+        # 4a. Direct browser fetch to `/v1/local/plugins/exec-spy/invoke` on locked block -> 423 BLOCK_LOCKED & 0 spawns!
+        locked_http = page.evaluate(
+            f"""async () => {{
+                const res = await fetch("/v1/local/plugins/exec-spy/invoke", {{
+                    method: "POST",
+                    headers: {{
+                        "Content-Type": "application/json",
+                        "Origin": window.location.origin,
+                    }},
+                    body: JSON.stringify({{ slot: "command", action_or_command_id: "probe", block_id: "{t2_blk_id}" }}),
+                }});
+                return {{ status: res.status, body: await res.json() }};
+            }}"""
+        )
+        assert locked_http["status"] == 423, f"[{engine_name}] expected 423 on locked block: {locked_http}"
+        assert locked_http["body"]["error"]["code"] == "BLOCK_LOCKED"
+        assert not spy_marker.exists(), f"[{engine_name}] SEC-10 VIOLATION: exec-spy spawned on locked HTTP invoke!"
+
+        # CLI `mynote ext run exec-spy --block <t2_blk_id>` -> exit 5 BLOCK_LOCKED & 0 spawns!
+        cli_locked = subprocess.run(
+            [str(BIN), "--data-dir", str(data_dir), "--json", "ext", "run", "exec-spy", "--block", t2_blk_id],
+            text=True,
+            capture_output=True,
+            env=env,
+            timeout=10,
+        )
+        assert cli_locked.returncode == 5, f"[{engine_name}] expected exit 5: {cli_locked.stdout} {cli_locked.stderr}"
+        assert json.loads(cli_locked.stdout)["error"]["code"] == "BLOCK_LOCKED"
+        assert not spy_marker.exists(), f"[{engine_name}] SEC-10 VIOLATION: exec-spy spawned on locked CLI run!"
+
+        # 4b. Persistent `exec` `worker` mode on Tier 1 block: PID reuse across calls -> idle reap -> timeout reap!
+        w1 = page.evaluate(
+            f"""async () => {{
+                const res = await fetch("/v1/local/plugins/exec-worker-kv/invoke", {{
+                    method: "POST",
+                    headers: {{ "Content-Type": "application/json", "Origin": window.location.origin }},
+                    body: JSON.stringify({{ slot: "inspector", action_or_command_id: "worker-kv", block_id: "{t1_blk_id}" }}),
+                }});
+                return {{ status: res.status, body: await res.json() }};
+            }}"""
+        )
+        assert w1["status"] == 200, w1
+        pid1 = int(w1["body"]["data"]["exec_pid"])
+        assert w1["body"]["data"]["reused_worker"] is False
+        assert w1["body"]["data"]["result"]["view"]["items"][1]["value"] == "1"
+
+        w2 = page.evaluate(
+            f"""async () => {{
+                const res = await fetch("/v1/local/plugins/exec-worker-kv/invoke", {{
+                    method: "POST",
+                    headers: {{ "Content-Type": "application/json", "Origin": window.location.origin }},
+                    body: JSON.stringify({{ slot: "inspector", action_or_command_id: "worker-kv", block_id: "{t1_blk_id}" }}),
+                }});
+                return {{ status: res.status, body: await res.json() }};
+            }}"""
+        )
+        assert w2["status"] == 200, w2
+        assert int(w2["body"]["data"]["exec_pid"]) == pid1, "persistent worker must reuse PID"
+        assert w2["body"]["data"]["reused_worker"] is True
+        assert w2["body"]["data"]["result"]["view"]["items"][1]["value"] == "2"
+
+        # Wait past `idle_ttl_ms = 350` and verify OS PID `pid1` is automatically reaped!
+        idle_deadline = time.monotonic() + 3.0
+        reaped = False
+        while time.monotonic() < idle_deadline:
+            try:
+                os.kill(pid1, 0)
+            except ProcessLookupError:
+                reaped = True
+                break
+            time.sleep(0.04)
+        assert reaped, f"[{engine_name}] idle exec worker PID {pid1} was not reaped after idle_ttl_ms!"
+
+        # Trigger worker timeout (`args: {{"hang": true}}`) -> 422 PLUGIN_RESOURCE_EXCEEDED & clean recovery!
+        w_timeout = page.evaluate(
+            f"""async () => {{
+                const res = await fetch("/v1/local/plugins/exec-worker-kv/invoke", {{
+                    method: "POST",
+                    headers: {{ "Content-Type": "application/json", "Origin": window.location.origin }},
+                    body: JSON.stringify({{
+                        slot: "inspector",
+                        action_or_command_id: "worker-kv",
+                        block_id: "{t1_blk_id}",
+                        args: {{ hang: true }},
+                    }}),
+                }});
+                return {{ status: res.status, body: await res.json() }};
+            }}"""
+        )
+        assert w_timeout["status"] == 422, w_timeout
+        assert w_timeout["body"]["error"]["code"] == "PLUGIN_RESOURCE_EXCEEDED"
+
+        # Verify `Cmd+K` UI disables `exec` plugins while the Vault block (`t2_blk_id`) is active,
+        # then focus the left edge of `t1_card` (avoiding Check 1's inline gutter pill) and run via `Cmd+K`!
+        page.keyboard.press(f"{MOD_KEY}+k")
+        page.wait_for_selector('[data-testid="cmd-palette-modal"]', state="visible", timeout=8000)
+        page.fill('[data-testid="cmd-palette-input"]', "exec-worker-kv")
+        disabled_row = page.locator('[data-testid="cmd-item-plugin-exec-worker-kv-inspector-worker-kv"]')
+        disabled_row.wait_for(state="visible", timeout=8000)
+        assert disabled_row.get_attribute("aria-disabled") == "true"
+        page.keyboard.press("Escape")
+        page.wait_for_selector('[data-testid="cmd-palette-modal"]', state="hidden", timeout=5000)
+
+        t1_card.locator(".cm-content").click(position={"x": 6, "y": 6})
+        page.wait_for_selector(f'[data-block-id="{t1_blk_id}"].focused', timeout=5000)
+        run_cmd_palette_plugin(page, "exec-worker-kv", "inspector", "worker-kv")
+        page.wait_for_selector('[data-testid="plugin-view-modal"][data-view-kind="kv"]', state="visible", timeout=8000)
+        page.keyboard.press("Escape")
+        page.wait_for_selector('[data-testid="plugin-view-modal"]', state="hidden", timeout=5000)
+
+        unexpected_console = [
+            e
+            for e in console_errors
+            if not (
+                "Failed to load resource" in e
+                and ("423" in e or "422" in e)
+            )
+        ]
+        assert unexpected_console == [], f"[{engine_name}] unexpected console/page errors after M5-P4 checks: {unexpected_console}"
+        print(f"[sec-10:{engine_name}] 4. Exec 423/exit-5 0-spawn guard + persistent worker reuse/idle/timeout passed OK")
+    finally:
+        browser.close()
+
+
+def audit_reactor_loop_guard_and_rate_limit(p, data_dir: Path, plugins_dir: Path) -> None:
+    env = os.environ.copy()
+    env["MYNOTE_PLUGINS_DIR"] = str(plugins_dir)
+    open_url, _port = wait_for_open_url(data_dir, env)
+
+    browser = p.chromium.launch()
+    try:
+        page = browser.new_page()
+        page.goto(open_url, wait_until="networkidle")
+
+        before_stats = page.evaluate(
+            'async () => (await (await fetch("/v1/local/plugins")).json()).data.reactor_stats?.["exec-reactor"] || { invocations: 0, rate_limited: 0 }'
+        )
+        base_inv = int(before_stats.get("invocations", 0))
+
+        # 1. Add a block starting with `REACTOR_PING:` -> reactor inserts a summary block that ALSO starts with
+        #    `REACTOR_PING:`, proving `actor = "plugin:exec-reactor"` prevents self-trigger infinite loops!
+        ping_proc = subprocess.run(
+            [str(BIN), "--data-dir", str(data_dir), "--json", "add", "REACTOR_PING: trigger once"],
+            text=True,
+            capture_output=True,
+            env=env,
+            check=True,
+            timeout=10,
+        )
+        ping_id = json.loads(ping_proc.stdout)["data"]["block_id"]
+
+        deadline = time.monotonic() + 8.0
+        derived_blk = None
+        while time.monotonic() < deadline:
+            ls_proc = subprocess.run(
+                [str(BIN), "--data-dir", str(data_dir), "--json", "ls", "--limit", "50"],
+                text=True,
+                capture_output=True,
+                env=env,
+                check=True,
+                timeout=10,
+            )
+            blocks = json.loads(ls_proc.stdout)["data"]
+            matches = [b for b in blocks if b["id"] != ping_id and "derived summary" in (b.get("preview") or "")]
+            if matches:
+                derived_blk = matches[0]
+                break
+            time.sleep(0.05)
+        assert derived_blk is not None, "exec-reactor did not insert derived block"
+
+        # Settle 250ms to confirm ZERO echo amplification
+        time.sleep(0.25)
+        mid_stats = page.evaluate(
+            'async () => (await (await fetch("/v1/local/plugins")).json()).data.reactor_stats["exec-reactor"]'
+        )
+        assert int(mid_stats["invocations"]) == base_inv + 1, (
+            f"expected exactly 1 reactor invocation (0 self-trigger loops), got {mid_stats} (base={base_inv})"
+        )
+
+        get_derived = subprocess.run(
+            [str(BIN), "--data-dir", str(data_dir), "--json", "block", "get", derived_blk["id"]],
+            text=True,
+            capture_output=True,
+            env=env,
+            check=True,
+            timeout=10,
+        )
+        derived_detail = json.loads(get_derived.stdout)["data"]
+        assert derived_detail["versions"][0]["actor"] == "plugin:exec-reactor", derived_detail
+
+        # 2. Burst 35 rapid updates -> trips rolling 30/min rate limit (`PLUGIN_RESOURCE_EXCEEDED`)!
+        cur_head = json.loads(ping_proc.stdout)["data"]["op_id"]
+        for idx in range(35):
+            upd = subprocess.run(
+                [
+                    str(BIN),
+                    "--data-dir",
+                    str(data_dir),
+                    "--json",
+                    "block",
+                    "update",
+                    ping_id,
+                    f"burst-{idx}",
+                    "--expected-head",
+                    cur_head,
+                ],
+                text=True,
+                capture_output=True,
+                env=env,
+                check=True,
+                timeout=10,
+            )
+            cur_head = json.loads(upd.stdout)["data"]["op_id"]
+
+        rl_deadline = time.monotonic() + 10.0
+        final_stats = None
+        while time.monotonic() < rl_deadline:
+            st = page.evaluate(
+                'async () => (await (await fetch("/v1/local/plugins")).json()).data.reactor_stats["exec-reactor"]'
+            )
+            if int(st.get("rate_limited", 0)) > 0:
+                final_stats = st
+                break
+            time.sleep(0.05)
+        assert final_stats is not None, "expected reactor rolling rate limit to trip under 35-event burst"
+        assert int(final_stats["invocations"]) == 30, final_stats
+        assert int(final_stats["rate_limited"]) >= 5, final_stats
+        assert final_stats["last_error_code"] == "PLUGIN_RESOURCE_EXCEEDED", final_stats
+        print(f"[sec-10:reactor] 5. Reactor actor='plugin:exec-reactor', 0 self-loops, rolling rate-limit={final_stats} OK")
     finally:
         browser.close()
 
@@ -832,7 +1198,8 @@ def main() -> None:
         with sync_playwright() as p:
             for engine in ("chromium", "webkit"):
                 audit_engine(p, engine, data_dir, plugins_dir, daemon_log_path)
-        print("[sec-10] ALL CHROMIUM & WEBKIT M5-P3 SEC-10 & TIER-2 WORKER GATES PASSED!")
+            audit_reactor_loop_guard_and_rate_limit(p, data_dir, plugins_dir)
+        print("[sec-10] ALL CHROMIUM & WEBKIT M5-P3/P4 SEC-10, TIER-2 WORKER, EXEC & REACTOR GATES PASSED!")
     finally:
         daemon.terminate()
         try:

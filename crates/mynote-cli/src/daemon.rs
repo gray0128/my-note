@@ -83,6 +83,7 @@ pub struct DaemonState {
     pub trash_confirm_nonces: Mutex<HashMap<String, PendingTrashAction>>,
     pub ws_tx: broadcast::Sender<String>,
     pub ipc_event_tx: broadcast::Sender<IpcSubscribeEvent>,
+    pub reactor_event_tx: broadcast::Sender<IpcSubscribeEvent>,
     pub sync_lock: tokio::sync::Mutex<()>,
     pub clip_sync_lock: tokio::sync::Mutex<()>,
     pub clip_prefetch_lock: tokio::sync::Mutex<()>,
@@ -171,6 +172,14 @@ impl DaemonState {
     }
 
     pub fn broadcast_ipc_event(&self, event: IpcSubscribeEvent) {
+        let eligible_for_reactor = !event.actor.trim().starts_with("plugin:")
+            && !matches!(
+                &event.kind,
+                crate::local_ipc::IpcEventPayload::BlockSaved(b) if b.is_locked
+            );
+        if eligible_for_reactor {
+            let _ = self.reactor_event_tx.send(event.clone());
+        }
         let _ = self.ipc_event_tx.send(event);
     }
 
@@ -803,6 +812,7 @@ impl RunningDaemon {
     pub fn shutdown(self) {
         let _ = self.shutdown_tx.send(true);
         self.ipc_accept_task.abort();
+        self.state.plugin_host.shutdown();
         #[cfg(unix)]
         let _ = std::fs::remove_file(&self.sock_path);
         #[cfg(not(unix))]
@@ -890,7 +900,8 @@ pub async fn start_daemon_with_clipboard_and_plugins_dir(
         .ok();
 
     let (ws_tx, _) = broadcast::channel::<String>(256);
-    let (ipc_event_tx, _) = broadcast::channel::<IpcSubscribeEvent>(256);
+    let (ipc_event_tx, _) = broadcast::channel::<IpcSubscribeEvent>(1024);
+    let (reactor_event_tx, _) = broadcast::channel::<IpcSubscribeEvent>(1024);
     let sync_notify = Arc::new(Notify::new());
     let initial_creds = store.load_credentials().ok().flatten();
     let initial_watch_cfg = load_persisted_watch_config(&store);
@@ -904,6 +915,7 @@ pub async fn start_daemon_with_clipboard_and_plugins_dir(
         trash_confirm_nonces: Mutex::new(HashMap::new()),
         ws_tx,
         ipc_event_tx,
+        reactor_event_tx,
         sync_lock: tokio::sync::Mutex::new(()),
         clip_sync_lock: tokio::sync::Mutex::new(()),
         clip_prefetch_lock: tokio::sync::Mutex::new(()),
@@ -919,10 +931,10 @@ pub async fn start_daemon_with_clipboard_and_plugins_dir(
         clip_watch_tx,
         clip_watch_filter: Mutex::new(ClipWatchFilter::new()),
         clip_last_auto_applied_id: Mutex::new(None),
-        plugin_host: Arc::new(match plugins_dir_override {
-            Some(dir) => crate::wasm_host::WasmPluginHost::with_plugins_dir(dir),
-            None => crate::wasm_host::WasmPluginHost::new(),
-        }),
+        plugin_host: Arc::new(crate::wasm_host::WasmPluginHost::with_plugins_and_data_dir(
+            plugins_dir_override,
+            cfg.data_dir.clone(),
+        )),
     });
 
     let app = build_router(state.clone());
@@ -1131,6 +1143,43 @@ pub async fn start_daemon_with_clipboard_and_plugins_dir(
 
     // Spawn M4b-1 opt-in background desktop clipboard watcher supervisor (strictly idle while watch_enabled=false)
     spawn_clip_watch_supervisor(state.clone(), shutdown_rx.clone());
+
+    // Spawn M5-P4 `reactor` runner subscribed to internal `block.saved` / `clip.received` / `clip.ephemeral`
+    // events (`SEC-10` ④: zero startup I/O, ignores `actor` starting with `"plugin:"`, never touches locked blocks).
+    {
+        let mut reactor_rx = state.reactor_event_tx.subscribe();
+        let reactor_state = state.clone();
+        let mut rx = shutdown_rx.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    _ = rx.changed() => break,
+                    recv_res = reactor_rx.recv() => {
+                        match recv_res {
+                            Ok(ev) => {
+                                if ev.actor.trim().starts_with("plugin:") {
+                                    continue;
+                                }
+                                if matches!(
+                                    &ev.kind,
+                                    crate::local_ipc::IpcEventPayload::BlockSaved(b) if b.is_locked
+                                ) {
+                                    continue;
+                                }
+                                let st = reactor_state.clone();
+                                let _ = tokio::task::spawn_blocking(move || {
+                                    daemon_plugins::run_reactor_event_sync(&st, &ev);
+                                })
+                                .await;
+                            }
+                            Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                            Err(broadcast::error::RecvError::Closed) => break,
+                        }
+                    }
+                }
+            }
+        });
+    }
 
     // Consume unused mut warning on shutdown_rx
     let _ = shutdown_rx.borrow();

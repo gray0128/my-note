@@ -1,15 +1,18 @@
-//! Daemon Tier 1 plugin discovery, invocation, and verified Tier 2 `.wasm` byte serving
-//! (`docs/interface-contracts.md` §3.2 `/v1/local/plugins*`, `M5-P2`, D10).
+//! Daemon Tier 1 plugin discovery, invocation, `reactor` loop-guarded event runner,
+//! and verified Tier 2 `.wasm` byte serving
+//! (`docs/interface-contracts.md` §3.2 `/v1/local/plugins*`, `M5-P2..P4`, D10, `SEC-10`).
 
 use crate::daemon::{core_err_to_response, ok_json, DaemonState};
-use crate::wasm_host::resolve_invocation_target;
+use crate::exec_host::enforce_exec_output_gates;
+use crate::local_ipc::{IpcEventPayload, IpcSubscribeEvent};
+use crate::wasm_host::{resolve_invocation_target, InstalledInvokeParams};
 use axum::extract::{Path as AxumPath, State};
 use axum::http::header::CONTENT_TYPE;
 use axum::http::{HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use mynote_core::error::{CoreError, ErrorCode};
-use mynote_core::plugin::{PluginResult, PluginSlot};
+use mynote_core::plugin::{PluginManifestV1, PluginResult, PluginRuntime, PluginSlot, ReactorEventKind};
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -26,6 +29,8 @@ pub(crate) struct InvokePluginBody {
     pub args: BTreeMap<String, serde_json::Value>,
     pub content: Option<String>,
     pub lang: Option<String>,
+    #[serde(default)]
+    pub is_locked: bool,
 }
 
 /// `GET /v1/local/plugins` — lazy scan of valid plugin manifests + load diagnostics (zero secret values).
@@ -67,7 +72,8 @@ pub(crate) async fn handle_get_plugin_wasm(
 }
 
 /// `POST /v1/local/plugins/{id}/invoke` — Tier 1 plugin execution ONLY.
-/// Strictly refuses `is_locked == true` blocks with `423 BLOCK_LOCKED` before any WASM instantiation.
+/// Strictly refuses `is_locked == true` blocks with `423 BLOCK_LOCKED` before any WASM instantiation
+/// or OS subprocess spawn (`0` child spawns!).
 /// Mutating results (`replace_content` / `insert_block`) write via single-writer `LocalStore`
 /// with forced `actor = "plugin:<id>"` and broadcast live WS + `LocalIpc` `block.saved` frames.
 pub(crate) async fn handle_invoke_plugin(
@@ -75,6 +81,14 @@ pub(crate) async fn handle_invoke_plugin(
     AxumPath(id): AxumPath<String>,
     Json(body): Json<InvokePluginBody>,
 ) -> Response {
+    if body.is_locked {
+        return core_err_to_response(CoreError::new(
+            ErrorCode::BlockLocked,
+            "SEC-10 guard: Daemon never executes plugins on locked Tier 2 Vault blocks",
+            "Execute Tier 2-capable WASM plugins inside the isolated desktop Web Worker via GET /v1/local/plugins/:id/module.wasm",
+        ));
+    }
+
     let host_for_manifest = state.plugin_host.clone();
     let id_for_manifest = id.clone();
     let manifest_res =
@@ -166,13 +180,17 @@ pub(crate) async fn handle_invoke_plugin(
         let out = host_exec.invoke_installed_plugin(
             &manifest_clone,
             &plugin_dir,
-            &crate::wasm_host::InstalledInvokeParams {
+            &InstalledInvokeParams {
                 slot: resolved_slot,
                 action: &action_clone,
                 content: &input_content,
                 lang: &input_lang,
                 block_id: ctx_block_id.as_deref(),
                 buffer_id: ctx_buffer_id.as_deref(),
+                is_locked: false,
+                requires_clip_read: false,
+                requires_clip_write: false,
+                event: None,
                 caller_args: &args_clone,
             },
         );
@@ -199,6 +217,7 @@ pub(crate) async fn handle_invoke_plugin(
     let forced_actor = manifest.actor_tag();
     let mutation_res = apply_plugin_result_mutation(
         &state,
+        &manifest,
         block_ctx.as_ref(),
         &body.expected_heads,
         &forced_actor,
@@ -209,7 +228,7 @@ pub(crate) async fn handle_invoke_plugin(
         Ok(Some((receipt, updated_blk))) => {
             state.broadcast_block_upserted_with_actor(&updated_blk.id, Some(&forced_actor));
             state.sync_notify.notify_one();
-            ok_json(serde_json::json!({
+            let mut resp = serde_json::json!({
                 "plugin_id": manifest.id,
                 "slot": resolved_slot,
                 "action": resolved_action,
@@ -217,27 +236,48 @@ pub(crate) async fn handle_invoke_plugin(
                 "result": outcome.result,
                 "receipt": receipt,
                 "block": updated_blk,
-            }))
+            });
+            if let Some(pid) = outcome.exec_pid {
+                resp["exec_pid"] = serde_json::json!(pid);
+            }
+            if let Some(reused) = outcome.reused_worker {
+                resp["reused_worker"] = serde_json::json!(reused);
+            }
+            ok_json(resp)
         }
-        Ok(None) => ok_json(serde_json::json!({
-            "plugin_id": manifest.id,
-            "slot": resolved_slot,
-            "action": resolved_action,
-            "actor": forced_actor,
-            "result": outcome.result,
-            "receipt": serde_json::Value::Null,
-        })),
+        Ok(None) => {
+            let mut resp = serde_json::json!({
+                "plugin_id": manifest.id,
+                "slot": resolved_slot,
+                "action": resolved_action,
+                "actor": forced_actor,
+                "result": outcome.result,
+                "receipt": serde_json::Value::Null,
+            });
+            if let Some(pid) = outcome.exec_pid {
+                resp["exec_pid"] = serde_json::json!(pid);
+            }
+            if let Some(reused) = outcome.reused_worker {
+                resp["reused_worker"] = serde_json::json!(reused);
+            }
+            ok_json(resp)
+        }
         Err(err) => core_err_to_response(err),
     }
 }
 
-fn apply_plugin_result_mutation(
+pub(crate) fn apply_plugin_result_mutation(
     state: &DaemonState,
+    manifest: &PluginManifestV1,
     block_ctx: Option<&mynote_store::BlockDetailDto>,
     expected_heads: &[String],
     forced_actor: &str,
     result: &PluginResult,
 ) -> Result<Option<(mynote_store::WriteReceipt, mynote_store::BlockDetailDto)>, CoreError> {
+    if let PluginRuntime::Exec { ref scopes, .. } = manifest.runtime {
+        enforce_exec_output_gates(&manifest.id, scopes, block_ctx.is_some(), result)?;
+    }
+
     match result {
         PluginResult::ReplaceContent {
             content: new_content,
@@ -310,6 +350,121 @@ fn apply_plugin_result_mutation(
         | PluginResult::Toast { .. }
         | PluginResult::Gutter { .. }
         | PluginResult::View { .. } => Ok(None),
+    }
+}
+
+/// Dispatch one internal `IpcSubscribeEvent` (`block.saved` / `clip.received` / `clip.ephemeral`)
+/// to all matching `reactor` plugins (`M5-P4`, `SEC-10` ④):
+/// - **Loop guard**: ignores any event whose `actor` starts with `"plugin:"` (zero self-trigger or
+///   cross-plugin infinite echo loops);
+/// - **Tier 2 guard**: ignores locked blocks (`is_locked == true`, zero plaintext or spawns);
+/// - **Rate limit**: enforces per-plugin rolling limit (`PLUGIN_RESOURCE_EXCEEDED`);
+/// - **Attribution**: stamps `actor = "plugin:<id>"` on every block write or insert.
+pub(crate) fn run_reactor_event_sync(state: &DaemonState, ev: &IpcSubscribeEvent) {
+    if ev.actor.trim().starts_with("plugin:") {
+        return;
+    }
+
+    let event_kind = match &ev.kind {
+        IpcEventPayload::BlockSaved(b) => {
+            if b.is_locked {
+                return;
+            }
+            ReactorEventKind::BlockSaved
+        }
+        IpcEventPayload::ClipReceived(_) => ReactorEventKind::ClipReceived,
+        IpcEventPayload::ClipEphemeral(_) => ReactorEventKind::ClipEphemeral,
+    };
+
+    let reactors = state.plugin_host.discover_reactor_plugins_for_event(event_kind);
+    if reactors.is_empty() {
+        return;
+    }
+
+    let Ok(event_json) = serde_json::to_value(ev) else {
+        return;
+    };
+    let empty_args = BTreeMap::new();
+
+    for (manifest, plugin_dir, action_ids) in reactors {
+        for action_id in action_ids {
+            let (block_ctx, content, lang, requires_clip_read) = match &ev.kind {
+                IpcEventPayload::BlockSaved(b) => {
+                    let fetched = state.store.lock().unwrap().get_block(&b.block_id);
+                    let Ok(detail) = fetched else {
+                        continue;
+                    };
+                    if detail.is_locked {
+                        continue;
+                    }
+                    let body_str = detail
+                        .content
+                        .clone()
+                        .or_else(|| b.content.clone())
+                        .unwrap_or_default();
+                    let blk_lang = detail.lang.clone();
+                    (Some(detail), body_str, blk_lang, false)
+                }
+                IpcEventPayload::ClipReceived(c) => (
+                    None,
+                    c.text_preview.clone().unwrap_or_default(),
+                    "text".to_string(),
+                    true,
+                ),
+                IpcEventPayload::ClipEphemeral(c) => (None, c.text.clone(), "text".to_string(), true),
+            };
+
+            let ctx_block_id = block_ctx.as_ref().map(|d| d.id.as_str());
+            let ctx_buffer_id = block_ctx.as_ref().map(|d| d.buffer_id.as_str());
+
+            let outcome = match state.plugin_host.invoke_installed_plugin(
+                &manifest,
+                &plugin_dir,
+                &InstalledInvokeParams {
+                    slot: PluginSlot::Reactor,
+                    action: &action_id,
+                    content: &content,
+                    lang: &lang,
+                    block_id: ctx_block_id,
+                    buffer_id: ctx_buffer_id,
+                    is_locked: false,
+                    requires_clip_read,
+                    requires_clip_write: false,
+                    event: Some(&event_json),
+                    caller_args: &empty_args,
+                },
+            ) {
+                Ok(out) => out,
+                Err(err) => {
+                    state.plugin_host.record_reactor_error(&manifest.id, &err);
+                    break;
+                }
+            };
+
+            let forced_actor = manifest.actor_tag();
+            let expected_heads: Vec<String> = block_ctx
+                .as_ref()
+                .map(|d| d.head_op_ids.clone())
+                .unwrap_or_default();
+
+            match apply_plugin_result_mutation(
+                state,
+                &manifest,
+                block_ctx.as_ref(),
+                &expected_heads,
+                &forced_actor,
+                &outcome.result,
+            ) {
+                Ok(Some((_wr, updated_blk))) => {
+                    state.broadcast_block_upserted_with_actor(&updated_blk.id, Some(&forced_actor));
+                    state.sync_notify.notify_one();
+                }
+                Ok(None) => {}
+                Err(err) => {
+                    state.plugin_host.record_reactor_error(&manifest.id, &err);
+                }
+            }
+        }
     }
 }
 
