@@ -478,8 +478,8 @@ version = "0.1.0"
 slots = ["inspector", "command"]
 runtime = "exec"
 mode = "worker"
-idle_ttl_ms = 350
-timeout_ms = 450
+idle_ttl_ms = 500
+timeout_ms = 1200
 scopes = ["block:read"]
 
 [entry]

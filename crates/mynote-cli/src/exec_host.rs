@@ -677,7 +677,7 @@ impl OsProcessHandle {
     }
 
     /// Kill the entire OS process tree (Unix `-pgid` `SIGKILL` / Windows `KILL_ON_JOB_CLOSE`) and reap.
-    fn kill_tree_and_reap(mut self) {
+    fn kill_tree_and_reap(self) {
         #[cfg(unix)]
         {
             unsafe extern "C" {
@@ -691,13 +691,15 @@ impl OsProcessHandle {
                     }
                 }
             }
-            let _ = self.child.kill();
-            let _ = self.child.wait();
+            let mut child = self.child;
+            let _ = child.kill();
+            let _ = child.wait();
         }
         #[cfg(all(not(unix), not(windows)))]
         {
-            let _ = self.child.kill();
-            let _ = self.child.wait();
+            let mut child = self.child;
+            let _ = child.kill();
+            let _ = child.wait();
         }
         #[cfg(windows)]
         {
