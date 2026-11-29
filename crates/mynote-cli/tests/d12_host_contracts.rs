@@ -213,6 +213,36 @@ async fn d12_mynote_bin_and_device_id_injection() {
         fs::canonicalize(&compiled_mynote).unwrap()
     );
 
+    // Also verify Rust 1.100+ 5-level `target/debug/build/<pkg>/<hash>/out/<test>` layout directly:
+    let layout_root = temp_test_dir("cargo1100-layout");
+    let fake_debug_dir = layout_root.join("target").join("debug");
+    let fake_out_dir = fake_debug_dir
+        .join("build")
+        .join("mynote-cli")
+        .join("a55053d5d047b66e")
+        .join("out");
+    fs::create_dir_all(&fake_out_dir).unwrap();
+    let fake_bin_name = if cfg!(windows) { "mynote.exe" } else { "mynote" };
+    let fake_mynote = fake_debug_dir.join(fake_bin_name);
+    fs::copy(&compiled_mynote, &fake_mynote).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&fake_mynote, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let fake_test_exe = fake_out_dir.join(if cfg!(windows) {
+        "d12_host_contracts.exe"
+    } else {
+        "d12_host_contracts"
+    });
+    fs::write(&fake_test_exe, b"stub").unwrap();
+    let resolved_deep = resolve_mynote_bin_with(None, Some(&fake_test_exe)).unwrap();
+    assert_eq!(
+        fs::canonicalize(&resolved_deep).unwrap(),
+        fs::canonicalize(&fake_mynote).unwrap()
+    );
+    let _ = fs::remove_dir_all(&layout_root);
+
     // 2. Copy `mynote` into an isolated directory NOT in `$PATH` and strip target dir from `$PATH`
     let root = temp_test_dir("env-bin-dev");
     let uninitialized_data_dir = root.join("uninit_data");

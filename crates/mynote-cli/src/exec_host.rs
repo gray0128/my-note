@@ -533,13 +533,20 @@ pub fn resolve_mynote_bin_with(
 
     let exe_str = exe.to_string_lossy();
     let file_name_lower = exe_str.rsplit(['/', '\\']).next().map(|n| n.to_ascii_lowercase());
-    let parent_is_deps = {
+    let (parent_is_deps, parent_is_test_out) = {
         let mut parts = exe_str.rsplit(['/', '\\']);
         let _leaf = parts.next();
-        parts.next().is_some_and(|p| p.eq_ignore_ascii_case("deps"))
+        let parent_seg = parts.next().unwrap_or("");
+        (
+            parent_seg.eq_ignore_ascii_case("deps"),
+            parent_seg.eq_ignore_ascii_case("out"),
+        )
     };
 
-    if matches!(file_name_lower.as_deref(), Some("mynote" | "mynote.exe")) && !parent_is_deps {
+    if matches!(file_name_lower.as_deref(), Some("mynote" | "mynote.exe"))
+        && !parent_is_deps
+        && !parent_is_test_out
+    {
         validate_executable_target(&exe_str)
             .map_err(|e| invalid_manifest(format!("invalid current_exe MYNOTE_BIN: {e}")))?;
         return Ok(exe);
@@ -552,20 +559,18 @@ pub fn resolve_mynote_bin_with(
         &["mynote"]
     };
 
-    let mut candidate_dirs: Vec<&Path> = Vec::with_capacity(2);
+    // Walk up to 6 ancestor directories so both classic Cargo (`target/debug/deps/<test>`)
+    // and Rust 1.100+ `build-dir` layouts (`target/debug/build/<pkg>/<hash>/out/<test>`)
+    // deterministically locate `target/debug/mynote` (`mynote.exe`).
+    let mut candidate_dirs: Vec<&Path> = Vec::with_capacity(6);
     if parent_is_deps {
         if let Some(grandparent) = exe.parent().and_then(|p| p.parent()) {
             candidate_dirs.push(grandparent);
         }
-        if let Some(parent) = exe.parent() {
-            candidate_dirs.push(parent);
-        }
-    } else {
-        if let Some(parent) = exe.parent() {
-            candidate_dirs.push(parent);
-        }
-        if let Some(grandparent) = exe.parent().and_then(|p| p.parent()) {
-            candidate_dirs.push(grandparent);
+    }
+    for anc in exe.ancestors().skip(1).take(6) {
+        if !anc.as_os_str().is_empty() && !candidate_dirs.contains(&anc) {
+            candidate_dirs.push(anc);
         }
     }
 
@@ -582,6 +587,18 @@ pub fn resolve_mynote_bin_with(
                     .map_err(|e| invalid_manifest(format!("invalid resolved MYNOTE_BIN: {e}")))?;
                 return Ok(resolved);
             }
+        }
+    }
+
+    if let Ok(cargo_bin_raw) = std::env::var("CARGO_BIN_EXE_mynote") {
+        let cargo_bin = Path::new(cargo_bin_raw.trim());
+        if !cargo_bin_raw.trim().is_empty() && cargo_bin.is_file() {
+            let resolved = strip_verbatim_prefix(
+                &fs::canonicalize(cargo_bin).unwrap_or_else(|_| cargo_bin.to_path_buf()),
+            );
+            validate_executable_target(&resolved.to_string_lossy())
+                .map_err(|e| invalid_manifest(format!("invalid CARGO_BIN_EXE_mynote: {e}")))?;
+            return Ok(resolved);
         }
     }
 
