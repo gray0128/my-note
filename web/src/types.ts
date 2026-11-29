@@ -426,6 +426,7 @@ export interface PluginSummaryDto {
   readonly slots: readonly PluginSlot[];
   readonly contributes: PluginContributes;
   readonly options: readonly PluginOptionDef[];
+  readonly configured_secrets?: readonly string[];
   readonly wasm_size_bytes?: number;
   readonly memory_limit_bytes?: number;
   readonly status: string;

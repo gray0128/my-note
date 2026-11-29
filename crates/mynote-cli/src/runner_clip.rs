@@ -978,6 +978,8 @@ pub(super) fn handle_clip(
             })?;
             let effective_lang = lang.unwrap_or_else(|| mynote_store::store::sniff_language(&content));
 
+            let create_buf_if_missing = crate::runner::is_exec_plugin_subproc();
+
             if let Some(resp) = try_daemon_apply(
                 store.data_dir(),
                 ApplyMeta {
@@ -991,6 +993,7 @@ pub(super) fn handle_clip(
                     content: content.clone(),
                     lang: Some(effective_lang.clone()),
                     after_id: None,
+                    create_named_buffer_if_missing: create_buf_if_missing,
                 },
                 quiet,
             )? {
@@ -1002,7 +1005,13 @@ pub(super) fn handle_clip(
                     return Ok(0);
                 }
             }
-            let receipt = store.add_block(&buf, &content, Some(&effective_lang), None, actor, None)?;
+            let target_buf = if create_buf_if_missing {
+                let (buf_id, _) = store.resolve_or_create_plugin_buffer(&buf, actor)?;
+                buf_id.to_string()
+            } else {
+                buf
+            };
+            let receipt = store.add_block(&target_buf, &content, Some(&effective_lang), None, actor, None)?;
             emit_write_receipt(&receipt, store, mode, started);
             Ok(0)
         }

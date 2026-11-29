@@ -303,6 +303,8 @@ pub enum ApplyRequest {
         content: String,
         lang: Option<String>,
         after_id: Option<String>,
+        #[serde(default)]
+        create_named_buffer_if_missing: bool,
     },
     UpdateBlock {
         id: String,

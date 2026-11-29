@@ -6,12 +6,13 @@ use crate::output::{emit_error, emit_json, emit_jsonl, OutputMode};
 use crate::runner::{empty_meta, store_meta, try_daemon_apply};
 use crate::wasm_host::{parse_cli_kv_args, resolve_invocation_target, WasmPluginHost};
 use mynote_core::error::{CoreError, ErrorCode};
-use mynote_core::plugin::{DeclarativeView, PluginResult, PluginSlot};
+use mynote_core::plugin::{DeclarativeView, PluginOptionKind, PluginResult, PluginSlot};
 use mynote_store::store::{LocalStore, WriteReceipt};
-use std::collections::BTreeSet;
-use std::io::{self, Read, Write};
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::{self, IsTerminal, Read, Write};
 use std::path::Path;
 use std::time::Instant;
+use zeroize::Zeroizing;
 
 fn parse_slot_flag(raw: &str) -> Result<PluginSlot, CoreError> {
     match raw.trim().to_ascii_lowercase().as_str() {
@@ -30,6 +31,7 @@ fn parse_slot_flag(raw: &str) -> Result<PluginSlot, CoreError> {
 pub(crate) fn handle_ext(
     data_dir: &Path,
     action: &ExtCommand,
+    non_interactive: bool,
     mode: OutputMode,
     started: Instant,
     quiet: bool,
@@ -167,7 +169,208 @@ pub(crate) fn handle_ext(
                 }
             }
         }
+        ExtCommand::Config {
+            plugin_id,
+            set,
+            set_secret,
+            unset,
+        } => match handle_ext_config(
+            &host,
+            data_dir,
+            plugin_id,
+            set,
+            set_secret.as_deref(),
+            unset,
+            non_interactive,
+            mode,
+            started,
+        ) {
+            Ok(()) => 0,
+            Err(err) => emit_error(&err, mode, empty_meta(started), quiet),
+        },
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn handle_ext_config(
+    host: &WasmPluginHost,
+    data_dir: &Path,
+    plugin_id: &str,
+    set: &[String],
+    set_secret: Option<&str>,
+    unset: &[String],
+    non_interactive: bool,
+    mode: OutputMode,
+    started: Instant,
+) -> Result<(), CoreError> {
+    let (manifest, _plugin_dir) = host.find_plugin_manifest(plugin_id)?;
+
+    let view = if set.is_empty() && set_secret.is_none() && unset.is_empty() {
+        host.inspect_installed_plugin_options(manifest.id.as_str(), data_dir)?
+    } else {
+        let mut set_values = BTreeMap::new();
+        for item in set {
+            let (k, v) = mynote_store::parse_cli_option_set_arg(&manifest, item)?;
+            set_values.insert(k, v);
+        }
+
+        for raw_unset in unset {
+            let k = raw_unset.trim();
+            if !manifest.options.iter().any(|o| o.key == k) {
+                return Err(CoreError::new(
+                    ErrorCode::InvalidArgument,
+                    format!("cannot unset unknown option '{k}' for plugin '{}'", manifest.id),
+                    format!(
+                        "Run 'mynote ext config {} --json' to inspect declared options",
+                        manifest.id
+                    ),
+                ));
+            }
+        }
+
+        let mut set_secrets = BTreeMap::new();
+        if let Some(raw_sec_key) = set_secret {
+            if raw_sec_key.contains('=') {
+                return Err(CoreError::new(
+                    ErrorCode::InvalidArgument,
+                    format!(
+                        "invalid --set-secret '{raw_sec_key}': never pass secret values on the command line"
+                    ),
+                    "Pass only the option key ('--set-secret <key>') and enter via TTY or pipe on stdin",
+                ));
+            }
+            let sec_key = raw_sec_key.trim();
+            let Some(def) = manifest.options.iter().find(|o| o.key == sec_key) else {
+                return Err(CoreError::new(
+                    ErrorCode::InvalidArgument,
+                    format!("unknown option '{sec_key}' for plugin '{}'", manifest.id),
+                    format!(
+                        "Run 'mynote ext config {} --json' to inspect declared options",
+                        manifest.id
+                    ),
+                ));
+            };
+            if def.kind != PluginOptionKind::Secret {
+                return Err(CoreError::new(
+                    ErrorCode::InvalidArgument,
+                    format!(
+                        "option '{sec_key}' on plugin '{}' has kind = {:?}, not 'secret'",
+                        manifest.id, def.kind
+                    ),
+                    format!(
+                        "Use 'mynote ext config {} --set {sec_key}=<value>' for non-secret options",
+                        manifest.id
+                    ),
+                ));
+            }
+
+            let secret_val = read_secret_from_tty_or_stdin(manifest.id.as_str(), sec_key, non_interactive)?;
+            set_secrets.insert(sec_key.to_string(), secret_val);
+        }
+
+        host.update_installed_plugin_options(
+            manifest.id.as_str(),
+            data_dir,
+            &set_values,
+            &set_secrets,
+            unset,
+        )?
+    };
+
+    match mode {
+        OutputMode::Json | OutputMode::Jsonl => emit_json(&view, empty_meta(started)),
+        OutputMode::Human => {
+            println!("plugin: {}", view.plugin_id);
+            if view.schema.is_empty() {
+                println!("  (no declared options)");
+            } else {
+                for opt in &view.schema {
+                    if opt.kind == PluginOptionKind::Secret {
+                        let status = if view.configured_secrets.contains(&opt.key) {
+                            "[configured in OS credential store]"
+                        } else {
+                            "[unset]"
+                        };
+                        println!("  {:24}  secret   {}", opt.key, status);
+                    } else {
+                        let eff = view
+                            .effective_values
+                            .get(&opt.key)
+                            .map(ToString::to_string)
+                            .unwrap_or_else(|| "null".to_string());
+                        let src = if view.values.contains_key(&opt.key) {
+                            "persisted"
+                        } else {
+                            "default"
+                        };
+                        println!(
+                            "  {:24}  {:7}  {} ({})",
+                            opt.key,
+                            format!("{:?}", opt.kind).to_ascii_lowercase(),
+                            eff,
+                            src
+                        );
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn read_secret_from_tty_or_stdin(
+    plugin_id: &str,
+    option_key: &str,
+    non_interactive: bool,
+) -> Result<Zeroizing<String>, CoreError> {
+    if io::stdin().is_terminal() {
+        if non_interactive {
+            return Err(CoreError::new(
+                ErrorCode::InteractionRequired,
+                format!("'--set-secret {option_key}' requires interactive TTY input or piped stdin"),
+                "Omit --non-interactive in a TTY or pipe the secret via stdin",
+            ));
+        }
+        let val = crate::runner::read_tty_secret(&format!(
+            "Enter secret '{option_key}' for plugin '{plugin_id}': "
+        ))?;
+        if val.is_empty() {
+            return Err(CoreError::new(
+                ErrorCode::EmptyStdinRefused,
+                format!("empty secret input refused for '{option_key}' on plugin '{plugin_id}'"),
+                format!(
+                    "Provide a non-empty secret or use 'mynote ext config {plugin_id} --unset {option_key}'"
+                ),
+            ));
+        }
+        return Ok(val);
+    }
+
+    let mut raw = Zeroizing::new(String::new());
+    io::stdin().read_to_string(&mut raw).map_err(|e| {
+        CoreError::new(
+            ErrorCode::InvalidArgument,
+            format!("failed reading UTF-8 secret from stdin: {e}"),
+            "Pipe valid UTF-8 secret text on stdin",
+        )
+    })?;
+    if raw.ends_with("\r\n") {
+        let next_len = raw.len() - 2;
+        raw.truncate(next_len);
+    } else if raw.ends_with('\n') {
+        let next_len = raw.len() - 1;
+        raw.truncate(next_len);
+    }
+    if raw.is_empty() {
+        return Err(CoreError::new(
+            ErrorCode::EmptyStdinRefused,
+            format!("empty stdin refused for secret option '{option_key}' on plugin '{plugin_id}'"),
+            format!(
+                "Pipe a non-empty secret value or use 'mynote ext config {plugin_id} --unset {option_key}'"
+            ),
+        ));
+    }
+    Ok(raw)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -286,13 +489,19 @@ fn run_on_block(
             content: ins_content,
         } => {
             let target_buf = buffer.as_deref().unwrap_or(&detail.buffer_id);
-            let resolved_buf_id = store.resolve_buffer_id(target_buf)?.to_string();
+            let same_buffer_as_source = match buffer.as_deref() {
+                None => true,
+                Some(sel) => store
+                    .resolve_buffer_id(sel.trim())
+                    .map(|id| id.to_string() == detail.buffer_id)
+                    .unwrap_or(false),
+            };
             let target_after = after_block_id
                 .clone()
-                .or_else(|| (resolved_buf_id == detail.buffer_id).then(|| detail.id.clone()));
+                .or_else(|| same_buffer_as_source.then(|| detail.id.clone()));
             let wr = apply_plugin_block_insert(
                 store,
-                &resolved_buf_id,
+                target_buf,
                 ins_content,
                 ins_lang,
                 target_after,
@@ -520,6 +729,7 @@ fn apply_plugin_block_insert(
             content: content.to_string(),
             lang: Some(lang.to_string()),
             after_id: after_id.clone(),
+            create_named_buffer_if_missing: true,
         },
         quiet,
     )? {
@@ -530,8 +740,9 @@ fn apply_plugin_block_insert(
         }
     }
 
+    let (resolved_buf_id, _) = store.resolve_or_create_plugin_buffer(buffer, forced_actor)?;
     store.add_block(
-        buffer,
+        &resolved_buf_id.to_string(),
         content,
         Some(lang),
         after_id.as_deref(),

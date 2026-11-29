@@ -37,6 +37,7 @@ pub const WINDOWS_FORCED_ENV_DEFAULTS: &[(&str, &str)] = &[
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SubprocessError {
     EmptyExecutable,
+    InvalidTarget(String),
     BatchScriptForbidden(String),
     ExecutableNotFound(String),
     Win32Error {
@@ -55,6 +56,7 @@ impl std::fmt::Display for SubprocessError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::EmptyExecutable => write!(f, "executable path cannot be empty"),
+            Self::InvalidTarget(msg) => write!(f, "invalid executable target: {msg}"),
             Self::BatchScriptForbidden(p) => {
                 write!(
                     f,
@@ -74,9 +76,14 @@ impl std::fmt::Display for SubprocessError {
 
 impl std::error::Error for SubprocessError {}
 
-/// Validate an executable target string, strictly rejecting `.bat`, `.cmd` (including Windows
-/// trailing dots/spaces normalization like `evil.bat. `), and direct `cmd` / `cmd.exe` invocation.
+/// Validate an executable target string, strictly rejecting control/NUL characters, `.bat`, `.cmd`
+/// (including Windows trailing dots/spaces normalization like `evil.bat. `), and direct `cmd` / `cmd.exe` invocation.
 pub fn validate_executable_target(program: &str) -> Result<(), SubprocessError> {
+    if program.chars().any(|c| c == '\0' || c.is_control()) {
+        return Err(SubprocessError::InvalidTarget(
+            "executable path contains forbidden NUL or control characters".to_string(),
+        ));
+    }
     let trimmed = program.trim().trim_end_matches([' ', '.']);
     if trimmed.is_empty() {
         return Err(SubprocessError::EmptyExecutable);

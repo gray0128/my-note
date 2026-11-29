@@ -785,6 +785,39 @@ impl LocalStore {
         &self.device_id
     }
 
+    pub fn read_device_id_if_initialized(data_dir: &Path) -> Option<DeviceId> {
+        let db_path = data_dir.join("mynote.db");
+        if !db_path.is_file() {
+            return None;
+        }
+        let conn = Connection::open_with_flags(
+            &db_path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .ok()?;
+        let _ = conn.busy_timeout(std::time::Duration::from_millis(1_000));
+        let raw: String = conn
+            .query_row("SELECT value FROM local_meta WHERE key = 'device_id'", [], |r| {
+                r.get(0)
+            })
+            .optional()
+            .ok()??;
+        DeviceId::parse(raw).ok()
+    }
+
+    pub fn has_idempotency_key(&self, idem_key: &str) -> Result<bool, CoreError> {
+        let exists: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT 1 FROM idempotency_keys WHERE idem_key = ?1",
+                [idem_key],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| CoreError::new(ErrorCode::IntegrityError, e.to_string(), "check idem_key"))?;
+        Ok(exists.is_some())
+    }
+
     pub fn current_keyring(&self) -> Result<RecoveryKeyringV1, CoreError> {
         let blob: Vec<u8> = self
             .conn
@@ -1566,6 +1599,51 @@ impl LocalStore {
                 "Run 'mynote buf ls' to view active buffers, or create one with 'mynote buf create <name>'",
             )),
         }
+    }
+
+    pub fn resolve_or_create_plugin_buffer(
+        &mut self,
+        selector: &str,
+        forced_actor: &str,
+    ) -> Result<(BufferId, bool), CoreError> {
+        let trimmed = selector.trim();
+        if trimmed.is_empty() {
+            return Err(CoreError::new(
+                ErrorCode::InvalidArgument,
+                "plugin target buffer name cannot be empty",
+                "Provide a non-empty buffer name (1..=64 characters)",
+            ));
+        }
+        if trimmed.chars().count() > 64 {
+            return Err(CoreError::new(
+                ErrorCode::InvalidArgument,
+                format!(
+                    "plugin target buffer name '{}' exceeds 64 characters",
+                    truncate_preview(trimmed, 32)
+                ),
+                "Use a buffer name of at most 64 characters",
+            ));
+        }
+        if trimmed.chars().any(|c| c.is_control()) {
+            return Err(CoreError::new(
+                ErrorCode::InvalidArgument,
+                "plugin target buffer name cannot contain control characters",
+                "Remove control characters from the buffer name",
+            ));
+        }
+        if let Ok(existing_id) = self.resolve_buffer_id(trimmed) {
+            return Ok((existing_id, false));
+        }
+        if BufferId::parse(trimmed).is_ok() {
+            return Err(CoreError::new(
+                ErrorCode::NotFound,
+                format!("buffer '{trimmed}' not found"),
+                "Run 'mynote buf ls' to view active buffers",
+            ));
+        }
+        let created = self.create_buffer(trimmed, None, forced_actor)?;
+        let new_id = BufferId::parse(&created.id)?;
+        Ok((new_id, true))
     }
 
     pub fn list_buffers(&self) -> Result<Vec<BufferDto>, CoreError> {

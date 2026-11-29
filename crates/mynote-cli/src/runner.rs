@@ -6,7 +6,7 @@ use crate::cli::{
     SyncCommand, TrashCommand, VaultCommand, WatchArgs,
 };
 use crate::daemon::{run_daemon_foreground, DaemonConfig};
-use crate::formatters::{format_block_content_with_host, format_content, format_content_with_host};
+use crate::formatters::{format_block_content_with_host, format_content_with_host};
 use crate::help::render_topic;
 use crate::local_ipc::{
     subscribe_ipc, try_send_ipc, ApplyMeta, ApplyRequest, LocalIpcRequest, LocalIpcResponse,
@@ -183,6 +183,12 @@ pub fn resolve_data_dir(cli_override: Option<PathBuf>) -> PathBuf {
         }
         PathBuf::from(".mynote")
     }
+}
+
+pub(crate) fn is_exec_plugin_subproc() -> bool {
+    std::env::var(crate::exec_host::ENV_EXEC_PLUGIN_ID)
+        .ok()
+        .is_some_and(|v| !v.trim().is_empty())
 }
 
 fn resolve_actor(cli_override: Option<String>) -> String {
@@ -392,7 +398,7 @@ pub const fn suppress_console_echo_mode(orig_mode: u32) -> u32 {
 /// Read a secret passphrase interactively from `/dev/tty` on Unix or `CONIN$` on Windows,
 /// with terminal echo suppressed and guaranteed restoration on drop (`docs/interface-contracts.md` §3.0,
 /// `docs/threat-model.md` §10.1, H15).
-fn read_tty_secret(prompt: &str) -> Result<Zeroizing<String>, CoreError> {
+pub(crate) fn read_tty_secret(prompt: &str) -> Result<Zeroizing<String>, CoreError> {
     #[cfg(unix)]
     {
         use std::io::BufRead;
@@ -713,7 +719,7 @@ fn execute(cli: Cli, mode: OutputMode, started: Instant) -> i32 {
             );
         }
         Commands::Format(args) if args.id.is_none() => {
-            return handle_format_stdin(args, mode, started, quiet);
+            return handle_format_stdin(args, &data_dir, mode, started, quiet);
         }
         Commands::Restore(args) => {
             return handle_restore(args, non_interactive, mode, started, quiet);
@@ -731,7 +737,7 @@ fn execute(cli: Cli, mode: OutputMode, started: Instant) -> i32 {
             return handle_watch(args, &data_dir, mode, started, quiet);
         }
         Commands::Ext { action } => {
-            return runner_ext::handle_ext(&data_dir, action, mode, started, quiet);
+            return runner_ext::handle_ext(&data_dir, action, non_interactive, mode, started, quiet);
         }
         Commands::Device {
             action: DeviceCommand::Claim,
@@ -1292,6 +1298,8 @@ fn handle_add(
         raw_text
     };
 
+    let create_buf_if_missing = is_exec_plugin_subproc();
+
     if let Some(resp) = try_daemon_apply(
         store.data_dir(),
         ApplyMeta {
@@ -1305,6 +1313,7 @@ fn handle_add(
             content: final_text.clone(),
             lang: Some(effective_lang.clone()),
             after_id: args.after.clone(),
+            create_named_buffer_if_missing: create_buf_if_missing,
         },
         quiet,
     )? {
@@ -1326,8 +1335,23 @@ fn handle_add(
         }
     }
 
+    let target_buf = if create_buf_if_missing {
+        let is_replay = match args.idempotency_key.as_deref() {
+            Some(ik) => store.has_idempotency_key(ik)?,
+            None => false,
+        };
+        if is_replay {
+            args.buf.clone()
+        } else {
+            let (buf_id, _) = store.resolve_or_create_plugin_buffer(&args.buf, &effective_actor)?;
+            buf_id.to_string()
+        }
+    } else {
+        args.buf.clone()
+    };
+
     let receipt = store.add_block(
-        &args.buf,
+        &target_buf,
         &final_text,
         Some(&effective_lang),
         args.after.as_deref(),
@@ -2244,7 +2268,13 @@ fn handle_trash(
     Ok(0)
 }
 
-fn handle_format_stdin(args: &FormatArgs, mode: OutputMode, started: Instant, quiet: bool) -> i32 {
+fn handle_format_stdin(
+    args: &FormatArgs,
+    data_dir: &Path,
+    mode: OutputMode,
+    started: Instant,
+    quiet: bool,
+) -> i32 {
     let mut input = String::new();
     if let Err(e) = io::stdin().read_to_string(&mut input) {
         let ce = CoreError::new(
@@ -2255,7 +2285,8 @@ fn handle_format_stdin(args: &FormatArgs, mode: OutputMode, started: Instant, qu
         return emit_error(&ce, mode, empty_meta(started), quiet);
     }
     let lang = args.lang.as_deref().unwrap_or("json");
-    match format_content(&input, lang, args.action.as_deref()) {
+    let host = crate::wasm_host::WasmPluginHost::with_data_dir(data_dir.to_path_buf());
+    match format_content_with_host(&input, lang, args.action.as_deref(), &host).map(|o| o.formatted) {
         Ok(formatted) => {
             match mode {
                 OutputMode::Json | OutputMode::Jsonl => {

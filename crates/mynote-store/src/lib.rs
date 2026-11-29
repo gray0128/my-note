@@ -1,6 +1,7 @@
 pub mod clip_store;
 pub mod credentials;
 pub mod heynote;
+pub mod plugin_options;
 pub mod schema;
 pub mod store;
 
@@ -10,8 +11,14 @@ pub use clip_store::{
     CLIP_LOCAL_DEFAULT_PAGE_LIMIT, CLIP_LOCAL_MAX_ITEMS, CLIP_LOCAL_MAX_PAGE_LIMIT,
 };
 pub use credentials::{
-    delete_clip_write_secret, load_clip_write_secret, save_clip_write_secret, ClipWriteSecret,
-    DeviceCredentials,
+    delete_clip_write_secret, delete_plugin_secret, load_clip_write_secret, load_plugin_secret,
+    save_clip_write_secret, save_plugin_secret, ClipWriteSecret, DeviceCredentials,
+};
+pub use plugin_options::{
+    apply_plugin_options_update, configured_plugin_secrets, inspect_plugin_options,
+    load_persisted_plugin_options, merge_tier1_invocation_args, parse_cli_option_set_arg,
+    plugin_options_path, validate_non_secret_option_value, zeroize_json_map, zeroize_json_value,
+    PluginOptionsViewDto, ZeroizingArgsMap, PLUGIN_OPTIONS_FILE_NAME, PLUGIN_OPTIONS_SCHEMA_VERSION,
 };
 pub use store::{
     BlockDetailDto, BlockHistoryContentDto, HistoryEntryDto, LocalStore, ResolvedRevertTarget,

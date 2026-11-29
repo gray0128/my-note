@@ -233,7 +233,7 @@ impl DaemonState {
         self.broadcast_sync_and_trash();
     }
 
-    fn broadcast_buffers_snapshot(&self, deleted_ids: Vec<String>) {
+    pub(crate) fn broadcast_buffers_snapshot(&self, deleted_ids: Vec<String>) {
         let bufs = {
             let store = self.store.lock().unwrap();
             store.list_buffers().unwrap_or_default()
@@ -1355,6 +1355,10 @@ fn build_router(state: Arc<DaemonState>) -> Router {
         )
         .route("/v1/local/format", post(handle_format))
         .route("/v1/local/plugins", get(daemon_plugins::handle_list_plugins))
+        .route(
+            "/v1/local/plugins/{id}/options",
+            get(daemon_plugins::handle_get_plugin_options).put(daemon_plugins::handle_put_plugin_options),
+        )
         .route(
             "/v1/local/plugins/{id}/invoke",
             post(daemon_plugins::handle_invoke_plugin),
@@ -3430,21 +3434,38 @@ fn execute_ipc_apply(state: &Arc<DaemonState>, meta: ApplyMeta, req: ApplyReques
                 content,
                 lang,
                 after_id,
-            } => store
-                .add_block(
-                    &buffer,
+                create_named_buffer_if_missing,
+            } => (|| -> Result<serde_json::Value, CoreError> {
+                let target_buf = if create_named_buffer_if_missing {
+                    let is_replay = match meta.idempotency_key.as_deref() {
+                        Some(ik) => store.has_idempotency_key(ik)?,
+                        None => false,
+                    };
+                    if is_replay {
+                        buffer.clone()
+                    } else {
+                        let (buf_id, created_new) =
+                            store.resolve_or_create_plugin_buffer(&buffer, &meta.actor)?;
+                        if created_new {
+                            broadcast_bufs = Some(Vec::new());
+                        }
+                        buf_id.to_string()
+                    }
+                } else {
+                    buffer.clone()
+                };
+                let r = store.add_block(
+                    &target_buf,
                     &content,
                     lang.as_deref(),
                     after_id.as_deref(),
                     &meta.actor,
                     meta.idempotency_key.as_deref(),
-                )
-                .and_then(|r| {
-                    broadcast_block_up = Some(r.block_id.clone());
-                    serde_json::to_value(r).map_err(|e| {
-                        CoreError::new(ErrorCode::IntegrityError, e.to_string(), "encode receipt")
-                    })
-                }),
+                )?;
+                broadcast_block_up = Some(r.block_id.clone());
+                serde_json::to_value(r)
+                    .map_err(|e| CoreError::new(ErrorCode::IntegrityError, e.to_string(), "encode receipt"))
+            })(),
             ApplyRequest::UpdateBlock {
                 id,
                 content,
@@ -3668,14 +3689,14 @@ fn execute_ipc_apply(state: &Arc<DaemonState>, meta: ApplyMeta, req: ApplyReques
 
     match result {
         Ok((data, sync_state, pending)) => {
+            if let Some(dels) = broadcast_bufs {
+                state.broadcast_buffers_snapshot(dels);
+            }
             if let Some(id) = broadcast_block_up {
                 state.broadcast_block_upserted_with_actor(&id, Some(&meta.actor));
             }
             if let Some(id) = broadcast_block_del {
                 state.broadcast_block_deleted(&id);
-            }
-            if let Some(dels) = broadcast_bufs {
-                state.broadcast_buffers_snapshot(dels);
             }
             state.sync_notify.notify_one();
             LocalIpcResponse {

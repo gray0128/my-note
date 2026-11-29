@@ -253,6 +253,7 @@ mod windows_live {
                         content: payload_owned,
                         lang: Some("markdown".into()),
                         after_id: None,
+                        create_named_buffer_if_missing: false,
                     },
                 },
                 Duration::from_secs(5),
