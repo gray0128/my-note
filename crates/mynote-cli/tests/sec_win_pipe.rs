@@ -413,8 +413,8 @@ mod windows_live {
                 format!(
                     r#"
 [formatters.py_tree_timeout]
-cmd = ["python", "-u", "-c", "import pathlib, subprocess, time; p = subprocess.Popen(['ping.exe', '-n', '60', '127.0.0.1'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); pathlib.Path('{gc_pid_posix}').write_text(str(p.pid)); time.sleep(30)"]
-timeout_ms = 350
+cmd = ["python", "-u", "-c", "import subprocess, time; p = subprocess.Popen(['ping.exe', '-n', '60', '127.0.0.1'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL);\nwith open('{gc_pid_posix}', 'w', encoding='utf-8') as f:\n    f.write(str(p.pid))\n    f.flush()\ntime.sleep(30)"]
+timeout_ms = 1500
 
 [formatters.py_utf8_env]
 cmd = ["python", "-c", "import json, os, sys; data = sys.stdin.read(); sys.stdout.write(json.dumps({{'text': data, 'has_sysroot': bool(os.environ.get('SYSTEMROOT')), 'py_utf8': os.environ.get('PYTHONUTF8'), 'secret': os.environ.get('AWS_SECRET_ACCESS_KEY')}}, ensure_ascii=False) + '\\r\\r\\n')"]
