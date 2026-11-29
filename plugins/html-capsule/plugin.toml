@@ -1,0 +1,60 @@
+schema_version = 1
+id = "html-capsule"
+name = "Offline HTML Brief & Encrypted Capsule"
+version = "0.1.0"
+description = "Export zero-CDN self-contained offline HTML briefs and password-encrypted WebCrypto single-file HTML capsules."
+slots = ["command", "inspector"]
+runtime = "exec"
+mode = "oneshot"
+entry = { launcher = "python", script = "main.py" }
+timeout_ms = 15000
+scopes = ["block:read"]
+
+[[options]]
+key = "output_dir"
+kind = "string"
+label = "Default Output Directory"
+description = "Optional default export directory outside MYNOTE_DATA_DIR; empty returns HTML source view unless args.out is given"
+default = ""
+
+[[options]]
+key = "theme"
+kind = "string"
+label = "Color Theme"
+description = "Inline CSS color theme: auto, light, or dark"
+default = "auto"
+
+[[options]]
+key = "include_shred_banner"
+kind = "boolean"
+label = "Include Shred Boundary Banner"
+description = "Render notice that exported HTML files are outside the ~37-day cryptographic shred boundary"
+default = true
+
+[[options]]
+key = "passphrase"
+kind = "secret"
+label = "Capsule Passphrase"
+description = "OS credential store passphrase for export-capsule (overridable via args.passphrase; empty rejected)"
+
+[[options]]
+key = "pbkdf2_iterations"
+kind = "number"
+label = "PBKDF2 Iterations"
+description = "PBKDF2-HMAC-SHA256 iteration count (integer 600000..=2000000)"
+default = 600000
+
+[[contributes.commands]]
+id = "export-html"
+title = "Export Self-Contained Offline HTML"
+languages = ["markdown", "text", "json", "sql"]
+
+[[contributes.commands]]
+id = "export-capsule"
+title = "Export Encrypted WebCrypto HTML Capsule"
+languages = ["markdown", "text", "json", "sql"]
+
+[[contributes.inspectors]]
+id = "preview-html"
+title = "Preview Self-Contained HTML Source"
+languages = ["markdown", "text"]

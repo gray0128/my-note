@@ -1,0 +1,63 @@
+schema_version = 1
+id = "oplog-timeline"
+name = "OpLog Timeline & Context Handoff"
+version = "0.1.0"
+description = "Read-only OpLog black-box session timeline, cross-device context handoff digest, and postmortem draft exporter."
+slots = ["command", "inspector"]
+runtime = "exec"
+mode = "oneshot"
+timeout_ms = 10000
+tier2_capable = false
+scopes = ["block:read", "block:insert"]
+
+[entry]
+launcher = "python"
+script = "main.py"
+
+[[options]]
+key = "since_hours"
+kind = "number"
+label = "Lookback Window (Hours)"
+description = "Default aggregation lookback window in hours (0.1..=720)"
+default = 2
+
+[[options]]
+key = "other_device_only"
+kind = "boolean"
+label = "Cross-Device Changes Only"
+description = "Summarize only changes where device_id differs from the local device_id"
+default = false
+
+[[options]]
+key = "target_buffer"
+kind = "string"
+label = "Postmortem Target Buffer"
+description = "Target buffer name for export-postmortem drafts"
+default = "postmortem"
+
+[[options]]
+key = "max_blocks"
+kind = "number"
+label = "Max Scanned Blocks"
+description = "Maximum number of recent active and trashed blocks scanned per run (1..=200)"
+default = 30
+
+[[contributes.commands]]
+id = "context-handoff"
+title = "Context Handoff Digest (Recent Cross-Device Activity)"
+languages = []
+
+[[contributes.commands]]
+id = "preview-timeline"
+title = "Preview OpLog Session Timeline"
+languages = []
+
+[[contributes.commands]]
+id = "export-postmortem"
+title = "Export OpLog Postmortem Draft"
+languages = []
+
+[[contributes.inspectors]]
+id = "preview-timeline"
+title = "Inspect Block Session Timeline"
+languages = ["text", "markdown", "json", "sql", "rust", "python"]

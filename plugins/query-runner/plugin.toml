@@ -1,0 +1,74 @@
+schema_version = 1
+id = "query-runner"
+name = "HTTP & Read-Only SQL Query Runner"
+version = "0.1.0"
+description = "Local Tier 1 HTTP block runner with SSRF/redirect defense and isolated in-memory or strictly read-only SQLite runner."
+slots = ["command", "inspector"]
+runtime = "exec"
+mode = "worker"
+timeout_ms = 15000
+scopes = ["block:read", "block:insert"]
+entry = { launcher = "python", script = "main.py" }
+
+[[options]]
+key = "allow_private_network"
+kind = "boolean"
+label = "Allow Private Network"
+description = "Disable SSRF blocking of localhost, loopback, RFC 1918 private networks, CGNAT/Tailscale, and link-local addresses"
+default = false
+
+[[options]]
+key = "http_timeout_sec"
+kind = "number"
+label = "HTTP Timeout (Seconds)"
+description = "Per-request HTTP connect and read timeout in seconds (1..=25)"
+default = 10
+
+[[options]]
+key = "max_response_bytes"
+kind = "number"
+label = "Max HTTP Response Bytes"
+description = "Maximum HTTP response body bytes to read before truncation (1024..=1048576)"
+default = 262144
+
+[[options]]
+key = "use_hurl_if_available"
+kind = "boolean"
+label = "Use Hurl If Available"
+description = "Invoke hurl from PATH when true after passing the same SSRF URL/IP validation"
+default = false
+
+[[options]]
+key = "bearer_token"
+kind = "secret"
+label = "Default Bearer Token"
+description = "Optional OS credential store Bearer token injected when no Authorization header is present and scrubbed from outputs"
+
+[[options]]
+key = "sql_db_path"
+kind = "string"
+label = "SQLite Database Path"
+description = "Target SQLite path: ':memory:' per call by default, or an external read-only file outside MYNOTE_DATA_DIR"
+default = ":memory:"
+
+[[options]]
+key = "max_sql_rows"
+kind = "number"
+label = "Max SQL Rows"
+description = "Maximum result rows returned per SQL query (1..=1000)"
+default = 200
+
+[[contributes.commands]]
+id = "run-http"
+title = "Run HTTP Block & Insert Response Below"
+languages = ["http", "text"]
+
+[[contributes.commands]]
+id = "run-sql"
+title = "Run SQL Block & Insert Markdown Table Below"
+languages = ["sql"]
+
+[[contributes.inspectors]]
+id = "inspect-sql"
+title = "Preview SQL Result Table"
+languages = ["sql"]
