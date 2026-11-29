@@ -1748,17 +1748,26 @@ for p in (sys.argv[1], sys.argv[2]):
         .unwrap();
     assert!(init_ext_db.status.success());
 
-    let mut forbidden_db_paths = vec![
+    let maybe_sym_db: Option<PathBuf> = {
+        #[cfg(unix)]
+        {
+            let sym_db = ext_sql_dir.join("symlink_into_data.sqlite");
+            std::os::unix::fs::symlink(data_dir.join("mynote.db"), &sym_db).unwrap();
+            Some(sym_db)
+        }
+        #[cfg(not(unix))]
+        {
+            None
+        }
+    };
+    let forbidden_db_paths: Vec<PathBuf> = [
         data_dir.join("mynote.db"),
         data_dir.join("nested.sqlite"),
         fake_mynote_named_db,
-    ];
-    #[cfg(unix)]
-    {
-        let sym_db = ext_sql_dir.join("symlink_into_data.sqlite");
-        std::os::unix::fs::symlink(data_dir.join("mynote.db"), &sym_db).unwrap();
-        forbidden_db_paths.push(sym_db);
-    }
+    ]
+    .into_iter()
+    .chain(maybe_sym_db)
+    .collect();
 
     for bad_db in &forbidden_db_paths {
         let bad_sql_out = run_cli_isolated(
