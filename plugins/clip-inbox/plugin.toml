@@ -1,0 +1,49 @@
+schema_version = 1
+id = "clip-inbox"
+name = "Clip-to-Inbox Auto & Manual Triage"
+version = "0.1.0"
+description = "Triage matching text clipboard items into an inbox note buffer while keeping mobile tokens read+clip or clip-write. Cloud clipboard retention is bounded (primary space: 30d TTL / 1,000 items; invited space: 14d TTL / 500 items); if all desktops stay offline past the space TTL, unpulled clips expire on the relay."
+slots = ["command", "reactor"]
+runtime = "exec"
+mode = "worker"
+timeout_ms = 10000
+tier2_capable = false
+scopes = ["clip:read", "block:insert"]
+entry = { launcher = "python", script = "main.py" }
+
+[[options]]
+key = "auto_promote"
+kind = "boolean"
+label = "Auto-Promote Matching Clips"
+description = "Default false (explicit opt-in; enable on a single always-on desktop only). Automatically promotes matching clip.received text items into inbox_buffer. Cloud clip retention is bounded (primary space: 30d TTL / 1,000 items; invited space: 14d TTL / 500 items); unpulled clips expire if all desktops stay offline past TTL."
+default = false
+
+[[options]]
+key = "inbox_buffer"
+kind = "string"
+label = "Inbox Target Buffer"
+description = "Target note buffer name for promoted blocks (created automatically on first insert)"
+default = "inbox"
+
+[[options]]
+key = "match_prefix"
+kind = "string"
+label = "Trigger Prefix"
+description = "Case-insensitive prefix stripped with following whitespace before block insertion; set empty string to match all filtered text clips"
+default = "@inbox"
+
+[[options]]
+key = "source_device_filter"
+kind = "string"
+label = "Allowed Source Device IDs"
+description = "Comma-separated allowlist of source device_id values; leave empty to accept all devices"
+default = ""
+
+[[contributes.commands]]
+id = "triage-latest"
+title = "Triage Matching Clips into Inbox Buffer"
+languages = []
+
+[[contributes.reactors]]
+id = "on-clip-received"
+events = ["clip.received"]

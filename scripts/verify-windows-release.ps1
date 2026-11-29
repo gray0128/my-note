@@ -99,11 +99,50 @@ try {
     if (Test-Path -LiteralPath 'dist') {
         Remove-Item -LiteralPath 'dist' -Recurse -Force
     }
-    New-Item -ItemType Directory -Path "$stageDir/skill", "$stageDir/deploy/windows", "$stageDir/deploy/ios-shortcuts" -Force | Out-Null
+    New-Item -ItemType Directory -Path "$stageDir/skill", "$stageDir/deploy/windows", "$stageDir/deploy/ios-shortcuts", "$stageDir/plugins" -Force | Out-Null
     Copy-Item -LiteralPath 'target/release/mynote.exe' -Destination "$stageDir/mynote.exe" -Force
     Copy-Item -LiteralPath 'skill/SKILL.md' -Destination "$stageDir/skill/SKILL.md" -Force
     Copy-Item -Path 'deploy/windows/*' -Destination "$stageDir/deploy/windows/" -Recurse -Force
     Copy-Item -Path 'deploy/ios-shortcuts/*' -Destination "$stageDir/deploy/ios-shortcuts/" -Recurse -Force
+    Copy-Item -LiteralPath 'plugins/README.md' -Destination "$stageDir/plugins/README.md" -Force
+    $officialPlugins = @(
+        'calc', 'json-inspect', 'dev-toolkit', 'agent-board', 'dead-drop',
+        'oplog-timeline', 'clip-inbox', 'micro-handoff', 'html-capsule', 'query-runner'
+    )
+    foreach ($pluginId in $officialPlugins) {
+        $srcPluginDir = Join-Path 'plugins' $pluginId
+        $dstPluginDir = Join-Path "$stageDir/plugins" $pluginId
+        New-Item -ItemType Directory -Path $dstPluginDir -Force | Out-Null
+        Copy-Item -LiteralPath (Join-Path $srcPluginDir 'plugin.toml') -Destination (Join-Path $dstPluginDir 'plugin.toml') -Force
+        $rtFiles = @(Get-ChildItem -LiteralPath $srcPluginDir -File | Where-Object { $_.Extension -in @('.wasm', '.py') })
+        if ($rtFiles.Count -eq 0) {
+            throw "Plugin '$pluginId' has no runtime .wasm or .py entry in $srcPluginDir"
+        }
+        foreach ($rf in $rtFiles) {
+            Copy-Item -LiteralPath $rf.FullName -Destination (Join-Path $dstPluginDir $rf.Name) -Force
+        }
+    }
+    $leakedArtifacts = @(Get-ChildItem -LiteralPath "$stageDir/plugins" -Recurse -Force | Where-Object {
+        $_.Name -in @('Cargo.toml', 'Cargo.lock', 'src', 'target', '__pycache__', '.cargo') -or $_.Extension -eq '.pyc'
+    })
+    if ($leakedArtifacts.Count -gt 0) {
+        throw "Forbidden source/build artifacts staged in $stageDir/plugins: $($leakedArtifacts.FullName -join ', ')"
+    }
+    $pluginSmokeDataDir = Join-Path ([System.IO.Path]::GetTempPath()) ("mynote-ci-plugins-" + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $pluginSmokeDataDir -Force | Out-Null
+    $prevPluginsDir = $env:MYNOTE_PLUGINS_DIR
+    try {
+        $env:MYNOTE_PLUGINS_DIR = (Resolve-Path -LiteralPath "$stageDir/plugins").ProviderPath
+        $extLsRaw = & $releaseBin --data-dir $pluginSmokeDataDir ext ls --json
+        if ($LASTEXITCODE -ne 0) { throw "mynote.exe ext ls --json failed ($LASTEXITCODE)" }
+        $extLsObj = $extLsRaw | ConvertFrom-Json
+        if (-not $extLsObj.ok -or @($extLsObj.data.errors).Count -ne 0 -or @($extLsObj.data.plugins).Count -ne 10) {
+            throw "Unexpected staged plugins discovery report: $extLsRaw"
+        }
+    } finally {
+        $env:MYNOTE_PLUGINS_DIR = $prevPluginsDir
+        Remove-Item -LiteralPath $pluginSmokeDataDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
     Copy-Item -LiteralPath 'README.md' -Destination "$stageDir/README.md" -Force
     $zipPath = "dist/mynote-$Target.zip"
     Compress-Archive -Path $stageDir -DestinationPath $zipPath -Force

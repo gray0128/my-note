@@ -1,0 +1,58 @@
+schema_version = 1
+id = "dead-drop"
+name = "E2EE Dead-Drop Inbox"
+version = "0.1.0"
+description = "Personal E2EE blind dead-drop inbox over clip-write tokens (mynote-drop/v1) with 60s sliding send rate limiting and deduplicated promotion to the drops buffer. Cloud clipboard relay retains up to 30 days / 1,000 items on primary spaces (14 days / 500 items on invited spaces)."
+slots = ["command", "inspector", "reactor"]
+runtime = "exec"
+mode = "worker"
+timeout_ms = 10000
+scopes = ["block:read", "block:insert", "clip:read", "clip:write"]
+entry = { launcher = "python", script = "main.py" }
+
+[[options]]
+key = "target_buffer"
+kind = "string"
+label = "Target Buffer"
+description = "Destination buffer where received dead-drop alert cards are archived"
+default = "drops"
+
+[[options]]
+key = "drop_prefix"
+kind = "string"
+label = "Plaintext Drop Prefix"
+description = "Plaintext prefix recognized alongside standard mynote-drop/v1 JSON envelopes"
+default = "[drop]"
+
+[[options]]
+key = "max_drops_per_min"
+kind = "number"
+label = "Max Drops Per Minute"
+description = "Local 60-second sliding window send cap for send-drop (integer 1..=60)"
+default = 10
+
+[[options]]
+key = "default_sender"
+kind = "string"
+label = "Default Sender Label"
+description = "Default sender identifier stamped on outgoing mynote-drop/v1 envelopes"
+default = ""
+
+[[contributes.commands]]
+id = "send-drop"
+title = "Send E2EE Dead-Drop Envelope"
+languages = ["text", "json", "markdown"]
+
+[[contributes.commands]]
+id = "render-drop-client"
+title = "Render Standalone clip-write Client Snippet"
+languages = ["text", "markdown"]
+
+[[contributes.inspectors]]
+id = "inspect-drop"
+title = "Inspect Dead-Drop Envelope"
+languages = ["json", "text"]
+
+[[contributes.reactors]]
+id = "on-drop-received"
+events = ["clip.received"]

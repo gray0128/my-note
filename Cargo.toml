@@ -18,10 +18,11 @@ exclude = [
     "spikes/s-mt-1-multi-tenant/rust-ed25519",
     "plugins/calc",
     "plugins/json-inspect",
+    "plugins/dev-toolkit",
 ]
 
 [workspace.package]
-version = "0.5.1"
+version = "0.6.0"
 edition = "2021"
 license = "MIT"
 

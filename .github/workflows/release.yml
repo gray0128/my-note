@@ -134,7 +134,7 @@ jobs:
           TARGET: ${{ matrix.target }}
         run: |
           STAGE="dist/mynote-${TARGET}"
-          mkdir -p "$STAGE/skill" "$STAGE/deploy/launchd" "$STAGE/deploy/systemd" "$STAGE/deploy/hyprland" "$STAGE/deploy/ios-shortcuts"
+          mkdir -p "$STAGE/skill" "$STAGE/deploy/launchd" "$STAGE/deploy/systemd" "$STAGE/deploy/hyprland" "$STAGE/deploy/ios-shortcuts" "$STAGE/plugins"
           install -m 755 target/release/mynote "$STAGE/mynote"
           install -m 644 skill/SKILL.md "$STAGE/skill/SKILL.md"
           install -m 644 deploy/launchd/com.mynote.daemon.plist "$STAGE/deploy/launchd/com.mynote.daemon.plist"
@@ -142,6 +142,26 @@ jobs:
           install -m 644 deploy/hyprland/mynote.conf "$STAGE/deploy/hyprland/mynote.conf"
           install -m 644 deploy/ios-shortcuts/mynote-clip-push.js "$STAGE/deploy/ios-shortcuts/mynote-clip-push.js"
           install -m 644 deploy/ios-shortcuts/README.md "$STAGE/deploy/ios-shortcuts/README.md"
+          install -m 644 plugins/README.md "$STAGE/plugins/README.md"
+          for plugin_id in calc json-inspect dev-toolkit agent-board dead-drop oplog-timeline clip-inbox micro-handoff html-capsule query-runner; do
+            mkdir -p "$STAGE/plugins/$plugin_id"
+            install -m 644 "plugins/$plugin_id/plugin.toml" "$STAGE/plugins/$plugin_id/plugin.toml"
+            copied_rt=0
+            for rt_file in "plugins/$plugin_id"/*.wasm "plugins/$plugin_id"/*.py; do
+              [ -f "$rt_file" ] || continue
+              install -m 644 "$rt_file" "$STAGE/plugins/$plugin_id/$(basename "$rt_file")"
+              copied_rt=$((copied_rt + 1))
+            done
+            if [ "$copied_rt" -eq 0 ]; then
+              echo "ERROR: plugin '$plugin_id' is missing its .wasm/.py runtime entry!" >&2
+              exit 1
+            fi
+          done
+          if find "$STAGE/plugins" \( -name 'Cargo.toml' -o -name 'Cargo.lock' -o -name 'src' -o -name 'target' -o -name '__pycache__' -o -name '.cargo' -o -name '*.pyc' \) | grep -q .; then
+            echo "ERROR: forbidden source or build artifacts leaked into $STAGE/plugins!" >&2
+            find "$STAGE/plugins"
+            exit 1
+          fi
           install -m 644 README.md "$STAGE/README.md"
           COPYFILE_DISABLE=1 tar -C dist -czf "dist/mynote-${TARGET}.tar.gz" "mynote-${TARGET}"
           ls -lh "dist/mynote-${TARGET}.tar.gz"
@@ -222,11 +242,35 @@ jobs:
           if (Test-Path -LiteralPath 'dist') {
             Remove-Item -LiteralPath 'dist' -Recurse -Force
           }
-          New-Item -ItemType Directory -Path "$stage/skill", "$stage/deploy/windows", "$stage/deploy/ios-shortcuts" -Force | Out-Null
+          New-Item -ItemType Directory -Path "$stage/skill", "$stage/deploy/windows", "$stage/deploy/ios-shortcuts", "$stage/plugins" -Force | Out-Null
           Copy-Item -LiteralPath 'target/release/mynote.exe' -Destination "$stage/mynote.exe" -Force
           Copy-Item -LiteralPath 'skill/SKILL.md' -Destination "$stage/skill/SKILL.md" -Force
           Copy-Item -Path 'deploy/windows/*' -Destination "$stage/deploy/windows/" -Recurse -Force
           Copy-Item -Path 'deploy/ios-shortcuts/*' -Destination "$stage/deploy/ios-shortcuts/" -Recurse -Force
+          Copy-Item -LiteralPath 'plugins/README.md' -Destination "$stage/plugins/README.md" -Force
+          $officialPlugins = @(
+            'calc', 'json-inspect', 'dev-toolkit', 'agent-board', 'dead-drop',
+            'oplog-timeline', 'clip-inbox', 'micro-handoff', 'html-capsule', 'query-runner'
+          )
+          foreach ($pluginId in $officialPlugins) {
+            $srcPluginDir = Join-Path 'plugins' $pluginId
+            $dstPluginDir = Join-Path "$stage/plugins" $pluginId
+            New-Item -ItemType Directory -Path $dstPluginDir -Force | Out-Null
+            Copy-Item -LiteralPath (Join-Path $srcPluginDir 'plugin.toml') -Destination (Join-Path $dstPluginDir 'plugin.toml') -Force
+            $rtFiles = @(Get-ChildItem -LiteralPath $srcPluginDir -File | Where-Object { $_.Extension -in @('.wasm', '.py') })
+            if ($rtFiles.Count -eq 0) {
+              throw "Plugin '$pluginId' has no runtime .wasm or .py entry in $srcPluginDir"
+            }
+            foreach ($rf in $rtFiles) {
+              Copy-Item -LiteralPath $rf.FullName -Destination (Join-Path $dstPluginDir $rf.Name) -Force
+            }
+          }
+          $leakedArtifacts = @(Get-ChildItem -LiteralPath "$stage/plugins" -Recurse -Force | Where-Object {
+            $_.Name -in @('Cargo.toml', 'Cargo.lock', 'src', 'target', '__pycache__', '.cargo') -or $_.Extension -eq '.pyc'
+          })
+          if ($leakedArtifacts.Count -gt 0) {
+            throw "Forbidden source/build artifacts staged in $stage/plugins: $($leakedArtifacts.FullName -join ', ')"
+          }
           Copy-Item -LiteralPath 'README.md' -Destination "$stage/README.md" -Force
           $zipPath = "dist/mynote-$($env:TARGET).zip"
           Compress-Archive -Path $stage -DestinationPath $zipPath -Force

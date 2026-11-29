@@ -519,8 +519,9 @@ def render_escaped_gfm_blocks(escaped_text: str, token_seed: str) -> tuple[str, 
                 headers = _split_table_row(line)
                 col_count = len(aligns)
                 i += 2
+                align_attrs = [f' class="align-{aligns[c]}"' if aligns[c] else "" for c in range(col_count)]
                 thead_cells = [
-                    f'<th{f" class=\"align-{aligns[c]}\"" if aligns[c] else ""}>'
+                    f"<th{align_attrs[c]}>"
                     f"{_format_inline_escaped(headers[c] if c < len(headers) else '', token_seed)}</th>"
                     for c in range(col_count)
                 ]
@@ -530,7 +531,7 @@ def render_escaped_gfm_blocks(escaped_text: str, token_seed: str) -> tuple[str, 
                         break
                     row_cells = _split_table_row(lines[i])
                     tds = [
-                        f'<td{f" class=\"align-{aligns[c]}\"" if aligns[c] else ""}>'
+                        f"<td{align_attrs[c]}>"
                         f"{_format_inline_escaped(row_cells[c] if c < len(row_cells) else '', token_seed)}</td>"
                         for c in range(col_count)
                     ]
@@ -573,7 +574,8 @@ def render_escaped_gfm_blocks(escaped_text: str, token_seed: str) -> tuple[str, 
                 else:
                     items.append(f"<li>{_format_inline_escaped(item_body, token_seed)}</li>")
                 i += 1
-            out.append(f'<ul{" class=\"task-list\"" if has_tasks else ""}>{"".join(items)}</ul>')
+            ul_attr = ' class="task-list"' if has_tasks else ""
+            out.append(f"<ul{ul_attr}>{''.join(items)}</ul>")
             continue
 
         m_ol = _OL_ITEM_RE.match(line)
@@ -586,7 +588,8 @@ def render_escaped_gfm_blocks(escaped_text: str, token_seed: str) -> tuple[str, 
                     break
                 items.append(f"<li>{_format_inline_escaped(m_item.group(3), token_seed)}</li>")
                 i += 1
-            out.append(f'<ol{f" start=\"{start_num}\"" if start_num != 1 else ""}>{"".join(items)}</ol>')
+            ol_attr = f' start="{start_num}"' if start_num != 1 else ""
+            out.append(f"<ol{ol_attr}>{''.join(items)}</ol>")
             continue
 
         para_parts: list[str] = []

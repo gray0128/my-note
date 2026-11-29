@@ -38,7 +38,7 @@ D12 官方插件矩阵与最小宿主支撑在整个设计与实现周期内执�
 | **2. 跨机 E2EE Agent 共享白板** | **转化为官方插件（D12）** | `plugins/agent-board`（`exec`，`worker`，`python`） | 基于 `block.saved` 事件与 `expected_heads` 乐观锁实现跨机任务认领与交棒，严格隔离于专属 `target_buffer` |
 | **3. `vault exec` 零落盘注入与凭据空投** | **维持留核心 CLI，绝不下放插件域** | 保留为 `mynote-cli` 核心待办候选（非插件） | `VKEK` 与 Tier 2 明文仅允许驻留短生命周期 CLI `/dev/tty`（Windows `CONIN$`）交互进程内存或前端 `WasmVaultSession`，下放插件宿主会违反 `SEC-03` / `SEC-10` |
 | **4. `clip-write` 个人盲投递箱** | **转化为官方插件（D12）** | `plugins/dead-drop`（`exec`，`worker`，`python`） | 外部半可信节点持无 `SMK` 的 `clip-write` 令牌推送 `mynote-drop/v1`，桌面 `reactor` 去重归档至 `"drops"` Buffer |
-| **5. 排障可视化工作台** | **M5-P2 已交付部分 + 新增官方插件（D12）** | 既有 [`plugins/json-inspect`](../plugins/json-inspect/)（`30,755 B` `[已测]`）+ 新增 `plugins/dev-toolkit`（`wasm`，`#![no_std]`，`< 50 KiB` `[目标]`，`tier2_capable = true`） | 递归规范化语义 Diff、JWT/Epoch/URL/CIDR/Cron 检视、行尾 `Gutter` 与编解码均为纯函数计算，零导入 WASM 可同时服务 Tier 1 与解锁态 Tier 2 块（低频 CLI 更新驱动 `Pele` 预览属原生用法，高频秒级写库因污染永久 `sync_ops` 明确禁止） |
+| **5. 排障可视化工作台** | **M5-P2 已交付部分 + 新增官方插件（D12）** | 既有 [`plugins/json-inspect`](../plugins/json-inspect/)（`30,755 B` `[已测]`）+ 新增 [`plugins/dev-toolkit`](../plugins/dev-toolkit/)（`dev_toolkit.wasm` `47,725 B` `[已测]` < `50 KiB` `[目标]`，`wasm`，`#![no_std]`，`tier2_capable = true`） | 递归规范化语义 Diff、JWT/Epoch/URL/CIDR/Cron 检视、行尾 `Gutter` 与编解码均为纯函数计算，零导入 WASM 可同时服务 Tier 1 与解锁态 Tier 2 块（低频 CLI 更新驱动 `Pele` 预览属原生用法，高频秒级写库因污染永久 `sync_ops` 明确禁止） |
 | **6. OpLog 排障黑匣子与双机现场恢复** | **转化为官方插件（D12）** | `plugins/oplog-timeline`（`exec`，`oneshot`，`python`） | 纯只读调用 `MYNOTE_BIN` JSON 子命令，按 5 分钟会话窗口聚合跨设备活跃摘要与复盘草稿，兼容碎纸空洞与加锁块脱敏 |
 | **7. 移动端捕获 → 常驻桌面自动分拣收件箱** | **转化为官方插件（D12）** | `plugins/clip-inbox`（`exec`，`worker`，`python`） | 守住 D1′ 手机禁写笔记边界，仅在单台显式 opt-in（`auto_promote = true`）的常驻桌面将 `@inbox` 剪贴板提升为正式笔记块 |
 | **8. 跨平台 E2EE 瞬时微接力** | **转化为官方插件（D12）** | `plugins/micro-handoff`（`exec`，`worker`，`python`） | 复用 `--ephemeral` 零写库 WS 直推通道，硬禁远程命令执行与自动拉起浏览器/文件，仅允许 `http(s)://` 被动通知 |
@@ -115,7 +115,7 @@ D12 不修改 `PluginManifestV1` TOML Schema 版本（维持 `schema_version = 1
 
 ### 3.1 `dev-toolkit`：零导入排障可视化与编解码工作台（方向 5）
 
-- **基本标识与运行时**：`id = "dev-toolkit"`，`runtime = "wasm"`，`module_rel_path = "dev_toolkit.wasm"`，独立 `#![no_std]` + `extern crate alloc` Rust crate 编译至 `wasm32-unknown-unknown`，编译产物 `< 50 KiB` `[目标]`，加载期 `module.imports().is_empty()` `[保证]`，`tier2_capable = true`（支持在解锁态 Tier 2 块上由前端独立 Web Worker 纯内存运行），`slots = ["transform", "command", "inspector"]`。
+- **基本标识与运行时**：`id = "dev-toolkit"`，`runtime = "wasm"`，`module_rel_path = "dev_toolkit.wasm"`，独立 `#![no_std]` + `extern crate alloc` Rust crate 编译至 `wasm32-unknown-unknown`，编译产物实测 `47,725 B` `[已测]`（`< 50 KiB` `[目标]`），加载期 `module.imports().is_empty()` `[保证]`，`tier2_capable = true`（支持在解锁态 Tier 2 块上由前端独立 Web Worker 纯内存运行），`slots = ["transform", "command", "inspector"]`。
 - **`options` 配置表**：
 
   | `key` | `kind` | 默认值 | 约束与用途 |
@@ -389,7 +389,7 @@ D12 不修改 `PluginManifestV1` TOML Schema 版本（维持 `schema_version = 1
 1. `scripts/build-reference-plugins.sh` 扩展为统一构建并校验全部 3 个官方 Core WASM 3-Export ABI v1 插件：
    - `plugins/calc` → `plugins/calc/calc.wasm`（当前 `39,906 B` `[已测]`）；
    - `plugins/json-inspect` → `plugins/json-inspect/json_inspect.wasm`（当前 `30,755 B` `[已测]`）；
-   - `plugins/dev-toolkit` → `plugins/dev-toolkit/dev_toolkit.wasm`（目标 `< 50 KiB` `[目标]`）。
+   - `plugins/dev-toolkit` → `plugins/dev-toolkit/dev_toolkit.wasm`（实测 `47,725 B` `[已测]`，目标 `< 50 KiB` `[目标]`）。
 2. 构建脚本与 `crates/mynote-cli` 单测共同执行三项硬断言：① 每个 `.wasm` 产物严格 `< 51,200 B`（`50 KiB`）；② `WasmPluginHost::compile_and_verify_zero_import` 通过（`imports == 0`，导出 `memory`、`mynote_abi_version`、`mynote_alloc`、`mynote_invoke`）；③ `mynote_abi_version() == 1`。
 
 ### 4.2 跨三平台 Release 归档纯净打包契约（`.github/workflows/release.yml`）

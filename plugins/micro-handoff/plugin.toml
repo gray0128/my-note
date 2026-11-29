@@ -1,0 +1,35 @@
+schema_version = 1
+id = "micro-handoff"
+name = "Cross-Platform Ephemeral Micro-Handoff"
+version = "0.1.0"
+description = "Zero-database E2EE ephemeral micro-handoff over in-memory WebSocket relay with passive http(s):// notifications and zero auto-open or shell execution."
+slots = ["command", "reactor"]
+runtime = "exec"
+mode = "worker"
+entry = { launcher = "python", script = "main.py" }
+timeout_ms = 5000
+tier2_capable = false
+scopes = ["block:read", "clip:read", "clip:write"]
+
+[[options]]
+key = "desktop_notify"
+kind = "boolean"
+label = "Passive OS Desktop Notification"
+description = "Emit a zero-shell-interpolation passive OS notification on receiving desktops when true"
+default = false
+
+[[options]]
+key = "sender_label"
+kind = "string"
+label = "Sender Label"
+description = "Optional readable source device label attached to outgoing handoff envelopes"
+default = ""
+
+[[contributes.commands]]
+id = "send-handoff"
+title = "Send Ephemeral Handoff to Online Desktops"
+languages = ["text", "markdown", "json"]
+
+[[contributes.reactors]]
+id = "on-ephemeral-handoff"
+events = ["clip.ephemeral"]
