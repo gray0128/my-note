@@ -1354,6 +1354,15 @@ fn build_router(state: Arc<DaemonState>) -> Router {
             "/v1/local/devices/actions/commit",
             post(daemon_devices::handle_device_actions_commit),
         )
+        .route(
+            "/v1/local/space/create",
+            post(daemon_devices::handle_space_create),
+        )
+        .route("/v1/local/space/claim", post(daemon_devices::handle_space_claim))
+        .route(
+            "/v1/local/space/recover",
+            post(daemon_devices::handle_space_recover),
+        )
         .route("/v1/local/sync/status", get(handle_sync_status))
         .route("/v1/local/sync/now", post(handle_sync_now))
         .route(
@@ -1645,6 +1654,9 @@ async fn handle_bootstrap(State(state): State<Arc<DaemonState>>) -> Response {
                 "daemon_version": env!("CARGO_PKG_VERSION"),
                 "device_id": store.device_id().as_str(),
                 "last_hlc": store.last_hlc_string(),
+                "space_id": store.space_id(),
+                "space_locator": store.space_locator(),
+                "unclaimed_fresh": store.is_unclaimed_fresh(),
                 "sync_url": store.get_local_meta("sync_url").or_else(|| store.get_local_meta("last_sync_url")),
                 "device_revoked_at_ms": store.device_revoked_at_ms(),
             }))

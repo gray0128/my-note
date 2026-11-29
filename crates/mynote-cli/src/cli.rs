@@ -1,8 +1,8 @@
 //! Clap CLI command tree (`docs/interface-contracts.md` §2.3, `docs/architecture-proposal.md` §5.5).
 
 use crate::help::{
-    ADD_AFTER_HELP, BLOCK_AFTER_HELP, CLIP_AFTER_HELP, EXT_AFTER_HELP, FORMAT_AFTER_HELP, TOP_LEVEL_HELP,
-    TRASH_AFTER_HELP, WATCH_AFTER_HELP,
+    ADD_AFTER_HELP, BLOCK_AFTER_HELP, CLIP_AFTER_HELP, EXT_AFTER_HELP, FORMAT_AFTER_HELP, SPACE_AFTER_HELP,
+    TOP_LEVEL_HELP, TRASH_AFTER_HELP, WATCH_AFTER_HELP,
 };
 use clap::{Args, CommandFactory, Parser, Subcommand};
 use std::path::PathBuf;
@@ -114,6 +114,13 @@ pub enum Commands {
     Device {
         #[command(subcommand)]
         action: DeviceCommand,
+    },
+
+    /// Create an invited cloud space, recover a space via 24 words + locator, or inspect space info
+    #[command(after_help = SPACE_AFTER_HELP)]
+    Space {
+        #[command(subcommand)]
+        action: SpaceCommand,
     },
 
     /// Rotate SMK generation or unlock synced keyring with 24 recovery words
@@ -747,6 +754,37 @@ pub enum ClipCommand {
     ServeWayland,
 }
 
+#[derive(Debug, Subcommand)]
+pub enum SpaceCommand {
+    /// Redeem an offline invite code (mynote-invite:v1:...) and bind this desktop to a new cloud space (TTY required)
+    Create {
+        /// Signed invite code (prompts interactively on TTY when omitted)
+        invite_code: Option<String>,
+
+        /// Human-readable device name (defaults to HOSTNAME/COMPUTERNAME/USER)
+        #[arg(long)]
+        name: Option<String>,
+    },
+
+    /// Recover an invited cloud space on a fresh data directory using 24 words + mynote-space:v1:... (TTY required)
+    Recover {
+        /// Space locator string (mynote-space:v1:<base64url>)
+        #[arg(long, value_name = "SPACE_LOCATOR")]
+        space: String,
+
+        /// Human-readable device name (defaults to HOSTNAME/COMPUTERNAME/USER)
+        #[arg(long)]
+        name: Option<String>,
+
+        /// Atomically revoke all previously registered devices in this space
+        #[arg(long)]
+        revoke_existing: bool,
+    },
+
+    /// Inspect current space binding, locator, sync state, owner public key presence, and quotas
+    Info,
+}
+
 #[derive(Debug, Args)]
 pub struct RestoreArgs {
     /// Local directory containing exported R2 archives/ops/*.mna1 and archives/keys/latest.mnks
@@ -756,6 +794,10 @@ pub struct RestoreArgs {
     /// Empty or non-existent target data directory (never overwrites non-empty directories)
     #[arg(long, value_name = "EMPTY_DATA_DIR")]
     pub to: PathBuf,
+
+    /// Target space_id ("primary" or "sp_<rand16>-<mac16>"); auto-detected when single space exists
+    #[arg(long, value_name = "SPACE_ID")]
+    pub space_id: Option<String>,
 
     /// Key snapshot path or "latest"
     #[arg(long, default_value = "latest")]

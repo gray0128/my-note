@@ -2,8 +2,8 @@
 
 use crate::cli::{
     build_cli, AddArgs, BlockCommand, BufCommand, Cli, Commands, DaemonArgs, DeviceCommand, FormatArgs,
-    ImportCommand, KeyringCommand, LsArgs, RecoveryCommand, RestoreArgs, SearchArgs, SyncCommand,
-    TrashCommand, VaultCommand, WatchArgs,
+    ImportCommand, KeyringCommand, LsArgs, RecoveryCommand, RestoreArgs, SearchArgs, SpaceCommand,
+    SyncCommand, TrashCommand, VaultCommand, WatchArgs,
 };
 use crate::daemon::{run_daemon_foreground, DaemonConfig};
 use crate::formatters::{format_block_content_with_host, format_content, format_content_with_host};
@@ -760,6 +760,25 @@ fn execute(cli: Cli, mode: OutputMode, started: Instant) -> i32 {
                 quiet,
             );
         }
+        Commands::Space {
+            action:
+                SpaceCommand::Recover {
+                    space,
+                    name,
+                    revoke_existing,
+                },
+        } => {
+            return handle_space_recover(
+                &data_dir,
+                space,
+                name.as_deref(),
+                *revoke_existing,
+                non_interactive,
+                mode,
+                started,
+                quiet,
+            );
+        }
         _ => {}
     }
 
@@ -792,6 +811,7 @@ fn execute(cli: Cli, mode: OutputMode, started: Instant) -> i32 {
         Commands::Import { source } => handle_import(&mut store, source, &actor, mode, started, quiet),
         Commands::Sync { action } => handle_sync(&mut store, action, mode, started),
         Commands::Device { action } => handle_device(&mut store, action, non_interactive, mode, started),
+        Commands::Space { action } => handle_space(&mut store, action, non_interactive, mode, started, quiet),
         Commands::Keyring { action } => handle_keyring(&mut store, action, non_interactive, mode, started),
         Commands::Recovery { action } => handle_recovery(&store, action, non_interactive, mode, started),
         Commands::Clip { action } => {
@@ -2994,7 +3014,7 @@ fn handle_device(
                 .map(|d| d.scope)
                 .unwrap_or_else(|| "read-write".to_string());
             let clip_key_opt = match target_scope.as_str() {
-                "clip-write" | "read+clip" => {
+                "clip-write" | "read+clip" | "read-write" => {
                     let (ck, key, _gen) =
                         run_async(ensure_clip_key(store, &client)).map_err(|e| on_relay_err(store, e))?;
                     Some((ck, key))
@@ -3277,6 +3297,386 @@ fn handle_recovery(
     }
 }
 
+fn default_cli_device_name(explicit: Option<&str>) -> Result<String, CoreError> {
+    if let Some(raw) = explicit {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || trimmed.chars().count() > 64 {
+            return Err(CoreError::new(
+                ErrorCode::InvalidArgument,
+                "device --name must be 1..=64 characters",
+                "Provide a non-empty device name up to 64 characters",
+            ));
+        }
+        return Ok(trimmed.to_string());
+    }
+    let fallback = std::env::var("HOSTNAME")
+        .or_else(|_| std::env::var("COMPUTERNAME"))
+        .or_else(|_| std::env::var("USER"))
+        .unwrap_or_else(|_| "desktop".to_string());
+    let trimmed = fallback.trim();
+    if trimmed.is_empty() {
+        Ok("desktop".to_string())
+    } else {
+        Ok(trimmed.chars().take(64).collect())
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn handle_space_recover(
+    data_dir: &Path,
+    space_locator_raw: &str,
+    name_opt: Option<&str>,
+    revoke_existing: bool,
+    non_interactive: bool,
+    mode: OutputMode,
+    started: Instant,
+    quiet: bool,
+) -> i32 {
+    let run = || -> Result<(LocalStore, serde_json::Value), CoreError> {
+        require_tty(non_interactive, "space recover")?;
+        let locator = mynote_core::space::decode_space_locator(space_locator_raw)?;
+        let dev_name = default_cli_device_name(name_opt)?;
+
+        // Pre-flight check on target data_dir BEFORE mutating server challenge/devices!
+        let db_path = data_dir.join("mynote.db");
+        let smk_path = data_dir.join("smk_keyring.local.json");
+        if db_path.exists() || smk_path.exists() {
+            let is_fresh_unclaimed = db_path.exists()
+                && smk_path.exists()
+                && LocalStore::open(data_dir)
+                    .map(|s| s.is_unclaimed_fresh())
+                    .unwrap_or(false);
+            if !is_fresh_unclaimed {
+                return Err(CoreError::new(
+                    ErrorCode::InvalidArgument,
+                    format!(
+                        "target data directory '{}' already contains local data; refusing space recovery overwrite",
+                        data_dir.display()
+                    ),
+                    "Pass an empty --data-dir for 'mynote space recover'",
+                ));
+            }
+        }
+
+        let words = read_tty_secret("Enter 24-word recovery bundle: ")?;
+        let kp = RecoveryKeypair::from_mnemonic_words(&words)?;
+        let signer = mynote_core::space::SpaceOwnerSigner::from_mnemonic_words(&words)?;
+        drop(words);
+
+        let preset_device_id = DeviceId::from_random_bytes(rand_bytes_cli::<10>()?);
+        let space_enum = mynote_core::space::SpaceId::Invited(locator.space_id.clone());
+        let raw_token = Zeroizing::new(rand_bytes_cli::<32>()?);
+        let device_token = mynote_core::space::format_device_token(&space_enum, &raw_token);
+        let token_hash = crate::sync_client::sha256_hex(&device_token);
+
+        let (boot, remote_keyring, remote_vh, remote_clip) = run_async(async {
+            let chal = RelayClient::request_space_recover_challenge(&locator.u, &locator.space_id).await?;
+            let sig = signer.sign_recover_challenge(
+                locator.space_id.as_str(),
+                &chal.challenge_id,
+                &chal.challenge_nonce_hex,
+                preset_device_id.as_str(),
+                &token_hash,
+                revoke_existing,
+            );
+            let boot = RelayClient::recover_space_bootstrap(
+                &locator.u,
+                &locator.space_id,
+                &chal.challenge_id,
+                &preset_device_id,
+                &dev_name,
+                &token_hash,
+                revoke_existing,
+                &sig,
+            )
+            .await?;
+            let client = RelayClient::new(&boot.sync_url, Some(device_token.clone()))?;
+            let (_records, _marks, remote_kr, remote_vh) = client.fetch_remote_keys().await?;
+            let remote_clip = client.fetch_remote_clip_key().await?;
+            Ok((boot, remote_kr, remote_vh, remote_clip))
+        })?;
+        drop(signer);
+
+        let (kr_gen, kr_blob, unsealed_smks, current_smk_kid) = match remote_keyring {
+            Some((gen, blob)) => {
+                let kr: mynote_core::crypto::RecoveryKeyringV1 =
+                    rmp_serde::from_slice(&blob).map_err(|e| {
+                        CoreError::new(
+                            ErrorCode::IntegrityError,
+                            format!("corrupt remote RecoveryKeyringV1: {e}"),
+                            "Check relay key_material",
+                        )
+                    })?;
+                let unsealed = kp.unseal_all_smks(&kr)?;
+                (gen, blob, unsealed, kr.current_smk_kid)
+            }
+            None => {
+                let now = now_ms_cli();
+                let smk1_kid =
+                    mynote_core::ids::SmkKid::from_ulid(Ulid::from_parts(now, rand_bytes_cli::<10>()?));
+                let smk1 = Zeroizing::new(rand_bytes_cli::<32>()?);
+                let sealed1 = mynote_core::crypto::seal_mnrs(
+                    &kp.recovery_pk,
+                    mynote_core::crypto::MNRS_KIND_SMK,
+                    smk1_kid.as_bytes(),
+                    &smk1,
+                    rand_bytes_cli::<32>()?,
+                    rand_bytes_cli::<24>()?,
+                )?;
+                let kr = mynote_core::crypto::RecoveryKeyringV1 {
+                    v: 1,
+                    recovery_kid: kp.recovery_kid,
+                    recovery_pk: kp.recovery_pk,
+                    keyring_gen: 1,
+                    current_smk_kid: smk1_kid,
+                    smk_entries: vec![sealed1],
+                };
+                let blob = rmp_serde::to_vec_named(&kr).map_err(|e| {
+                    CoreError::new(ErrorCode::IntegrityError, e.to_string(), "encode keyring")
+                })?;
+                (1u32, blob, vec![(smk1_kid, smk1)], smk1_kid)
+            }
+        };
+
+        let canonical_locator = mynote_core::space::encode_space_locator(&boot.sync_url, &locator.space_id)?;
+        let owner_pk_hex = kp.owner_pk_hex();
+        let vh_ref = remote_vh.as_ref().map(|(g, b)| (*g, b.as_slice()));
+        let ck_ref = remote_clip.as_ref().map(|(g, b)| (*g, b.as_slice()));
+
+        let mut store = LocalStore::open_for_space_recovery(
+            data_dir,
+            mynote_store::SpaceRecoveryInitInput {
+                device_id: preset_device_id,
+                space_id: &boot.space_id,
+                space_locator: &canonical_locator,
+                owner_pk_hex: &owner_pk_hex,
+                sync_url: &boot.sync_url,
+                device_token: &device_token,
+                keyring_gen: kr_gen,
+                keyring_blob: &kr_blob,
+                vault_header: vh_ref,
+                clip_key_material: ck_ref,
+                unsealed_smks: &unsealed_smks,
+                current_smk_kid,
+            },
+        )?;
+
+        let client = RelayClient::new(&boot.sync_url, Some(device_token))?;
+        let sync_report = run_async(client.run_sync_round(&mut store, false))?;
+        let _ = try_send_ipc(
+            store.data_dir(),
+            &LocalIpcRequest::Poke { fast_flush: true },
+            Duration::from_secs(2),
+        );
+        let out = serde_json::json!({
+            "space_id": boot.space_id,
+            "space_locator": canonical_locator,
+            "device_id": boot.device_id,
+            "scope": boot.scope,
+            "epoch": boot.epoch,
+            "sync_url": boot.sync_url,
+            "unsealed_generations": unsealed_smks.len(),
+            "pulled_ops": sync_report.pulled_ops,
+            "head_seq": sync_report.head_seq,
+        });
+        Ok((store, out))
+    };
+
+    match run() {
+        Ok((store, data)) => {
+            match mode {
+                OutputMode::Json | OutputMode::Jsonl => {
+                    emit_json(&data, store_meta(&store, started, None));
+                }
+                OutputMode::Human => {
+                    println!(
+                        "recovered space {} on device {} (pulled={} ops, head_seq={}) -> {}",
+                        data["space_id"].as_str().unwrap_or_default(),
+                        data["device_id"].as_str().unwrap_or_default(),
+                        data["pulled_ops"].as_u64().unwrap_or(0),
+                        data["head_seq"].as_i64().unwrap_or(0),
+                        data["sync_url"].as_str().unwrap_or_default(),
+                    );
+                }
+            }
+            0
+        }
+        Err(err) => emit_error(&err, mode, empty_meta(started), quiet),
+    }
+}
+
+fn handle_space(
+    store: &mut LocalStore,
+    action: SpaceCommand,
+    non_interactive: bool,
+    mode: OutputMode,
+    started: Instant,
+    quiet: bool,
+) -> Result<i32, CoreError> {
+    match action {
+        SpaceCommand::Recover { .. } => unreachable!("handled prior to opening store"),
+        SpaceCommand::Create { invite_code, name } => {
+            require_tty(non_interactive, "space create")?;
+            if store.get_local_meta("sync_url").is_some()
+                || store.is_device_revoked()
+                || store.load_credentials()?.is_some()
+            {
+                return Err(CoreError::new(
+                    ErrorCode::InvalidArgument,
+                    "this local vault is already bound to a cloud sync space",
+                    "Run 'mynote space info' to inspect the current space, or pass a fresh --data-dir",
+                ));
+            }
+            let dev_name = default_cli_device_name(name.as_deref())?;
+            let invite = match invite_code
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+            {
+                Some(c) => Zeroizing::new(c),
+                None => read_tty_secret("Paste space invite code (mynote-invite:v1:...): ")?,
+            };
+            let owner_pk_hex = match store.space_owner_pk_hex() {
+                Some(pk) => pk,
+                None => {
+                    let words =
+                        read_tty_secret("Enter 24-word recovery bundle once to derive space_owner_pk: ")?;
+                    store.recovery_drill(&words)?;
+                    store.space_owner_pk_hex().ok_or_else(|| {
+                        CoreError::new(
+                            ErrorCode::KeyMissing,
+                            "failed to derive space_owner_pk",
+                            "Run 'mynote recovery drill'",
+                        )
+                    })?
+                }
+            };
+            let (receipt, creds) = run_async(RelayClient::create_space(
+                &invite,
+                store.device_id(),
+                &dev_name,
+                &owner_pk_hex,
+            ))?;
+            store.bind_invited_space(&receipt.space_id, &receipt.space_locator, &creds)?;
+
+            let daemon_poked = matches!(
+                try_send_ipc(
+                    store.data_dir(),
+                    &LocalIpcRequest::Poke { fast_flush: true },
+                    Duration::from_secs(2),
+                ),
+                Ok(Some(ref r)) if r.ok
+            );
+            let (pushed_ops, keys_synced) = if daemon_poked {
+                let sync_resp = try_send_ipc(
+                    store.data_dir(),
+                    &LocalIpcRequest::SyncNow { wait: true },
+                    Duration::from_secs(20),
+                )?;
+                if let Some(r) = sync_resp {
+                    if !r.ok {
+                        return Err(r.into_core_error());
+                    }
+                }
+                (0usize, true)
+            } else {
+                let client = RelayClient::from_credentials(&creds)?;
+                let report =
+                    run_async(client.run_sync_round(store, false)).map_err(|e| on_relay_err(store, e))?;
+                (report.pushed_ops, report.keys_synced)
+            };
+
+            let data = serde_json::json!({
+                "space_id": receipt.space_id,
+                "space_locator": receipt.space_locator,
+                "device_id": receipt.device_id,
+                "scope": receipt.scope,
+                "epoch": receipt.epoch,
+                "sync_url": receipt.sync_url,
+                "pushed_ops": pushed_ops,
+                "keys_synced": keys_synced,
+                "space_quota": receipt.space_quota,
+            });
+            match mode {
+                OutputMode::Json | OutputMode::Jsonl => {
+                    emit_json(&data, store_meta(store, started, None));
+                }
+                OutputMode::Human => {
+                    println!(
+                        "created space {} on device {} -> {}",
+                        receipt.space_id, receipt.device_id, receipt.sync_url
+                    );
+                    println!(
+                        "\nSpace Locator (non-secret; store alongside your 24-word recovery bundle):\n  {}",
+                        receipt.space_locator
+                    );
+                }
+            }
+            let _ = quiet;
+            Ok(0)
+        }
+        SpaceCommand::Info => {
+            let space_id = store.space_id();
+            let space_locator = store.space_locator();
+            let sync_url = store
+                .get_local_meta("sync_url")
+                .or_else(|| store.get_local_meta("last_sync_url"));
+            let has_owner_pk = store.space_owner_pk_hex().is_some();
+            let mut space_quota = None;
+            if !store.is_device_revoked() {
+                if let Ok(Some(creds)) = store.load_credentials() {
+                    if creds.scope == "read-write" {
+                        if let Ok(client) = RelayClient::from_credentials(&creds) {
+                            match run_async(client.list_devices_with_quota()) {
+                                Ok(resp) => space_quota = resp.space_quota,
+                                Err(e) => {
+                                    let _ = on_relay_err(store, e);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            let sync_state = store.sync_state_label().to_string();
+            let data = serde_json::json!({
+                "space_id": space_id,
+                "space_locator": space_locator,
+                "sync_url": sync_url,
+                "sync_state": sync_state,
+                "has_owner_pk": has_owner_pk,
+                "space_quota": space_quota,
+            });
+            match mode {
+                OutputMode::Json | OutputMode::Jsonl => {
+                    emit_json(&data, store_meta(store, started, None));
+                }
+                OutputMode::Human => {
+                    println!(
+                        "space_id={}  sync_state={}  has_owner_pk={}  sync_url={}",
+                        space_id,
+                        sync_state,
+                        has_owner_pk,
+                        sync_url.as_deref().unwrap_or("(unconfigured)")
+                    );
+                    if let Some(ref loc) = space_locator {
+                        println!("space_locator: {loc}");
+                    }
+                    if let Some(ref q) = space_quota {
+                        let max_dev = q
+                            .max_devices
+                            .map(|m| m.to_string())
+                            .unwrap_or_else(|| "unlimited".to_string());
+                        println!(
+                            "space_quota: active_devices={}/{}  ops_bytes={}  clip_bytes={}",
+                            q.active_devices, max_dev, q.ops_bytes_used, q.clip_bytes_used
+                        );
+                    }
+                }
+            }
+            Ok(0)
+        }
+    }
+}
+
 fn handle_restore(
     args: &RestoreArgs,
     non_interactive: bool,
@@ -3291,8 +3691,14 @@ fn handle_restore(
         Ok(w) => w,
         Err(err) => return emit_error(&err, mode, empty_meta(started), quiet),
     };
-    let _ = &args.key_snapshot;
-    match LocalStore::restore_from_archive_dir(&args.from_archive, &words, &args.to, args.dry_run) {
+    match LocalStore::restore_from_archive_dir_with_space(
+        &args.from_archive,
+        &words,
+        &args.to,
+        args.dry_run,
+        args.space_id.as_deref(),
+        Some(args.key_snapshot.as_str()),
+    ) {
         Ok(summary) => {
             match mode {
                 OutputMode::Json | OutputMode::Jsonl => emit_json(&summary, empty_meta(started)),

@@ -319,6 +319,42 @@ pub struct ClaimReceipt {
     pub smk_generations: usize,
 }
 
+#[derive(Clone)]
+pub struct ClaimedPairingTicket {
+    pub code_sync_url: String,
+    pub pair_id: String,
+    pub kind: String,
+    pub scope: String,
+    pub payload: PairingPayloadV1,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SpaceCreateReceipt {
+    pub space_id: String,
+    pub space_locator: String,
+    pub device_id: String,
+    pub scope: String,
+    pub epoch: String,
+    pub sync_url: String,
+    pub space_quota: Option<SpaceQuotaDto>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SpaceRecoverChallengeDto {
+    pub challenge_id: String,
+    pub challenge_nonce_hex: String,
+    pub expires_at_ms: i64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SpaceRecoverBootstrapReceipt {
+    pub space_id: String,
+    pub device_id: String,
+    pub scope: String,
+    pub epoch: String,
+    pub sync_url: String,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RemoteDeviceInfo {
     pub device_id: String,
@@ -406,6 +442,188 @@ impl RelayClient {
 
     pub fn from_credentials(creds: &DeviceCredentials) -> Result<Self, CoreError> {
         Self::new(&creds.sync_url, Some(creds.device_token.clone()))
+    }
+
+    pub fn space_id(&self) -> mynote_core::space::SpaceId {
+        self.bearer_token
+            .as_deref()
+            .and_then(|t| mynote_core::space::parse_device_token_space_id(t).ok())
+            .unwrap_or(mynote_core::space::SpaceId::Primary)
+    }
+
+    /// `POST /v1/spaces/create`: redeem a signed offline invite (`mynote-invite:v1:...`), initialize
+    /// the invited space DO, bind `space_owner_pk`, and register the first `read-write` desktop.
+    pub async fn create_space(
+        invite_code: &str,
+        device_id: &DeviceId,
+        device_name: &str,
+        owner_pk_hex: &str,
+    ) -> Result<(SpaceCreateReceipt, DeviceCredentials), CoreError> {
+        let (clean_invite, invite) =
+            mynote_core::space::parse_invite_code_client(invite_code, Some(now_ms()))?;
+        let client = Self::new(&invite.u, None)?;
+        let space_id = mynote_core::space::SpaceId::Invited(invite.space_id.clone());
+        let raw_token = Zeroizing::new(rand_bytes::<32>()?);
+        let device_token = mynote_core::space::format_device_token(&space_id, &raw_token);
+        let token_hash = sha256_hex(&device_token);
+        let body = serde_json::json!({
+            "invite_code": clean_invite,
+            "device_id": device_id.as_str(),
+            "device_name": device_name.trim(),
+            "token_sha256_hex": token_hash,
+            "owner_pk_hex": owner_pk_hex.trim().to_ascii_lowercase(),
+        });
+        let res = client
+            .add_headers(client.http.post(client.endpoint("/v1/spaces/create")).json(&body))
+            .send()
+            .await
+            .map_err(|e| {
+                CoreError::new(
+                    ErrorCode::SyncOffline,
+                    format!("space create request failed: {e}"),
+                    "Check Cloudflare Worker URL and network connectivity",
+                )
+            })?;
+        let val = parse_relay_json(res).await?;
+        let resp_space_id = val["space_id"]
+            .as_str()
+            .unwrap_or(invite.space_id.as_str())
+            .to_string();
+        let confirmed_inv = mynote_core::space::InvitedSpaceId::parse(&resp_space_id)?;
+        let space_locator = mynote_core::space::encode_space_locator(&client.base_url, &confirmed_inv)?;
+        let resp_device_id = val["device_id"]
+            .as_str()
+            .unwrap_or(device_id.as_str())
+            .to_string();
+        let scope = val["scope"].as_str().unwrap_or("read-write").to_string();
+        let epoch = val["epoch"].as_str().unwrap_or_default().to_string();
+        let space_quota = val
+            .get("space_quota")
+            .and_then(|q| serde_json::from_value::<SpaceQuotaDto>(q.clone()).ok());
+        let creds = DeviceCredentials {
+            sync_url: client.base_url.clone(),
+            device_token,
+            scope: scope.clone(),
+        };
+        Ok((
+            SpaceCreateReceipt {
+                space_id: confirmed_inv.as_str().to_string(),
+                space_locator,
+                device_id: resp_device_id,
+                scope,
+                epoch,
+                sync_url: client.base_url,
+                space_quota,
+            },
+            creds,
+        ))
+    }
+
+    /// `POST /v1/spaces/recover/challenge`: obtain a single-use 60s Ed25519 challenge stored only in DO memory.
+    pub async fn request_space_recover_challenge(
+        sync_url: &str,
+        space_id: &mynote_core::space::InvitedSpaceId,
+    ) -> Result<SpaceRecoverChallengeDto, CoreError> {
+        let client = Self::new(sync_url, None)?;
+        let body = serde_json::json!({ "space_id": space_id.as_str() });
+        let res = client
+            .add_headers(
+                client
+                    .http
+                    .post(client.endpoint("/v1/spaces/recover/challenge"))
+                    .json(&body),
+            )
+            .send()
+            .await
+            .map_err(|e| {
+                CoreError::new(
+                    ErrorCode::SyncOffline,
+                    format!("space recover challenge request failed: {e}"),
+                    "Check Cloudflare Worker URL and network connectivity",
+                )
+            })?;
+        let val = parse_relay_json(res).await?;
+        let challenge_id = val["challenge_id"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                CoreError::new(
+                    ErrorCode::IntegrityError,
+                    "recover challenge response missing challenge_id",
+                    "Verify relay version",
+                )
+            })?
+            .to_string();
+        let challenge_nonce_hex = val["challenge_nonce_hex"]
+            .as_str()
+            .filter(|s| s.len() == 64)
+            .ok_or_else(|| {
+                CoreError::new(
+                    ErrorCode::IntegrityError,
+                    "recover challenge response missing 64-hex challenge_nonce_hex",
+                    "Verify relay version",
+                )
+            })?
+            .to_string();
+        let expires_at_ms = val["expires_at_ms"].as_i64().unwrap_or(0);
+        Ok(SpaceRecoverChallengeDto {
+            challenge_id,
+            challenge_nonce_hex,
+            expires_at_ms,
+        })
+    }
+
+    /// `POST /v1/spaces/recover/bootstrap`: verify Ed25519 signature over the one-time challenge and
+    /// register a new `read-write` desktop device for an invited space.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn recover_space_bootstrap(
+        sync_url: &str,
+        space_id: &mynote_core::space::InvitedSpaceId,
+        challenge_id: &str,
+        device_id: &DeviceId,
+        device_name: &str,
+        token_sha256_hex: &str,
+        revoke_existing: bool,
+        signature: &[u8; 64],
+    ) -> Result<SpaceRecoverBootstrapReceipt, CoreError> {
+        let client = Self::new(sync_url, None)?;
+        let sig_b64 = base64::engine::general_purpose::STANDARD.encode(signature);
+        let body = serde_json::json!({
+            "space_id": space_id.as_str(),
+            "challenge_id": challenge_id,
+            "device_id": device_id.as_str(),
+            "device_name": device_name.trim(),
+            "token_sha256_hex": token_sha256_hex,
+            "revoke_existing": revoke_existing,
+            "signature_b64": sig_b64,
+        });
+        let res = client
+            .add_headers(
+                client
+                    .http
+                    .post(client.endpoint("/v1/spaces/recover/bootstrap"))
+                    .json(&body),
+            )
+            .send()
+            .await
+            .map_err(|e| {
+                CoreError::new(
+                    ErrorCode::SyncOffline,
+                    format!("space recover bootstrap request failed: {e}"),
+                    "Check Cloudflare Worker URL and network connectivity",
+                )
+            })?;
+        let val = parse_relay_json(res).await?;
+        Ok(SpaceRecoverBootstrapReceipt {
+            space_id: val["space_id"].as_str().unwrap_or(space_id.as_str()).to_string(),
+            device_id: val["device_id"]
+                .as_str()
+                .unwrap_or(device_id.as_str())
+                .to_string(),
+            scope: val["scope"].as_str().unwrap_or("read-write").to_string(),
+            epoch: val["epoch"].as_str().unwrap_or_default().to_string(),
+            sync_url: client.base_url,
+        })
     }
 
     fn endpoint(&self, path: &str) -> String {
@@ -564,10 +782,11 @@ impl RelayClient {
             }
         };
         let new_device_id = DeviceId::from_random_bytes(rand_bytes::<10>()?);
+        let space_id = self.space_id();
         let raw_token = Zeroizing::new(rand_bytes::<32>()?);
-        let new_device_token = format!("mnt_{}", hex_encode(raw_token.as_ref()));
+        let new_device_token = mynote_core::space::format_device_token(&space_id, &raw_token);
         let token_hash = sha256_hex(&new_device_token);
-        let pair_id = hex_encode(&rand_bytes::<16>()?);
+        let pair_id = mynote_core::space::format_pair_id(&space_id, &rand_bytes::<16>()?);
         let k_pair = Zeroizing::new(rand_bytes::<32>()?);
         let payload = PairingPayloadV1 {
             smks: ticket_smks,
@@ -667,12 +886,21 @@ impl RelayClient {
                 }
                 (smks, None, None)
             }
-            _ => match clip_key {
-                Some((ck, key)) => (smks, Some(ck), Some(*key)),
-                None => (smks, None, None),
-            },
+            _ => {
+                if smks.is_empty() {
+                    return Err(CoreError::new(
+                        ErrorCode::KeyMissing,
+                        "read-write refresh ticket requires SMK generations",
+                        "Unlock keyring before refreshing",
+                    ));
+                }
+                match clip_key {
+                    Some((ck, key)) => (smks, Some(ck), Some(*key)),
+                    None => (smks, None, None),
+                }
+            }
         };
-        let pair_id = hex_encode(&rand_bytes::<16>()?);
+        let pair_id = mynote_core::space::format_pair_id(&self.space_id(), &rand_bytes::<16>()?);
         let k_pair = Zeroizing::new(rand_bytes::<32>()?);
         let payload = PairingPayloadV1 {
             smks: ticket_smks,
@@ -712,11 +940,8 @@ impl RelayClient {
         })
     }
 
-    /// `POST /v1/devices/pair-claim`: claim a pairing or refresh code on target device (unauthenticated).
-    pub async fn claim_pairing_code(
-        code: &str,
-        data_dir: &std::path::Path,
-    ) -> Result<ClaimReceipt, CoreError> {
+    /// Redeem and decrypt a `mynote-pair:v1:...` ticket from `/v1/devices/pair-claim` without mutating local disk.
+    pub async fn claim_pairing_payload(code: &str) -> Result<ClaimedPairingTicket, CoreError> {
         let (sync_url, pair_id, k_pair) = decode_pairing_code(code)?;
         let client = Self::new(&sync_url, None)?;
         let res = client
@@ -754,11 +979,56 @@ impl RelayClient {
             )
         })?;
         let payload = decrypt_pairing_ticket(&pair_id, &k_pair, &ct)?;
+        Ok(ClaimedPairingTicket {
+            code_sync_url: sync_url,
+            pair_id,
+            kind,
+            scope,
+            payload,
+        })
+    }
+
+    /// `POST /v1/devices/pair-claim`: claim a pairing or refresh code on target device (unauthenticated).
+    pub async fn claim_pairing_code(
+        code: &str,
+        data_dir: &std::path::Path,
+    ) -> Result<ClaimReceipt, CoreError> {
+        let claimed = Self::claim_pairing_payload(code).await?;
+        let ClaimedPairingTicket {
+            code_sync_url,
+            pair_id: _,
+            kind,
+            scope,
+            payload,
+        } = claimed;
         let smk_count = payload.smks.len();
 
         if kind == "refresh" {
             let mut store = LocalStore::open(data_dir)?;
-            store.install_refreshed_smks(&payload.smks)?;
+            if !payload.smks.is_empty() {
+                store.install_refreshed_smks(&payload.smks)?;
+            }
+            if scope == "clip-write" {
+                let (ck, key) = payload.clip_kid.zip(payload.clip_key).ok_or_else(|| {
+                    CoreError::new(
+                        ErrorCode::IntegrityError,
+                        "clip-write refresh payload missing ClipKey",
+                        "Re-generate refresh ticket on an active desktop",
+                    )
+                })?;
+                let b64 = base64::engine::general_purpose::STANDARD;
+                let secret = mynote_store::ClipWriteSecret {
+                    clip_kid: ck.to_string(),
+                    clip_key_b64: b64.encode(key),
+                };
+                mynote_store::save_clip_write_secret(data_dir, &secret)?;
+            } else if payload.clip_kid.is_some() {
+                if let Ok(Some(creds)) = store.load_credentials() {
+                    if let Ok(c) = Self::from_credentials(&creds) {
+                        let _ = refresh_clip_key_from_remote(&mut store, &c).await;
+                    }
+                }
+            }
         } else {
             let token = payload.device_token.as_deref().ok_or_else(|| {
                 CoreError::new(
@@ -777,13 +1047,23 @@ impl RelayClient {
             ) {
                 Self::best_effort_cleanup_uninstalled_claim(
                     &payload.sync_url,
-                    &sync_url,
+                    &code_sync_url,
                     payload.device_id.as_str(),
                     token,
                     data_dir,
                 )
                 .await;
                 return Err(local_err);
+            }
+            if scope == "clip-write" {
+                if let Some((ck, key)) = payload.clip_kid.zip(payload.clip_key) {
+                    let b64 = base64::engine::general_purpose::STANDARD;
+                    let secret = mynote_store::ClipWriteSecret {
+                        clip_kid: ck.to_string(),
+                        clip_key_b64: b64.encode(key),
+                    };
+                    mynote_store::save_clip_write_secret(data_dir, &secret)?;
+                }
             }
         }
         Ok(ClaimReceipt {
@@ -795,7 +1075,7 @@ impl RelayClient {
         })
     }
 
-    async fn best_effort_cleanup_uninstalled_claim(
+    pub(crate) async fn best_effort_cleanup_uninstalled_claim(
         payload_sync_url: &str,
         code_sync_url: &str,
         claimed_device_id: &str,
@@ -2552,6 +2832,33 @@ pub async fn ensure_clip_key(
 ) -> Result<mynote_store::UnwrappedClipKey, CoreError> {
     if let Some(local) = store.unwrap_local_clip_key()? {
         return Ok(local);
+    }
+    if let Some(sec) = mynote_store::load_clip_write_secret(store.data_dir())? {
+        let ck = ClipKid::parse(&sec.clip_kid)?;
+        let decoded = Zeroizing::new(
+            base64::engine::general_purpose::STANDARD
+                .decode(&sec.clip_key_b64)
+                .map_err(|e| {
+                    CoreError::new(
+                        ErrorCode::IntegrityError,
+                        format!("corrupt clip_write ClipKey base64: {e}"),
+                        "Refresh clip-write pairing code",
+                    )
+                })?,
+        );
+        if decoded.len() != 32 {
+            return Err(CoreError::new(
+                ErrorCode::IntegrityError,
+                format!(
+                    "corrupt clip_write ClipKey length {} (expected 32)",
+                    decoded.len()
+                ),
+                "Refresh clip-write pairing code",
+            ));
+        }
+        let mut key_arr = Zeroizing::new([0u8; 32]);
+        key_arr.copy_from_slice(&decoded);
+        return Ok((ck, key_arr, 1));
     }
     if let Some((gen, blob)) = client.fetch_remote_clip_key().await? {
         store.upsert_clip_key_material(gen, &blob, now_ms() as i64)?;

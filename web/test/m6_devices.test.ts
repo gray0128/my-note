@@ -411,15 +411,18 @@ describe("M6-1: Desktop Devices & Sync Modal, SVG QR Sanitizer, confirm_nonce & 
             recommended_followup: pending.reason === "lost_or_stolen" ? "both" : "none",
           };
         }
-        return {
-          action: "refresh",
-          device_id: pending.device_id,
-          scope: pending.scope ?? "read+clip",
-          expires_at_ms: 1795000600000,
-          pairing_code: "mynote-pair:v1:refresh_secret",
-          qr_svg:
-            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 29 29"><rect width="100%" height="100%" fill="#ffffff"/><path d="M4 4h1v1z" fill="#111111"/></svg>',
-        };
+        if (pending.action === "refresh") {
+          return {
+            action: "refresh",
+            device_id: pending.device_id,
+            scope: pending.scope ?? "read+clip",
+            expires_at_ms: 1795000600000,
+            pairing_code: "mynote-pair:v1:refresh_secret",
+            qr_svg:
+              '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 29 29"><rect width="100%" height="100%" fill="#ffffff"/><path d="M4 4h1v1z" fill="#111111"/></svg>',
+          };
+        }
+        throw new Error(`unexpected commit action: ${pending.action}`);
       },
       connectWs: (onFrame, onConn) => {
         wsRef.onFrame = onFrame;
@@ -655,6 +658,210 @@ describe("M6-1: Desktop Devices & Sync Modal, SVG QR Sanitizer, confirm_nonce & 
       expect(lastWs).not.toBeNull();
     } finally {
       pwa.destroy();
+      root.remove();
+    }
+  });
+
+  it("renders M6-4 unconfigured 3-tab space onboarding, dirty-store warning, locator card, and scrubs secrets on hide", async () => {
+    let bound = false;
+    let unclaimedFresh = false;
+    let lastCreateInvite = "";
+    const api: LocalApiClient = {
+      bootstrap: async () => ({
+        buffers: [{ id: "01JDF9000000000000000000B1", name: "scratch", position: "a0", updated_at_ms: 1 }],
+        initial_buffer_id: "01JDF9000000000000000000B1",
+        blocks: [],
+        sync_status: {
+          sync_state: bound ? "synced" : "unconfigured",
+          epoch: bound ? "ep-1" : null,
+          last_seq: 0,
+          pending_ops: 0,
+          blocked_ops: 0,
+          clock_skew_ms: 0,
+          key_self_check: { ok: true, last_run_ms: 1, blocks_missing_key: 0 },
+          trash: { count: 0, pending_confirm_count: 0, next_shred_ms: null },
+          recovery_drill_due: false,
+          last_recovery_drill_ms: null,
+          last_local_backup_ms: null,
+        },
+        vault_header: null,
+        trash_count: 0,
+        device_id: "dev_local_01",
+        last_hlc: null,
+      }),
+      getSyncStatus: async () => ({
+        sync_state: bound ? "synced" : "unconfigured",
+        epoch: bound ? "ep-1" : null,
+        last_seq: 0,
+        pending_ops: 0,
+        blocked_ops: 0,
+        clock_skew_ms: 0,
+        key_self_check: { ok: true, last_run_ms: 1, blocks_missing_key: 0 },
+        trash: { count: 0, pending_confirm_count: 0, next_shred_ms: null },
+        recovery_drill_due: false,
+        last_recovery_drill_ms: null,
+        last_local_backup_ms: null,
+      }),
+      listBlocks: async () => [],
+      createBlock: async () => {
+        throw new Error("unused");
+      },
+      patchBlock: async () => {
+        throw new Error("unused");
+      },
+      resolveBlock: async () => {
+        throw new Error("unused");
+      },
+      deleteBlock: async () => ({ in_trash: true, shred_state: "unscheduled", shred_not_before_ms: null }),
+      createBuffer: async () => ({ id: "b2", name: "n", position: "a1", updated_at_ms: 1 }),
+      renameBuffer: async (_id, name) => ({ id: _id, name, position: "a0", updated_at_ms: 1 }),
+      deleteBuffer: async (id) => ({ id, name: "scratch", position: "a0", updated_at_ms: 1 }),
+      listTrash: async () => [],
+      restoreTrash: async () => {
+        throw new Error("unused");
+      },
+      formatSnippet: async ({ content }) => ({ formatted: content }),
+      syncNow: async () => ({
+        sync_state: "synced",
+        epoch: "ep-1",
+        last_seq: 1,
+        pending_ops: 0,
+        blocked_ops: 0,
+        clock_skew_ms: 0,
+        key_self_check: { ok: true, last_run_ms: 1, blocks_missing_key: 0 },
+        trash: { count: 0, pending_confirm_count: 0, next_shred_ms: null },
+        recovery_drill_due: false,
+        last_recovery_drill_ms: null,
+        last_local_backup_ms: null,
+      }),
+      listDevices: async () => {
+        if (!bound) {
+          throw new LocalApiError(503, {
+            code: "SYNC_OFFLINE",
+            message: "unconfigured",
+            details: {
+              current_device_id: "dev_local_01",
+              space_id: "primary",
+              space_locator: null,
+              sync_state: "unconfigured",
+              unclaimed_fresh: unclaimedFresh,
+            },
+          });
+        }
+        return {
+          current_device_id: "dev_local_01",
+          space_id: "sp_0123456789abcdef-fedcba9876543210",
+          space_locator: "mynote-space:v1:eyJ2IjoxfQ",
+          sync_url: "https://sync.example.com",
+          sync_state: "synced",
+          unclaimed_fresh: false,
+          devices: [
+            {
+              device_id: "dev_local_01",
+              device_name: "Studio Mac",
+              scope: "read-write",
+              status: "active",
+              online: true,
+              is_current: true,
+              pending_ticket_expires_at_ms: null,
+              last_pulled_seq: 1,
+              last_seen_at_ms: 1795000000000,
+              created_at_ms: 1795000000000,
+              claimed_at_ms: 1795000000000,
+              revoked_at_ms: null,
+            },
+          ],
+          space_quota: {
+            active_devices: 1,
+            max_devices: 12,
+            ops_bytes_used: 128,
+            ops_bytes_limit: 268435456,
+            clip_bytes_used: 0,
+            clip_bytes_limit: 536870912,
+          },
+        };
+      },
+      prepareDeviceAction: async (input) => ({
+        confirm_nonce: `nonce_${input.action}`,
+        expires_in_ms: 60000,
+        expires_at_ms: 1795000060000,
+        summary: { action: input.action },
+      }),
+      createSpace: async ({ confirm_nonce, invite_code, device_name }) => {
+        expect(confirm_nonce).toBe("nonce_space_create");
+        lastCreateInvite = invite_code;
+        bound = true;
+        return {
+          space_id: "sp_0123456789abcdef-fedcba9876543210",
+          space_locator: "mynote-space:v1:eyJ2IjoxfQ",
+          device_id: "dev_local_01",
+          scope: "read-write",
+          epoch: "ep-1",
+          sync_url: "https://sync.example.com",
+          space_quota: {
+            active_devices: 1,
+            max_devices: 12,
+            ops_bytes_used: 0,
+            ops_bytes_limit: 268435456,
+            clip_bytes_used: 0,
+            clip_bytes_limit: 536870912,
+          },
+          ...(device_name ? {} : {}),
+        };
+      },
+      connectWs: (_onFrame, onConn) => {
+        onConn?.(true, false);
+        return () => {};
+      },
+    };
+
+    const root = document.createElement("div");
+    document.body.appendChild(root);
+    const app = new MyNoteApp(root, api);
+    await app.start();
+
+    try {
+      root.querySelector<HTMLButtonElement>('[data-testid="sync-pill"]')!.click();
+      await vi.waitFor(() => {
+        expect(root.querySelector('[data-testid="devices-unconfigured-callout"]')).not.toBeNull();
+      });
+
+      // Switch to Claim tab -> must display dirty-store warning when unclaimed_fresh == false
+      root.querySelector<HTMLButtonElement>('[data-testid="space-tab-claim"]')!.click();
+      expect(root.querySelector('[data-testid="space-dirty-warning"]')).not.toBeNull();
+
+      // Switch to Recover tab -> scrub check on close
+      root.querySelector<HTMLButtonElement>('[data-testid="space-tab-recover"]')!.click();
+      const wordsArea = root.querySelector<HTMLTextAreaElement>('[data-testid="space-recover-words"]')!;
+      wordsArea.value = "abandon abandon abandon";
+      wordsArea.dispatchEvent(new Event("input", { bubbles: true }));
+      root.querySelector<HTMLButtonElement>('[data-testid="devices-modal-close"]')!.click();
+
+      // Re-open -> recovery words must have been scrubbed on dialog close
+      unclaimedFresh = true;
+      root.querySelector<HTMLButtonElement>('[data-testid="sync-pill"]')!.click();
+      await vi.waitFor(() => {
+        expect(root.querySelector('[data-testid="space-recover-words"]')).not.toBeNull();
+      });
+      expect(root.querySelector<HTMLTextAreaElement>('[data-testid="space-recover-words"]')!.value).toBe("");
+
+      // Switch to Create tab -> submit invite -> transitions to ready state & shows locator card
+      root.querySelector<HTMLButtonElement>('[data-testid="space-tab-create"]')!.click();
+      const invInp = root.querySelector<HTMLInputElement>('[data-testid="space-create-invite"]')!;
+      invInp.value = "mynote-invite:v1:test_invite";
+      invInp.dispatchEvent(new Event("input", { bubbles: true }));
+      root.querySelector<HTMLButtonElement>('[data-testid="space-create-submit"]')!.click();
+
+      await vi.waitFor(() => {
+        expect(root.querySelector('[data-testid="space-locator-card"]')).not.toBeNull();
+      });
+      expect(lastCreateInvite).toBe("mynote-invite:v1:test_invite");
+      expect(root.querySelector('[data-testid="space-locator-value"]')?.textContent).toBe(
+        "mynote-space:v1:eyJ2IjoxfQ",
+      );
+      expect(root.querySelector('[data-testid="devices-modal"]')?.querySelectorAll("[style]").length).toBe(0);
+    } finally {
+      app.destroy();
       root.remove();
     }
   });

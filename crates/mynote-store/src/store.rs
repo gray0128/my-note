@@ -255,6 +255,23 @@ pub struct RestoreSummaryDto {
     pub archive_segments: usize,
     pub key_snapshot_at_ms: i64,
     pub data_dir: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space_id: Option<String>,
+}
+
+pub struct SpaceRecoveryInitInput<'a> {
+    pub device_id: DeviceId,
+    pub space_id: &'a str,
+    pub space_locator: &'a str,
+    pub owner_pk_hex: &'a str,
+    pub sync_url: &'a str,
+    pub device_token: &'a str,
+    pub keyring_gen: u32,
+    pub keyring_blob: &'a [u8],
+    pub vault_header: Option<(i64, &'a [u8])>,
+    pub clip_key_material: Option<(i64, &'a [u8])>,
+    pub unsealed_smks: &'a [(SmkKid, Zeroizing<[u8; 32]>)],
+    pub current_smk_kid: SmkKid,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -531,6 +548,11 @@ impl LocalStore {
                 [],
             )
             .ok();
+            conn.execute(
+                "INSERT INTO local_meta (key, value) VALUES ('space_owner_pk', ?1)",
+                [kp.owner_pk_hex()],
+            )
+            .map_err(|e| CoreError::new(ErrorCode::IntegrityError, e.to_string(), "save space_owner_pk"))?;
             conn.execute(
                 "INSERT INTO key_material (kind, gen, blob, updated_at_ms) VALUES ('keyring', 1, ?1, ?2)",
                 params![kr_blob, now as i64],
@@ -910,6 +932,9 @@ impl LocalStore {
         let kp = RecoveryKeypair::from_mnemonic_words(words)?;
         let kr = self.current_keyring()?;
         let unsealed = kp.unseal_all_smks(&kr)?;
+        if self.get_local_meta("space_owner_pk").is_none() {
+            self.set_local_meta("space_owner_pk", &kp.owner_pk_hex())?;
+        }
         for (kid, smk) in &unsealed {
             self.smks.insert(*kid, smk.clone());
         }
@@ -3477,6 +3502,9 @@ impl LocalStore {
             false
         };
         let drilled_at_ms = now_ms() as i64;
+        if self.get_local_meta("space_owner_pk").is_none() {
+            let _ = self.set_local_meta("space_owner_pk", &kp.owner_pk_hex());
+        }
         let _ = self.set_local_meta("recovery_drill_due", "0");
         let _ = self.set_local_meta("last_recovery_drill_ms", &drilled_at_ms.to_string());
         Ok(RecoveryDrillDto {
@@ -3753,6 +3781,26 @@ impl LocalStore {
         target_dir: &Path,
         dry_run: bool,
     ) -> Result<RestoreSummaryDto, CoreError> {
+        Self::restore_from_archive_dir_with_space(
+            archive_dir,
+            recovery_words,
+            target_dir,
+            dry_run,
+            None,
+            None,
+        )
+    }
+
+    /// Pure offline disaster recovery supporting both legacy flat `keys/latest.mnks` + `ops/<epoch>/`
+    /// and multi-tenant `keys/latest/<space_id>.mnks` + `ops/<space_id>/<epoch>/` (`F-MT-05`).
+    pub fn restore_from_archive_dir_with_space(
+        archive_dir: &Path,
+        recovery_words: &str,
+        target_dir: &Path,
+        dry_run: bool,
+        space_id: Option<&str>,
+        key_snapshot: Option<&str>,
+    ) -> Result<RestoreSummaryDto, CoreError> {
         if !dry_run && target_dir.exists() {
             let mut entries = std::fs::read_dir(target_dir).map_err(|e| {
                 CoreError::new(
@@ -3773,24 +3821,112 @@ impl LocalStore {
             }
         }
 
-        let latest_path = archive_dir.join("keys").join("latest.mnks");
+        let base_dir: PathBuf = if archive_dir.join("keys").exists() || archive_dir.join("ops").exists() {
+            archive_dir.to_path_buf()
+        } else if archive_dir.join("archives").exists() {
+            archive_dir.join("archives")
+        } else {
+            archive_dir.to_path_buf()
+        };
+
+        let ks_arg = key_snapshot
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("latest.mnks");
+        let is_default_latest = ks_arg == "latest.mnks" || ks_arg == "latest";
+
+        let (resolved_space_id, latest_path) =
+            if let Some(raw_sid) = space_id.map(str::trim).filter(|s| !s.is_empty()) {
+                if raw_sid == "primary" {
+                    let p = if is_default_latest {
+                        base_dir.join("keys").join("latest.mnks")
+                    } else {
+                        resolve_primary_key_snapshot_path(&base_dir, ks_arg)
+                    };
+                    ("primary".to_string(), p)
+                } else {
+                    let inv = mynote_core::space::InvitedSpaceId::parse(raw_sid)?;
+                    let p = if is_default_latest {
+                        base_dir
+                            .join("keys")
+                            .join("latest")
+                            .join(format!("{}.mnks", inv.as_str()))
+                    } else {
+                        resolve_invited_key_snapshot_path(&base_dir, inv.as_str(), ks_arg)
+                    };
+                    (inv.as_str().to_string(), p)
+                }
+            } else {
+                let flat_path = if is_default_latest {
+                    base_dir.join("keys").join("latest.mnks")
+                } else {
+                    resolve_primary_key_snapshot_path(&base_dir, ks_arg)
+                };
+                if flat_path.exists() {
+                    ("primary".to_string(), flat_path)
+                } else if is_default_latest {
+                    let latest_dir = base_dir.join("keys").join("latest");
+                    let mut candidates: Vec<(String, PathBuf)> = Vec::new();
+                    if latest_dir.is_dir() {
+                        if let Ok(rd) = std::fs::read_dir(&latest_dir) {
+                            for ent in rd.flatten() {
+                                let p = ent.path();
+                                if p.is_file() && p.extension().is_some_and(|e| e == "mnks") {
+                                    if let Some(stem) = p.file_stem().and_then(|s| s.to_str()) {
+                                        if mynote_core::space::InvitedSpaceId::parse(stem).is_ok() {
+                                            candidates.push((stem.to_string(), p));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    candidates.sort_by(|a, b| a.0.cmp(&b.0));
+                    if candidates.len() == 1 {
+                        candidates.remove(0)
+                    } else if candidates.len() > 1 {
+                        let ids: Vec<&str> = candidates.iter().map(|(s, _)| s.as_str()).collect();
+                        return Err(CoreError::new(
+                            ErrorCode::InvalidArgument,
+                            format!(
+                                "multiple space archives found ({}); specify --space-id <space_id>",
+                                ids.join(", ")
+                            ),
+                            "Re-run with --space-id <sp_...> (or --space-id primary)",
+                        ));
+                    } else {
+                        ("primary".to_string(), flat_path)
+                    }
+                } else {
+                    ("primary".to_string(), flat_path)
+                }
+            };
+
         let latest_bytes = std::fs::read(&latest_path).map_err(|e| {
             CoreError::new(
                 ErrorCode::NotFound,
                 format!("missing '{}': {e}", latest_path.display()),
-                "Export R2 'archives/' directory containing keys/latest.mnks and ops/*.mna1",
+                "Export R2 'archives/' directory containing keys/latest.mnks (or keys/latest/<space_id>.mnks) and ops/",
             )
         })?;
         let (mnks_hdr, mnks_body) = mynote_core::crypto::decode_mnks(&latest_bytes)?;
 
         let mut segments = Vec::new();
-        let ops_dir = archive_dir.join("ops");
-        if ops_dir.exists() {
-            collect_mna1_files(&ops_dir, &mut segments)?;
+        let ops_root = base_dir.join("ops");
+        if resolved_space_id == "primary" {
+            if ops_root.exists() {
+                collect_primary_mna1_files(&ops_root, &mut segments)?;
+            }
+        } else {
+            let space_ops = ops_root.join(&resolved_space_id);
+            if space_ops.exists() {
+                collect_mna1_files(&space_ops, &mut segments)?;
+            }
         }
         segments.sort_by(|a, b| a.0.cmp(&b.0));
 
         let restored_snap = offline_restore_from_r2(recovery_words, &segments, &latest_bytes)?;
+        let kp = RecoveryKeypair::from_mnemonic_words(recovery_words)?;
         let all_bufs = restored_snap.all_buffers();
         let all_blks = restored_snap.all_blocks();
         let active_or_trashed = all_blks
@@ -3831,6 +3967,16 @@ impl LocalStore {
                     "insert bootstrap_completed",
                 )
             })?;
+            conn.execute(
+                "INSERT INTO local_meta (key, value) VALUES ('space_owner_pk', ?1)",
+                [kp.owner_pk_hex()],
+            )
+            .map_err(|e| CoreError::new(ErrorCode::IntegrityError, e.to_string(), "insert space_owner_pk"))?;
+            conn.execute(
+                "INSERT INTO local_meta (key, value) VALUES ('space_id', ?1)",
+                [&resolved_space_id],
+            )
+            .map_err(|e| CoreError::new(ErrorCode::IntegrityError, e.to_string(), "insert space_id"))?;
             let kr_blob = rmp_serde::to_vec_named(&mnks_body.keyring)
                 .map_err(|e| CoreError::new(ErrorCode::IntegrityError, e.to_string(), "encode keyring"))?;
             conn.execute(
@@ -3992,6 +4138,7 @@ impl LocalStore {
             archive_segments: segments.len(),
             key_snapshot_at_ms: mnks_hdr.created_at_ms,
             data_dir: target_dir.to_string_lossy().into_owned(),
+            space_id: Some(resolved_space_id),
         })
     }
 
@@ -4006,7 +4153,7 @@ impl LocalStore {
         device_token: &str,
         scope: &str,
     ) -> Result<Self, CoreError> {
-        if smks_in.is_empty() {
+        if smks_in.is_empty() && scope != "clip-write" {
             return Err(CoreError::new(
                 ErrorCode::IntegrityError,
                 "pairing payload contains zero SMK generations",
@@ -4076,7 +4223,10 @@ impl LocalStore {
         ensure_private_sqlite_files(&db_path)?;
 
         let mut map = BTreeMap::new();
-        let mut latest_kid = smks_in[0].smk_kid;
+        let mut latest_kid = smks_in
+            .first()
+            .map(|e| e.smk_kid)
+            .unwrap_or_else(|| SmkKid::from_ulid(Ulid::ZERO));
         for entry in smks_in {
             map.insert(entry.smk_kid, Zeroizing::new(entry.key));
             if entry.smk_kid > latest_kid {
@@ -4115,6 +4265,20 @@ impl LocalStore {
             [scope],
         )
         .ok();
+        if let Ok(sid) = mynote_core::space::parse_device_token_space_id(device_token) {
+            let _ = conn.execute(
+                "INSERT OR REPLACE INTO local_meta (key, value) VALUES ('space_id', ?1)",
+                [sid.as_str()],
+            );
+            if let mynote_core::space::SpaceId::Invited(inv) = sid {
+                if let Ok(loc) = mynote_core::space::encode_space_locator(norm_url, &inv) {
+                    let _ = conn.execute(
+                        "INSERT OR REPLACE INTO local_meta (key, value) VALUES ('space_locator', ?1)",
+                        [loc],
+                    );
+                }
+            }
+        }
 
         Self::save_local_smks(&smk_path, latest_kid, &map)?;
         save_device_credentials(
@@ -4365,11 +4529,512 @@ impl LocalStore {
 
     pub fn save_credentials(&self, creds: &DeviceCredentials) -> Result<(), CoreError> {
         save_device_credentials(&self.data_dir, creds)?;
-        self.set_local_meta("sync_url", &creds.sync_url)?;
-        self.set_local_meta("last_sync_url", &creds.sync_url)?;
+        let norm_url = creds.sync_url.trim().trim_end_matches('/');
+        self.set_local_meta("sync_url", norm_url)?;
+        self.set_local_meta("last_sync_url", norm_url)?;
         self.set_local_meta("device_scope", &creds.scope)?;
+        if let Ok(sid) = mynote_core::space::parse_device_token_space_id(&creds.device_token) {
+            match sid {
+                mynote_core::space::SpaceId::Primary => {
+                    self.set_local_meta("space_id", "primary")?;
+                    let _ = self
+                        .conn
+                        .execute("DELETE FROM local_meta WHERE key = 'space_locator'", []);
+                }
+                mynote_core::space::SpaceId::Invited(inv) => {
+                    self.set_local_meta("space_id", inv.as_str())?;
+                    if let Ok(loc) = mynote_core::space::encode_space_locator(norm_url, &inv) {
+                        self.set_local_meta("space_locator", &loc)?;
+                    }
+                }
+            }
+        }
         self.clear_device_revoked()?;
         Ok(())
+    }
+
+    pub fn space_owner_pk_hex(&self) -> Option<String> {
+        self.get_local_meta("space_owner_pk")
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+    }
+
+    pub fn space_id(&self) -> String {
+        if let Some(sid) = self
+            .get_local_meta("space_id")
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+        {
+            return sid;
+        }
+        if let Some(creds) = self.load_credentials().ok().flatten() {
+            if let Ok(sid) = mynote_core::space::parse_device_token_space_id(&creds.device_token) {
+                return sid.as_str().to_string();
+            }
+        }
+        "primary".to_string()
+    }
+
+    pub fn space_locator(&self) -> Option<String> {
+        if let Some(loc) = self
+            .get_local_meta("space_locator")
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+        {
+            return Some(loc);
+        }
+        let sid = self.space_id();
+        if sid == "primary" {
+            return None;
+        }
+        let inv = mynote_core::space::InvitedSpaceId::parse(&sid).ok()?;
+        let url = self
+            .get_local_meta("sync_url")
+            .or_else(|| self.get_local_meta("last_sync_url"))?;
+        mynote_core::space::encode_space_locator(&url, &inv).ok()
+    }
+
+    pub fn bind_invited_space(
+        &self,
+        space_id: &str,
+        space_locator: &str,
+        creds: &DeviceCredentials,
+    ) -> Result<(), CoreError> {
+        let inv = mynote_core::space::InvitedSpaceId::parse(space_id)?;
+        self.save_credentials(creds)?;
+        self.set_local_meta("space_id", inv.as_str())?;
+        self.set_local_meta("space_locator", space_locator)?;
+        Ok(())
+    }
+
+    pub fn create_pre_join_backup(&self, ts_ms: u64) -> Result<PathBuf, CoreError> {
+        let backups_dir = self.data_dir.join("backups");
+        ensure_private_dir(&backups_dir)?;
+        let dest = backups_dir.join(format!("pre-join-{}.db", ts_ms.max(1)));
+        vacuum_into(&self.conn, &dest)?;
+        Ok(dest)
+    }
+
+    /// Atomically replace an `UnclaimedFresh` desktop store in-process when joining an existing
+    /// cloud space via `POST /v1/local/space/claim` (`F-MT-01`, `G1` `pre-join-<ts>.db` backup first).
+    pub fn replace_unclaimed_for_claim(
+        &mut self,
+        ts_ms: u64,
+        new_device_id: DeviceId,
+        smks_in: &[SmkGenerationBytes],
+        sync_url: &str,
+        device_token: &str,
+        scope: &str,
+    ) -> Result<PathBuf, CoreError> {
+        if !self.is_unclaimed_fresh() {
+            return Err(CoreError::new(
+                ErrorCode::InvalidArgument,
+                "local store is not UnclaimedFresh; refusing to overwrite existing local notes or sync state",
+                "Export your local notes or start with a fresh --data-dir before joining another space",
+            ));
+        }
+        if smks_in.is_empty() {
+            return Err(CoreError::new(
+                ErrorCode::IntegrityError,
+                "pairing payload contains zero SMK generations",
+                "Generate a read-write or read pairing code on an active desktop",
+            ));
+        }
+        let norm_url = sync_url.trim().trim_end_matches('/');
+        if norm_url.is_empty() {
+            return Err(CoreError::new(
+                ErrorCode::InvalidArgument,
+                "pairing sync_url cannot be empty",
+                "Re-generate the pairing code on an active desktop",
+            ));
+        }
+        let backup_path = self.create_pre_join_backup(ts_ms)?;
+
+        let mut next_smks = BTreeMap::new();
+        let mut latest_kid = smks_in[0].smk_kid;
+        for entry in smks_in {
+            next_smks.insert(entry.smk_kid, Zeroizing::new(entry.key));
+            if entry.smk_kid > latest_kid {
+                latest_kid = entry.smk_kid;
+            }
+        }
+
+        self.conn
+            .execute_batch("BEGIN IMMEDIATE;")
+            .map_err(|e| CoreError::new(ErrorCode::IntegrityError, e.to_string(), "begin claim swap"))?;
+        let tx_res: Result<(), CoreError> = (|| {
+            self.conn
+                .execute_batch(
+                    "DELETE FROM block_leaves;
+                     DELETE FROM blocks_fts;
+                     DELETE FROM blocks;
+                     DELETE FROM buffers;
+                     DELETE FROM sync_ops;
+                     DELETE FROM shred_marks;
+                     DELETE FROM block_keys;
+                     DELETE FROM key_material;
+                     DELETE FROM idempotency_keys;
+                     DELETE FROM local_meta WHERE key IN (
+                         'space_owner_pk', 'journal_epoch', 'last_seq', 'bootstrap_completed',
+                         'space_id', 'space_locator', 'sync_url', 'last_sync_url', 'device_scope',
+                         'device_revoked_at_ms'
+                     );",
+                )
+                .map_err(|e| {
+                    CoreError::new(ErrorCode::IntegrityError, e.to_string(), "clear unclaimed tables")
+                })?;
+            self.conn
+                .execute(
+                    "INSERT OR REPLACE INTO local_meta (key, value) VALUES ('device_id', ?1)",
+                    [new_device_id.as_str()],
+                )
+                .map_err(|e| CoreError::new(ErrorCode::IntegrityError, e.to_string(), "set device_id"))?;
+            self.conn
+                .execute(
+                    "INSERT OR REPLACE INTO local_meta (key, value) VALUES ('bootstrap_completed', '0')",
+                    [],
+                )
+                .map_err(|e| {
+                    CoreError::new(
+                        ErrorCode::IntegrityError,
+                        e.to_string(),
+                        "set bootstrap_completed",
+                    )
+                })?;
+            self.conn
+                .execute(
+                    "INSERT OR REPLACE INTO local_meta (key, value) VALUES ('last_seq', '0')",
+                    [],
+                )
+                .map_err(|e| CoreError::new(ErrorCode::IntegrityError, e.to_string(), "set last_seq"))?;
+            Ok(())
+        })();
+        match tx_res {
+            Ok(()) => {
+                self.conn.execute_batch("COMMIT;").map_err(|e| {
+                    CoreError::new(ErrorCode::IntegrityError, e.to_string(), "commit claim swap")
+                })?;
+            }
+            Err(e) => {
+                let _ = self.conn.execute_batch("ROLLBACK;");
+                return Err(e);
+            }
+        }
+
+        Self::save_local_smks(
+            &self.data_dir.join("smk_keyring.local.json"),
+            latest_kid,
+            &next_smks,
+        )?;
+        self.save_credentials(&DeviceCredentials {
+            sync_url: norm_url.to_string(),
+            device_token: device_token.to_string(),
+            scope: scope.to_string(),
+        })?;
+        self.device_id = new_device_id.clone();
+        self.hlc_clock = Self::build_hlc_clock_for_device(new_device_id, &[]);
+        self.current_smk_kid = latest_kid;
+        self.smks = next_smks;
+        self.initial_recovery_words = None;
+        self.refresh_mirror()?;
+        Ok(backup_path)
+    }
+
+    /// Atomically replace an `UnclaimedFresh` desktop store in-process during `POST /v1/local/space/recover`
+    /// (`F-MT-01`, `G1` `pre-join-<ts>.db` backup first).
+    pub fn replace_unclaimed_for_space_recovery(
+        &mut self,
+        ts_ms: u64,
+        init: SpaceRecoveryInitInput<'_>,
+    ) -> Result<PathBuf, CoreError> {
+        if !self.is_unclaimed_fresh() {
+            return Err(CoreError::new(
+                ErrorCode::InvalidArgument,
+                "local store is not UnclaimedFresh; refusing to overwrite existing local notes or sync state",
+                "Export your local notes or use an empty --data-dir for space recovery",
+            ));
+        }
+        if init.unsealed_smks.is_empty() {
+            return Err(CoreError::new(
+                ErrorCode::IntegrityError,
+                "unsealed SMK keyring is empty",
+                "Verify 24-word recovery bundle matches this space",
+            ));
+        }
+        let inv = mynote_core::space::InvitedSpaceId::parse(init.space_id)?;
+        let norm_url = init.sync_url.trim().trim_end_matches('/');
+        let backup_path = self.create_pre_join_backup(ts_ms)?;
+
+        let mut next_smks = BTreeMap::new();
+        for (kid, key) in init.unsealed_smks {
+            next_smks.insert(*kid, key.clone());
+        }
+        let now = now_ms() as i64;
+
+        self.conn.execute_batch("BEGIN IMMEDIATE;").map_err(|e| {
+            CoreError::new(
+                ErrorCode::IntegrityError,
+                e.to_string(),
+                "begin space recovery swap",
+            )
+        })?;
+        let tx_res: Result<(), CoreError> = (|| {
+            self.conn
+                .execute_batch(
+                    "DELETE FROM block_leaves;
+                     DELETE FROM blocks_fts;
+                     DELETE FROM blocks;
+                     DELETE FROM buffers;
+                     DELETE FROM sync_ops;
+                     DELETE FROM shred_marks;
+                     DELETE FROM block_keys;
+                     DELETE FROM key_material;
+                     DELETE FROM idempotency_keys;
+                     DELETE FROM local_meta WHERE key IN (
+                         'space_owner_pk', 'journal_epoch', 'last_seq', 'bootstrap_completed',
+                         'space_id', 'space_locator', 'sync_url', 'last_sync_url', 'device_scope',
+                         'device_revoked_at_ms'
+                     );",
+                )
+                .map_err(|e| {
+                    CoreError::new(ErrorCode::IntegrityError, e.to_string(), "clear unclaimed tables")
+                })?;
+            self.conn
+                .execute(
+                    "INSERT OR REPLACE INTO local_meta (key, value) VALUES ('device_id', ?1)",
+                    [init.device_id.as_str()],
+                )
+                .map_err(|e| CoreError::new(ErrorCode::IntegrityError, e.to_string(), "set device_id"))?;
+            self.conn
+                .execute(
+                    "INSERT OR REPLACE INTO local_meta (key, value) VALUES ('bootstrap_completed', '0')",
+                    [],
+                )
+                .map_err(|e| {
+                    CoreError::new(
+                        ErrorCode::IntegrityError,
+                        e.to_string(),
+                        "set bootstrap_completed",
+                    )
+                })?;
+            self.conn
+                .execute(
+                    "INSERT OR REPLACE INTO local_meta (key, value) VALUES ('last_seq', '0')",
+                    [],
+                )
+                .map_err(|e| CoreError::new(ErrorCode::IntegrityError, e.to_string(), "set last_seq"))?;
+            self.conn
+                .execute(
+                    "INSERT OR REPLACE INTO local_meta (key, value) VALUES ('space_owner_pk', ?1)",
+                    [init.owner_pk_hex],
+                )
+                .map_err(|e| {
+                    CoreError::new(ErrorCode::IntegrityError, e.to_string(), "set space_owner_pk")
+                })?;
+            self.conn
+                .execute(
+                    "INSERT OR REPLACE INTO key_material (kind, gen, blob, updated_at_ms) VALUES ('keyring', ?1, ?2, ?3)",
+                    params![init.keyring_gen as i64, init.keyring_blob, now],
+                )
+                .map_err(|e| CoreError::new(ErrorCode::IntegrityError, e.to_string(), "save keyring"))?;
+            if let Some((vh_gen, vh_blob)) = init.vault_header {
+                self.conn
+                    .execute(
+                        "INSERT OR REPLACE INTO key_material (kind, gen, blob, updated_at_ms) VALUES ('vault_header', ?1, ?2, ?3)",
+                        params![vh_gen, vh_blob, now],
+                    )
+                    .map_err(|e| {
+                        CoreError::new(
+                            ErrorCode::IntegrityError,
+                            e.to_string(),
+                            "save vault_header",
+                        )
+                    })?;
+            }
+            if let Some((ck_gen, ck_blob)) = init.clip_key_material {
+                self.conn
+                    .execute(
+                        "INSERT OR REPLACE INTO key_material (kind, gen, blob, updated_at_ms) VALUES ('clip_key', ?1, ?2, ?3)",
+                        params![ck_gen, ck_blob, now],
+                    )
+                    .map_err(|e| {
+                        CoreError::new(ErrorCode::IntegrityError, e.to_string(), "save clip_key")
+                    })?;
+            }
+            Ok(())
+        })();
+        match tx_res {
+            Ok(()) => {
+                self.conn.execute_batch("COMMIT;").map_err(|e| {
+                    CoreError::new(
+                        ErrorCode::IntegrityError,
+                        e.to_string(),
+                        "commit space recovery swap",
+                    )
+                })?;
+            }
+            Err(e) => {
+                let _ = self.conn.execute_batch("ROLLBACK;");
+                return Err(e);
+            }
+        }
+
+        Self::save_local_smks(
+            &self.data_dir.join("smk_keyring.local.json"),
+            init.current_smk_kid,
+            &next_smks,
+        )?;
+        self.bind_invited_space(
+            inv.as_str(),
+            init.space_locator,
+            &DeviceCredentials {
+                sync_url: norm_url.to_string(),
+                device_token: init.device_token.to_string(),
+                scope: "read-write".to_string(),
+            },
+        )?;
+        self.device_id = init.device_id.clone();
+        self.hlc_clock = Self::build_hlc_clock_for_device(init.device_id, &[]);
+        self.current_smk_kid = init.current_smk_kid;
+        self.smks = next_smks;
+        self.initial_recovery_words = None;
+        self.refresh_mirror()?;
+        Ok(backup_path)
+    }
+
+    /// Initialize an empty or `UnclaimedFresh` data directory for `mynote space recover --space ...`.
+    pub fn open_for_space_recovery(
+        data_dir: impl AsRef<Path>,
+        init: SpaceRecoveryInitInput<'_>,
+    ) -> Result<Self, CoreError> {
+        let data_dir = data_dir.as_ref().to_path_buf();
+        let db_path = data_dir.join("mynote.db");
+        let smk_path = data_dir.join("smk_keyring.local.json");
+        if db_path.exists() || smk_path.exists() {
+            if db_path.exists() && smk_path.exists() {
+                let mut store = Self::open(&data_dir)?;
+                if store.is_unclaimed_fresh() {
+                    store.replace_unclaimed_for_space_recovery(now_ms(), init)?;
+                    return Ok(store);
+                }
+            }
+            return Err(CoreError::new(
+                ErrorCode::InvalidArgument,
+                format!(
+                    "target data directory '{}' already contains local data; refusing space recovery overwrite",
+                    data_dir.display()
+                ),
+                "Pass an empty --data-dir for 'mynote space recover'",
+            ));
+        }
+        if init.unsealed_smks.is_empty() {
+            return Err(CoreError::new(
+                ErrorCode::IntegrityError,
+                "unsealed SMK keyring is empty",
+                "Verify 24-word recovery bundle matches this space",
+            ));
+        }
+        let inv = mynote_core::space::InvitedSpaceId::parse(init.space_id)?;
+        let norm_url = init.sync_url.trim().trim_end_matches('/');
+
+        let backups_dir = data_dir.join("backups");
+        let mirror_dir = data_dir.join("mirror");
+        ensure_private_dir(&data_dir)?;
+        ensure_private_dir(&backups_dir)?;
+        ensure_private_dir(&mirror_dir)?;
+        exclude_from_os_backups(&data_dir);
+
+        let conn = Connection::open(&db_path).map_err(|e| {
+            CoreError::new(
+                ErrorCode::IntegrityError,
+                format!("cannot open SQLite: {e}"),
+                "Check directory permissions",
+            )
+        })?;
+        init_connection(&conn, Some(&backups_dir))?;
+        ensure_private_sqlite_files(&db_path)?;
+
+        let now = now_ms() as i64;
+        conn.execute(
+            "INSERT OR REPLACE INTO local_meta (key, value) VALUES ('device_id', ?1)",
+            [init.device_id.as_str()],
+        )
+        .map_err(|e| CoreError::new(ErrorCode::IntegrityError, e.to_string(), "save device_id"))?;
+        conn.execute(
+            "INSERT OR REPLACE INTO local_meta (key, value) VALUES ('bootstrap_completed', '0')",
+            [],
+        )
+        .ok();
+        conn.execute(
+            "INSERT OR REPLACE INTO local_meta (key, value) VALUES ('last_seq', '0')",
+            [],
+        )
+        .ok();
+        conn.execute(
+            "INSERT OR REPLACE INTO local_meta (key, value) VALUES ('space_owner_pk', ?1)",
+            [init.owner_pk_hex],
+        )
+        .map_err(|e| CoreError::new(ErrorCode::IntegrityError, e.to_string(), "save space_owner_pk"))?;
+        conn.execute(
+            "INSERT OR REPLACE INTO local_meta (key, value) VALUES ('space_id', ?1)",
+            [inv.as_str()],
+        )
+        .ok();
+        conn.execute(
+            "INSERT OR REPLACE INTO local_meta (key, value) VALUES ('space_locator', ?1)",
+            [init.space_locator],
+        )
+        .ok();
+        conn.execute(
+            "INSERT OR REPLACE INTO local_meta (key, value) VALUES ('sync_url', ?1)",
+            [norm_url],
+        )
+        .ok();
+        conn.execute(
+            "INSERT OR REPLACE INTO local_meta (key, value) VALUES ('last_sync_url', ?1)",
+            [norm_url],
+        )
+        .ok();
+        conn.execute(
+            "INSERT OR REPLACE INTO local_meta (key, value) VALUES ('device_scope', 'read-write')",
+            [],
+        )
+        .ok();
+        conn.execute(
+            "INSERT OR REPLACE INTO key_material (kind, gen, blob, updated_at_ms) VALUES ('keyring', ?1, ?2, ?3)",
+            params![init.keyring_gen as i64, init.keyring_blob, now],
+        )
+        .map_err(|e| CoreError::new(ErrorCode::IntegrityError, e.to_string(), "save keyring"))?;
+        if let Some((vh_gen, vh_blob)) = init.vault_header {
+            conn.execute(
+                "INSERT OR REPLACE INTO key_material (kind, gen, blob, updated_at_ms) VALUES ('vault_header', ?1, ?2, ?3)",
+                params![vh_gen, vh_blob, now],
+            )
+            .map_err(|e| CoreError::new(ErrorCode::IntegrityError, e.to_string(), "save vault_header"))?;
+        }
+        if let Some((ck_gen, ck_blob)) = init.clip_key_material {
+            conn.execute(
+                "INSERT OR REPLACE INTO key_material (kind, gen, blob, updated_at_ms) VALUES ('clip_key', ?1, ?2, ?3)",
+                params![ck_gen, ck_blob, now],
+            )
+            .map_err(|e| CoreError::new(ErrorCode::IntegrityError, e.to_string(), "save clip_key"))?;
+        }
+
+        let mut next_smks = BTreeMap::new();
+        for (kid, key) in init.unsealed_smks {
+            next_smks.insert(*kid, key.clone());
+        }
+        Self::save_local_smks(&smk_path, init.current_smk_kid, &next_smks)?;
+        save_device_credentials(
+            &data_dir,
+            &DeviceCredentials {
+                sync_url: norm_url.to_string(),
+                device_token: init.device_token.to_string(),
+                scope: "read-write".to_string(),
+            },
+        )?;
+        drop(conn);
+        Self::open(&data_dir)
     }
 
     pub fn device_revoked_at_ms(&self) -> Option<i64> {
@@ -4417,7 +5082,10 @@ impl LocalStore {
     /// true iff `sync_url IS NULL`, `device_revoked_at_ms IS NULL`, `blocks` == 0, `clip_items` == 0,
     /// `buffers` has at most the single initial `"scratch"` buffer, and `sync_ops` has at most that 1 buffer CREATE.
     pub fn is_unclaimed_fresh(&self) -> bool {
-        if self.get_local_meta("sync_url").is_some() || self.is_device_revoked() {
+        if self.get_local_meta("sync_url").is_some()
+            || self.is_device_revoked()
+            || self.load_credentials().ok().flatten().is_some()
+        {
             return false;
         }
         let block_count: i64 = self
@@ -5500,6 +6168,86 @@ pub struct SyncApplySummary {
     pub pending_confirm_count: usize,
     pub vault_header_changed: bool,
     pub rekeyed_tier1_ops: usize,
+}
+
+fn resolve_primary_key_snapshot_path(base_dir: &Path, ks_arg: &str) -> PathBuf {
+    let direct = Path::new(ks_arg);
+    if direct.is_absolute() && direct.exists() {
+        return direct.to_path_buf();
+    }
+    let under_keys = base_dir.join("keys").join(ks_arg);
+    if under_keys.exists() {
+        return under_keys;
+    }
+    let file_name = if ks_arg.ends_with(".mnks") {
+        ks_arg.to_string()
+    } else {
+        format!("{ks_arg}.mnks")
+    };
+    let under_history = base_dir.join("keys").join("history").join(&file_name);
+    if under_history.exists() {
+        return under_history;
+    }
+    base_dir.join("keys").join(file_name)
+}
+
+fn resolve_invited_key_snapshot_path(base_dir: &Path, space_id: &str, ks_arg: &str) -> PathBuf {
+    let direct = Path::new(ks_arg);
+    if direct.is_absolute() && direct.exists() {
+        return direct.to_path_buf();
+    }
+    let under_keys = base_dir.join("keys").join(ks_arg);
+    if under_keys.exists() {
+        return under_keys;
+    }
+    let file_name = if ks_arg.ends_with(".mnks") {
+        ks_arg.to_string()
+    } else {
+        format!("{ks_arg}.mnks")
+    };
+    let under_space_history = base_dir
+        .join("keys")
+        .join("history")
+        .join(space_id)
+        .join(&file_name);
+    if under_space_history.exists() {
+        return under_space_history;
+    }
+    under_space_history
+}
+
+fn collect_primary_mna1_files(dir: &Path, out: &mut Vec<(String, Vec<u8>)>) -> Result<(), CoreError> {
+    for entry in std::fs::read_dir(dir)
+        .map_err(|e| {
+            CoreError::new(
+                ErrorCode::InvalidArgument,
+                format!("read archive dir: {e}"),
+                "Check path",
+            )
+        })?
+        .flatten()
+    {
+        let p = entry.path();
+        if p.is_dir() {
+            if p.file_name()
+                .and_then(|s| s.to_str())
+                .is_some_and(|n| n.starts_with("sp_"))
+            {
+                continue;
+            }
+            collect_mna1_files(&p, out)?;
+        } else if p.extension().is_some_and(|e| e == "mna1") {
+            let bytes = std::fs::read(&p).map_err(|e| {
+                CoreError::new(
+                    ErrorCode::IntegrityError,
+                    format!("read '{}': {e}", p.display()),
+                    "Check archive file",
+                )
+            })?;
+            out.push((p.to_string_lossy().into_owned(), bytes));
+        }
+    }
+    Ok(())
 }
 
 fn collect_mna1_files(dir: &Path, out: &mut Vec<(String, Vec<u8>)>) -> Result<(), CoreError> {
@@ -7581,5 +8329,214 @@ mod tests {
         assert!(new_l2_parents.contains(&new_l1_oid));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn f_mt_02_space_owner_pk_persisted_on_create_and_backfilled_on_unlock_and_drill() {
+        let dir = temp_dir("f_mt_02_owner_pk");
+        let mut store = LocalStore::open(&dir).unwrap();
+        let words = store.initial_recovery_words.clone().unwrap();
+        let kp = RecoveryKeypair::from_mnemonic_words(&words).unwrap();
+
+        assert_eq!(
+            store.space_owner_pk_hex().as_deref(),
+            Some(kp.owner_pk_hex().as_str()),
+            "fresh DB must persist space_owner_pk matching 24-word recovery bundle"
+        );
+        // Ensure owner_sk / seed never hit local_meta.
+        let sk_check = mynote_core::space::SpaceOwnerSigner::from_mnemonic_words(&words).unwrap();
+        assert_eq!(sk_check.owner_pk_hex(), kp.owner_pk_hex());
+
+        // Simulate legacy pre-M6 DB missing space_owner_pk -> recovery_drill backfills it.
+        store
+            .conn
+            .execute("DELETE FROM local_meta WHERE key = 'space_owner_pk'", [])
+            .unwrap();
+        assert!(store.space_owner_pk_hex().is_none());
+        store.recovery_drill(&words).unwrap();
+        assert_eq!(
+            store.space_owner_pk_hex().as_deref(),
+            Some(kp.owner_pk_hex().as_str())
+        );
+
+        // Simulate missing space_owner_pk -> unlock_keyring_with_words backfills it.
+        store
+            .conn
+            .execute("DELETE FROM local_meta WHERE key = 'space_owner_pk'", [])
+            .unwrap();
+        assert!(store.space_owner_pk_hex().is_none());
+        store.unlock_keyring_with_words(&words).unwrap();
+        assert_eq!(
+            store.space_owner_pk_hex().as_deref(),
+            Some(kp.owner_pk_hex().as_str())
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn f_mt_01_unclaimed_fresh_backup_and_in_process_claim_refuses_dirty_store() {
+        let dir_fresh = temp_dir("f_mt_01_fresh");
+        let mut fresh_store = LocalStore::open(&dir_fresh).unwrap();
+        assert!(fresh_store.is_unclaimed_fresh());
+
+        let new_dev = DeviceId::from_random_bytes([0x44; 10]);
+        let smk_kid = SmkKid::from_ulid(Ulid::from_parts(1_710_000_000_000, [0x55; 10]));
+        let smks = vec![SmkGenerationBytes {
+            smk_kid,
+            key: [0x66; 32],
+        }];
+        let inv = mynote_core::space::InvitedSpaceId::parse("sp_0123456789abcdef-fedcba9876543210").unwrap();
+        let token = mynote_core::space::format_device_token(
+            &mynote_core::space::SpaceId::Invited(inv.clone()),
+            &[0x77; 32],
+        );
+        let backup = fresh_store
+            .replace_unclaimed_for_claim(
+                1_760_000_000_123,
+                new_dev.clone(),
+                &smks,
+                "https://sync.example.com",
+                &token,
+                "read-write",
+            )
+            .unwrap();
+        assert!(backup.exists(), "VACUUM INTO pre-join backup must exist");
+        assert!(backup
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("pre-join-1760000000123.db"));
+        assert!(!fresh_store.is_unclaimed_fresh());
+        assert_eq!(fresh_store.device_id(), &new_dev);
+        assert_eq!(fresh_store.space_id(), inv.as_str());
+        assert!(fresh_store
+            .space_locator()
+            .unwrap()
+            .starts_with("mynote-space:v1:"));
+        assert_eq!(fresh_store.list_buffers().unwrap().len(), 0);
+
+        // Dirty store with a user block MUST refuse replace_unclaimed_for_claim!
+        let dir_dirty = temp_dir("f_mt_01_dirty");
+        let mut dirty_store = LocalStore::open(&dir_dirty).unwrap();
+        dirty_store
+            .add_block("scratch", "do not lose me", None, None, "human", None)
+            .unwrap();
+        assert!(!dirty_store.is_unclaimed_fresh());
+        let err = dirty_store
+            .replace_unclaimed_for_claim(
+                1_760_000_000_999,
+                new_dev,
+                &smks,
+                "https://sync.example.com",
+                &token,
+                "read-write",
+            )
+            .unwrap_err();
+        assert_eq!(err.code(), ErrorCode::InvalidArgument);
+        assert_eq!(dirty_store.list_blocks(Some("scratch"), 20).unwrap().len(), 1);
+
+        let _ = std::fs::remove_dir_all(&dir_fresh);
+        let _ = std::fs::remove_dir_all(&dir_dirty);
+    }
+
+    #[test]
+    fn f_mt_05_restore_from_archive_supports_single_space_autodetect_and_explicit_space_id() {
+        let src_dir = temp_dir("f_mt_05_src");
+        let mut src = LocalStore::open(&src_dir).unwrap();
+        let words = src.initial_recovery_words.clone().unwrap();
+        let blk = src
+            .add_block("scratch", "multi-tenant archive note", None, None, "human", None)
+            .unwrap();
+
+        let snap = src.export_engine_snapshot().unwrap();
+        let kr = src.current_keyring().unwrap();
+        let epoch = JournalEpoch::from_random_bytes([0x12; 16]);
+        let mut archived_ops = Vec::new();
+        for (i, op) in snap.ops.values().enumerate() {
+            archived_ops.push(ArchivedOpRow {
+                seq: (i + 1) as i64,
+                op_id: op.op_id,
+                key_id: op.key_id,
+                device_id: op.device_id.clone(),
+                created_at: op.created_at_ms,
+                envelope: op.envelope.clone(),
+            });
+        }
+        let mna1 = encode_mna1(
+            &ArchiveOpsHeaderV1 {
+                journal_epoch: epoch,
+                from_seq: 1,
+                to_seq: archived_ops.len() as i64,
+                row_count: archived_ops.len() as u32,
+                created_at_ms: 1_710_000_200_000,
+            },
+            &archived_ops,
+        )
+        .unwrap();
+        let records_vec: Vec<_> = src.load_key_table().unwrap().records.values().cloned().collect();
+        let mnks = encode_mnks(
+            &KeySnapshotHeaderV1 {
+                created_at_ms: 1_710_000_200_000,
+                keyring_gen: kr.keyring_gen,
+                record_count: records_vec.len() as u32,
+            },
+            &KeySnapshotBodyV1 {
+                keyring: kr,
+                vault_header: None,
+                records: records_vec,
+                marks: Vec::new(),
+            },
+        )
+        .unwrap();
+
+        let space_a = "sp_0123456789abcdef-0123456789abcdef";
+        let space_b = "sp_fedcba9876543210-fedcba9876543210";
+        let arch_dir = temp_dir("f_mt_05_arch");
+        let keys_latest_dir = arch_dir.join("keys").join("latest");
+        let ops_a_dir = arch_dir.join("ops").join(space_a).join(epoch.to_string());
+        std::fs::create_dir_all(&keys_latest_dir).unwrap();
+        std::fs::create_dir_all(&ops_a_dir).unwrap();
+        std::fs::write(keys_latest_dir.join(format!("{space_a}.mnks")), &mnks).unwrap();
+        std::fs::write(ops_a_dir.join("000000000001-000000000002.mna1"), &mna1).unwrap();
+
+        // 1. Auto-detect single invited space when flat keys/latest.mnks is absent.
+        let out_auto = temp_dir("f_mt_05_out_auto");
+        let sum_auto = LocalStore::restore_from_archive_dir(&arch_dir, &words, &out_auto, false).unwrap();
+        assert_eq!(sum_auto.space_id.as_deref(), Some(space_a));
+        assert_eq!(sum_auto.restored_blocks, 1);
+        let reopened = LocalStore::open(&out_auto).unwrap();
+        assert_eq!(reopened.space_id(), space_a);
+        assert!(reopened.space_owner_pk_hex().is_some());
+        assert_eq!(
+            reopened.get_block(&blk.block_id).unwrap().content.as_deref(),
+            Some("multi-tenant archive note")
+        );
+
+        // 2. Multiple invited spaces without --space-id must fail with InvalidArgument, while explicit --space-id succeeds.
+        std::fs::write(keys_latest_dir.join(format!("{space_b}.mnks")), &mnks).unwrap();
+        let out_ambig = temp_dir("f_mt_05_out_ambig");
+        let ambig_err =
+            LocalStore::restore_from_archive_dir(&arch_dir, &words, &out_ambig, true).unwrap_err();
+        assert_eq!(ambig_err.code(), ErrorCode::InvalidArgument);
+
+        let out_explicit = temp_dir("f_mt_05_out_explicit");
+        let sum_exp = LocalStore::restore_from_archive_dir_with_space(
+            &arch_dir,
+            &words,
+            &out_explicit,
+            false,
+            Some(space_a),
+            None,
+        )
+        .unwrap();
+        assert_eq!(sum_exp.space_id.as_deref(), Some(space_a));
+        assert_eq!(sum_exp.restored_blocks, 1);
+
+        let _ = std::fs::remove_dir_all(&src_dir);
+        let _ = std::fs::remove_dir_all(&arch_dir);
+        let _ = std::fs::remove_dir_all(&out_auto);
+        let _ = std::fs::remove_dir_all(&out_ambig);
+        let _ = std::fs::remove_dir_all(&out_explicit);
     }
 }

@@ -94,6 +94,7 @@ export interface DevicesModalOptions {
   readonly api: LocalApiClient;
   readonly getSyncStatus: () => SyncStatusDto | null;
   readonly onSyncNow: () => Promise<void>;
+  readonly onSpaceJoined?: () => Promise<void>;
   readonly showToast: (msg: string, isError?: boolean) => void;
 }
 
@@ -166,6 +167,14 @@ export class DevicesModalController {
   private subPanel: ModalSubPanel = { kind: "none" };
   private renamingDeviceId: string | null = null;
   private renameDraft = "";
+  private onboardTab: "create" | "claim" | "recover" = "create";
+  private onboardInviteCode = "";
+  private onboardDeviceName = "";
+  private onboardPairingCode = "";
+  private onboardSpaceLocator = "";
+  private onboardRecoveryWords = "";
+  private onboardRevokeExisting = false;
+  private createdSpaceLocator: string | null = null;
   private pointerDownOutside = false;
   private loadSeq = 0;
 
@@ -273,8 +282,15 @@ export class DevicesModalController {
     this.subPanel = { kind: "none" };
     this.renamingDeviceId = null;
     this.renameDraft = "";
+    this.clearSensitiveOnboardingInputs();
     this.inlineError = null;
     this.pointerDownOutside = false;
+  }
+
+  private clearSensitiveOnboardingInputs(): void {
+    this.onboardInviteCode = "";
+    this.onboardPairingCode = "";
+    this.onboardRecoveryWords = "";
   }
 
   isOpen(): boolean {
@@ -308,13 +324,19 @@ export class DevicesModalController {
     }
   }
 
-  /** Wipe one-time pairing codes & QR SVGs immediately on tab hide (`SEC-03`). */
+  /** Wipe one-time pairing codes, recovery words, & QR SVGs immediately on tab hide (`SEC-03`). */
   scrubSensitiveState(): void {
+    const hadSecrets =
+      this.subPanel.kind === "qr" ||
+      this.onboardInviteCode.length > 0 ||
+      this.onboardPairingCode.length > 0 ||
+      this.onboardRecoveryWords.length > 0;
+    this.clearSensitiveOnboardingInputs();
     if (this.subPanel.kind === "qr") {
       this.subPanel = { kind: "none" };
-      if (this.isOpen()) {
-        this.renderBody();
-      }
+    }
+    if (hadSecrets && this.isOpen()) {
+      this.renderBody();
     }
   }
 
@@ -420,6 +442,18 @@ export class DevicesModalController {
       chip.textContent = spaceId;
       this.headerMetaEl.appendChild(chip);
     }
+    if (this.data?.space_locator) {
+      const locator = this.data.space_locator;
+      const copyLocBtn = document.createElement("button");
+      copyLocBtn.type = "button";
+      copyLocBtn.className = "btn btn-ghost btn-sm btn-has-icon devices-locator-chip-btn";
+      copyLocBtn.dataset.testid = "space-copy-locator-chip";
+      const lbl = document.createElement("span");
+      lbl.textContent = t("devices.copyLocator");
+      copyLocBtn.append(createIcon("copy", "xs"), lbl);
+      copyLocBtn.addEventListener("click", () => this.copyToClipboard(locator, t("devices.copiedLocator")));
+      this.headerMetaEl.appendChild(copyLocBtn);
+    }
     if (syncUrl) {
       let hostLabel = syncUrl;
       try {
@@ -476,6 +510,10 @@ export class DevicesModalController {
       errBox.textContent = this.errorMessage ?? "Failed to load devices";
       this.bodyEl.appendChild(errBox);
       return;
+    }
+
+    if (this.createdSpaceLocator) {
+      this.bodyEl.appendChild(this.renderLocatorCard(this.createdSpaceLocator));
     }
 
     if (this.data.space_quota) {
@@ -562,6 +600,62 @@ export class DevicesModalController {
     return box;
   }
 
+  private copyToClipboard(text: string, okMsg: string): void {
+    if (navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(text).then(
+        () => this.opts.showToast(okMsg),
+        () => this.opts.showToast(t("block.toastClipboardUnavailable"), true),
+      );
+    } else {
+      this.opts.showToast(t("block.toastClipboardUnavailable"), true);
+    }
+  }
+
+  private renderLocatorCard(locator: string): HTMLElement {
+    const card = document.createElement("section");
+    card.className = "devices-callout devices-callout-warn";
+    card.dataset.testid = "space-locator-card";
+
+    const head = document.createElement("div");
+    head.className = "devices-callout-head";
+    const title = document.createElement("strong");
+    title.textContent = t("devices.spaceLocatorCardTitle");
+    const dismiss = document.createElement("button");
+    dismiss.type = "button";
+    dismiss.className = "btn btn-sm";
+    dismiss.dataset.testid = "space-locator-dismiss-btn";
+    dismiss.textContent = t("alert.dismiss");
+    dismiss.addEventListener("click", () => {
+      this.createdSpaceLocator = null;
+      this.renderBody();
+    });
+    head.append(title, dismiss);
+
+    const body = document.createElement("p");
+    body.className = "devices-callout-text";
+    body.textContent = t("devices.spaceLocatorCardBody");
+
+    const pre = document.createElement("pre");
+    pre.className = "devices-pairing-code";
+    pre.dataset.testid = "space-locator-value";
+    pre.textContent = locator;
+
+    const actions = document.createElement("div");
+    actions.className = "devices-form-actions";
+    const copyBtn = document.createElement("button");
+    copyBtn.type = "button";
+    copyBtn.className = "btn btn-primary btn-sm btn-has-icon";
+    copyBtn.dataset.testid = "space-locator-copy-btn";
+    const copyLbl = document.createElement("span");
+    copyLbl.textContent = t("devices.copyLocator");
+    copyBtn.append(createIcon("copy", "xs"), copyLbl);
+    copyBtn.addEventListener("click", () => this.copyToClipboard(locator, t("devices.copiedLocator")));
+    actions.appendChild(copyBtn);
+
+    card.append(head, body, pre, actions);
+    return card;
+  }
+
   private renderUnconfiguredCallout(): HTMLElement {
     const box = document.createElement("section");
     box.className = "devices-callout";
@@ -576,12 +670,237 @@ export class DevicesModalController {
     const body = document.createElement("p");
     body.className = "devices-callout-text";
     body.textContent = t("devices.unconfiguredBody");
+    box.append(head, body);
 
+    const unclaimedFresh =
+      typeof this.errorDetails?.unclaimed_fresh === "boolean" ? this.errorDetails.unclaimed_fresh : true;
+
+    const tabBar = document.createElement("div");
+    tabBar.className = "devices-onboard-tabs";
+    tabBar.setAttribute("role", "tablist");
+    const tabs: ReadonlyArray<{ id: "create" | "claim" | "recover"; label: string }> = [
+      { id: "create", label: t("devices.spaceTabCreate") },
+      { id: "claim", label: t("devices.spaceTabClaim") },
+      { id: "recover", label: t("devices.spaceTabRecover") },
+    ];
+    for (const tab of tabs) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.role = "tab";
+      btn.setAttribute("aria-selected", String(this.onboardTab === tab.id));
+      btn.className = `devices-onboard-tab${this.onboardTab === tab.id ? " is-active" : ""}`;
+      btn.dataset.testid = `space-tab-${tab.id}`;
+      btn.textContent = tab.label;
+      btn.addEventListener("click", () => {
+        if (this.onboardTab === tab.id) return;
+        this.onboardTab = tab.id;
+        this.inlineError = null;
+        this.renderBody();
+      });
+      tabBar.appendChild(btn);
+    }
+    box.appendChild(tabBar);
+
+    if (!unclaimedFresh && (this.onboardTab === "claim" || this.onboardTab === "recover")) {
+      const warn = document.createElement("div");
+      warn.className = "devices-callout devices-callout-warn";
+      warn.dataset.testid = "space-dirty-warning";
+      const warnText = document.createElement("span");
+      warnText.textContent = t("devices.spaceDirtyWarning");
+      warn.append(warnText);
+      box.appendChild(warn);
+    }
+
+    const form = document.createElement("form");
+    form.className = "devices-form";
+
+    if (this.onboardTab === "create") {
+      const hint = document.createElement("p");
+      hint.className = "devices-callout-text";
+      hint.textContent = t("devices.spaceCreateHint");
+
+      const invLabel = document.createElement("label");
+      invLabel.className = "devices-field-label";
+      invLabel.textContent = t("devices.spaceInviteLabel");
+      const invInput = document.createElement("input");
+      invInput.type = "text";
+      invInput.className = "input";
+      invInput.autocomplete = "off";
+      invInput.spellcheck = false;
+      invInput.placeholder = t("devices.spaceInvitePlaceholder");
+      invInput.value = this.onboardInviteCode;
+      invInput.dataset.testid = "space-create-invite";
+
+      const nameLabel = document.createElement("label");
+      nameLabel.className = "devices-field-label";
+      nameLabel.textContent = t("devices.nameLabel");
+      const nameInput = document.createElement("input");
+      nameInput.type = "text";
+      nameInput.className = "input";
+      nameInput.maxLength = 64;
+      nameInput.placeholder = t("devices.namePlaceholder");
+      nameInput.value = this.onboardDeviceName;
+      nameInput.dataset.testid = "space-create-name";
+      nameInput.addEventListener("input", () => {
+        this.onboardDeviceName = nameInput.value;
+      });
+
+      const actions = document.createElement("div");
+      actions.className = "devices-form-actions";
+      const submitBtn = document.createElement("button");
+      submitBtn.type = "submit";
+      submitBtn.className = "btn btn-primary btn-sm";
+      submitBtn.dataset.testid = "space-create-submit";
+      submitBtn.disabled = this.actionBusy || this.onboardInviteCode.trim().length === 0;
+      submitBtn.textContent = this.actionBusy ? t("devices.spaceCreating") : t("devices.spaceCreateSubmit");
+      actions.appendChild(submitBtn);
+
+      invInput.addEventListener("input", () => {
+        this.onboardInviteCode = invInput.value;
+        submitBtn.disabled = this.actionBusy || this.onboardInviteCode.trim().length === 0;
+      });
+
+      form.append(hint, invLabel, invInput, nameLabel, nameInput, actions);
+      form.addEventListener("submit", (ev) => {
+        ev.preventDefault();
+        if (this.actionBusy || !this.onboardInviteCode.trim()) return;
+        void this.executeSpaceCreate();
+      });
+    } else if (this.onboardTab === "claim") {
+      const hint = document.createElement("p");
+      hint.className = "devices-callout-text";
+      hint.textContent = t("devices.spaceClaimHint");
+
+      const codeLabel = document.createElement("label");
+      codeLabel.className = "devices-field-label";
+      codeLabel.textContent = t("devices.spaceClaimLabel");
+      const codeInput = document.createElement("input");
+      codeInput.type = "text";
+      codeInput.className = "input";
+      codeInput.autocomplete = "off";
+      codeInput.spellcheck = false;
+      codeInput.placeholder = t("devices.spaceClaimPlaceholder");
+      codeInput.value = this.onboardPairingCode;
+      codeInput.dataset.testid = "space-claim-code";
+
+      const actions = document.createElement("div");
+      actions.className = "devices-form-actions";
+      const submitBtn = document.createElement("button");
+      submitBtn.type = "submit";
+      submitBtn.className = "btn btn-primary btn-sm";
+      submitBtn.dataset.testid = "space-claim-submit";
+      submitBtn.disabled = this.actionBusy || this.onboardPairingCode.trim().length === 0;
+      submitBtn.textContent = this.actionBusy ? t("devices.spaceClaiming") : t("devices.spaceClaimSubmit");
+      actions.appendChild(submitBtn);
+
+      codeInput.addEventListener("input", () => {
+        this.onboardPairingCode = codeInput.value;
+        submitBtn.disabled = this.actionBusy || this.onboardPairingCode.trim().length === 0;
+      });
+
+      form.append(hint, codeLabel, codeInput, actions);
+      form.addEventListener("submit", (ev) => {
+        ev.preventDefault();
+        if (this.actionBusy || !this.onboardPairingCode.trim()) return;
+        void this.executeSpaceClaim();
+      });
+    } else {
+      const locLabel = document.createElement("label");
+      locLabel.className = "devices-field-label";
+      locLabel.textContent = t("devices.spaceLocatorLabel");
+      const locInput = document.createElement("input");
+      locInput.type = "text";
+      locInput.className = "input";
+      locInput.autocomplete = "off";
+      locInput.spellcheck = false;
+      locInput.placeholder = t("devices.spaceLocatorPlaceholder");
+      locInput.value = this.onboardSpaceLocator;
+      locInput.dataset.testid = "space-recover-locator";
+
+      const wordsLabel = document.createElement("label");
+      wordsLabel.className = "devices-field-label";
+      wordsLabel.textContent = t("devices.spaceWordsLabel");
+      const wordsInput = document.createElement("textarea");
+      wordsInput.className = "input devices-words-textarea";
+      wordsInput.rows = 3;
+      wordsInput.autocomplete = "off";
+      wordsInput.spellcheck = false;
+      wordsInput.placeholder = t("devices.spaceWordsPlaceholder");
+      wordsInput.value = this.onboardRecoveryWords;
+      wordsInput.dataset.testid = "space-recover-words";
+
+      const nameLabel = document.createElement("label");
+      nameLabel.className = "devices-field-label";
+      nameLabel.textContent = t("devices.nameLabel");
+      const nameInput = document.createElement("input");
+      nameInput.type = "text";
+      nameInput.className = "input";
+      nameInput.maxLength = 64;
+      nameInput.placeholder = t("devices.namePlaceholder");
+      nameInput.value = this.onboardDeviceName;
+      nameInput.dataset.testid = "space-recover-name";
+      nameInput.addEventListener("input", () => {
+        this.onboardDeviceName = nameInput.value;
+      });
+
+      const revLabel = document.createElement("label");
+      revLabel.className = "devices-self-confirm";
+      const revCb = document.createElement("input");
+      revCb.type = "checkbox";
+      revCb.checked = this.onboardRevokeExisting;
+      revCb.dataset.testid = "space-recover-revoke-existing";
+      revCb.addEventListener("change", () => {
+        this.onboardRevokeExisting = revCb.checked;
+      });
+      const revSpan = document.createElement("span");
+      revSpan.textContent = t("devices.spaceRevokeExisting");
+      revLabel.append(revCb, revSpan);
+
+      const actions = document.createElement("div");
+      actions.className = "devices-form-actions";
+      const submitBtn = document.createElement("button");
+      submitBtn.type = "submit";
+      submitBtn.className = "btn btn-primary btn-sm";
+      submitBtn.dataset.testid = "space-recover-submit";
+      const syncRecoverDisabled = (): void => {
+        submitBtn.disabled =
+          this.actionBusy ||
+          this.onboardSpaceLocator.trim().length === 0 ||
+          this.onboardRecoveryWords.trim().length === 0;
+      };
+      syncRecoverDisabled();
+      submitBtn.textContent = this.actionBusy ? t("devices.spaceRecovering") : t("devices.spaceRecoverSubmit");
+      actions.appendChild(submitBtn);
+
+      locInput.addEventListener("input", () => {
+        this.onboardSpaceLocator = locInput.value;
+        syncRecoverDisabled();
+      });
+      wordsInput.addEventListener("input", () => {
+        this.onboardRecoveryWords = wordsInput.value;
+        syncRecoverDisabled();
+      });
+
+      form.append(locLabel, locInput, wordsLabel, wordsInput, nameLabel, nameInput, revLabel, actions);
+      form.addEventListener("submit", (ev) => {
+        ev.preventDefault();
+        if (submitBtn.disabled) return;
+        void this.executeSpaceRecover();
+      });
+    }
+
+    box.appendChild(form);
+
+    const cliDetails = document.createElement("details");
+    cliDetails.className = "devices-revoked-group";
+    const summary = document.createElement("summary");
+    summary.textContent = t("devices.cliToggle");
     const pre = document.createElement("pre");
     pre.className = "devices-cli-code";
-    pre.textContent = "mynote device bootstrap --url https://<your-worker>.workers.dev\n# or join an existing space:\nmynote device claim";
-
-    box.append(head, body, pre);
+    pre.textContent =
+      "mynote space create mynote-invite:v1:...\nmynote device claim\nmynote space recover --space mynote-space:v1:...";
+    cliDetails.append(summary, pre);
+    box.appendChild(cliDetails);
     return box;
   }
 
@@ -1278,6 +1597,102 @@ export class DevicesModalController {
       await this.refresh();
     } catch (e) {
       panel.prepared = null;
+      this.inlineError = e instanceof Error ? e.message : String(e);
+      this.renderBody();
+    } finally {
+      this.actionBusy = false;
+      this.renderBody();
+    }
+  }
+
+  private async executeSpaceCreate(): Promise<void> {
+    if (!this.opts.api.prepareDeviceAction || !this.opts.api.createSpace) return;
+    const inviteCode = this.onboardInviteCode.trim();
+    const deviceName = this.onboardDeviceName.trim() || undefined;
+    if (!inviteCode) return;
+    this.actionBusy = true;
+    this.inlineError = null;
+    this.renderBody();
+    try {
+      const prep = await this.opts.api.prepareDeviceAction({
+        action: "space_create",
+        device_name: deviceName,
+      });
+      const res = await this.opts.api.createSpace({
+        confirm_nonce: prep.confirm_nonce,
+        invite_code: inviteCode,
+        device_name: deviceName,
+      });
+      this.clearSensitiveOnboardingInputs();
+      this.createdSpaceLocator = res.space_locator;
+      this.opts.showToast(t("devices.toastSpaceCreated", { id: res.space_id }));
+      await this.opts.onSpaceJoined?.();
+      await this.refresh();
+    } catch (e) {
+      this.inlineError = e instanceof Error ? e.message : String(e);
+      this.renderBody();
+    } finally {
+      this.actionBusy = false;
+      this.renderBody();
+    }
+  }
+
+  private async executeSpaceClaim(): Promise<void> {
+    if (!this.opts.api.prepareDeviceAction || !this.opts.api.claimSpace) return;
+    const pairingCode = this.onboardPairingCode.trim();
+    if (!pairingCode) return;
+    this.actionBusy = true;
+    this.inlineError = null;
+    this.renderBody();
+    try {
+      const prep = await this.opts.api.prepareDeviceAction({ action: "space_claim" });
+      const res = await this.opts.api.claimSpace({
+        confirm_nonce: prep.confirm_nonce,
+        pairing_code: pairingCode,
+      });
+      this.clearSensitiveOnboardingInputs();
+      this.opts.showToast(t("devices.toastSpaceJoined", { id: res.space_id }));
+      await this.opts.onSpaceJoined?.();
+      await this.refresh();
+    } catch (e) {
+      this.inlineError = e instanceof Error ? e.message : String(e);
+      this.renderBody();
+    } finally {
+      this.actionBusy = false;
+      this.renderBody();
+    }
+  }
+
+  private async executeSpaceRecover(): Promise<void> {
+    if (!this.opts.api.prepareDeviceAction || !this.opts.api.recoverSpace) return;
+    const spaceLocator = this.onboardSpaceLocator.trim();
+    const recoveryWords = this.onboardRecoveryWords.trim();
+    const deviceName = this.onboardDeviceName.trim() || undefined;
+    const revokeExisting = this.onboardRevokeExisting;
+    if (!spaceLocator || !recoveryWords) return;
+    this.actionBusy = true;
+    this.inlineError = null;
+    this.renderBody();
+    try {
+      const prep = await this.opts.api.prepareDeviceAction({
+        action: "space_recover",
+        device_name: deviceName,
+        confirm_self: revokeExisting,
+      });
+      const res = await this.opts.api.recoverSpace({
+        confirm_nonce: prep.confirm_nonce,
+        space_locator: spaceLocator,
+        recovery_words: recoveryWords,
+        device_name: deviceName,
+        revoke_existing: revokeExisting,
+      });
+      this.clearSensitiveOnboardingInputs();
+      this.createdSpaceLocator = res.space_locator;
+      this.opts.showToast(t("devices.toastSpaceRecovered", { id: res.space_id }));
+      await this.opts.onSpaceJoined?.();
+      await this.refresh();
+    } catch (e) {
+      this.onboardRecoveryWords = "";
       this.inlineError = e instanceof Error ? e.message : String(e);
       this.renderBody();
     } finally {

@@ -154,6 +154,11 @@ export interface BootstrapResponse {
   daemon_version?: string;
   device_id: string;
   last_hlc: string | null;
+  space_id?: string;
+  space_locator?: string | null;
+  unclaimed_fresh?: boolean;
+  sync_url?: string | null;
+  device_revoked_at_ms?: number | null;
 }
 
 export interface ApiErrorBody {
@@ -487,6 +492,7 @@ export interface LocalDevicesListResponse {
   readonly current_device_id: string;
   readonly space_id: string;
   readonly space_locator: string | null;
+  readonly has_owner_pk?: boolean;
   readonly sync_url: string | null;
   readonly sync_state: SyncStateLabel | string;
   readonly unclaimed_fresh: boolean;
@@ -505,7 +511,41 @@ export type DeviceActionPrepareInput =
       readonly confirm_self?: boolean;
     }
   | { readonly action: "cancel_ticket"; readonly device_id: string }
-  | { readonly action: "rename"; readonly device_id: string; readonly device_name: string };
+  | { readonly action: "rename"; readonly device_id: string; readonly device_name: string }
+  | { readonly action: "space_create"; readonly device_name?: string }
+  | { readonly action: "space_claim" }
+  | { readonly action: "space_recover"; readonly device_name?: string; readonly confirm_self?: boolean };
+
+export interface LocalSpaceCreateResponse {
+  readonly space_id: string;
+  readonly space_locator: string;
+  readonly device_id: string;
+  readonly scope: string;
+  readonly epoch: string;
+  readonly sync_url: string;
+  readonly space_quota: SpaceQuotaDto | null;
+}
+
+export interface LocalSpaceClaimResponse {
+  readonly device_id: string;
+  readonly scope: string;
+  readonly space_id: string;
+  readonly space_locator: string | null;
+  readonly sync_url: string;
+  readonly smk_generations: number;
+  readonly backup_file: string | null;
+}
+
+export interface LocalSpaceRecoverResponse {
+  readonly space_id: string;
+  readonly space_locator: string;
+  readonly device_id: string;
+  readonly scope: string;
+  readonly epoch: string;
+  readonly sync_url: string;
+  readonly unsealed_generations: number;
+  readonly backup_file: string | null;
+}
 
 export interface DeviceActionPrepareResponse {
   readonly confirm_nonce: string;

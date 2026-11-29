@@ -3656,6 +3656,50 @@ dialog.devices-modal::backdrop {
   overflow-x: auto;
 }
 
+.devices-onboard-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--hairline);
+}
+
+.devices-onboard-tab {
+  padding: 5px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-inset);
+  color: var(--text-secondary);
+  font-family: var(--sans);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.devices-onboard-tab:hover {
+  color: var(--text);
+}
+
+.devices-onboard-tab.is-active {
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.devices-words-textarea {
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 1.45;
+  resize: vertical;
+  min-height: 68px;
+}
+
+.devices-locator-chip-btn {
+  padding: 2px 6px;
+  font-size: 11px;
+}
+
 @media (max-width: 560px) {
   .devices-quota-grid,
   .devices-scope-grid,

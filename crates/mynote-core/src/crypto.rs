@@ -435,6 +435,8 @@ pub struct VaultHeaderV1 {
 pub struct RecoveryKeypair {
     pub recovery_kid: [u8; 16],
     pub recovery_pk: [u8; 32],
+    #[cfg(feature = "space-owner")]
+    pub owner_pk: [u8; 32],
     recovery_sk: Zeroizing<[u8; 32]>,
 }
 
@@ -475,6 +477,16 @@ impl RecoveryKeypair {
         Self::derive_from_entropy_bytes(&entropy)
     }
 
+    #[cfg(feature = "space-owner")]
+    pub fn owner_pk_hex(&self) -> String {
+        let mut out = String::with_capacity(64);
+        for b in &self.owner_pk {
+            use std::fmt::Write as _;
+            let _ = write!(&mut out, "{b:02x}");
+        }
+        out
+    }
+
     fn derive_from_entropy_bytes(entropy: &[u8; 32]) -> Result<Self, CoreError> {
         let hk1 = Hkdf::<Sha256>::new(Some(b"mynote-recovery-v1"), entropy);
         let mut root_seed = Zeroizing::new([0u8; 32]);
@@ -486,6 +498,9 @@ impl RecoveryKeypair {
         hk2.expand(b"x25519-recovery", sk_bytes.as_mut())
             .map_err(|_| integrity_err("HKDF x25519 expansion failed"))?;
 
+        #[cfg(feature = "space-owner")]
+        let owner_pk = crate::space::derive_space_owner_pk_from_root_seed(&root_seed)?;
+
         let sk = StaticSecret::from(*sk_bytes);
         let pk = PublicKey::from(&sk);
         let pk_bytes = pk.to_bytes();
@@ -496,6 +511,8 @@ impl RecoveryKeypair {
         Ok(Self {
             recovery_kid,
             recovery_pk: pk_bytes,
+            #[cfg(feature = "space-owner")]
+            owner_pk,
             recovery_sk: Zeroizing::new(sk.to_bytes()),
         })
     }

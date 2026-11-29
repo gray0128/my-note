@@ -13,5 +13,7 @@ pub mod model;
 pub mod plugin;
 pub mod sim;
 pub mod snapshot;
+#[cfg(feature = "space")]
+pub mod space;
 pub mod sync;
 pub mod vault;

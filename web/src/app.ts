@@ -854,6 +854,7 @@ export class MyNoteApp {
       api: this.api,
       getSyncStatus: () => this.syncStatus,
       onSyncNow: () => this.triggerSyncNow(),
+      onSpaceJoined: () => this.reloadAfterSpaceOnboarding(),
       showToast: (msg, isError) => this.showToast(msg, isError),
     });
 
@@ -1133,6 +1134,29 @@ export class MyNoteApp {
     this.toastEl.className = `toast${isError ? " error" : ""}`;
     if (this.toastTimer !== null) window.clearTimeout(this.toastTimer);
     this.toastTimer = window.setTimeout(() => this.toastEl.classList.add("hidden"), 3200);
+  }
+
+  private async reloadAfterSpaceOnboarding(): Promise<void> {
+    this.lockVaultNow({ skipFlush: true, silent: true });
+    const boot = await this.api.bootstrap();
+    this.setBuffers(boot.buffers);
+    this.activeBufferId = boot.initial_buffer_id ?? this.buffers[0]?.id ?? null;
+    this.syncStatus = boot.sync_status;
+    this.vaultHeader = boot.vault_header ?? null;
+    this.recoveryPkB64 = boot.recovery_pk_b64 ?? null;
+    this.knownBufferBlockCounts.clear();
+    if (this.activeBufferId) {
+      this.knownBufferBlockCounts.set(this.activeBufferId, boot.blocks.length);
+    }
+    this.alerts.delete("DEVICE_REVOKED");
+    this.updateAlertsFromStatus(boot.sync_status);
+    this.renderBuffers();
+    this.renderVaultBtn();
+    this.renderSyncPill();
+    this.updateTrashCount(boot.trash_count);
+    this.updateClipCount(boot.clip_count ?? 0);
+    this.stream.setBlocks(boot.blocks);
+    void this.clipDrawer.refresh({ silent: true });
   }
 
   private setBuffers(list: readonly BufferDto[]): void {
