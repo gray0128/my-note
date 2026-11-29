@@ -431,6 +431,36 @@ body {
   outline-offset: -1px;
 }
 
+.pwa-qr-photo-btn {
+  width: 100%;
+  justify-content: center;
+}
+
+.pwa-qr-live {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  align-items: flex-start;
+}
+
+.pwa-qr-error {
+  margin: 0;
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--red-bg);
+  color: var(--red);
+  font-size: 12.5px;
+  line-height: 1.45;
+  text-wrap: pretty;
+}
+
+.pwa-qr-error .icon {
+  margin-top: 2px;
+}
+
 /* ---------- Archival Read-Only Block Cards ---------- */
 
 .ro-block {

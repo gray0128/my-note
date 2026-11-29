@@ -374,10 +374,18 @@ const EN_MESSAGES = {
   "pwa.onboardPrivacy": "Keys stay encrypted locally; plaintext is never written to storage.",
   "pwa.pairSubmit": "Pair Device",
   "pwa.scanQr": "Scan QR",
+  "pwa.scanQrPhoto": "Choose QR Photo",
   "pwa.stopCamera": "Stop Camera",
+  "pwa.qrInsecureContext":
+    "Live camera access requires HTTPS or localhost. Choose a QR photo below or paste the pairing code above.",
   "pwa.qrUnavailable":
-    "In-app QR camera scanning is unavailable in this browser — paste the pairing code directly above.",
-  "pwa.qrDenied": "Camera permission denied — paste the pairing code directly above.",
+    "Live camera scanning is unavailable in this browser. Choose a QR photo below or paste the pairing code above.",
+  "pwa.qrDenied":
+    "Camera permission denied. Choose a QR photo below or paste the pairing code above.",
+  "pwa.qrNoCamera":
+    "No camera device found. Choose a QR photo below or paste the pairing code above.",
+  "pwa.qrPhotoInvalid":
+    "No valid mynote-pair:v1: pairing QR code found in the selected image.",
   "pwa.emptyNoNotes": "No notes synced yet.",
   "pwa.emptyNoMatch": "No matching blocks in this buffer.",
   "pwa.unlockTitle": "Unlock Mobile Vault",
@@ -1037,9 +1045,13 @@ const ZH_CN_MESSAGES: Record<MessageKey, string> = {
   "pwa.onboardPrivacy": "密钥仅以密文保存在本地，正文永不落盘。",
   "pwa.pairSubmit": "配对设备",
   "pwa.scanQr": "扫码配对",
+  "pwa.scanQrPhoto": "相册或拍照识别二维码",
   "pwa.stopCamera": "关闭相机",
-  "pwa.qrUnavailable": "当前浏览器不支持应用内扫码 — 请直接在上方粘贴配对码。",
-  "pwa.qrDenied": "相机权限被拒绝 — 请直接在上方粘贴配对码。",
+  "pwa.qrInsecureContext": "实时调用相机需要 HTTPS 或 localhost 安全连接。请在下方选择二维码图片，或在上方直接粘贴配对码。",
+  "pwa.qrUnavailable": "当前浏览器无法开启实时相机扫码。请在下方选择二维码图片，或在上方直接粘贴配对码。",
+  "pwa.qrDenied": "相机权限被拒绝。请在下方选择二维码图片，或在上方直接粘贴配对码。",
+  "pwa.qrNoCamera": "未检测到可用相机设备。请在下方选择二维码图片，或在上方直接粘贴配对码。",
+  "pwa.qrPhotoInvalid": "所选图片中未识别到有效的 mynote-pair:v1: 配对二维码。",
   "pwa.emptyNoNotes": "尚未同步任何笔记。",
   "pwa.emptyNoMatch": "当前笔记本中没有匹配的块。",
   "pwa.unlockTitle": "解锁移动端保险库",

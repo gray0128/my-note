@@ -27,6 +27,7 @@ export default defineConfig({
       output: {
         manualChunks(id) {
           if (id.includes("node_modules/pele")) return "pele";
+          if (id.includes("node_modules/jsqr")) return "jsqr";
           return undefined;
         },
       },
