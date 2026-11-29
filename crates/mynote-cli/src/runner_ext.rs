@@ -34,7 +34,7 @@ pub(crate) fn handle_ext(
     started: Instant,
     quiet: bool,
 ) -> i32 {
-    let host = WasmPluginHost::new();
+    let host = WasmPluginHost::with_data_dir(data_dir.to_path_buf());
     match action {
         ExtCommand::Ls => {
             let report = host.discovery_report();
@@ -231,9 +231,17 @@ fn run_on_block(
             lang: input_lang,
             block_id: Some(&detail.id),
             buffer_id: Some(&detail.buffer_id),
+            is_locked: false,
+            requires_clip_read: false,
+            requires_clip_write: false,
+            event: None,
             caller_args: kv_args,
         },
     )?;
+
+    if let mynote_core::plugin::PluginRuntime::Exec { ref scopes, .. } = manifest.runtime {
+        crate::exec_host::enforce_exec_output_gates(&manifest.id, scopes, true, &outcome.result)?;
+    }
 
     let forced_actor = manifest.actor_tag();
     let receipt: Option<WriteReceipt> = match &outcome.result {
@@ -301,7 +309,7 @@ fn run_on_block(
 
     match mode {
         OutputMode::Json | OutputMode::Jsonl => {
-            let payload = serde_json::json!({
+            let mut payload = serde_json::json!({
                 "plugin_id": manifest.id,
                 "slot": resolved_slot,
                 "action": resolved_action,
@@ -309,6 +317,12 @@ fn run_on_block(
                 "result": outcome.result,
                 "receipt": receipt,
             });
+            if let Some(pid) = outcome.exec_pid {
+                payload["exec_pid"] = serde_json::json!(pid);
+            }
+            if let Some(reused) = outcome.reused_worker {
+                payload["reused_worker"] = serde_json::json!(reused);
+            }
             emit_json(payload, store_meta(store, started, None));
         }
         OutputMode::Human => render_human_plugin_output(&outcome.result, receipt.as_ref()),
@@ -364,10 +378,19 @@ fn run_standalone_or_stdin(
                 lang: input_lang,
                 block_id: None,
                 buffer_id: None,
+                is_locked: false,
+                requires_clip_read: false,
+                requires_clip_write: false,
+                event: None,
                 caller_args: kv_args,
             },
         )
         .map_err(|e| Box::new((e, None)))?;
+
+    if let mynote_core::plugin::PluginRuntime::Exec { ref scopes, .. } = manifest.runtime {
+        crate::exec_host::enforce_exec_output_gates(&manifest.id, scopes, false, &outcome.result)
+            .map_err(|e| Box::new((e, None)))?;
+    }
 
     let forced_actor = manifest.actor_tag();
     if let PluginResult::InsertBlock {
@@ -392,7 +415,7 @@ fn run_standalone_or_stdin(
 
         match mode {
             OutputMode::Json | OutputMode::Jsonl => {
-                let payload = serde_json::json!({
+                let mut payload = serde_json::json!({
                     "plugin_id": manifest.id,
                     "slot": resolved_slot,
                     "action": resolved_action,
@@ -400,6 +423,12 @@ fn run_standalone_or_stdin(
                     "result": outcome.result,
                     "receipt": wr,
                 });
+                if let Some(pid) = outcome.exec_pid {
+                    payload["exec_pid"] = serde_json::json!(pid);
+                }
+                if let Some(reused) = outcome.reused_worker {
+                    payload["reused_worker"] = serde_json::json!(reused);
+                }
                 emit_json(payload, store_meta(&store, started, None));
             }
             OutputMode::Human => render_human_plugin_output(&outcome.result, Some(&wr)),
@@ -409,7 +438,7 @@ fn run_standalone_or_stdin(
 
     match mode {
         OutputMode::Json | OutputMode::Jsonl => {
-            let payload = serde_json::json!({
+            let mut payload = serde_json::json!({
                 "plugin_id": manifest.id,
                 "slot": resolved_slot,
                 "action": resolved_action,
@@ -417,6 +446,12 @@ fn run_standalone_or_stdin(
                 "result": outcome.result,
                 "receipt": serde_json::Value::Null,
             });
+            if let Some(pid) = outcome.exec_pid {
+                payload["exec_pid"] = serde_json::json!(pid);
+            }
+            if let Some(reused) = outcome.reused_worker {
+                payload["reused_worker"] = serde_json::json!(reused);
+            }
             emit_json(payload, empty_meta(started));
         }
         OutputMode::Human => render_human_plugin_output(&outcome.result, None),

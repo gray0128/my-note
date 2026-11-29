@@ -424,10 +424,15 @@ impl<'de> Deserialize<'de> for CrossOsEntry {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ExecScope {
+    #[serde(alias = "block:read")]
     BlockRead,
+    #[serde(alias = "block:write")]
     BlockWrite,
+    #[serde(alias = "block:insert")]
     BlockInsert,
+    #[serde(alias = "clip:read")]
     ClipRead,
+    #[serde(alias = "clip:write")]
     ClipWrite,
 }
 
@@ -439,6 +444,27 @@ impl ExecScope {
             Self::BlockInsert => "block_insert",
             Self::ClipRead => "clip_read",
             Self::ClipWrite => "clip_write",
+        }
+    }
+
+    pub const fn as_colon_str(self) -> &'static str {
+        match self {
+            Self::BlockRead => "block:read",
+            Self::BlockWrite => "block:write",
+            Self::BlockInsert => "block:insert",
+            Self::ClipRead => "clip:read",
+            Self::ClipWrite => "clip:write",
+        }
+    }
+
+    pub fn parse_flexible(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "block_read" | "block:read" => Some(Self::BlockRead),
+            "block_write" | "block:write" => Some(Self::BlockWrite),
+            "block_insert" | "block:insert" => Some(Self::BlockInsert),
+            "clip_read" | "clip:read" => Some(Self::ClipRead),
+            "clip_write" | "clip:write" => Some(Self::ClipWrite),
+            _ => None,
         }
     }
 }

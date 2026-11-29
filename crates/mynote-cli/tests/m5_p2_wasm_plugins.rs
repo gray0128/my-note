@@ -398,6 +398,7 @@ fn inv_plugin_zero_import_and_resource_bound_host_gates() {
         lang: "text".to_string(),
         block_id: None,
         buffer_id: None,
+        event: None,
         args: BTreeMap::new(),
     };
 
@@ -587,6 +588,7 @@ fn inv_plugin_zero_import_and_resource_bound_host_gates() {
                 lang: "calc".to_string(),
                 block_id: None,
                 buffer_id: None,
+                event: None,
                 args: BTreeMap::new(),
             },
         )
@@ -641,6 +643,10 @@ fn reference_plugins_under_50_kib_zero_imports_and_module_cache_works() {
                 lang: "calc",
                 block_id: None,
                 buffer_id: None,
+                is_locked: false,
+                requires_clip_read: false,
+                requires_clip_write: false,
+                event: None,
                 caller_args: &empty_args,
             },
         )
@@ -659,6 +665,10 @@ fn reference_plugins_under_50_kib_zero_imports_and_module_cache_works() {
                 lang: "calc",
                 block_id: None,
                 buffer_id: None,
+                is_locked: false,
+                requires_clip_read: false,
+                requires_clip_write: false,
+                event: None,
                 caller_args: &empty_args,
             },
         )
@@ -691,6 +701,10 @@ fn reference_plugins_under_50_kib_zero_imports_and_module_cache_works() {
                 lang: "json",
                 block_id: None,
                 buffer_id: None,
+                is_locked: false,
+                requires_clip_read: false,
+                requires_clip_write: false,
+                event: None,
                 caller_args: &empty_args,
             },
         )

@@ -347,13 +347,52 @@ pub struct FormatOutcome {
 
 /// Format snippet via:
 /// 1. Layer 1 built-in core (`format_snippet`);
-/// 2. Auto-discovered Tier 1 zero-import `transform` WASM plugin (`M5-P2`, higher priority than `formatters.toml`);
-/// 3. Layer 2 external `formatters.toml` subprocess (when no `--action` is specified).
+/// 2. Auto-discovered Tier 1 `transform` plugin (`Wasm` first, then `Exec`, higher priority than `formatters.toml`);
+/// 3. Layer 2 external `formatters.toml` subprocess compiled as a oneshot `transform` entry (when no `--action` is specified).
 pub fn format_content_with_host(
     input: &str,
     lang: &str,
     action: Option<&str>,
     plugin_host: &crate::wasm_host::WasmPluginHost,
+) -> Result<FormatOutcome, CoreError> {
+    format_content_with_host_mode(input, lang, action, plugin_host, false)
+}
+
+pub fn format_block_content_with_host(
+    input: &str,
+    lang: &str,
+    action: Option<&str>,
+    block_id: &str,
+    buffer_id: &str,
+    plugin_host: &crate::wasm_host::WasmPluginHost,
+) -> Result<FormatOutcome, CoreError> {
+    format_content_with_host_ctx(
+        input,
+        lang,
+        action,
+        Some((block_id, buffer_id)),
+        plugin_host,
+        true,
+    )
+}
+
+fn format_content_with_host_mode(
+    input: &str,
+    lang: &str,
+    action: Option<&str>,
+    plugin_host: &crate::wasm_host::WasmPluginHost,
+    for_stored_block: bool,
+) -> Result<FormatOutcome, CoreError> {
+    format_content_with_host_ctx(input, lang, action, None, plugin_host, for_stored_block)
+}
+
+fn format_content_with_host_ctx(
+    input: &str,
+    lang: &str,
+    action: Option<&str>,
+    block_ctx: Option<(&str, &str)>,
+    plugin_host: &crate::wasm_host::WasmPluginHost,
+    for_stored_block: bool,
 ) -> Result<FormatOutcome, CoreError> {
     if let Some(act) = action {
         return match format_snippet(input, lang, Some(act)) {
@@ -363,9 +402,13 @@ pub fn format_content_with_host(
                 new_lang: None,
             }),
             Err(l1_err) if l1_err.code() == ErrorCode::InvalidArgument => {
-                if let Some((pid, formatted, new_lang)) =
-                    plugin_host.try_run_matching_transform(input, lang, Some(act))?
-                {
+                if let Some((pid, formatted, new_lang)) = plugin_host.try_run_matching_transform_ctx(
+                    input,
+                    lang,
+                    Some(act),
+                    block_ctx,
+                    for_stored_block,
+                )? {
                     return Ok(FormatOutcome {
                         formatted,
                         plugin_id: Some(pid),
@@ -386,7 +429,7 @@ pub fn format_content_with_host(
         }),
         Err(l1_err) if l1_err.code() == ErrorCode::InvalidArgument => {
             if let Some((pid, formatted, new_lang)) =
-                plugin_host.try_run_matching_transform(input, lang, None)?
+                plugin_host.try_run_matching_transform_ctx(input, lang, None, block_ctx, for_stored_block)?
             {
                 return Ok(FormatOutcome {
                     formatted,
@@ -395,7 +438,15 @@ pub fn format_content_with_host(
                 });
             }
             if let Some(spec) = load_external_spec(lang)? {
-                let formatted = run_external_formatter(&spec, input)?;
+                let (prog, args) = spec.resolve_command()?;
+                let legacy = crate::exec_host::CompiledLegacyFormatter {
+                    lang: lang.to_string(),
+                    program: prog,
+                    args,
+                    timeout_ms: spec.timeout_ms,
+                    env_passthrough: spec.env_passthrough.clone(),
+                };
+                let formatted = crate::exec_host::run_legacy_formatter_oneshot(&legacy, input)?;
                 return Ok(FormatOutcome {
                     formatted,
                     plugin_id: None,
@@ -411,124 +462,6 @@ pub fn format_content_with_host(
 pub fn format_content(input: &str, lang: &str, action: Option<&str>) -> Result<String, CoreError> {
     let host = crate::wasm_host::WasmPluginHost::new();
     format_content_with_host(input, lang, action, &host).map(|o| o.formatted)
-}
-
-#[cfg(not(windows))]
-fn run_external_formatter(spec: &ExternalFormatterSpec, input: &str) -> Result<String, CoreError> {
-    use std::io::{Read, Write};
-    use std::process::{Command, Stdio};
-    use std::thread;
-    use std::time::{Duration, Instant};
-
-    let (prog, args) = spec.resolve_command()?;
-    let mut cmd = Command::new(&prog);
-    cmd.args(&args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .env_clear();
-    if let Ok(path) = std::env::var("PATH") {
-        cmd.env("PATH", path);
-    }
-    cmd.env("LC_ALL", "C.UTF-8");
-    for key in &spec.env_passthrough {
-        if let Ok(val) = std::env::var(key) {
-            cmd.env(key, val);
-        }
-    }
-
-    let mut child = cmd.spawn().map_err(|e| {
-        CoreError::new(
-            ErrorCode::FormatSyntaxError,
-            format!("failed to spawn external formatter '{prog}': {e}"),
-            "Verify the formatter binary exists on PATH in ~/.config/mynote/formatters.toml",
-        )
-    })?;
-
-    if let Some(mut stdin) = child.stdin.take() {
-        let bytes = input.as_bytes().to_vec();
-        thread::spawn(move || {
-            let _ = stdin.write_all(&bytes);
-        });
-    }
-
-    let mut stdout_pipe = child.stdout.take();
-    let stdout_handle = thread::spawn(move || {
-        let mut buf = Vec::new();
-        if let Some(mut p) = stdout_pipe.take() {
-            let _ = p.read_to_end(&mut buf);
-        }
-        buf
-    });
-
-    let mut stderr_pipe = child.stderr.take();
-    let stderr_handle = thread::spawn(move || {
-        let mut buf = Vec::new();
-        if let Some(mut p) = stderr_pipe.take() {
-            let _ = p.read_to_end(&mut buf);
-        }
-        buf
-    });
-
-    let deadline = Instant::now() + Duration::from_millis(spec.timeout_ms.max(50));
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(st)) => break st,
-            Ok(None) => {
-                if Instant::now() >= deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(CoreError::new(
-                        ErrorCode::FormatSyntaxError,
-                        format!(
-                            "external formatter '{prog}' timed out after {} ms",
-                            spec.timeout_ms
-                        ),
-                        "Original block left untouched; check input or increase timeout_ms",
-                    ));
-                }
-                thread::sleep(Duration::from_millis(10));
-            }
-            Err(e) => {
-                return Err(CoreError::new(
-                    ErrorCode::FormatSyntaxError,
-                    format!("error waiting on formatter '{prog}': {e}"),
-                    "Original block left untouched",
-                ));
-            }
-        }
-    };
-
-    let stdout_bytes = stdout_handle.join().unwrap_or_default();
-    let stderr_bytes = stderr_handle.join().unwrap_or_default();
-
-    if !status.success() {
-        let stderr_str = String::from_utf8_lossy(&stderr_bytes);
-        return Err(CoreError::new(
-            ErrorCode::FormatSyntaxError,
-            format!(
-                "external formatter '{prog}' exited with {status}: {}",
-                stderr_str.trim()
-            ),
-            "Fix input syntax; original block was NOT modified",
-        ));
-    }
-
-    if !input.is_empty() && stdout_bytes.is_empty() {
-        return Err(CoreError::new(
-            ErrorCode::FormatSyntaxError,
-            format!("external formatter '{prog}' returned 0 bytes for non-empty input"),
-            "Refusing to overwrite block with empty output; inspect formatter configuration",
-        ));
-    }
-
-    String::from_utf8(stdout_bytes).map_err(|_| {
-        CoreError::new(
-            ErrorCode::FormatSyntaxError,
-            format!("external formatter '{prog}' emitted non-UTF-8 output"),
-            "Original block left untouched",
-        )
-    })
 }
 
 #[cfg(windows)]
@@ -714,6 +647,17 @@ mod win_proc {
         args: &[&str],
         passthrough_env: &[&str],
     ) -> Result<HardenedChild, SubprocessError> {
+        spawn_hardened_windows_child_with_opts(program, args, passthrough_env, &[], None)
+    }
+
+    /// Same as [`spawn_hardened_windows_child`], plus host-injected environment variables and working directory.
+    pub fn spawn_hardened_windows_child_with_opts(
+        program: &str,
+        args: &[&str],
+        passthrough_env: &[&str],
+        extra_env: &[(String, String)],
+        current_dir: Option<&Path>,
+    ) -> Result<HardenedChild, SubprocessError> {
         let exe_path = resolve_safe_windows_executable(program)?;
         let exe_str = exe_path.to_string_lossy();
         let app_utf16: Vec<u16> = exe_str.encode_utf16().chain(core::iter::once(0)).collect();
@@ -721,8 +665,18 @@ mod win_proc {
 
         let parent_pairs =
             std::env::vars_os().filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)));
-        let filtered_env = filter_windows_environment(parent_pairs, passthrough_env);
+        let mut filtered_env = filter_windows_environment(parent_pairs, passthrough_env);
+        for (k, v) in extra_env {
+            filtered_env.retain(|ek, _| !ek.eq_ignore_ascii_case(k));
+            filtered_env.insert(k.clone(), v.clone());
+        }
         let env_block = encode_unicode_environment_block(&filtered_env);
+        let cwd_utf16: Option<Vec<u16>> = current_dir.map(|d| {
+            d.to_string_lossy()
+                .encode_utf16()
+                .chain(core::iter::once(0))
+                .collect()
+        });
 
         let job = create_kill_on_close_job()?;
         let (stdin_r, stdin_w) = create_stdio_pipe(true)?;
@@ -748,7 +702,7 @@ mod win_proc {
                 1,
                 CREATE_NO_WINDOW | CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT,
                 env_block.as_ptr().cast(),
-                ptr::null(),
+                cwd_utf16.as_ref().map_or(ptr::null(), |v| v.as_ptr()),
                 &si,
                 &mut pi,
             )
@@ -909,61 +863,6 @@ mod win_proc {
 
 #[cfg(windows)]
 pub use win_proc::*;
-
-#[cfg(windows)]
-fn run_external_formatter(spec: &ExternalFormatterSpec, input: &str) -> Result<String, CoreError> {
-    use std::time::Duration;
-
-    let (prog, args) = spec.resolve_command()?;
-    let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
-    let pass_refs: Vec<&str> = spec.env_passthrough.iter().map(String::as_str).collect();
-    let timeout = Duration::from_millis(spec.timeout_ms.max(50));
-
-    let out = run_hardened_oneshot(&prog, &arg_refs, input, &pass_refs, timeout).map_err(|err| match err {
-        SubprocessError::BatchScriptForbidden(ref msg) => CoreError::new(
-            ErrorCode::FormatSyntaxError,
-            format!("refusing unsafe Windows batch formatter '{prog}': {msg}"),
-            "Configure a direct .exe binary (such as python.exe, node.exe, or pwsh.exe) in formatters.toml instead of .bat/.cmd",
-        ),
-        SubprocessError::TimedOut { timeout_ms, .. } => CoreError::new(
-            ErrorCode::FormatSyntaxError,
-            format!("external formatter '{prog}' timed out after {timeout_ms} ms"),
-            "Original block left untouched; check input or increase timeout_ms",
-        ),
-        SubprocessError::InvalidUtf8Output => CoreError::new(
-            ErrorCode::FormatSyntaxError,
-            format!("external formatter '{prog}' emitted non-UTF-8 output"),
-            "Original block left untouched",
-        ),
-        other => CoreError::new(
-            ErrorCode::FormatSyntaxError,
-            format!("failed to run external formatter '{prog}': {other}"),
-            "Verify the formatter .exe binary exists on PATH in %LOCALAPPDATA%\\mynote\\formatters.toml",
-        ),
-    })?;
-
-    if out.exit_code != 0 {
-        return Err(CoreError::new(
-            ErrorCode::FormatSyntaxError,
-            format!(
-                "external formatter '{prog}' exited with code {}: {}",
-                out.exit_code,
-                out.stderr.trim()
-            ),
-            "Fix input syntax; original block was NOT modified",
-        ));
-    }
-
-    if !input.is_empty() && out.stdout.is_empty() {
-        return Err(CoreError::new(
-            ErrorCode::FormatSyntaxError,
-            format!("external formatter '{prog}' returned 0 bytes for non-empty input"),
-            "Refusing to overwrite block with empty output; inspect formatter configuration",
-        ));
-    }
-
-    Ok(out.stdout)
-}
 
 #[cfg(test)]
 mod tests {

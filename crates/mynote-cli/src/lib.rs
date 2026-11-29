@@ -2,6 +2,7 @@ pub mod cli;
 pub mod clip_watch;
 pub mod clipboard;
 pub mod daemon;
+pub mod exec_host;
 pub mod formatters;
 pub mod help;
 pub mod local_ipc;
