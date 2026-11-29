@@ -10,10 +10,15 @@
 //!   are returned ONCE in memory from `commit` and NEVER logged or persisted to SQLite.
 
 use super::*;
-use crate::sync_client::{ensure_clip_key_with_mutex, hex_encode, render_svg_qr, RelayClient};
-use mynote_core::ids::DeviceId;
+use crate::sync_client::{
+    decode_pairing_code, ensure_clip_key_with_mutex, hex_encode, refresh_clip_key_from_remote_with_mutex,
+    render_svg_qr, sha256_hex, RelayClient,
+};
+use mynote_core::crypto::RecoveryKeypair;
+use mynote_core::ids::{DeviceId, SmkKid, Ulid};
 use mynote_core::model::DeviceScope;
 use std::str::FromStr;
+use zeroize::Zeroizing;
 
 const DEVICE_CONFIRM_TTL: Duration = Duration::from_secs(60);
 
@@ -102,16 +107,31 @@ fn validate_device_name(raw: Option<&str>) -> Result<String, CoreError> {
     Ok(trimmed.to_string())
 }
 
+fn default_daemon_device_name(explicit: Option<&str>) -> Result<String, CoreError> {
+    if let Some(raw) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
+        return validate_device_name(Some(raw));
+    }
+    let fallback = std::env::var("HOSTNAME")
+        .or_else(|_| std::env::var("COMPUTERNAME"))
+        .or_else(|_| std::env::var("USER"))
+        .unwrap_or_else(|_| "desktop".to_string());
+    let trimmed = fallback.trim();
+    if trimmed.is_empty() {
+        Ok("desktop".to_string())
+    } else {
+        Ok(trimmed.chars().take(64).collect())
+    }
+}
+
 /// `GET /v1/local/devices` (`docs/interface-contracts.md` §3.2):
 /// Proxies cloud `GET /v1/devices` and merges local context without EVER exposing `device_token`.
 pub(super) async fn handle_list_devices(State(state): State<Arc<DaemonState>>) -> Response {
     let local_ctx = {
         let store = state.store.lock().unwrap();
         let current_device_id = store.device_id().to_string();
-        let space_id = store
-            .get_local_meta("space_id")
-            .unwrap_or_else(|| "primary".to_string());
-        let space_locator = store.get_local_meta("space_locator");
+        let space_id = store.space_id();
+        let space_locator = store.space_locator();
+        let has_owner_pk = store.space_owner_pk_hex().is_some();
         let sync_url = store
             .get_local_meta("sync_url")
             .or_else(|| store.get_local_meta("last_sync_url"));
@@ -127,6 +147,7 @@ pub(super) async fn handle_list_devices(State(state): State<Arc<DaemonState>>) -
             current_device_id,
             space_id,
             space_locator,
+            has_owner_pk,
             sync_url,
             sync_state,
             revoked_at_ms,
@@ -139,6 +160,7 @@ pub(super) async fn handle_list_devices(State(state): State<Arc<DaemonState>>) -
         current_device_id,
         space_id,
         space_locator,
+        has_owner_pk,
         sync_url,
         sync_state,
         revoked_at_ms,
@@ -162,6 +184,7 @@ pub(super) async fn handle_list_devices(State(state): State<Arc<DaemonState>>) -
                 "current_device_id": current_device_id,
                 "space_id": space_id,
                 "space_locator": space_locator,
+                "has_owner_pk": has_owner_pk,
                 "sync_url": sync_url,
                 "sync_state": "device_revoked",
                 "device_revoked_at_ms": rev_ms,
@@ -181,6 +204,7 @@ pub(super) async fn handle_list_devices(State(state): State<Arc<DaemonState>>) -
                 "current_device_id": current_device_id,
                 "space_id": space_id,
                 "space_locator": space_locator,
+                "has_owner_pk": has_owner_pk,
                 "sync_url": sync_url,
                 "sync_state": sync_state,
                 "unclaimed_fresh": unclaimed_fresh,
@@ -203,6 +227,7 @@ pub(super) async fn handle_list_devices(State(state): State<Arc<DaemonState>>) -
                 "current_device_id": current_device_id,
                 "space_id": space_id,
                 "space_locator": space_locator,
+                "has_owner_pk": has_owner_pk,
                 "sync_url": creds.sync_url,
                 "sync_state": refreshed_sync_state,
                 "unclaimed_fresh": unclaimed_fresh,
@@ -249,7 +274,8 @@ pub(super) async fn handle_device_actions_prepare(
     let current_device_id = state.store.lock().unwrap().device_id().to_string();
     let action = body.action.trim().to_string();
 
-    let validated: Result<(PendingDeviceAction, serde_json::Value), CoreError> = (|| match action.as_str() {
+    let validated: Result<(PendingDeviceAction, serde_json::Value), CoreError> = (|| {
+        match action.as_str() {
         "add" => {
             let name = validate_device_name(body.device_name.as_deref())?;
             let scope_raw = body.scope.as_deref().unwrap_or("read-write").trim();
@@ -389,11 +415,74 @@ pub(super) async fn handle_device_actions_prepare(
                 summary,
             ))
         }
+        "space_create" => {
+            let name = default_daemon_device_name(body.device_name.as_deref())?;
+            let summary = serde_json::json!({
+                "action": "space_create",
+                "device_name": name,
+                "description": format!("Bind this local vault to a new cloud space as '{}'", name),
+            });
+            Ok((
+                PendingDeviceAction {
+                    action,
+                    device_id: None,
+                    device_name: Some(name),
+                    scope: Some("read-write".to_string()),
+                    reason: None,
+                    confirm_self: false,
+                    session_token,
+                    created_at: Instant::now(),
+                },
+                summary,
+            ))
+        }
+        "space_claim" => {
+            let summary = serde_json::json!({
+                "action": "space_claim",
+                "description": "Join an existing cloud space using a one-time pairing code (UnclaimedFresh required)",
+            });
+            Ok((
+                PendingDeviceAction {
+                    action,
+                    device_id: None,
+                    device_name: None,
+                    scope: None,
+                    reason: None,
+                    confirm_self: false,
+                    session_token,
+                    created_at: Instant::now(),
+                },
+                summary,
+            ))
+        }
+        "space_recover" => {
+            let name = default_daemon_device_name(body.device_name.as_deref())?;
+            let summary = serde_json::json!({
+                "action": "space_recover",
+                "device_name": name,
+                "confirm_self": body.confirm_self,
+                "description": format!("Recover an invited cloud space on '{}' using 24 words + locator", name),
+            });
+            Ok((
+                PendingDeviceAction {
+                    action,
+                    device_id: None,
+                    device_name: Some(name),
+                    scope: Some("read-write".to_string()),
+                    reason: None,
+                    confirm_self: body.confirm_self,
+                    session_token,
+                    created_at: Instant::now(),
+                },
+                summary,
+            ))
+        }
         other => Err(CoreError::new(
             ErrorCode::InvalidArgument,
             format!("unsupported device action '{other}'"),
-            "Use 'add', 'refresh', 'revoke', 'cancel_ticket', or 'rename'",
+            "Use 'add', 'refresh', 'revoke', 'cancel_ticket', 'rename', 'space_create', 'space_claim', or 'space_recover'",
         )),
+    }
     })();
 
     let (pending, summary) = match validated {
@@ -514,7 +603,7 @@ pub(super) async fn handle_device_actions_commit(
                     .or_else(|| pending.scope.clone())
                     .unwrap_or_else(|| "read-write".to_string());
                 let clip_key_opt = match target_scope.as_str() {
-                    "clip-write" | "read+clip" => {
+                    "clip-write" | "read+clip" | "read-write" => {
                         let (ck, key, _gen) = ensure_clip_key_with_mutex(&state.store, &client).await?;
                         Some((ck, key))
                     }
@@ -611,4 +700,553 @@ pub(super) async fn handle_device_actions_commit(
             core_err_to_response(e)
         }
     }
+}
+
+#[derive(Deserialize)]
+pub(super) struct LocalSpaceCreateBody {
+    confirm_nonce: String,
+    invite_code: String,
+    device_name: Option<String>,
+}
+
+/// `POST /v1/local/space/create` (`docs/interface-contracts.md` §3.2, `F-MT-01`):
+/// Binds the current unbound local store (including any offline blocks already written!) to an
+/// invited cloud space using its persisted `space_owner_pk` and hot-starts cloud sync via `creds_tx`.
+pub(super) async fn handle_space_create(
+    State(state): State<Arc<DaemonState>>,
+    headers: HeaderMap,
+    Json(body): Json<LocalSpaceCreateBody>,
+) -> Response {
+    let session = extract_session_cookie_from_headers(&headers).unwrap_or_default();
+    let Some(pending) = state.consume_device_confirm_nonce(&body.confirm_nonce, &session) else {
+        return core_err_to_response(CoreError::new(
+            ErrorCode::UiConfirmationRequired,
+            "missing, expired, or already-used space confirmation nonce",
+            "Call POST /v1/local/devices/actions/prepare with action='space_create' first",
+        ));
+    };
+    if pending.action != "space_create" {
+        return core_err_to_response(CoreError::new(
+            ErrorCode::UiConfirmationRequired,
+            "confirmation nonce was not prepared for 'space_create'",
+            "Call POST /v1/local/devices/actions/prepare with action='space_create'",
+        ));
+    }
+
+    let dev_name =
+        match default_daemon_device_name(body.device_name.as_deref().or(pending.device_name.as_deref())) {
+            Ok(n) => n,
+            Err(e) => return core_err_to_response(e),
+        };
+    let invite_code = Zeroizing::new(body.invite_code);
+
+    let _sf = state.sync_lock.lock().await;
+    let _cf = state.clip_sync_lock.lock().await;
+
+    let (already_bound, device_id, owner_pk_opt) = {
+        let store = state.store.lock().unwrap();
+        let bound = store.get_local_meta("sync_url").is_some()
+            || store.is_device_revoked()
+            || store.load_credentials().ok().flatten().is_some();
+        (bound, store.device_id().clone(), store.space_owner_pk_hex())
+    };
+    if already_bound {
+        return api_err_response(
+            StatusCode::CONFLICT,
+            &CoreError::new(
+                ErrorCode::InvalidArgument,
+                "this local vault is already bound to a cloud sync space",
+                "Open Devices & Sync to inspect or manage the current space",
+            ),
+        );
+    }
+    let Some(owner_pk_hex) = owner_pk_opt else {
+        return core_err_to_response(CoreError::new(
+            ErrorCode::KeyMissing,
+            "local vault is missing space_owner_pk",
+            "Run 'mynote recovery drill' once with your 24-word recovery bundle to backfill space_owner_pk",
+        ));
+    };
+
+    let (receipt, creds) =
+        match RelayClient::create_space(&invite_code, &device_id, &dev_name, &owner_pk_hex).await {
+            Ok(v) => v,
+            Err(e) => return core_err_to_response(e),
+        };
+    drop(invite_code);
+
+    let recovery_words_once = {
+        let mut store = state.store.lock().unwrap();
+        if let Err(e) = store.bind_invited_space(&receipt.space_id, &receipt.space_locator, &creds) {
+            return core_err_to_response(e);
+        }
+        store.initial_recovery_words.take().map(Zeroizing::new)
+    };
+
+    drop(_cf);
+    drop(_sf);
+
+    if state.enable_cloud_sync {
+        let _ = state.creds_tx.send(Some(creds.clone()));
+    }
+    let _ = state.run_cloud_sync_now().await;
+    let _ = state.pull_cloud_clips(false).await;
+    state.spawn_clip_blob_prefetch();
+    state.broadcast_buffers_snapshot(Vec::new());
+    state.broadcast_sync_and_trash();
+
+    #[derive(serde::Serialize)]
+    struct LocalSpaceCreatePayload<'a> {
+        space_id: &'a str,
+        space_locator: &'a str,
+        device_id: &'a str,
+        scope: &'a str,
+        epoch: &'a str,
+        sync_url: &'a str,
+        space_quota: &'a Option<crate::sync_client::SpaceQuotaDto>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        recovery_words: Option<&'a str>,
+    }
+    #[derive(serde::Serialize)]
+    struct Envelope<'a> {
+        ok: bool,
+        data: LocalSpaceCreatePayload<'a>,
+        error: Option<()>,
+    }
+
+    let env = Envelope {
+        ok: true,
+        data: LocalSpaceCreatePayload {
+            space_id: &receipt.space_id,
+            space_locator: &receipt.space_locator,
+            device_id: &receipt.device_id,
+            scope: &receipt.scope,
+            epoch: &receipt.epoch,
+            sync_url: &receipt.sync_url,
+            space_quota: &receipt.space_quota,
+            recovery_words: recovery_words_once.as_deref().map(String::as_str),
+        },
+        error: None,
+    };
+    let body_bytes = match serde_json::to_vec(&env) {
+        Ok(b) => b,
+        Err(e) => {
+            return core_err_to_response(CoreError::new(
+                ErrorCode::IntegrityError,
+                e.to_string(),
+                "encode space create response",
+            ));
+        }
+    };
+    drop(recovery_words_once);
+    (
+        StatusCode::OK,
+        [(axum::http::header::CONTENT_TYPE, "application/json")],
+        body_bytes,
+    )
+        .into_response()
+}
+
+#[derive(Deserialize)]
+pub(super) struct LocalSpaceClaimBody {
+    confirm_nonce: String,
+    pairing_code: String,
+}
+
+/// `POST /v1/local/space/claim` (`docs/interface-contracts.md` §3.2, `F-MT-01`, `SEC-MT-04` ②):
+/// Strictly enforces `UnclaimedFresh == true` (409 `INVALID_ARGUMENT` if local notes exist),
+/// creates `backups/pre-join-<ts>.db` via `VACUUM INTO`, atomically swaps the store in-process,
+/// and hot-starts cloud sync via `creds_tx`.
+pub(super) async fn handle_space_claim(
+    State(state): State<Arc<DaemonState>>,
+    headers: HeaderMap,
+    Json(body): Json<LocalSpaceClaimBody>,
+) -> Response {
+    let session = extract_session_cookie_from_headers(&headers).unwrap_or_default();
+    let Some(pending) = state.consume_device_confirm_nonce(&body.confirm_nonce, &session) else {
+        return core_err_to_response(CoreError::new(
+            ErrorCode::UiConfirmationRequired,
+            "missing, expired, or already-used space confirmation nonce",
+            "Call POST /v1/local/devices/actions/prepare with action='space_claim' first",
+        ));
+    };
+    if pending.action != "space_claim" {
+        return core_err_to_response(CoreError::new(
+            ErrorCode::UiConfirmationRequired,
+            "confirmation nonce was not prepared for 'space_claim'",
+            "Call POST /v1/local/devices/actions/prepare with action='space_claim'",
+        ));
+    }
+
+    let pairing_code = Zeroizing::new(body.pairing_code);
+    if let Err(e) = decode_pairing_code(&pairing_code) {
+        return core_err_to_response(e);
+    }
+
+    let _sf = state.sync_lock.lock().await;
+    let _cf = state.clip_sync_lock.lock().await;
+
+    let (is_fresh, data_dir) = {
+        let store = state.store.lock().unwrap();
+        (store.is_unclaimed_fresh(), store.data_dir().to_path_buf())
+    };
+    if !is_fresh {
+        return api_err_response(
+            StatusCode::CONFLICT,
+            &CoreError::new(
+                ErrorCode::InvalidArgument,
+                "local store already contains notes or sync configuration; refusing to overwrite",
+                "Export your local notes or start with a fresh data directory before joining another space",
+            ),
+        );
+    }
+
+    let claimed = match RelayClient::claim_pairing_payload(&pairing_code).await {
+        Ok(c) => c,
+        Err(e) => return core_err_to_response(e),
+    };
+    drop(pairing_code);
+
+    if claimed.kind != "add" || claimed.scope != "read-write" {
+        if let Some(tok) = claimed.payload.device_token.as_deref() {
+            RelayClient::best_effort_cleanup_uninstalled_claim(
+                &claimed.payload.sync_url,
+                &claimed.code_sync_url,
+                claimed.payload.device_id.as_str(),
+                tok,
+                &data_dir,
+            )
+            .await;
+        }
+        return core_err_to_response(CoreError::new(
+            ErrorCode::InvalidArgument,
+            format!(
+                "desktop space onboarding requires an 'add' pairing ticket with 'read-write' scope (got kind='{}', scope='{}')",
+                claimed.kind, claimed.scope
+            ),
+            "Generate a new 'read-write' desktop pairing ticket on an active desktop",
+        ));
+    }
+
+    let Some(token) = claimed.payload.device_token.as_deref() else {
+        return core_err_to_response(CoreError::new(
+            ErrorCode::IntegrityError,
+            "pairing payload missing device_token",
+            "Generate a fresh pairing code",
+        ));
+    };
+
+    let swap_res = {
+        let mut store = state.store.lock().unwrap();
+        let res = store.replace_unclaimed_for_claim(
+            now_ms_u64(),
+            claimed.payload.device_id.clone(),
+            &claimed.payload.smks,
+            &claimed.payload.sync_url,
+            token,
+            &claimed.scope,
+        );
+        res.and_then(|backup_path| {
+            let creds = store.load_credentials()?.ok_or_else(|| {
+                CoreError::new(ErrorCode::IntegrityError, "missing saved credentials", "Retry")
+            })?;
+            Ok((backup_path, creds, store.space_id(), store.space_locator()))
+        })
+    };
+
+    let (backup_path, new_creds, space_id, space_locator) = match swap_res {
+        Ok(v) => v,
+        Err(e) => {
+            RelayClient::best_effort_cleanup_uninstalled_claim(
+                &claimed.payload.sync_url,
+                &claimed.code_sync_url,
+                claimed.payload.device_id.as_str(),
+                token,
+                &data_dir,
+            )
+            .await;
+            if e.code() == ErrorCode::InvalidArgument {
+                return api_err_response(StatusCode::CONFLICT, &e);
+            }
+            return core_err_to_response(e);
+        }
+    };
+
+    drop(_cf);
+    drop(_sf);
+
+    if state.enable_cloud_sync {
+        let _ = state.creds_tx.send(Some(new_creds.clone()));
+    }
+    let _ = state.run_cloud_sync_now().await;
+    if let Ok(c) = RelayClient::from_credentials(&new_creds) {
+        let _ = refresh_clip_key_from_remote_with_mutex(&state.store, &c).await;
+    }
+    let _ = state.pull_cloud_clips(false).await;
+    state.spawn_clip_blob_prefetch();
+    state.broadcast_buffers_snapshot(Vec::new());
+    state.broadcast_sync_and_trash();
+
+    let backup_file = backup_path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .map(ToString::to_string);
+    ok_json(serde_json::json!({
+        "device_id": claimed.payload.device_id.as_str(),
+        "scope": claimed.scope,
+        "space_id": space_id,
+        "space_locator": space_locator,
+        "sync_url": new_creds.sync_url,
+        "smk_generations": claimed.payload.smks.len(),
+        "backup_file": backup_file,
+    }))
+}
+
+#[derive(Deserialize)]
+pub(super) struct LocalSpaceRecoverBody {
+    confirm_nonce: String,
+    space_locator: String,
+    recovery_words: String,
+    device_name: Option<String>,
+    #[serde(default)]
+    revoke_existing: bool,
+}
+
+/// `POST /v1/local/space/recover` (`docs/interface-contracts.md` §3.2, `F-MT-01`):
+/// Strictly enforces `UnclaimedFresh == true` (409 `INVALID_ARGUMENT` if local notes exist),
+/// executes Ed25519 challenge-response in `Zeroizing` memory, creates `backups/pre-join-<ts>.db`,
+/// atomically swaps the store in-process, and hot-starts cloud sync via `creds_tx`.
+pub(super) async fn handle_space_recover(
+    State(state): State<Arc<DaemonState>>,
+    headers: HeaderMap,
+    Json(body): Json<LocalSpaceRecoverBody>,
+) -> Response {
+    let words = Zeroizing::new(body.recovery_words);
+    let session = extract_session_cookie_from_headers(&headers).unwrap_or_default();
+    let Some(pending) = state.consume_device_confirm_nonce(&body.confirm_nonce, &session) else {
+        return core_err_to_response(CoreError::new(
+            ErrorCode::UiConfirmationRequired,
+            "missing, expired, or already-used space confirmation nonce",
+            "Call POST /v1/local/devices/actions/prepare with action='space_recover' first",
+        ));
+    };
+    if pending.action != "space_recover" {
+        return core_err_to_response(CoreError::new(
+            ErrorCode::UiConfirmationRequired,
+            "confirmation nonce was not prepared for 'space_recover'",
+            "Call POST /v1/local/devices/actions/prepare with action='space_recover'",
+        ));
+    }
+
+    let locator = match mynote_core::space::decode_space_locator(&body.space_locator) {
+        Ok(l) => l,
+        Err(e) => return core_err_to_response(e),
+    };
+    let dev_name =
+        match default_daemon_device_name(body.device_name.as_deref().or(pending.device_name.as_deref())) {
+            Ok(n) => n,
+            Err(e) => return core_err_to_response(e),
+        };
+    let kp = match RecoveryKeypair::from_mnemonic_words(&words) {
+        Ok(k) => k,
+        Err(e) => return core_err_to_response(e),
+    };
+    let signer = match mynote_core::space::SpaceOwnerSigner::from_mnemonic_words(&words) {
+        Ok(s) => s,
+        Err(e) => return core_err_to_response(e),
+    };
+    drop(words);
+
+    let _sf = state.sync_lock.lock().await;
+    let _cf = state.clip_sync_lock.lock().await;
+
+    if !state.store.lock().unwrap().is_unclaimed_fresh() {
+        return api_err_response(
+            StatusCode::CONFLICT,
+            &CoreError::new(
+                ErrorCode::InvalidArgument,
+                "local store already contains notes or sync configuration; refusing space recovery overwrite",
+                "Export your local notes or start with a fresh data directory for space recovery",
+            ),
+        );
+    }
+
+    let mut dev_rnd = [0u8; 10];
+    let mut tok_rnd = Zeroizing::new([0u8; 32]);
+    if let Err(e) = getrandom::fill(&mut dev_rnd).and_then(|()| getrandom::fill(tok_rnd.as_mut())) {
+        return core_err_to_response(CoreError::new(
+            ErrorCode::IntegrityError,
+            format!("OS CSPRNG failure: {e}"),
+            "Check system entropy",
+        ));
+    }
+    let new_device_id = DeviceId::from_random_bytes(dev_rnd);
+    let space_enum = mynote_core::space::SpaceId::Invited(locator.space_id.clone());
+    let device_token = mynote_core::space::format_device_token(&space_enum, &tok_rnd);
+    let token_hash = sha256_hex(&device_token);
+    let revoke_existing = body.revoke_existing || pending.confirm_self;
+
+    let chal = match RelayClient::request_space_recover_challenge(&locator.u, &locator.space_id).await {
+        Ok(c) => c,
+        Err(e) => return core_err_to_response(e),
+    };
+    let sig = signer.sign_recover_challenge(
+        locator.space_id.as_str(),
+        &chal.challenge_id,
+        &chal.challenge_nonce_hex,
+        new_device_id.as_str(),
+        &token_hash,
+        revoke_existing,
+    );
+    drop(signer);
+
+    let boot = match RelayClient::recover_space_bootstrap(
+        &locator.u,
+        &locator.space_id,
+        &chal.challenge_id,
+        &new_device_id,
+        &dev_name,
+        &token_hash,
+        revoke_existing,
+        &sig,
+    )
+    .await
+    {
+        Ok(b) => b,
+        Err(e) => return core_err_to_response(e),
+    };
+
+    let client = match RelayClient::new(&boot.sync_url, Some(device_token.clone())) {
+        Ok(c) => c,
+        Err(e) => return core_err_to_response(e),
+    };
+    let (_records, _marks, remote_keyring, remote_vh) = match client.fetch_remote_keys().await {
+        Ok(v) => v,
+        Err(e) => return core_err_to_response(e),
+    };
+    let remote_clip = client.fetch_remote_clip_key().await.ok().flatten();
+
+    type UnsealedRecoveryKeyring = (u32, Vec<u8>, Vec<(SmkKid, Zeroizing<[u8; 32]>)>, SmkKid);
+    let unsealed_res: Result<UnsealedRecoveryKeyring, CoreError> = (|| match remote_keyring {
+        Some((gen, blob)) => {
+            let kr: mynote_core::crypto::RecoveryKeyringV1 = rmp_serde::from_slice(&blob).map_err(|e| {
+                CoreError::new(
+                    ErrorCode::IntegrityError,
+                    format!("corrupt remote RecoveryKeyringV1: {e}"),
+                    "Check relay key_material",
+                )
+            })?;
+            let unsealed = kp.unseal_all_smks(&kr)?;
+            Ok((gen, blob, unsealed, kr.current_smk_kid))
+        }
+        None => {
+            let now = now_ms_u64();
+            let mut r10 = [0u8; 10];
+            let mut r32 = Zeroizing::new([0u8; 32]);
+            let mut eph = [0u8; 32];
+            let mut nonce = [0u8; 24];
+            getrandom::fill(&mut r10)
+                .and_then(|()| getrandom::fill(r32.as_mut()))
+                .and_then(|()| getrandom::fill(&mut eph))
+                .and_then(|()| getrandom::fill(&mut nonce))
+                .map_err(|e| CoreError::new(ErrorCode::IntegrityError, format!("CSPRNG: {e}"), "Retry"))?;
+            let smk1_kid = SmkKid::from_ulid(Ulid::from_parts(now, r10));
+            let sealed1 = mynote_core::crypto::seal_mnrs(
+                &kp.recovery_pk,
+                mynote_core::crypto::MNRS_KIND_SMK,
+                smk1_kid.as_bytes(),
+                &r32,
+                eph,
+                nonce,
+            )?;
+            let kr = mynote_core::crypto::RecoveryKeyringV1 {
+                v: 1,
+                recovery_kid: kp.recovery_kid,
+                recovery_pk: kp.recovery_pk,
+                keyring_gen: 1,
+                current_smk_kid: smk1_kid,
+                smk_entries: vec![sealed1],
+            };
+            let blob = rmp_serde::to_vec_named(&kr)
+                .map_err(|e| CoreError::new(ErrorCode::IntegrityError, e.to_string(), "encode keyring"))?;
+            Ok((1u32, blob, vec![(smk1_kid, r32)], smk1_kid))
+        }
+    })();
+
+    let (kr_gen, kr_blob, unsealed_smks, current_smk_kid) = match unsealed_res {
+        Ok(v) => v,
+        Err(e) => return core_err_to_response(e),
+    };
+    let canonical_locator = match mynote_core::space::encode_space_locator(&boot.sync_url, &locator.space_id)
+    {
+        Ok(l) => l,
+        Err(e) => return core_err_to_response(e),
+    };
+    let owner_pk_hex = kp.owner_pk_hex();
+    let vh_ref = remote_vh.as_ref().map(|(g, b)| (*g, b.as_slice()));
+    let ck_ref = remote_clip.as_ref().map(|(g, b)| (*g, b.as_slice()));
+
+    let swap_res = {
+        let mut store = state.store.lock().unwrap();
+        let res = store.replace_unclaimed_for_space_recovery(
+            now_ms_u64(),
+            mynote_store::SpaceRecoveryInitInput {
+                device_id: new_device_id,
+                space_id: &boot.space_id,
+                space_locator: &canonical_locator,
+                owner_pk_hex: &owner_pk_hex,
+                sync_url: &boot.sync_url,
+                device_token: &device_token,
+                keyring_gen: kr_gen,
+                keyring_blob: &kr_blob,
+                vault_header: vh_ref,
+                clip_key_material: ck_ref,
+                unsealed_smks: &unsealed_smks,
+                current_smk_kid,
+            },
+        );
+        res.and_then(|backup_path| {
+            let creds = store.load_credentials()?.ok_or_else(|| {
+                CoreError::new(ErrorCode::IntegrityError, "missing saved credentials", "Retry")
+            })?;
+            Ok((backup_path, creds))
+        })
+    };
+
+    let (backup_path, new_creds) = match swap_res {
+        Ok(v) => v,
+        Err(e) => {
+            if e.code() == ErrorCode::InvalidArgument {
+                return api_err_response(StatusCode::CONFLICT, &e);
+            }
+            return core_err_to_response(e);
+        }
+    };
+
+    drop(_cf);
+    drop(_sf);
+
+    if state.enable_cloud_sync {
+        let _ = state.creds_tx.send(Some(new_creds));
+    }
+    let _ = state.run_cloud_sync_now().await;
+    let _ = state.pull_cloud_clips(false).await;
+    state.spawn_clip_blob_prefetch();
+    state.broadcast_buffers_snapshot(Vec::new());
+    state.broadcast_sync_and_trash();
+
+    let backup_file = backup_path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .map(ToString::to_string);
+    ok_json(serde_json::json!({
+        "space_id": boot.space_id,
+        "space_locator": canonical_locator,
+        "device_id": boot.device_id,
+        "scope": boot.scope,
+        "epoch": boot.epoch,
+        "sync_url": boot.sync_url,
+        "unsealed_generations": unsealed_smks.len(),
+        "backup_file": backup_file,
+    }))
 }

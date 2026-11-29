@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [features]
-default = ["layer1-format", "plugin", "space"]
+default = ["layer1-format", "plugin", "space", "space-owner"]
 layer1-format = [
     "dep:chrono",
     "dep:form_urlencoded",
@@ -18,6 +18,7 @@ layer1-format = [
 ]
 plugin = ["dep:toml"]
 space = []
+space-owner = ["space", "dep:ed25519-dalek"]
 
 [dependencies]
 argon2.workspace = true
@@ -26,6 +27,7 @@ bip39.workspace = true
 blake3.workspace = true
 chacha20poly1305.workspace = true
 chrono = { workspace = true, optional = true }
+ed25519-dalek = { workspace = true, optional = true }
 hkdf.workspace = true
 json5 = { workspace = true, optional = true }
 quick-xml = { workspace = true, optional = true }

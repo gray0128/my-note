@@ -5,6 +5,7 @@ import { sanitizeQrSvgElement } from "../src/components/devicesModal";
 import { setLocale } from "../src/i18n";
 import {
   PWA_ALL_STORES,
+  loadCredentials,
   openPwaDb,
   saveClipItems,
   saveCredentials,
@@ -12,6 +13,12 @@ import {
   type PwaCredentials,
 } from "../src/pwa/idb";
 import { MobilePwaApp } from "../src/pwa/pwaApp";
+import type {
+  ClaimPairingResponse,
+  CloudClipListResponse,
+  CloudKeysResponse,
+  CloudPullResponse,
+} from "../src/pwa/cloudApi";
 import { bytesToB64, initPwaWasmSync } from "../src/wasm/pwa";
 import type {
   BootstrapResponse,
@@ -411,15 +418,18 @@ describe("M6-1: Desktop Devices & Sync Modal, SVG QR Sanitizer, confirm_nonce & 
             recommended_followup: pending.reason === "lost_or_stolen" ? "both" : "none",
           };
         }
-        return {
-          action: "refresh",
-          device_id: pending.device_id,
-          scope: pending.scope ?? "read+clip",
-          expires_at_ms: 1795000600000,
-          pairing_code: "mynote-pair:v1:refresh_secret",
-          qr_svg:
-            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 29 29"><rect width="100%" height="100%" fill="#ffffff"/><path d="M4 4h1v1z" fill="#111111"/></svg>',
-        };
+        if (pending.action === "refresh") {
+          return {
+            action: "refresh",
+            device_id: pending.device_id,
+            scope: pending.scope ?? "read+clip",
+            expires_at_ms: 1795000600000,
+            pairing_code: "mynote-pair:v1:refresh_secret",
+            qr_svg:
+              '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 29 29"><rect width="100%" height="100%" fill="#ffffff"/><path d="M4 4h1v1z" fill="#111111"/></svg>',
+          };
+        }
+        throw new Error(`unexpected commit action: ${pending.action}`);
       },
       connectWs: (onFrame, onConn) => {
         wsRef.onFrame = onFrame;
@@ -653,6 +663,465 @@ describe("M6-1: Desktop Devices & Sync Modal, SVG QR Sanitizer, confirm_nonce & 
       expect(checkDb.objectStoreNames.length).toBe(7);
       checkDb.close();
       expect(lastWs).not.toBeNull();
+    } finally {
+      pwa.destroy();
+      root.remove();
+    }
+  });
+
+  it("renders M6-4 unconfigured 3-tab space onboarding, dirty-store warning, locator card, and scrubs secrets on hide", async () => {
+    let bound = false;
+    let unclaimedFresh = false;
+    let lastCreateInvite = "";
+    const api: LocalApiClient = {
+      bootstrap: async () => ({
+        buffers: [{ id: "01JDF9000000000000000000B1", name: "scratch", position: "a0", updated_at_ms: 1 }],
+        initial_buffer_id: "01JDF9000000000000000000B1",
+        blocks: [],
+        sync_status: {
+          sync_state: bound ? "synced" : "unconfigured",
+          epoch: bound ? "ep-1" : null,
+          last_seq: 0,
+          pending_ops: 0,
+          blocked_ops: 0,
+          clock_skew_ms: 0,
+          key_self_check: { ok: true, last_run_ms: 1, blocks_missing_key: 0 },
+          trash: { count: 0, pending_confirm_count: 0, next_shred_ms: null },
+          recovery_drill_due: false,
+          last_recovery_drill_ms: null,
+          last_local_backup_ms: null,
+        },
+        vault_header: null,
+        trash_count: 0,
+        device_id: "dev_local_01",
+        last_hlc: null,
+      }),
+      getSyncStatus: async () => ({
+        sync_state: bound ? "synced" : "unconfigured",
+        epoch: bound ? "ep-1" : null,
+        last_seq: 0,
+        pending_ops: 0,
+        blocked_ops: 0,
+        clock_skew_ms: 0,
+        key_self_check: { ok: true, last_run_ms: 1, blocks_missing_key: 0 },
+        trash: { count: 0, pending_confirm_count: 0, next_shred_ms: null },
+        recovery_drill_due: false,
+        last_recovery_drill_ms: null,
+        last_local_backup_ms: null,
+      }),
+      listBlocks: async () => [],
+      createBlock: async () => {
+        throw new Error("unused");
+      },
+      patchBlock: async () => {
+        throw new Error("unused");
+      },
+      resolveBlock: async () => {
+        throw new Error("unused");
+      },
+      deleteBlock: async () => ({ in_trash: true, shred_state: "unscheduled", shred_not_before_ms: null }),
+      createBuffer: async () => ({ id: "b2", name: "n", position: "a1", updated_at_ms: 1 }),
+      renameBuffer: async (_id, name) => ({ id: _id, name, position: "a0", updated_at_ms: 1 }),
+      deleteBuffer: async (id) => ({ id, name: "scratch", position: "a0", updated_at_ms: 1 }),
+      listTrash: async () => [],
+      restoreTrash: async () => {
+        throw new Error("unused");
+      },
+      formatSnippet: async ({ content }) => ({ formatted: content }),
+      syncNow: async () => ({
+        sync_state: "synced",
+        epoch: "ep-1",
+        last_seq: 1,
+        pending_ops: 0,
+        blocked_ops: 0,
+        clock_skew_ms: 0,
+        key_self_check: { ok: true, last_run_ms: 1, blocks_missing_key: 0 },
+        trash: { count: 0, pending_confirm_count: 0, next_shred_ms: null },
+        recovery_drill_due: false,
+        last_recovery_drill_ms: null,
+        last_local_backup_ms: null,
+      }),
+      listDevices: async () => {
+        if (!bound) {
+          throw new LocalApiError(503, {
+            code: "SYNC_OFFLINE",
+            message: "unconfigured",
+            details: {
+              current_device_id: "dev_local_01",
+              space_id: "primary",
+              space_locator: null,
+              sync_state: "unconfigured",
+              unclaimed_fresh: unclaimedFresh,
+            },
+          });
+        }
+        return {
+          current_device_id: "dev_local_01",
+          space_id: "sp_0123456789abcdef-fedcba9876543210",
+          space_locator: "mynote-space:v1:eyJ2IjoxfQ",
+          sync_url: "https://sync.example.com",
+          sync_state: "synced",
+          unclaimed_fresh: false,
+          devices: [
+            {
+              device_id: "dev_local_01",
+              device_name: "Studio Mac",
+              scope: "read-write",
+              status: "active",
+              online: true,
+              is_current: true,
+              pending_ticket_expires_at_ms: null,
+              last_pulled_seq: 1,
+              last_seen_at_ms: 1795000000000,
+              created_at_ms: 1795000000000,
+              claimed_at_ms: 1795000000000,
+              revoked_at_ms: null,
+            },
+          ],
+          space_quota: {
+            active_devices: 1,
+            max_devices: 12,
+            ops_bytes_used: 128,
+            ops_bytes_limit: 268435456,
+            clip_bytes_used: 0,
+            clip_bytes_limit: 536870912,
+          },
+        };
+      },
+      prepareDeviceAction: async (input) => ({
+        confirm_nonce: `nonce_${input.action}`,
+        expires_in_ms: 60000,
+        expires_at_ms: 1795000060000,
+        summary: { action: input.action },
+      }),
+      createSpace: async ({ confirm_nonce, invite_code, device_name }) => {
+        expect(confirm_nonce).toBe("nonce_space_create");
+        lastCreateInvite = invite_code;
+        bound = true;
+        return {
+          space_id: "sp_0123456789abcdef-fedcba9876543210",
+          space_locator: "mynote-space:v1:eyJ2IjoxfQ",
+          device_id: "dev_local_01",
+          scope: "read-write",
+          epoch: "ep-1",
+          sync_url: "https://sync.example.com",
+          recovery_words:
+            "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon art",
+          space_quota: {
+            active_devices: 1,
+            max_devices: 12,
+            ops_bytes_used: 0,
+            ops_bytes_limit: 268435456,
+            clip_bytes_used: 0,
+            clip_bytes_limit: 536870912,
+          },
+          ...(device_name ? {} : {}),
+        };
+      },
+      connectWs: (_onFrame, onConn) => {
+        onConn?.(true, false);
+        return () => {};
+      },
+    };
+
+    const root = document.createElement("div");
+    document.body.appendChild(root);
+    const app = new MyNoteApp(root, api);
+    await app.start();
+
+    try {
+      root.querySelector<HTMLButtonElement>('[data-testid="sync-pill"]')!.click();
+      await vi.waitFor(() => {
+        expect(root.querySelector('[data-testid="devices-unconfigured-callout"]')).not.toBeNull();
+      });
+
+      // Switch to Claim tab -> must display dirty-store warning when unclaimed_fresh == false
+      root.querySelector<HTMLButtonElement>('[data-testid="space-tab-claim"]')!.click();
+      expect(root.querySelector('[data-testid="space-dirty-warning"]')).not.toBeNull();
+
+      // Switch to Recover tab -> scrub check on close
+      root.querySelector<HTMLButtonElement>('[data-testid="space-tab-recover"]')!.click();
+      const wordsArea = root.querySelector<HTMLTextAreaElement>('[data-testid="space-recover-words"]')!;
+      wordsArea.value = "abandon abandon abandon";
+      wordsArea.dispatchEvent(new Event("input", { bubbles: true }));
+      root.querySelector<HTMLButtonElement>('[data-testid="devices-modal-close"]')!.click();
+
+      // Re-open -> recovery words must have been scrubbed on dialog close
+      unclaimedFresh = true;
+      root.querySelector<HTMLButtonElement>('[data-testid="sync-pill"]')!.click();
+      await vi.waitFor(() => {
+        expect(root.querySelector('[data-testid="space-recover-words"]')).not.toBeNull();
+      });
+      expect(root.querySelector<HTMLTextAreaElement>('[data-testid="space-recover-words"]')!.value).toBe("");
+
+      // Switch to Create tab -> submit invite -> transitions to ready state & shows locator card
+      root.querySelector<HTMLButtonElement>('[data-testid="space-tab-create"]')!.click();
+      const invInp = root.querySelector<HTMLInputElement>('[data-testid="space-create-invite"]')!;
+      invInp.value = "mynote-invite:v1:test_invite";
+      invInp.dispatchEvent(new Event("input", { bubbles: true }));
+      root.querySelector<HTMLButtonElement>('[data-testid="space-create-submit"]')!.click();
+
+      await vi.waitFor(() => {
+        expect(root.querySelector('[data-testid="space-locator-card"]')).not.toBeNull();
+      });
+      expect(lastCreateInvite).toBe("mynote-invite:v1:test_invite");
+      expect(root.querySelector('[data-testid="space-locator-value"]')?.textContent).toBe(
+        "mynote-space:v1:eyJ2IjoxfQ",
+      );
+      expect(root.querySelector('[data-testid="space-recovery-words-value"]')?.textContent).toContain("abandon");
+      expect(root.querySelector('[data-testid="space-recovery-words-copy-btn"]')).not.toBeNull();
+      for (const loc of ["en", "zh-CN"] as const) {
+        setLocale(loc);
+        const modalText = root.querySelector('[data-testid="devices-modal"]')?.textContent ?? "";
+        for (const glyph of FORBIDDEN_EMOJIS) {
+          expect(modalText.includes(glyph)).toBe(false);
+        }
+        expect(root.querySelector('[data-testid="devices-modal"]')?.querySelectorAll("[style]").length).toBe(0);
+      }
+
+      // SEC-03: Tab hide (`visibilitychange` -> `scrubSensitiveState`) MUST wipe one-time 24 words from DOM & memory
+      Object.defineProperty(document, "visibilityState", { value: "hidden", configurable: true });
+      document.dispatchEvent(new Event("visibilitychange"));
+      Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
+      expect(root.querySelector('[data-testid="space-recovery-words-value"]')).toBeNull();
+      expect(root.querySelector('[data-testid="devices-modal"]')?.textContent ?? "").not.toContain(
+        "abandon abandon",
+      );
+
+      // Re-opening Devices & Sync keeps non-secret locator chip, never re-exposes recovery words
+      root.querySelector<HTMLButtonElement>('[data-testid="sync-pill"]')!.click();
+      await vi.waitFor(() => {
+        expect(root.querySelector('[data-testid="devices-space-quota"]')).not.toBeNull();
+      });
+      expect(root.querySelector('[data-testid="space-recovery-words-value"]')).toBeNull();
+      root.querySelector<HTMLButtonElement>('[data-testid="space-locator-dismiss-btn"]')?.click();
+      expect(root.querySelector('[data-testid="space-locator-card"]')).toBeNull();
+    } finally {
+      app.destroy();
+      root.remove();
+    }
+  });
+
+  it("5. Mobile Read-Only PWA refreshes rotated ClipKey via Keys modal (clipRotated === true), clears stale clip_items IDB, and persists new ClipKey", async () => {
+    const fsMod = (await import(/* @vite-ignore */ "node:" + "fs")) as {
+      readFileSync(path: string): Uint8Array;
+    };
+    initPwaWasmSync(new Uint8Array(fsMod.readFileSync("src/wasm/pkg-pwa/mynote_wasm_bg.wasm")));
+
+    const { factory, databases } = createFakeIdbFactory();
+    globalThis.indexedDB = factory;
+
+    const oldClipKid = "01JDF900000000000000000010";
+    const newClipKid = "01JDF900000000000000000099";
+    const oldClipKey = new Uint8Array(32).fill(0x11);
+    const newClipKey = new Uint8Array(32).fill(0x5a);
+    const newClipKeyB64 = bytesToB64(newClipKey);
+    const smkKid1 = "01JDF900000000000000000001";
+    const smkKid2 = "01JDF900000000000000000002";
+    const smkB64_1 = bytesToB64(new Uint8Array(32).fill(7));
+    const smkB64_2 = bytesToB64(new Uint8Array(32).fill(8));
+
+    const devId = "dev_0123456789abcdef0123";
+    const deskDevId = "dev_fedcba98765432100123";
+    const validEpoch = "00000000-0000-4000-8000-000000000001";
+
+    const { WasmClipCodec, WasmSyncEngine } = await import("../src/wasm/pwa");
+    const oldClipId = "01JDF900000000000000000055";
+    const newClipId = "01JDF900000000000000000088";
+    const oldCodec = new WasmClipCodec(deskDevId, oldClipKid, oldClipKey);
+    const newCodec = new WasmClipCodec(deskDevId, newClipKid, newClipKey);
+    const oldClipWire = {
+      clip_id: oldClipId,
+      clip_kid: oldClipKid,
+      device_id: deskDevId,
+      kind: "text" as const,
+      created_at_ms: 1795000000000,
+      expires_at_ms: 1797000000000,
+      meta_envelope_b64: bytesToB64(
+        oldCodec.encryptMeta(
+          oldClipId,
+          JSON.stringify({
+            v: 1,
+            kind: "text",
+            mime: "text/plain",
+            source_mode: "explicit",
+            created_at_ms: 1795000000000,
+            text: "PRE_ROTATE_CLIP_ALPHA",
+            blob: null,
+          }),
+          false,
+        ),
+      ),
+      has_blob: false,
+      blob_bytes: null,
+    };
+    const newClipWire = {
+      clip_id: newClipId,
+      clip_kid: newClipKid,
+      device_id: deskDevId,
+      kind: "text" as const,
+      created_at_ms: 1795000005000,
+      expires_at_ms: 1797000005000,
+      meta_envelope_b64: bytesToB64(
+        newCodec.encryptMeta(
+          newClipId,
+          JSON.stringify({
+            v: 1,
+            kind: "text",
+            mime: "text/plain",
+            source_mode: "explicit",
+            created_at_ms: 1795000005000,
+            text: "POST_ROTATE_CLIP_BRAVO",
+            blob: null,
+          }),
+          false,
+        ),
+      ),
+      has_blob: false,
+      blob_bytes: null,
+    };
+
+    await saveCredentials({
+      device_id: devId,
+      device_token: "mnt_sp_0123456789abcdef-fedcba9876543210_" + "ab".repeat(32),
+      sync_url: "https://sync.mynote.example",
+      scope: "read+clip",
+      smks: [{ smk_kid: smkKid1, smk_b64: smkB64_1 }],
+      clip_key: { clip_kid: oldClipKid, clip_key_b64: bytesToB64(oldClipKey) },
+    });
+    await saveClipItems([oldClipWire]);
+
+    vi.spyOn(WasmSyncEngine, "decryptPairingTicket").mockReturnValue(
+      JSON.stringify({
+        device_id: devId,
+        sync_url: "https://sync.mynote.example",
+        smks: [
+          { smk_kid: smkKid1, smk_b64: smkB64_1 },
+          { smk_kid: smkKid2, smk_b64: smkB64_2 },
+        ],
+        clip_kid: newClipKid,
+        clip_key_b64: newClipKeyB64,
+      }),
+    );
+
+    class MockWs {
+      static OPEN = 1;
+      readyState = 1;
+      onopen: (() => void) | null = null;
+      onmessage: ((ev: { data: string }) => void) | null = null;
+      onclose: ((ev: { code: number }) => void) | null = null;
+      close() {}
+      send() {}
+    }
+    globalThis.WebSocket = MockWs as unknown as typeof WebSocket;
+
+    let refreshClaimed = false;
+    let clearedOldClipsObservedBeforePull = false;
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.endsWith("/v1/devices/pair-claim")) {
+        refreshClaimed = true;
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            device_id: devId,
+            scope: "read+clip",
+            kind: "refresh",
+            ciphertext_b64: "AAECAw==",
+          } satisfies ClaimPairingResponse),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.includes("/v1/snapshots/state")) {
+        return new Response(
+          JSON.stringify({ ok: false, error: { code: "NOT_FOUND", message: "no snapshot", retryable: false } }),
+          { status: 404, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.includes("/v1/sync/pull")) {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            epoch: validEpoch,
+            head_seq: 0,
+            has_more: false,
+            ops: [],
+            keys_digest: "d0",
+          } satisfies CloudPullResponse),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.includes("/v1/keys")) {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            key_material: { keyring: null, vault_header: null, clip_key: null },
+            key_records: [],
+            shred_marks: [],
+            digest: "d0",
+          } satisfies CloudKeysResponse),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.includes("/v1/clip")) {
+        const db = databases.get("mynote_pwa_v1")!;
+        if (refreshClaimed && (db.stores.get("clip_items")?.records.size ?? 0) === 0) {
+          clearedOldClipsObservedBeforePull = true;
+        }
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            items: refreshClaimed ? [newClipWire] : [oldClipWire],
+            has_more: false,
+            next_since_id: null,
+          } satisfies CloudClipListResponse),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      throw new Error(`unexpected URL: ${url}`);
+    }) as unknown as typeof fetch;
+
+    const root = document.createElement("div");
+    document.body.appendChild(root);
+    const pwa = new MobilePwaApp(root);
+    await pwa.start();
+
+    try {
+      const db = databases.get("mynote_pwa_v1")!;
+      expect(db.stores.get("clip_items")?.records.size).toBe(1);
+
+      root.querySelector<HTMLButtonElement>('[data-testid="pwa-keys-btn"]')!.click();
+      const pairObj = {
+        u: "https://sync.mynote.example",
+        p: "pr_sp_0123456789abcdef-fedcba9876543210_" + "cd".repeat(16),
+        k: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      };
+      const b64u = btoa(JSON.stringify(pairObj)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+      const refreshCode = `mynote-pair:v1:${b64u}`;
+
+      const modalInput = root.querySelector<HTMLInputElement>(".modal-card .pwa-pair-input")!;
+      modalInput.value = refreshCode;
+      modalInput.dispatchEvent(new Event("input", { bubbles: true }));
+      root
+        .querySelector<HTMLFormElement>(".modal-card .pwa-form")!
+        .dispatchEvent(new Event("submit", { cancelable: true }));
+
+      await vi.waitFor(async () => {
+        const toastMsg = root.querySelector(".toast")?.textContent ?? "";
+        const saved = await loadCredentials();
+        expect({ clipKid: saved?.clip_key?.clip_kid, toastMsg }).toEqual({
+          clipKid: newClipKid,
+          toastMsg: "Keys refreshed — re-syncing…",
+        });
+        expect(saved?.clip_key?.clip_key_b64).toBe(newClipKeyB64);
+        expect(saved?.smks.length).toBe(2);
+      });
+      expect(clearedOldClipsObservedBeforePull).toBe(true);
+      expect(db.stores.get("clip_items")?.records.has(oldClipId)).toBe(false);
+      expect(db.stores.get("clip_items")?.records.has(newClipId)).toBe(true);
+      root.querySelector<HTMLButtonElement>('[data-testid="pwa-tab-clip"]')!.click();
+      expect(root.querySelector('[data-testid="pwa-clip-list"]')?.textContent).toContain("POST_ROTATE_CLIP_BRAVO");
+      expect(root.querySelector('[data-testid="pwa-clip-list"]')?.textContent).not.toContain("PRE_ROTATE_CLIP_ALPHA");
     } finally {
       pwa.destroy();
       root.remove();

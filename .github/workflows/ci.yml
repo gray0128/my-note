@@ -226,7 +226,7 @@ jobs:
           cargo check -p mynote-wasm --target wasm32-unknown-unknown --no-default-features --features pwa
 
   m2-e2e-security:
-    name: M2-M5 Security & Render Audits (PTY Vault + Chromium/WebKit SEC-03/06/08/09/10 + Pele + History + Clip + Plugins)
+    name: M2-M6 Security & Render Audits (PTY Vault + Chromium/WebKit SEC-03/06/08/09/10 + SEC-MT-04 + Pele + History + Clip + Plugins)
     needs: [web-checks]
     runs-on: ubuntu-latest
     timeout-minutes: 25
@@ -283,3 +283,5 @@ jobs:
         run: python3 tests/e2e/test_m5_sec10_plugins.py
       - name: Run M6-1 Device Lifecycle UI, SVG QR CSP & Revocation Convergence Audit (Chromium & WebKit)
         run: python3 tests/e2e/test_m6_devices_and_revocation.py
+      - name: Run SEC-MT-04 Space Invite, 24-Word Ed25519 Recovery, UnclaimedFresh Onboarding & Multi-Device Revocation E2E
+        run: python3 tests/e2e/test_m6_sec_mt04_space_and_devices.py

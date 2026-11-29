@@ -23,6 +23,9 @@ import type {
   DeviceActionPrepareInput,
   DeviceActionPrepareResponse,
   LocalDevicesListResponse,
+  LocalSpaceClaimResponse,
+  LocalSpaceCreateResponse,
+  LocalSpaceRecoverResponse,
   LocalWsFrame,
   PluginDiscoveryReport,
   PluginInvokeInput,
@@ -255,6 +258,19 @@ export interface LocalApiClient {
   listDevices?(): Promise<LocalDevicesListResponse>;
   prepareDeviceAction?(input: DeviceActionPrepareInput): Promise<DeviceActionPrepareResponse>;
   commitDeviceAction?(input: { confirm_nonce: string }): Promise<DeviceActionCommitResponse>;
+  createSpace?(input: {
+    confirm_nonce: string;
+    invite_code: string;
+    device_name?: string;
+  }): Promise<LocalSpaceCreateResponse>;
+  claimSpace?(input: { confirm_nonce: string; pairing_code: string }): Promise<LocalSpaceClaimResponse>;
+  recoverSpace?(input: {
+    confirm_nonce: string;
+    space_locator: string;
+    recovery_words: string;
+    device_name?: string;
+    revoke_existing?: boolean;
+  }): Promise<LocalSpaceRecoverResponse>;
   connectWs(
     onFrame: (frame: LocalWsFrame) => void,
     onConnChange?: (connected: boolean, reconnected?: boolean) => void,
@@ -380,6 +396,21 @@ export function createLocalApiClient(): LocalApiClient {
       }),
     commitDeviceAction: (input) =>
       reqJson<DeviceActionCommitResponse>("/v1/local/devices/actions/commit", {
+        method: "POST",
+        body: JSON.stringify(input),
+      }),
+    createSpace: (input) =>
+      reqJson<LocalSpaceCreateResponse>("/v1/local/space/create", {
+        method: "POST",
+        body: JSON.stringify(input),
+      }),
+    claimSpace: (input) =>
+      reqJson<LocalSpaceClaimResponse>("/v1/local/space/claim", {
+        method: "POST",
+        body: JSON.stringify(input),
+      }),
+    recoverSpace: (input) =>
+      reqJson<LocalSpaceRecoverResponse>("/v1/local/space/recover", {
         method: "POST",
         body: JSON.stringify(input),
       }),

@@ -22,6 +22,7 @@ TRANSFORM & OPS:
   sync        Inspect sync status or explicitly push/pull
   vault       Lock/unlock sensitive blocks (TTY / client-side decryption)
   device      Bootstrap, pair/refresh (one-time claim code), list, or revoke
+  space       Create invited space, recover via 24 words + locator, or view info
   keyring     Rotate SMK generation or unlock synced keyring with 24 words
   recovery    Show recovery bundle on init or run offline recovery drill
   restore     Rebuild offline from local R2 archive directory (--from-archive)
@@ -167,6 +168,26 @@ EXAMPLES:
   mynote ext ls --json
   mynote ext run calc eval-gutter --block <id> --json
   echo '{\"b\":1,\"a\":2}' | mynote ext run json-inspect canonical-json --stdin";
+
+pub const SPACE_AFTER_HELP: &str = "\
+SECURITY & RECOVERY:
+  'mynote space create' binds a fresh or offline-used local vault (using its persisted
+  non-secret space_owner_pk, zero need to re-enter 24 words) to an invited cloud space and
+  prints your non-secret 'mynote-space:v1:...' locator. Store it alongside your 24 words!
+  'mynote space recover' proves Ed25519 ownership over a 60s single-use challenge and restores
+  100% of notes & keyrings into an empty/fresh data directory.
+
+EXIT CODES:
+  0  Success
+  2  INVALID_ARGUMENT | INTERACTION_REQUIRED | SPACE_ALREADY_INITIALIZED
+  3  NOT_FOUND
+  5  AUTH_REQUIRED | DEVICE_REVOKED
+  6  SYNC_OFFLINE | RATE_LIMITED | SPACE_QUOTA_EXCEEDED
+
+EXAMPLES:
+  mynote space create mynote-invite:v1:... --name macbook
+  mynote space recover --space mynote-space:v1:... --name new-mac --revoke-existing
+  mynote space info --json";
 
 pub fn render_topic(topic: &str) -> Option<&'static str> {
     match topic.to_ascii_lowercase().as_str() {

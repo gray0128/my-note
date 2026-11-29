@@ -715,6 +715,9 @@ export class MobilePwaApp {
         if (payload.device_id !== this.creds.device_id || cleanPayloadUrl !== validateSyncUrl(this.creds.sync_url)) {
           throw new Error("Refresh ticket does not match this paired mobile device");
         }
+        const prevClipKid = this.creds.clip_key?.clip_kid ?? null;
+        const clipRotated =
+          prevClipKid !== null && ticketClipKey !== null && ticketClipKey.clip_kid !== prevClipKid;
         // Merge new SMK generations while preserving existing device token
         const mergedMap = new Map(this.creds.smks.map((s) => [s.smk_kid, s.smk_b64]));
         for (const s of payload.smks) mergedMap.set(s.smk_kid, s.smk_b64);
@@ -725,6 +728,12 @@ export class MobilePwaApp {
           smks: [...mergedMap.entries()].map(([smk_kid, smk_b64]) => ({ smk_kid, smk_b64 })),
         };
         await saveCredentials(this.creds);
+        if (clipRotated) {
+          this.clipItemsCipher = [];
+          this.decryptedClips.clear();
+          await clearClipItemsIdb();
+          await setLastClipId(null);
+        }
         this.initEngine();
         this.closeModal();
         this.showToast(t("pwa.toastKeysRefreshed"));

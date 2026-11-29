@@ -45,5 +45,6 @@ eval-ui:
 	$(E2E_PYTHON) tests/e2e/test_m4_clip_sec08_sec09.py
 	$(E2E_PYTHON) tests/e2e/test_m5_sec10_plugins.py
 	$(E2E_PYTHON) tests/e2e/test_m6_devices_and_revocation.py
+	$(E2E_PYTHON) tests/e2e/test_m6_sec_mt04_space_and_devices.py
 
 eval-all: eval-contract eval-ui
