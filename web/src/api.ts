@@ -20,6 +20,9 @@ import type {
   ClipUndoResponse,
   ClipWatchResponse,
   LocalWsFrame,
+  PluginDiscoveryReport,
+  PluginInvokeInput,
+  PluginInvokeResponse,
   SyncStatusDto,
   TrashActionPrepareResponse,
   TrashItemDto,
@@ -92,6 +95,34 @@ async function reqBlob(path: string): Promise<{ blob: Blob; contentType: string 
   return { blob: await res.blob(), contentType: contentType || "application/octet-stream" };
 }
 
+async function reqWasmBytes(path: string): Promise<Uint8Array> {
+  const res = await fetch(path, { method: "GET", credentials: "same-origin", redirect: "manual" });
+  if (res.type === "opaqueredirect" || (res.status >= 300 && res.status < 400)) {
+    throw new LocalApiError(res.status || 302, {
+      code: "REDIRECT_REFUSED",
+      message: `Unexpected redirect HTTP ${res.status || 302}; refusing to follow`,
+    });
+  }
+  if (!res.ok) {
+    let err: ApiErrorBody = { code: "HTTP_ERROR", message: `HTTP ${res.status}` };
+    try {
+      const parsed = (await res.json()) as { error?: ApiErrorBody };
+      if (parsed?.error) err = parsed.error;
+    } catch {
+      // non-JSON error body
+    }
+    throw new LocalApiError(res.status, err);
+  }
+  const contentType = normalizeMime(res.headers.get("content-type"));
+  if (contentType && contentType !== "application/wasm" && contentType !== "application/octet-stream") {
+    throw new LocalApiError(422, {
+      code: "PLUGIN_INVALID_MANIFEST",
+      message: `Refused unexpected WASM MIME '${contentType}'`,
+    });
+  }
+  return new Uint8Array(await res.arrayBuffer());
+}
+
 export interface Tier2WritePayload {
   op_id: string;
   key_id: string;
@@ -114,6 +145,7 @@ export interface LocalApiClient {
     mnb1_b64?: string;
     mnw1_b64?: string;
     public_hint?: string | null;
+    actor?: string;
     fast_sync?: boolean;
   }): Promise<BlockDto>;
   patchBlock(
@@ -130,6 +162,7 @@ export interface LocalApiClient {
       after_id?: string;
       before_id?: string;
       buffer_id?: string;
+      actor?: string;
       fast_sync?: boolean;
     },
     opts?: { keepalive?: boolean },
@@ -212,6 +245,9 @@ export interface LocalApiClient {
     enabled?: boolean;
     auto_apply_mirror?: ClipAutoApplyMirrorMode;
   }): Promise<ClipWatchResponse>;
+  listPlugins?(): Promise<PluginDiscoveryReport>;
+  invokePlugin?(id: string, input: PluginInvokeInput): Promise<PluginInvokeResponse>;
+  getPluginWasmBytes?(id: string): Promise<Uint8Array>;
   connectWs(
     onFrame: (frame: LocalWsFrame) => void,
     onConnChange?: (connected: boolean, reconnected?: boolean) => void,
@@ -322,6 +358,13 @@ export function createLocalApiClient(): LocalApiClient {
         method: "PATCH",
         body: JSON.stringify(input),
       }),
+    listPlugins: () => reqJson<PluginDiscoveryReport>("/v1/local/plugins"),
+    invokePlugin: (id, input) =>
+      reqJson<PluginInvokeResponse>(`/v1/local/plugins/${encodeURIComponent(id)}/invoke`, {
+        method: "POST",
+        body: JSON.stringify(input),
+      }),
+    getPluginWasmBytes: (id) => reqWasmBytes(`/v1/local/plugins/${encodeURIComponent(id)}/module.wasm`),
     connectWs(onFrame, onConnChange, onAuthExpired) {
       let closed = false;
       let hasConnectedOnce = false;

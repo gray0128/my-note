@@ -50,7 +50,8 @@ export type IconName =
   | "file-plus"
   | "pause"
   | "play"
-  | "keyboard";
+  | "keyboard"
+  | "terminal";
 
 type SvgPrimitive =
   | { readonly tag: "path"; readonly attrs: Readonly<Record<string, string>> }
@@ -292,6 +293,10 @@ const ICON_DEFS: Readonly<Record<IconName, readonly SvgPrimitive[]>> = {
     { tag: "line", attrs: { x1: "14", y1: "9.5", x2: "14.01", y2: "9.5" } },
     { tag: "line", attrs: { x1: "18", y1: "9.5", x2: "18.01", y2: "9.5" } },
     { tag: "line", attrs: { x1: "8", y1: "14.5", x2: "16", y2: "14.5" } },
+  ],
+  terminal: [
+    { tag: "polyline", attrs: { points: "4 17 10 11 4 5" } },
+    { tag: "line", attrs: { x1: "12", y1: "19", x2: "20", y2: "19" } },
   ],
 };
 

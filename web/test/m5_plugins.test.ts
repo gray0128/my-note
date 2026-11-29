@@ -1,0 +1,564 @@
+import { describe, expect, it, vi } from "vitest";
+import { MyNoteApp } from "../src/app";
+import type { LocalApiClient } from "../src/api";
+import { DesktopPluginHost, type PluginWorkerLike } from "../src/plugins/host";
+import { mountDeclarativeView, PluginViewModalController } from "../src/plugins/renderer";
+import {
+  compileZeroImportPluginModule,
+  enforceSection5MemoryCap,
+  invokeCompiledWasmPlugin,
+  parsePluginResult,
+  PluginSandboxError,
+  validatePluginResultForSlot,
+  WORKER_MAX_WASM_PAGES,
+} from "../src/plugins/sandbox";
+import { handleWorkerRequest } from "../src/plugins/worker";
+import type { BlockDto, BootstrapResponse, DeclarativeView, PluginSummaryDto } from "../src/types";
+
+function uleb(n: number): number[] {
+  const out: number[] = [];
+  let v = n >>> 0;
+  do {
+    let b = v & 0x7f;
+    v >>>= 7;
+    if (v !== 0) b |= 0x80;
+    out.push(b);
+  } while (v !== 0);
+  return out;
+}
+
+function sleb64(val: bigint): number[] {
+  const out: number[] = [];
+  let v = BigInt.asIntN(64, val);
+  while (true) {
+    const byte = Number(v & 0x7fn);
+    v >>= 7n;
+    const signBit = (byte & 0x40) !== 0;
+    if ((v === 0n && !signBit) || (v === -1n && signBit)) {
+      out.push(byte);
+      return out;
+    }
+    out.push(byte | 0x80);
+  }
+}
+
+function section(id: number, body: number[]): number[] {
+  return [id, ...uleb(body.length), ...body];
+}
+
+function encodeStr(s: string): number[] {
+  const bytes = Array.from(new TextEncoder().encode(s));
+  return [...uleb(bytes.length), ...bytes];
+}
+
+/** Synthesize a valid zero-import Core WASM ABI v1 module returning `jsonObj` from `mynote_invoke`. */
+function buildStaticJsonWasm(
+  jsonObj: unknown,
+  opts: {
+    memFlags?: number;
+    minPages?: number;
+    maxPages?: number;
+    abiVersion?: number;
+    invokeBodyOverride?: number[];
+    extraMemories?: number;
+    withHostImport?: boolean;
+  } = {},
+): Uint8Array {
+  const respBytes = Array.from(new TextEncoder().encode(JSON.stringify(jsonObj)));
+  const dataOffset = 256;
+  const packed = (BigInt(dataOffset) << 32n) | BigInt(respBytes.length);
+
+  // Types: 0=() -> i32, 1=(i32) -> i32, 2=(i32,i32) -> i64, 3=(i32,i32) -> ()
+  const typeSec = section(1, [
+    4,
+    0x60, 0x00, 0x01, 0x7f,
+    0x60, 0x01, 0x7f, 0x01, 0x7f,
+    0x60, 0x02, 0x7f, 0x7f, 0x01, 0x7e,
+    0x60, 0x02, 0x7f, 0x7f, 0x00,
+  ]);
+
+  const importSec = opts.withHostImport
+    ? section(2, [1, ...encodeStr("env"), ...encodeStr("host_ping"), 0x00, 0x00])
+    : [];
+  const fnIndexShift = opts.withHostImport ? 1 : 0;
+
+  const funcSec = section(3, [4, 0, 1, 2, 3]);
+
+  const memFlags = opts.memFlags ?? 0x01;
+  const minPages = opts.minPages ?? 2;
+  const maxPages = opts.maxPages ?? 16;
+  const memCount = 1 + (opts.extraMemories ?? 0);
+  const singleMem =
+    (memFlags & 0x01) !== 0
+      ? [memFlags, ...uleb(minPages), ...uleb(maxPages)]
+      : [memFlags, ...uleb(minPages)];
+  const memBody = [memCount];
+  for (let i = 0; i < memCount; i++) memBody.push(...singleMem);
+  const memSec = section(5, memBody);
+
+  const exportSec = section(7, [
+    5,
+    ...encodeStr("memory"), 0x02, 0x00,
+    ...encodeStr("mynote_abi_version"), 0x00, ...uleb(0 + fnIndexShift),
+    ...encodeStr("mynote_alloc"), 0x00, ...uleb(1 + fnIndexShift),
+    ...encodeStr("mynote_invoke"), 0x00, ...uleb(2 + fnIndexShift),
+    ...encodeStr("mynote_dealloc"), 0x00, ...uleb(3 + fnIndexShift),
+  ]);
+
+  const abiVer = opts.abiVersion ?? 1;
+  const fn0 = [0x00, 0x41, ...sleb64(BigInt(abiVer)), 0x0b];
+  // mynote_alloc: return 65536 if len <= 65536 else 0
+  const fn1 = [
+    0x00,
+    0x20, 0x00,
+    0x41, 0x80, 0x80, 0x04,
+    0x4c,
+    0x04, 0x7f,
+    0x41, 0x80, 0x80, 0x04,
+    0x05,
+    0x41, 0x00,
+    0x0b,
+    0x0b,
+  ];
+  const fn2 = opts.invokeBodyOverride ?? [0x00, 0x42, ...sleb64(packed), 0x0b];
+  const fn3 = [0x00, 0x0b];
+  const codeSec = section(10, [
+    4,
+    ...uleb(fn0.length), ...fn0,
+    ...uleb(fn1.length), ...fn1,
+    ...uleb(fn2.length), ...fn2,
+    ...uleb(fn3.length), ...fn3,
+  ]);
+
+  const dataSec = section(11, [
+    1,
+    0x00,
+    0x41, ...sleb64(BigInt(dataOffset)), 0x0b,
+    ...uleb(respBytes.length),
+    ...respBytes,
+  ]);
+
+  return new Uint8Array([
+    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+    ...typeSec,
+    ...importSec,
+    ...funcSec,
+    ...memSec,
+    ...exportSec,
+    ...codeSec,
+    ...dataSec,
+  ]);
+}
+
+function assertDomClean(root: ParentNode): void {
+  const forbidden = new Set(["script", "iframe", "object", "embed", "form", "foreignobject", "style", "img"]);
+  const nodes = root instanceof Element ? [root, ...Array.from(root.querySelectorAll("*"))] : Array.from(root.querySelectorAll("*"));
+  for (const el of nodes) {
+    const tag = el.localName.toLowerCase();
+    const isCmWidgetBuffer =
+      tag === "img" &&
+      el.classList.contains("cm-widgetBuffer") &&
+      Boolean(el.closest(".cm-editor")) &&
+      el.getAttribute("src") === null;
+    if (!isCmWidgetBuffer) {
+      expect(forbidden.has(tag), `unexpected forbidden tag <${tag}>`).toBe(false);
+    }
+    const insideCmInternal = Boolean(el.closest(".cm-editor")) && !el.classList.contains("cm-plugin-gutter-pill");
+    for (const attr of Array.from(el.attributes)) {
+      const name = attr.name.toLowerCase();
+      expect(name.startsWith("on"), `unexpected event handler ${name}`).toBe(false);
+      if (!insideCmInternal) {
+        expect(name === "style", `unexpected inline style on <${tag}.${el.className}>`).toBe(false);
+      }
+      if (name === "href" || name === "src" || name === "xlink:href") {
+        expect(/^\s*(?:javascript|vbscript|data):/i.test(attr.value)).toBe(false);
+      }
+    }
+  }
+}
+
+describe("M5-P3 WASM Worker Sandbox, Section-5 Clamping, Safe Renderers & Cmd+K UI", () => {
+  it("enforces INV-PLUGIN-ZERO-IMPORT and clamps WASM Section-5 memory <= 256 pages (16 MiB)", async () => {
+    // 1. Rejects host import before instantiation
+    const evilImport = buildStaticJsonWasm({ kind: "noop" }, { withHostImport: true });
+    await expect(compileZeroImportPluginModule(evilImport)).rejects.toMatchObject({
+      code: "PLUGIN_INVALID_MANIFEST",
+    });
+
+    // 2. Rejects multi-memory > 1
+    const multiMem = buildStaticJsonWasm({ kind: "noop" }, { extraMemories: 1 });
+    expect(() => enforceSection5MemoryCap(multiMem)).toThrowError(PluginSandboxError);
+
+    // 3. Rejects initial minPages > 256 (32 MiB initial bomb)
+    const initBomb = buildStaticJsonWasm({ kind: "noop" }, { minPages: 512, maxPages: 1024 });
+    await expect(compileZeroImportPluginModule(initBomb)).rejects.toMatchObject({
+      code: "PLUGIN_RESOURCE_EXCEEDED",
+    });
+
+    // 4. Clamps unbounded memory (flags=0x00) to 256 pages (16 MiB) so memory.grow(1024) returns -1!
+    // invokeBody: i32.const 1024; memory.grow 0; i32.const 0; i32.lt_s; if unreachable end; i64.const 0; end
+    const growTrapBody = [
+      0x00,
+      0x41, 0x80, 0x08, // i32.const 1024 (64 MiB)
+      0x40, 0x00,       // memory.grow 0 -> must return -1 due to Section-5 clamp!
+      0x41, 0x00,
+      0x48,             // i32.lt_s
+      0x04, 0x40,       // if (void)
+      0x00,             // unreachable
+      0x0b,             // end
+      0x42, 0x00,       // i64.const 0
+      0x0b,
+    ];
+    const growBomb = buildStaticJsonWasm({ kind: "noop" }, { memFlags: 0x00, minPages: 1, invokeBodyOverride: growTrapBody });
+    const clamped = enforceSection5MemoryCap(growBomb);
+    expect(clamped.effectiveMaxPages).toBe(WORKER_MAX_WASM_PAGES);
+    const compiledBomb = await compileZeroImportPluginModule(growBomb);
+    await expect(
+      invokeCompiledWasmPlugin(compiledBomb, {
+        pluginId: "grow-bomb",
+        slot: "inspector",
+        action: "boom",
+        plaintext: "hello",
+        lang: "text",
+        args: {},
+      }),
+    ).rejects.toBeInstanceOf(PluginSandboxError);
+
+    // 5. Valid zero-import module executes on fresh instance and returns typed PluginResult
+    const okWasm = buildStaticJsonWasm({
+      kind: "gutter",
+      annotations: [{ line: 1, text: "= 42", copy: "42" }],
+    });
+    const compiledOk = await compileZeroImportPluginModule(okWasm);
+    const out = await invokeCompiledWasmPlugin(compiledOk, {
+      pluginId: "calc",
+      slot: "inspector",
+      action: "eval-gutter",
+      plaintext: "21 * 2",
+      lang: "calc",
+      args: { precision: 6 },
+    });
+    expect(out.result).toEqual({
+      kind: "gutter",
+      annotations: [{ line: 1, text: "= 42", copy: "42" }],
+    });
+    expect(out.finalMemoryBytes).toBeLessThanOrEqual(WORKER_MAX_WASM_PAGES * 65_536);
+  });
+
+  it("rejects forbidden secret keys at Worker boundary and enforces slot fuses", async () => {
+    const leakResp = await handleWorkerRequest({
+      id: 7,
+      pluginId: "calc",
+      slot: "inspector",
+      action: "eval-gutter",
+      plaintext: "1+1",
+      lang: "calc",
+      args: {},
+      vkek: "MUST_NEVER_BE_SENT",
+    });
+    expect(leakResp.ok).toBe(false);
+    if (!leakResp.ok) {
+      expect(leakResp.error.message).toContain("SEC-10 violation");
+    }
+
+    // Inspector read-only fuse
+    expect(() =>
+      validatePluginResultForSlot(
+        parsePluginResult({ kind: "replace_content", content: "mutated" }),
+        "inspector",
+        true,
+      ),
+    ).toThrow(/read-only/);
+
+    // Zero-byte fuse on non-empty input
+    expect(() =>
+      validatePluginResultForSlot(
+        parsePluginResult({ kind: "replace_content", content: "" }),
+        "transform",
+        true,
+      ),
+    ).toThrow(/zero-byte fuse/);
+  });
+
+  it("terminates timed-out Worker cleanly via worker.terminate() and recovers on next call", async () => {
+    let spawnedWorkers = 0;
+    let terminatedWorkers = 0;
+    const okWasm = buildStaticJsonWasm({ kind: "toast", level: "info", message: "Recovered OK" });
+
+    const mockApi: Partial<LocalApiClient> = {
+      getPluginWasmBytes: vi.fn(async () => okWasm),
+    };
+
+    let shouldHang = true;
+    const host = new DesktopPluginHost(mockApi as LocalApiClient, {
+      timeoutMs: 40,
+      workerFactory: (): PluginWorkerLike => {
+        spawnedWorkers++;
+        const workerObj: PluginWorkerLike = {
+          onmessage: null,
+          onerror: null,
+          postMessage(msg) {
+            if (shouldHang) {
+              // Simulate infinite loop in WASM — never responds
+              return;
+            }
+            void handleWorkerRequest(msg).then((resp) => {
+              workerObj.onmessage?.({ data: resp } as MessageEvent);
+            });
+          },
+          terminate() {
+            terminatedWorkers++;
+          },
+        };
+        return workerObj;
+      },
+    });
+
+    const pluginDto: PluginSummaryDto = {
+      id: "calc",
+      name: "Inline Calculator",
+      version: "0.1.0",
+      runtime: "wasm",
+      tier2_capable: true,
+      slots: ["inspector"],
+      contributes: { inspectors: [{ id: "eval", title: "Evaluate", languages: ["calc"] }] },
+      options: [],
+      status: "valid",
+    };
+
+    await expect(
+      host.invokeTier2Wasm({
+        plugin: pluginDto,
+        slot: "inspector",
+        action: "eval",
+        plaintext: "1+1",
+        lang: "calc",
+      }),
+    ).rejects.toMatchObject({
+      body: { code: "PLUGIN_RESOURCE_EXCEEDED" },
+    });
+    expect(spawnedWorkers).toBe(1);
+    expect(terminatedWorkers).toBe(1);
+
+    // Next call spawns a fresh Worker and succeeds
+    shouldHang = false;
+    const recovered = await host.invokeTier2Wasm({
+      plugin: pluginDto,
+      slot: "inspector",
+      action: "eval",
+      plaintext: "1+1",
+      lang: "calc",
+    });
+    expect(recovered).toEqual({ kind: "toast", level: "info", message: "Recovered OK" });
+    expect(spawnedWorkers).toBe(2);
+  });
+
+  it("renders all 6 DeclarativeView kinds with zero XSS, zero forbidden tags, and zero inline styles", async () => {
+    const xss = '<script>window.__xss=1</script><img src="https://evil.example/x.png" onerror="alert(1)"><svg onload="alert(1)"><foreignObject><iframe src="https://evil.example"></iframe></foreignObject></svg>';
+    const views: DeclarativeView[] = [
+      { kind: "markdown", markdown: `# Heading\n\n${xss}\n\n[bad](javascript:alert(1))` },
+      {
+        kind: "mermaid",
+        source: `graph TD\n  A["<script>alert(1)</script>"] --> B["<foreignObject><iframe></iframe></foreignObject>"]\n  click A "javascript:alert(1)"`,
+      },
+      {
+        kind: "diff",
+        before: `old line\n${xss}`,
+        after: `new line\n${xss}`,
+        before_label: `before ${xss}`,
+        after_label: `after ${xss}`,
+      },
+      {
+        kind: "table",
+        columns: ["expr", `val ${xss}`],
+        rows: [["2 + 2", `4 ${xss}`]],
+      },
+      {
+        kind: "kv",
+        items: [{ key: `root.${xss}`, value: xss }],
+      },
+      {
+        kind: "code",
+        lang: `json ${xss}`,
+        code: `{"evil": ${JSON.stringify(xss)}}`,
+      },
+    ];
+
+    for (const view of views) {
+      const host = document.createElement("div");
+      const handle = mountDeclarativeView(host, view, {
+        isTier2: true,
+      });
+      await new Promise((r) => setTimeout(r, 80));
+      assertDomClean(host);
+      handle.destroy();
+      expect(host.childElementCount).toBe(0);
+    }
+
+    const modal = new PluginViewModalController();
+    modal.open({
+      title: `Inspect ${xss}`,
+      pluginName: "json-inspect",
+      view: { kind: "kv", items: [{ key: "secret", value: "top-secret" }] },
+      isTier2: true,
+    });
+    expect(modal.isOpen()).toBe(true);
+    assertDomClean(modal.backdropEl);
+    modal.scrubIfTier2();
+    expect(modal.isOpen()).toBe(false);
+    expect(modal.modalEl.querySelector('[data-testid="plugin-view-body"]')?.textContent).toBe("");
+    expect(modal.modalEl.textContent).not.toContain("top-secret");
+  });
+
+  it("opens Cmd+K palette, runs Tier 1 & locked-guard plugin checks, and renders CM6 gutter pills", async () => {
+    const root = document.createElement("div");
+    document.body.appendChild(root);
+
+    const blk1: BlockDto = {
+      id: "blk_1",
+      buffer_id: "buf_1",
+      position: "a0",
+      lang: "calc",
+      is_locked: false,
+      has_unlocked_concurrent_version: false,
+      public_hint: null,
+      head_op_ids: ["op_1"],
+      display_op_id: "op_1",
+      has_conflict: false,
+      content: "21 * 2",
+      versions: [
+        {
+          op_id: "op_1",
+          hlc: "1-0-dev",
+          device_id: "dev_test",
+          actor: "human",
+          is_display: true,
+          is_locked: false,
+          key_id: "key_1",
+          content: "21 * 2",
+        },
+      ],
+      updated_at_ms: 1700000000000,
+    };
+
+    const calcPlugin: PluginSummaryDto = {
+      id: "calc",
+      name: "Inline Calculator",
+      version: "0.1.0",
+      runtime: "wasm",
+      tier2_capable: true,
+      slots: ["transform", "inspector"],
+      contributes: {
+        transforms: [{ id: "eval-replace", title: "Evaluate & Append Results", languages: ["calc", "text"] }],
+        inspectors: [{ id: "eval-gutter", title: "Annotate Line Results", languages: ["calc", "text"] }],
+      },
+      options: [{ key: "precision", kind: "number", default: 6 }],
+      status: "valid",
+    };
+
+    const invokeSpy = vi.fn(async () => ({
+      plugin_id: "calc",
+      slot: "inspector" as const,
+      action: "eval-gutter",
+      actor: "plugin:calc",
+      result: {
+        kind: "gutter" as const,
+        annotations: [{ line: 1, text: "= 42 <script>x</script>", copy: "42" }],
+      },
+      receipt: null,
+    }));
+
+    const api: LocalApiClient = {
+      async bootstrap(): Promise<BootstrapResponse> {
+        return {
+          buffers: [{ id: "buf_1", name: "scratch", position: "a0", updated_at_ms: 1 }],
+          initial_buffer_id: "buf_1",
+          blocks: [blk1],
+          sync_status: {
+            sync_state: "unconfigured",
+            epoch: null,
+            last_seq: 0,
+            pending_ops: 0,
+            blocked_ops: 0,
+            clock_skew_ms: 0,
+            key_self_check: { ok: true, last_run_ms: 1, blocks_missing_key: 0 },
+            trash: { count: 0, pending_confirm_count: 0, next_shred_ms: null },
+            recovery_drill_due: false,
+            last_recovery_drill_ms: null,
+            last_local_backup_ms: null,
+          },
+          vault_header: null,
+          trash_count: 0,
+          device_id: "dev_test",
+          last_hlc: null,
+        };
+      },
+      async listBlocks() {
+        return [blk1];
+      },
+      async createBlock() {
+        return blk1;
+      },
+      async patchBlock() {
+        return blk1;
+      },
+      async resolveBlock() {
+        return blk1;
+      },
+      async deleteBlock() {
+        return { in_trash: true, shred_state: "scheduled", shred_not_before_ms: 1 };
+      },
+      async createBuffer(input) {
+        return { id: "buf_2", name: input.name, position: "a1", updated_at_ms: 2 };
+      },
+      async renameBuffer(id, name) {
+        return { id, name, position: "a0", updated_at_ms: 2 };
+      },
+      async deleteBuffer(id) {
+        return { id, name: "scratch", position: "a0", updated_at_ms: 2 };
+      },
+      async listTrash() {
+        return [];
+      },
+      async restoreTrash() {
+        return blk1;
+      },
+      async formatSnippet(input) {
+        return { formatted: input.content };
+      },
+      async syncNow() {
+        return (await this.bootstrap()).sync_status;
+      },
+      async listPlugins() {
+        return { plugins_dir: "/tmp/plugins", plugins: [calcPlugin], errors: [] };
+      },
+      invokePlugin: invokeSpy,
+      connectWs() {
+        return () => {};
+      },
+    };
+
+    const app = new MyNoteApp(root, api);
+    await app.start();
+    await app.refreshPlugins();
+
+    // Open Cmd+K via keyboard shortcut
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", ctrlKey: true, bubbles: true }));
+    expect(app.isCommandPaletteOpen()).toBe(true);
+    assertDomClean(root);
+
+    const gutterItem = root.querySelector<HTMLElement>('[data-testid="cmd-item-plugin-calc-inspector-eval-gutter"]');
+    expect(gutterItem).not.toBeNull();
+    gutterItem!.click();
+    await new Promise((r) => setTimeout(r, 20));
+
+    expect(invokeSpy).toHaveBeenCalledTimes(1);
+    const pill = root.querySelector<HTMLElement>('[data-testid="cm-plugin-gutter-pill"]');
+    expect(pill).not.toBeNull();
+    expect(pill!.textContent).toBe("= 42 <script>x</script>");
+    assertDomClean(root);
+
+    app.destroy();
+    root.remove();
+  });
+});

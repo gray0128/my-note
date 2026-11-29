@@ -43,5 +43,6 @@ eval-ui:
 	$(E2E_PYTHON) tests/e2e/test_m3_sec06_pele_history.py
 	$(E2E_PYTHON) tests/e2e/test_ui_cdp_equivalence.py
 	$(E2E_PYTHON) tests/e2e/test_m4_clip_sec08_sec09.py
+	$(E2E_PYTHON) tests/e2e/test_m5_sec10_plugins.py
 
 eval-all: eval-contract eval-ui

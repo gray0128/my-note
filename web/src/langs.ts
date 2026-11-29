@@ -6,6 +6,7 @@ import { mermaidLanguage, shellLanguage, tomlLanguage } from "./cmStreamLangs";
 export const SUPPORTED_LANGS = [
   "text",
   "markdown",
+  "calc",
   "json",
   "yaml",
   "toml",

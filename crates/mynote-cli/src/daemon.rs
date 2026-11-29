@@ -1476,7 +1476,7 @@ async fn handle_static_asset(State(state): State<Arc<DaemonState>>, req: Request
         (content.data.into_owned(), "'self'".to_string())
     };
     let csp = format!(
-        "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src {style_src}; img-src 'self' data: blob:; font-src 'self'; connect-src 'self' ws://localhost:{}; frame-ancestors 'none'; base-uri 'none'; form-action 'none';",
+        "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src {style_src}; img-src 'self' data: blob:; font-src 'self'; connect-src 'self' ws://localhost:{}; frame-ancestors 'none'; base-uri 'none'; form-action 'none';",
         state.port
     );
     let mut res = (StatusCode::OK, body_bytes).into_response();
@@ -1663,14 +1663,34 @@ struct CreateBlockBody {
     mnb1_b64: Option<String>,
     mnw1_b64: Option<String>,
     public_hint: Option<String>,
+    actor: Option<String>,
     #[serde(default)]
     fast_sync: bool,
+}
+
+fn resolve_ui_actor(raw: Option<&str>) -> Result<&str, CoreError> {
+    match raw {
+        None | Some("human") => Ok("human"),
+        Some(s) if s.starts_with("plugin:") => {
+            mynote_core::plugin::PluginId::parse(&s["plugin:".len()..])?;
+            Ok(s)
+        }
+        Some(other) => Err(CoreError::new(
+            ErrorCode::InvalidArgument,
+            format!("unsupported local actor '{other}'"),
+            "Use 'human' or 'plugin:<id>'",
+        )),
+    }
 }
 
 async fn handle_create_block(
     State(state): State<Arc<DaemonState>>,
     Json(body): Json<CreateBlockBody>,
 ) -> Response {
+    let actor = match resolve_ui_actor(body.actor.as_deref()) {
+        Ok(a) => a.to_string(),
+        Err(e) => return core_err_to_response(e),
+    };
     let res = {
         let mut store = state.store.lock().unwrap();
         let receipt = if let Some(mnb1_b64) = body.mnb1_b64.as_deref() {
@@ -1717,7 +1737,7 @@ async fn handle_create_block(
                     body.lang.as_deref().unwrap_or("text"),
                     body.after_id.as_deref(),
                     body.public_hint.as_deref(),
-                    "human",
+                    &actor,
                 )
             })()
         } else {
@@ -1727,7 +1747,7 @@ async fn handle_create_block(
                 content,
                 body.lang.as_deref(),
                 body.after_id.as_deref(),
-                "human",
+                &actor,
                 None,
             )
         };
@@ -1735,7 +1755,7 @@ async fn handle_create_block(
     };
     match res {
         Ok(blk) => {
-            state.broadcast_block_upserted(&blk.id);
+            state.broadcast_block_upserted_with_actor(&blk.id, Some(&actor));
             if body.fast_sync || state.enable_cloud_sync {
                 state.sync_notify.notify_one();
             }
@@ -1767,6 +1787,7 @@ struct PatchBlockBody {
     after_id: Option<String>,
     before_id: Option<String>,
     buffer_id: Option<String>,
+    actor: Option<String>,
     #[serde(default)]
     fast_sync: bool,
 }
@@ -1776,6 +1797,10 @@ async fn handle_patch_block(
     AxumPath(id): AxumPath<String>,
     Json(body): Json<PatchBlockBody>,
 ) -> Response {
+    let actor = match resolve_ui_actor(body.actor.as_deref()) {
+        Ok(a) => a.to_string(),
+        Err(e) => return core_err_to_response(e),
+    };
     let res = {
         let mut store = state.store.lock().unwrap();
         let mut op_res: Result<(), CoreError> = Ok(());
@@ -1823,7 +1848,7 @@ async fn handle_patch_block(
                         heads,
                         body.lang.as_deref(),
                         body.public_hint.as_deref().map(Some),
-                        "human",
+                        &actor,
                     )
                     .map(|_| ())
             })();
@@ -1864,7 +1889,7 @@ async fn handle_patch_block(
     };
     match res {
         Ok(blk) => {
-            state.broadcast_block_upserted(&blk.id);
+            state.broadcast_block_upserted_with_actor(&blk.id, Some(&actor));
             if body.fast_sync || state.enable_cloud_sync {
                 state.sync_notify.notify_one();
             }

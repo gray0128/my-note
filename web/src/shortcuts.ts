@@ -41,6 +41,10 @@ export const SHORTCUT_SWITCH_BUFFER: readonly ShortcutKeyToken[] = [
   { kind: "mod" },
   { kind: "char", label: "P" },
 ];
+export const SHORTCUT_COMMAND_PALETTE: readonly ShortcutKeyToken[] = [
+  { kind: "mod" },
+  { kind: "char", label: "K" },
+];
 export const SHORTCUT_FIND: readonly ShortcutKeyToken[] = [
   { kind: "mod" },
   { kind: "char", label: "F" },

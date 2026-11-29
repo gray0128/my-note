@@ -1,5 +1,5 @@
-import { Annotation, Compartment, EditorState, RangeSetBuilder, StateEffect, StateField, type Extension } from "@codemirror/state";
-import { Decoration, EditorView, keymap, type DecorationSet } from "@codemirror/view";
+import { Annotation, Compartment, EditorState, RangeSetBuilder, StateEffect, StateField, type Extension, type Text } from "@codemirror/state";
+import { Decoration, EditorView, keymap, WidgetType, type DecorationSet } from "@codemirror/view";
 import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
 import { myNoteCmExtensions } from "./cmTheme";
 import { formatDeviceName, t } from "./i18n";
@@ -12,6 +12,7 @@ import {
   createShortcutHint,
   formatShortcutTitle,
   SHORTCUT_CLIPBOARD,
+  SHORTCUT_COMMAND_PALETTE,
   SHORTCUT_FIND,
   SHORTCUT_HELP,
   SHORTCUT_MOVE_DOWN,
@@ -21,7 +22,7 @@ import {
   SHORTCUT_SWITCH_BUFFER,
   type ShortcutKeyToken,
 } from "./shortcuts";
-import type { BlockDto } from "./types";
+import type { BlockDto, GutterAnnotation, PluginSlot } from "./types";
 import { detectSecretPatternFast } from "./wasm/desktop";
 
 const MOVE_UP_SHORTCUT = SHORTCUT_MOVE_UP;
@@ -87,6 +88,109 @@ const findHighlightField = StateField.define<{ spec: FindHighlightSpec; decos: D
   provide: (f) => EditorView.decorations.from(f, (v) => v.decos),
 });
 
+interface PluginGutterSpec {
+  readonly annotations: readonly GutterAnnotation[];
+  readonly onCopy: (value: string) => void;
+}
+
+const EMPTY_GUTTER_SPEC: PluginGutterSpec = { annotations: [], onCopy: () => {} };
+const SET_PLUGIN_GUTTER = StateEffect.define<PluginGutterSpec>();
+
+class PluginGutterWidget extends WidgetType {
+  constructor(
+    readonly text: string,
+    readonly copyValue: string,
+    readonly onCopy: (value: string) => void,
+  ) {
+    super();
+  }
+
+  eq(other: PluginGutterWidget): boolean {
+    return this.text === other.text && this.copyValue === other.copyValue;
+  }
+
+  toDOM(): HTMLElement {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "cm-plugin-gutter-pill";
+    btn.dataset.testid = "cm-plugin-gutter-pill";
+    btn.textContent = this.text;
+    btn.title = t("plugin.gutterCopyTitle", { value: this.copyValue });
+    btn.addEventListener("mousedown", (ev) => ev.preventDefault());
+    btn.addEventListener("click", (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      this.onCopy(this.copyValue);
+    });
+    return btn;
+  }
+
+  ignoreEvent(): boolean {
+    return true;
+  }
+}
+
+function buildPluginGutterDecorations(doc: Text, spec: PluginGutterSpec): DecorationSet {
+  if (spec.annotations.length === 0 || doc.lines === 0) return Decoration.none;
+  const items: Array<{ pos: number; idx: number; ann: GutterAnnotation }> = [];
+  spec.annotations.forEach((ann, idx) => {
+    if (ann.line >= 1 && ann.line <= doc.lines && ann.text) {
+      items.push({ pos: doc.line(ann.line).to, idx, ann });
+    }
+  });
+  if (items.length === 0) return Decoration.none;
+  items.sort((a, b) => (a.pos !== b.pos ? a.pos - b.pos : a.idx - b.idx));
+  const builder = new RangeSetBuilder<Decoration>();
+  for (const item of items) {
+    const copyVal = item.ann.copy ?? item.ann.text;
+    builder.add(
+      item.pos,
+      item.pos,
+      Decoration.widget({
+        widget: new PluginGutterWidget(item.ann.text, copyVal, spec.onCopy),
+        side: 1,
+      }),
+    );
+  }
+  return builder.finish();
+}
+
+const pluginGutterField = StateField.define<{ spec: PluginGutterSpec; decos: DecorationSet }>({
+  create() {
+    return { spec: EMPTY_GUTTER_SPEC, decos: Decoration.none };
+  },
+  update(value, tr) {
+    for (const eff of tr.effects) {
+      if (eff.is(SET_PLUGIN_GUTTER)) {
+        const nextSpec = eff.value;
+        return {
+          spec: nextSpec,
+          decos: buildPluginGutterDecorations(tr.state.doc, nextSpec),
+        };
+      }
+    }
+    if (tr.docChanged) {
+      return {
+        spec: value.spec,
+        decos: value.decos.map(tr.changes),
+      };
+    }
+    return value;
+  },
+  provide: (f) => EditorView.decorations.from(f, (v) => v.decos),
+});
+
+export interface BlockPluginMenuAction {
+  readonly key: string;
+  readonly pluginId: string;
+  readonly pluginName: string;
+  readonly slot: PluginSlot;
+  readonly actionId: string;
+  readonly title: string;
+  readonly tier2Capable: boolean;
+  readonly disabledReason?: string;
+}
+
 function isMarkdownLang(lang: string): boolean {
   const norm = lang.toLowerCase();
   return norm === "markdown" || norm === "md";
@@ -130,6 +234,9 @@ export interface BlockEditorCallbacks {
   onSecretPasted?(block: BlockDto, secretType: string): void;
   onVaultActivity?(): void;
   onOpenShortcuts?(): void;
+  onOpenCommandPalette?(): void;
+  getPluginActionsForBlock?(block: BlockDto, editable: boolean): readonly BlockPluginMenuAction[];
+  onInvokePluginAction?(block: BlockDto, item: BlockPluginMenuAction): Promise<void>;
 }
 
 type MountedPreview =
@@ -195,6 +302,7 @@ export class BlockStreamController {
   private splitPreviewTimers = new Map<string, number>();
   private unlockedPlaintext = new Map<string, string>();
   private unlockedLeafPlaintext = new Map<string, Map<string, string>>();
+  private pluginGutters = new Map<string, readonly GutterAnnotation[]>();
   private vaultLockEpoch = 0;
   private activeBlockId: string | null = null;
   private historyTargetBlockId: string | null = null;
@@ -339,6 +447,7 @@ export class BlockStreamController {
       this.dirty.delete(id);
       this.dirtyBadgeState.delete(id);
       this.pendingResave.delete(id);
+      this.pluginGutters.delete(id);
       const m = this.mounted.get(id);
       if (m) {
         m.view.destroy();
@@ -464,6 +573,60 @@ export class BlockStreamController {
     return this.unlockedLeafPlaintext.get(blockId)?.get(opId) ?? null;
   }
 
+  private copyGutterValue(blockId: string, value: string): void {
+    const cur = this.blocks.find((b) => b.id === blockId);
+    if (cur?.is_locked) this.cb.onVaultActivity?.();
+    if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+      void navigator.clipboard
+        .writeText(value)
+        .then(() => {
+          this.cb.onFeedback?.(t("plugin.gutterCopied"));
+        })
+        .catch(() => {
+          this.cb.onFeedback?.(t("block.toastClipboardUnavailable"), true);
+        });
+    } else {
+      this.cb.onFeedback?.(t("block.toastClipboardUnavailable"), true);
+    }
+  }
+
+  setBlockGutterAnnotations(blockId: string, annotations: readonly GutterAnnotation[]): void {
+    const blk = this.blocks.find((b) => b.id === blockId);
+    if (!blk || !this.isEditable(blk)) return;
+    if (annotations.length === 0) {
+      this.pluginGutters.delete(blockId);
+    } else {
+      this.pluginGutters.set(blockId, [...annotations]);
+    }
+    if (this.getBlockViewMode(blockId) === "preview") {
+      this.setBlockViewMode(blockId, "source");
+    }
+    if (!this.mounted.has(blockId)) {
+      this.mountEditorForBlock(blk);
+    }
+    const m = this.mounted.get(blockId);
+    if (m) {
+      m.view.dispatch({
+        effects: SET_PLUGIN_GUTTER.of({
+          annotations: this.pluginGutters.get(blockId) ?? [],
+          onCopy: (val) => this.copyGutterValue(blockId, val),
+        }),
+      });
+    }
+  }
+
+  clearBlockGutterAnnotations(blockId: string): void {
+    this.pluginGutters.delete(blockId);
+    const m = this.mounted.get(blockId);
+    if (m) {
+      m.view.dispatch({ effects: SET_PLUGIN_GUTTER.of(EMPTY_GUTTER_SPEC) });
+    }
+  }
+
+  getBlockGutterAnnotations(blockId: string): readonly GutterAnnotation[] {
+    return this.pluginGutters.get(blockId) ?? [];
+  }
+
   /** Apply an authoritative server block (e.g. after format or conflict keep) replacing any local draft. */
   applyAuthoritativeBlock(updated: BlockDto, currentBufferId: string | null, decryptedContent?: string): void {
     if (updated.is_locked && decryptedContent !== undefined) {
@@ -514,6 +677,9 @@ export class BlockStreamController {
     for (const id of [...this.pendingResave.keys()]) {
       if (!nextIds.has(id)) this.pendingResave.delete(id);
     }
+    for (const id of [...this.pluginGutters.keys()]) {
+      if (!nextIds.has(id)) this.pluginGutters.delete(id);
+    }
     for (const [id, m] of [...this.mounted.entries()]) {
       if (!nextIds.has(id)) {
         m.view.destroy();
@@ -550,6 +716,7 @@ export class BlockStreamController {
       this.dirty.delete(id);
       this.dirtyBadgeState.delete(id);
       this.pendingResave.delete(id);
+      this.pluginGutters.delete(id);
       if (this.activeBlockId === id) this.activeBlockId = null;
     }
     list.sort((a, b) => (a.position < b.position ? -1 : a.position > b.position ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
@@ -855,6 +1022,7 @@ export class BlockStreamController {
     this.dirtyBadgeState.clear();
     this.saving.clear();
     this.pendingResave.clear();
+    this.pluginGutters.clear();
     this.streamAddBtnEl = null;
     this.streamShortcutHintsEl = null;
   }
@@ -1159,6 +1327,7 @@ export class BlockStreamController {
 
     this.streamShortcutHintsEl.append(
       mkHintItem(SHORTCUT_SWITCH_BLOCK_PAIR, t("shortcuts.hintSwitchBlock")),
+      mkHintItem(SHORTCUT_COMMAND_PALETTE, t("topbar.commands")),
       mkHintItem(SHORTCUT_CLIPBOARD, t("shortcuts.hintClipboard")),
       mkHintItem(SHORTCUT_SWITCH_BUFFER, t("shortcuts.hintBuffers")),
       mkHintItem(SHORTCUT_FIND, t("shortcuts.hintFind")),
@@ -1649,6 +1818,10 @@ export class BlockStreamController {
     copyRichSlot.className = "copy-rich-slot";
     menuList.appendChild(copyRichSlot);
 
+    const pluginActionsSlot = document.createElement("div");
+    pluginActionsSlot.className = "plugin-actions-slot";
+    menuList.appendChild(pluginActionsSlot);
+
     if (this.cb.onOpenHistory) {
       menuList.appendChild(
         mkOverflowMenuItem(
@@ -1795,6 +1968,7 @@ export class BlockStreamController {
       const isSameOpen = this.openOverflow?.menu === menuEl;
       this.closeOpenOverflow(false);
       if (isSameOpen) return;
+      this.populatePluginActionsSlot(pluginActionsSlot, block.id);
       if (supportsPopover) {
         try {
           (menuEl as HTMLElement & { showPopover(opts?: { source?: HTMLElement }): void }).showPopover({
@@ -2109,6 +2283,16 @@ export class BlockStreamController {
           return this.toggleBlockSourcePreview(block.id);
         },
       },
+      {
+        key: "Mod-k",
+        run: () => {
+          if (this.cb.onOpenCommandPalette) {
+            this.cb.onOpenCommandPalette();
+            return true;
+          }
+          return false;
+        },
+      },
     ]);
 
     const cspNonce = document.querySelector<HTMLMetaElement>('meta[name="csp-nonce"]')?.content ?? "";
@@ -2116,6 +2300,7 @@ export class BlockStreamController {
       ...(cspNonce ? [EditorView.cspNonce.of(cspNonce)] : []),
       ...myNoteCmExtensions,
       findHighlightField,
+      pluginGutterField,
       vimComp.of([]),
       bridgeKeymap,
       history(),
@@ -2201,6 +2386,15 @@ export class BlockStreamController {
         }),
       });
     }
+    const initialGutters = this.pluginGutters.get(block.id);
+    if (initialGutters && initialGutters.length > 0) {
+      view.dispatch({
+        effects: SET_PLUGIN_GUTTER.of({
+          annotations: initialGutters,
+          onCopy: (val) => this.copyGutterValue(block.id, val),
+        }),
+      });
+    }
 
     const initialLang = block.lang;
     void loadLangExtension(initialLang).then((ext) => {
@@ -2215,6 +2409,70 @@ export class BlockStreamController {
         }
       });
     }
+  }
+
+  private populatePluginActionsSlot(slotEl: HTMLElement, blockId: string): void {
+    slotEl.replaceChildren();
+    const cur = this.blocks.find((b) => b.id === blockId);
+    if (!cur) return;
+    const editable = this.isEditable(cur);
+    const actions = this.cb.getPluginActionsForBlock?.(cur, editable) ?? [];
+    const hasGutters = (this.pluginGutters.get(blockId)?.length ?? 0) > 0;
+    if (actions.length === 0 && !hasGutters) return;
+
+    for (const item of actions) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "menu-item plugin-menu-item";
+      btn.setAttribute("role", "menuitem");
+      btn.dataset.testid = `plugin-action-${item.pluginId}-${item.slot}-${item.actionId}`;
+      const lbl = document.createElement("span");
+      lbl.className = "menu-item-label";
+      lbl.textContent = item.title;
+      const meta = document.createElement("span");
+      meta.className = "menu-item-meta";
+      meta.textContent = item.pluginName;
+      btn.append(createIcon("terminal", "xs", "menu-item-icon"), lbl, meta);
+      if (item.disabledReason) {
+        btn.disabled = true;
+        btn.title = item.disabledReason;
+      } else {
+        btn.title = `${item.pluginName} · ${item.title}`;
+        btn.addEventListener("mousedown", (ev) => ev.preventDefault());
+        btn.addEventListener("click", () => {
+          this.closeOpenOverflow(false);
+          const latest = this.blocks.find((b) => b.id === blockId);
+          if (latest) {
+            void this.cb.onInvokePluginAction?.(latest, item);
+          }
+        });
+      }
+      slotEl.appendChild(btn);
+    }
+
+    if (hasGutters) {
+      const clearBtn = document.createElement("button");
+      clearBtn.type = "button";
+      clearBtn.className = "menu-item";
+      clearBtn.setAttribute("role", "menuitem");
+      clearBtn.dataset.testid = `clear-gutter-${blockId}`;
+      clearBtn.title = t("plugin.clearGutter");
+      const lbl = document.createElement("span");
+      lbl.className = "menu-item-label";
+      lbl.textContent = t("plugin.clearGutter");
+      clearBtn.append(createIcon("eraser", "xs", "menu-item-icon"), lbl);
+      clearBtn.addEventListener("mousedown", (ev) => ev.preventDefault());
+      clearBtn.addEventListener("click", () => {
+        this.closeOpenOverflow(false);
+        this.clearBlockGutterAnnotations(blockId);
+      });
+      slotEl.appendChild(clearBtn);
+    }
+
+    const sep = document.createElement("div");
+    sep.className = "menu-sep";
+    sep.setAttribute("role", "separator");
+    slotEl.appendChild(sep);
   }
 
   private syncCardHeaderControls(card: HTMLElement, block: BlockDto): void {
