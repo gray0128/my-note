@@ -1,0 +1,31 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "mynote-s-mt-1-multi-tenant",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-01-15",
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "SYNC_DO",
+        "class_name": "LazySpaceDO"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["LazySpaceDO"]
+    }
+  ],
+  "r2_buckets": [
+    {
+      "binding": "ARCHIVE_BUCKET",
+      "bucket_name": "mynote-s-mt-1-spike-archive"
+    }
+  ],
+  "vars": {
+    "DAILY_ARCHIVE_INTERVAL_MS": "86400000",
+    "T_GRACE_MIN_MS": "86400000",
+    "PAIRING_TTL_MS": "600000"
+  }
+}

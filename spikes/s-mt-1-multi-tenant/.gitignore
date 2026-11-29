@@ -1,0 +1,4 @@
+node_modules/
+.wrangler/
+rust-ed25519/target/
+vectors/webcrypto_generated.json
