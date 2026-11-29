@@ -501,7 +501,12 @@ pub(crate) fn run_reactor_event_sync(state: &DaemonState, ev: &IpcSubscribeEvent
             let ctx_block_id = block_ctx.as_ref().map(|d| d.id.as_str());
             let ctx_buffer_id = block_ctx.as_ref().map(|d| d.buffer_id.as_str());
 
-            let outcome = match state.plugin_host.invoke_installed_plugin(
+            if let Err(err) = state.plugin_host.reserve_reactor_slot(&manifest.id) {
+                state.plugin_host.record_reactor_error(&manifest.id, &err);
+                break;
+            }
+
+            let outcome = match state.plugin_host.invoke_installed_plugin_prechecked(
                 &manifest,
                 &plugin_dir,
                 &InstalledInvokeParams {
@@ -521,6 +526,7 @@ pub(crate) fn run_reactor_event_sync(state: &DaemonState, ev: &IpcSubscribeEvent
                 Ok(out) => out,
                 Err(err) => {
                     state.plugin_host.record_reactor_error(&manifest.id, &err);
+                    state.plugin_host.record_reactor_invocation_done(&manifest.id);
                     break;
                 }
             };
@@ -551,6 +557,7 @@ pub(crate) fn run_reactor_event_sync(state: &DaemonState, ev: &IpcSubscribeEvent
                     state.plugin_host.record_reactor_error(&manifest.id, &err);
                 }
             }
+            state.plugin_host.record_reactor_invocation_done(&manifest.id);
         }
     }
 }

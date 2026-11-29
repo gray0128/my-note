@@ -252,6 +252,7 @@ pub struct WasmPluginHost {
     data_dir_override: Option<PathBuf>,
     engine: OnceLock<Engine>,
     module_cache: Mutex<HashMap<PathBuf, CachedWasmModule>>,
+    cached_device_id: Mutex<Option<(PathBuf, String)>>,
     options_lock: Mutex<()>,
     instantiation_count: AtomicUsize,
     compilation_count: AtomicUsize,
@@ -287,6 +288,7 @@ impl WasmPluginHost {
             data_dir_override: None,
             engine: OnceLock::new(),
             module_cache: Mutex::new(HashMap::new()),
+            cached_device_id: Mutex::new(None),
             options_lock: Mutex::new(()),
             instantiation_count: AtomicUsize::new(0),
             compilation_count: AtomicUsize::new(0),
@@ -300,6 +302,7 @@ impl WasmPluginHost {
             data_dir_override: None,
             engine: OnceLock::new(),
             module_cache: Mutex::new(HashMap::new()),
+            cached_device_id: Mutex::new(None),
             options_lock: Mutex::new(()),
             instantiation_count: AtomicUsize::new(0),
             compilation_count: AtomicUsize::new(0),
@@ -313,6 +316,7 @@ impl WasmPluginHost {
             data_dir_override: Some(data_dir),
             engine: OnceLock::new(),
             module_cache: Mutex::new(HashMap::new()),
+            cached_device_id: Mutex::new(None),
             options_lock: Mutex::new(()),
             instantiation_count: AtomicUsize::new(0),
             compilation_count: AtomicUsize::new(0),
@@ -326,6 +330,7 @@ impl WasmPluginHost {
             data_dir_override: Some(data_dir),
             engine: OnceLock::new(),
             module_cache: Mutex::new(HashMap::new()),
+            cached_device_id: Mutex::new(None),
             options_lock: Mutex::new(()),
             instantiation_count: AtomicUsize::new(0),
             compilation_count: AtomicUsize::new(0),
@@ -378,6 +383,31 @@ impl WasmPluginHost {
         self.exec_host
             .reactor_limiter()
             .record_runtime_error(plugin_id, err);
+    }
+
+    pub fn reserve_reactor_slot(&self, plugin_id: &PluginId) -> Result<(), CoreError> {
+        self.exec_host.reactor_limiter().check_and_reserve(plugin_id)
+    }
+
+    pub fn record_reactor_invocation_done(&self, plugin_id: &PluginId) {
+        self.exec_host
+            .reactor_limiter()
+            .record_invocation_completed(plugin_id);
+    }
+
+    fn resolve_cached_device_id(&self, data_dir: Option<&Path>) -> Option<String> {
+        let dir = data_dir?;
+        {
+            let guard = self.cached_device_id.lock().unwrap();
+            if let Some((cached_dir, cached_id)) = guard.as_ref() {
+                if cached_dir == dir {
+                    return Some(cached_id.clone());
+                }
+            }
+        }
+        let dev_id = mynote_store::LocalStore::read_device_id_if_initialized(dir)?.to_string();
+        *self.cached_device_id.lock().unwrap() = Some((dir.to_path_buf(), dev_id.clone()));
+        Some(dev_id)
     }
 
     pub fn shutdown(&self) {
@@ -1047,6 +1077,27 @@ impl WasmPluginHost {
         plugin_dir: &Path,
         params: &InstalledInvokeParams<'_>,
     ) -> Result<WasmInvokeOutcome, CoreError> {
+        self.invoke_installed_plugin_inner(manifest, plugin_dir, params, true)
+    }
+
+    /// Execute an installed Tier 1 plugin when the caller (`run_reactor_event_sync`) manages
+    /// `reserve_reactor_slot` before execution and `record_reactor_invocation_done` after SQLite commit.
+    pub fn invoke_installed_plugin_prechecked(
+        &self,
+        manifest: &PluginManifestV1,
+        plugin_dir: &Path,
+        params: &InstalledInvokeParams<'_>,
+    ) -> Result<WasmInvokeOutcome, CoreError> {
+        self.invoke_installed_plugin_inner(manifest, plugin_dir, params, false)
+    }
+
+    fn invoke_installed_plugin_inner(
+        &self,
+        manifest: &PluginManifestV1,
+        plugin_dir: &Path,
+        params: &InstalledInvokeParams<'_>,
+        manage_reactor_limiter: bool,
+    ) -> Result<WasmInvokeOutcome, CoreError> {
         if params.is_locked {
             return Err(CoreError::new(
                 ErrorCode::BlockLocked,
@@ -1058,10 +1109,24 @@ impl WasmPluginHost {
             ));
         }
 
-        if params.slot == PluginSlot::Reactor {
-            self.exec_host.reactor_limiter().check_and_record(&manifest.id)?;
+        let track_reactor_completion = manage_reactor_limiter && params.slot == PluginSlot::Reactor;
+        if track_reactor_completion {
+            self.reserve_reactor_slot(&manifest.id)?;
         }
 
+        let outcome = self.execute_installed_plugin_body(manifest, plugin_dir, params);
+        if track_reactor_completion {
+            self.record_reactor_invocation_done(&manifest.id);
+        }
+        outcome
+    }
+
+    fn execute_installed_plugin_body(
+        &self,
+        manifest: &PluginManifestV1,
+        plugin_dir: &Path,
+        params: &InstalledInvokeParams<'_>,
+    ) -> Result<WasmInvokeOutcome, CoreError> {
         let effective_dir = self.effective_data_dir();
         let merged_args = mynote_store::merge_tier1_invocation_args(
             effective_dir.as_deref(),
@@ -1097,6 +1162,7 @@ impl WasmPluginHost {
                 res
             }
             PluginRuntime::Exec { .. } => {
+                let cached_dev_id = self.resolve_cached_device_id(effective_dir.as_deref());
                 let exec_out = self.exec_host.invoke_exec_plugin(
                     manifest,
                     plugin_dir,
@@ -1113,7 +1179,7 @@ impl WasmPluginHost {
                         event: params.event,
                         merged_args: &merged_args,
                         data_dir: effective_dir.as_deref(),
-                        device_id: None,
+                        device_id: cached_dev_id.as_deref(),
                     },
                 )?;
                 Ok(WasmInvokeOutcome {

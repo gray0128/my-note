@@ -1242,7 +1242,7 @@ impl ReactorRateLimiter {
         }
     }
 
-    pub fn check_and_record(&self, plugin_id: &PluginId) -> Result<usize, CoreError> {
+    pub fn check_and_reserve(&self, plugin_id: &PluginId) -> Result<(), CoreError> {
         let now = Instant::now();
         let mut guard = self.buckets.lock().unwrap();
         let bucket = guard
@@ -1274,8 +1274,24 @@ impl ReactorRateLimiter {
         }
 
         bucket.timestamps.push_back(now);
+        Ok(())
+    }
+
+    pub fn record_invocation_completed(&self, plugin_id: &PluginId) -> usize {
+        let mut guard = self.buckets.lock().unwrap();
+        let bucket = guard
+            .entry(plugin_id.as_str().to_string())
+            .or_insert_with(|| ReactorBucket {
+                timestamps: VecDeque::new(),
+                stats: ReactorPluginStats::default(),
+            });
         bucket.stats.invocations += 1;
-        Ok(bucket.stats.invocations)
+        bucket.stats.invocations
+    }
+
+    pub fn check_and_record(&self, plugin_id: &PluginId) -> Result<usize, CoreError> {
+        self.check_and_reserve(plugin_id)?;
+        Ok(self.record_invocation_completed(plugin_id))
     }
 
     pub fn record_runtime_error(&self, plugin_id: &PluginId, err: &CoreError) {
