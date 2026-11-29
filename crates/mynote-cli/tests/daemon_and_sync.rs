@@ -172,6 +172,7 @@ async fn sec05_host_origin_cookie_and_ticket_enforcement() {
         .to_string();
     assert!(csp.contains("default-src 'none'"));
     assert!(csp.contains("script-src 'self' 'wasm-unsafe-eval'"));
+    assert!(csp.contains("worker-src 'self'"));
     assert!(csp.contains("frame-ancestors 'none'"));
     assert!(!csp.contains("'unsafe-inline'"));
     let html_body = html_res.text().await.unwrap();

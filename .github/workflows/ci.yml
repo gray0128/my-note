@@ -226,7 +226,7 @@ jobs:
           cargo check -p mynote-wasm --target wasm32-unknown-unknown --no-default-features --features pwa
 
   m2-e2e-security:
-    name: M2, M3 & M4 Security & Render Audits (PTY Vault + Chromium/WebKit SEC-03/06/08/09 + Pele + History + Clip)
+    name: M2-M5 Security & Render Audits (PTY Vault + Chromium/WebKit SEC-03/06/08/09/10 + Pele + History + Clip + Plugins)
     needs: [web-checks]
     runs-on: ubuntu-latest
     timeout-minutes: 25
@@ -279,3 +279,5 @@ jobs:
         run: python3 tests/e2e/test_ui_cdp_equivalence.py
       - name: Run M4 Clipboard Chromium & WebKit SEC-08 / SEC-09 E2E Audit
         run: python3 tests/e2e/test_m4_clip_sec08_sec09.py
+      - name: Run M5 Desktop Plugin Worker & Declarative View SEC-10 Audit (Chromium & WebKit)
+        run: python3 tests/e2e/test_m5_sec10_plugins.py

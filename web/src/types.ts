@@ -308,3 +308,142 @@ export type LocalWsFrame =
     }
   | AlertFrame;
 
+// ---------- M5 Plugin Domain Contracts (`docs/data-structures.md` §2.3 & `interface-contracts.md` §3.2) ----------
+
+export type PluginSlot = "transform" | "command" | "inspector" | "reactor";
+export type PluginRuntimeKind = "wasm" | "exec";
+export type ToastLevel = "info" | "success" | "warning" | "error";
+export type PluginOptionKind = "string" | "number" | "boolean" | "secret";
+
+export interface GutterAnnotation {
+  readonly line: number;
+  readonly text: string;
+  readonly copy?: string;
+}
+
+export interface KvEntry {
+  readonly key: string;
+  readonly value: string;
+}
+
+export type DeclarativeView =
+  | { readonly kind: "markdown"; readonly markdown: string }
+  | { readonly kind: "mermaid"; readonly source: string }
+  | {
+      readonly kind: "diff";
+      readonly before: string;
+      readonly after: string;
+      readonly before_label?: string;
+      readonly after_label?: string;
+    }
+  | {
+      readonly kind: "table";
+      readonly columns: readonly string[];
+      readonly rows: readonly (readonly string[])[];
+    }
+  | { readonly kind: "kv"; readonly items: readonly KvEntry[] }
+  | { readonly kind: "code"; readonly lang: string; readonly code: string };
+
+export type PluginResult =
+  | { readonly kind: "noop" }
+  | { readonly kind: "toast"; readonly level: ToastLevel; readonly message: string }
+  | { readonly kind: "replace_content"; readonly content: string; readonly lang?: string }
+  | {
+      readonly kind: "insert_block";
+      readonly buffer?: string;
+      readonly after_block_id?: string;
+      readonly lang: string;
+      readonly content: string;
+    }
+  | { readonly kind: "gutter"; readonly annotations: readonly GutterAnnotation[] }
+  | { readonly kind: "view"; readonly title: string; readonly view: DeclarativeView };
+
+export interface PluginOptionDef {
+  readonly key: string;
+  readonly kind: PluginOptionKind;
+  readonly label?: string;
+  readonly default?: unknown;
+  readonly required?: boolean;
+}
+
+export interface TransformContribution {
+  readonly id: string;
+  readonly title: string;
+  readonly languages?: readonly string[];
+}
+
+export interface CommandContribution {
+  readonly id: string;
+  readonly title: string;
+  readonly languages?: readonly string[];
+}
+
+export interface InspectorContribution {
+  readonly id: string;
+  readonly title: string;
+  readonly languages?: readonly string[];
+  readonly mode?: "gutter" | "view";
+}
+
+export interface ReactorContribution {
+  readonly id: string;
+  readonly events: readonly string[];
+  readonly debounce_ms?: number;
+}
+
+export interface PluginContributes {
+  readonly transforms?: readonly TransformContribution[];
+  readonly commands?: readonly CommandContribution[];
+  readonly inspectors?: readonly InspectorContribution[];
+  readonly reactors?: readonly ReactorContribution[];
+}
+
+export interface PluginDiagnostic {
+  readonly plugin_id?: string;
+  readonly manifest_path: string;
+  readonly code: string;
+  readonly message: string;
+}
+
+export interface PluginSummaryDto {
+  readonly id: string;
+  readonly name: string;
+  readonly version: string;
+  readonly description?: string;
+  readonly runtime: PluginRuntimeKind;
+  readonly tier2_capable: boolean;
+  readonly slots: readonly PluginSlot[];
+  readonly contributes: PluginContributes;
+  readonly options: readonly PluginOptionDef[];
+  readonly wasm_size_bytes?: number;
+  readonly memory_limit_bytes?: number;
+  readonly status: string;
+}
+
+export interface PluginDiscoveryReport {
+  readonly plugins_dir: string | null;
+  readonly plugins: readonly PluginSummaryDto[];
+  readonly errors: readonly PluginDiagnostic[];
+}
+
+export interface PluginInvokeInput {
+  readonly slot?: PluginSlot;
+  readonly action_or_command_id?: string;
+  readonly block_id?: string;
+  readonly expected_heads?: readonly string[];
+  readonly args?: Readonly<Record<string, unknown>>;
+  readonly content?: string;
+  readonly lang?: string;
+}
+
+export interface PluginInvokeResponse {
+  readonly plugin_id: string;
+  readonly slot: PluginSlot;
+  readonly action: string;
+  readonly actor: string;
+  readonly result: PluginResult;
+  readonly receipt: Record<string, unknown> | null;
+  readonly block?: BlockDto;
+}
+
+

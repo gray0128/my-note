@@ -1,0 +1,848 @@
+#!/usr/bin/env python3
+"""
+M5-P3 SEC-10 & Tier 2 Web Worker Plugin Sandbox E2E Audit (Chromium & WebKit).
+
+Verifies against a real `mynote daemon --port 0 --no-cloud-sync`:
+1. Daemon HTTP CSP explicitly enforces `default-src 'none'; script-src 'self' 'wasm-unsafe-eval';
+   worker-src 'self';` with zero `'unsafe-inline'`.
+2. Malicious `.wasm` plugins returning `<script>` / `<img onerror>` / `<foreignObject>` / `javascript:`
+   / inline `style=` across ALL 6 `DeclarativeView` kinds (`markdown`, `mermaid`, `diff`, `table`,
+   `kv`, `code`) plus `gutter` and `toast` produce:
+   - 0 XSS executions (`window.__xssExecuted === false`),
+   - 0 forbidden DOM tags (`script`, `iframe`, `object`, `embed`, `form`, `foreignobject`, `style`, `img`),
+   - 0 `on*` event attributes or inline `style=` attributes,
+   - 0 external network requests,
+   - 0 `securitypolicyviolation` events and 0 `console.error` / `pageerror` in BOTH Chromium and WebKit.
+3. Unlocked Tier 2 Vault blocks execute `calc` and `json-inspect` `.wasm` plugins strictly inside the
+   dedicated `'self'` Web Worker via `GET /v1/local/plugins/:id/module.wasm`:
+   - 0 requests to `/v1/local/plugins/:id/invoke` or `/v1/local/format`,
+   - 0 occurrences of Tier 2 plaintext canary or Vault passphrase in ANY Daemon HTTP traffic,
+     Daemon stdout/stderr logs, or SQLite `.db` / `.db-wal` / `.db-shm` / `mirror/`,
+   - 0 `VKEK` / `MNW1` / `WasmVaultSession` fields sent over `Worker.postMessage`,
+   - Local `WasmVaultSession.encryptUpdate` encrypts `replace_content` to `mnb1_b64` with `actor = "plugin:<id>"`,
+   - `visibilitychange -> "hidden"` immediately wipes Tier 2 plugin views, gutter pills, and Worker RAM.
+4. Infinite-loop `.wasm` and OOM-grow-bomb `.wasm` plugins fail deterministically inside the Worker
+   (`worker.terminate()` -> `PLUGIN_RESOURCE_EXCEEDED`) without freezing the CodeMirror 6 editor,
+   and subsequent plugin calls recover cleanly on a fresh Worker.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+import time
+import urllib.parse
+import urllib.request
+from pathlib import Path
+from playwright.sync_api import sync_playwright
+
+ROOT = Path(__file__).resolve().parents[2]
+BIN = ROOT / "target" / "debug" / "mynote"
+REPO_PLUGINS = ROOT / "plugins"
+LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1", "[::1]"}
+MOD_KEY = "ControlOrMeta"
+
+INIT_HARNESS_JS = """(() => {
+  window.__xssExecuted = false;
+  const tripXss = () => { window.__xssExecuted = true; };
+  try { window.alert = tripXss; } catch {}
+  try { window.confirm = tripXss; } catch {}
+  try { window.prompt = tripXss; } catch {}
+
+  window.__cspViolations = [];
+  document.addEventListener("securitypolicyviolation", (e) => {
+    window.__cspViolations.push({
+      directive: e.violatedDirective,
+      effective: e.effectiveDirective,
+      blocked: e.blockedURI,
+      sample: e.sample || "",
+    });
+  });
+
+  window.__workerMessages = [];
+  window.__workerCreatedCount = 0;
+  window.__workerTerminatedCount = 0;
+  const OrigWorker = window.Worker;
+  window.Worker = function PatchedWorker(url, opts) {
+    window.__workerCreatedCount++;
+    const w = new OrigWorker(url, opts);
+    const origPost = w.postMessage.bind(w);
+    w.postMessage = function(msg, transfer) {
+      try {
+        const keys = msg && typeof msg === "object" ? Object.keys(msg) : [];
+        const serialized = JSON.stringify(msg, (k, v) => {
+          if (v instanceof Uint8Array || ArrayBuffer.isView(v)) {
+            return `[Uint8Array:${v.byteLength}]`;
+          }
+          if (v instanceof ArrayBuffer) {
+            return `[ArrayBuffer:${v.byteLength}]`;
+          }
+          return v;
+        });
+        window.__workerMessages.push({ keys, serialized });
+      } catch (err) {
+        window.__workerMessages.push({ keys: ["<unserializable>"], serialized: String(err) });
+      }
+      return transfer ? origPost(msg, transfer) : origPost(msg);
+    };
+    const origTerm = w.terminate.bind(w);
+    w.terminate = function() {
+      window.__workerTerminatedCount++;
+      return origTerm();
+    };
+    return w;
+  };
+  window.Worker.prototype = OrigWorker.prototype;
+
+  window.__clipboardWrites = [];
+  Object.defineProperty(navigator, "clipboard", {
+    configurable: true,
+    value: {
+      async writeText(text) {
+        window.__clipboardWrites.push(String(text));
+      },
+      async write(items) {
+        window.__clipboardWrites.push(`[ClipboardItem:${items.length}]`);
+      },
+    },
+  });
+})();"""
+
+DOM_SEC10_AUDIT_JS = """(selectors) => {
+  const forbiddenTags = new Set([
+    "script", "iframe", "object", "embed", "form", "foreignobject", "style", "img"
+  ]);
+  const findings = [];
+  for (const sel of selectors) {
+    for (const root of document.querySelectorAll(sel)) {
+      const all = [root, ...root.querySelectorAll("*")];
+      for (const el of all) {
+        const tag = el.localName.toLowerCase();
+        const isCmWidgetBuffer =
+          tag === "img" &&
+          el.classList.contains("cm-widgetBuffer") &&
+          Boolean(el.closest(".cm-editor")) &&
+          el.getAttribute("src") === null;
+        if (forbiddenTags.has(tag) && !isCmWidgetBuffer) {
+          findings.push({ kind: "tag", sel, tag });
+        }
+        const insideCmInternal = Boolean(el.closest(".cm-editor")) && !el.classList.contains("cm-plugin-gutter-pill");
+        for (const attr of Array.from(el.attributes)) {
+          const name = attr.name.toLowerCase();
+          if (name.startsWith("on")) {
+            findings.push({ kind: "event_attr", sel, tag, attr: attr.name });
+          }
+          if (name === "style" && !insideCmInternal) {
+            findings.push({ kind: "inline_style", sel, tag, value: attr.value.slice(0, 80) });
+          }
+          if (name === "href" || name === "src" || name === "xlink:href") {
+            if (/^\\s*(?:javascript|vbscript|data):/i.test(attr.value)) {
+              findings.push({ kind: "unsafe_uri", sel, tag, attr: attr.name, value: attr.value.slice(0, 80) });
+            }
+          }
+        }
+      }
+    }
+  }
+  return findings;
+}"""
+
+
+def uleb(n: int) -> bytes:
+    out = bytearray()
+    v = n
+    while True:
+        b = v & 0x7F
+        v >>= 7
+        if v != 0:
+            b |= 0x80
+        out.append(b)
+        if v == 0:
+            return bytes(out)
+
+
+def sleb64(val: int) -> bytes:
+    out = bytearray()
+    v = val
+    while True:
+        byte = v & 0x7F
+        v >>= 7
+        sign_bit = (byte & 0x40) != 0
+        if (v == 0 and not sign_bit) or (v == -1 and sign_bit):
+            out.append(byte)
+            return bytes(out)
+        out.append(byte | 0x80)
+
+
+def wasm_section(sec_id: int, body: bytes) -> bytes:
+    return bytes([sec_id]) + uleb(len(body)) + body
+
+
+def wasm_str(s: str) -> bytes:
+    raw = s.encode("utf-8")
+    return uleb(len(raw)) + raw
+
+
+def build_zero_import_wasm(
+    payload_obj: dict | None = None,
+    *,
+    mem_flags: int = 0x01,
+    min_pages: int = 2,
+    max_pages: int = 16,
+    invoke_body: bytes | None = None,
+) -> bytes:
+    resp_bytes = json.dumps(payload_obj or {"kind": "noop"}).encode("utf-8")
+    data_offset = 256
+    packed = (data_offset << 32) | len(resp_bytes)
+    if packed >= (1 << 63):
+        packed -= 1 << 64
+
+    type_sec = wasm_section(
+        1,
+        bytes(
+            [
+                4,
+                0x60, 0x00, 0x01, 0x7F,
+                0x60, 0x01, 0x7F, 0x01, 0x7F,
+                0x60, 0x02, 0x7F, 0x7F, 0x01, 0x7E,
+                0x60, 0x02, 0x7F, 0x7F, 0x00,
+            ]
+        ),
+    )
+    func_sec = wasm_section(3, bytes([4, 0, 1, 2, 3]))
+    mem_entry = (
+        bytes([mem_flags]) + uleb(min_pages) + uleb(max_pages)
+        if (mem_flags & 0x01)
+        else bytes([mem_flags]) + uleb(min_pages)
+    )
+    mem_sec = wasm_section(5, bytes([1]) + mem_entry)
+    export_sec = wasm_section(
+        7,
+        bytes([5])
+        + wasm_str("memory") + bytes([0x02, 0x00])
+        + wasm_str("mynote_abi_version") + bytes([0x00, 0x00])
+        + wasm_str("mynote_alloc") + bytes([0x00, 0x01])
+        + wasm_str("mynote_invoke") + bytes([0x00, 0x02])
+        + wasm_str("mynote_dealloc") + bytes([0x00, 0x03]),
+    )
+    fn0 = bytes([0x00, 0x41, 0x01, 0x0B])
+    fn1 = bytes([0x00, 0x20, 0x00, 0x41, 0x80, 0x80, 0x04, 0x4C, 0x04, 0x7F, 0x41, 0x80, 0x80, 0x04, 0x05, 0x41, 0x00, 0x0B, 0x0B])
+    fn2 = invoke_body if invoke_body is not None else (bytes([0x00, 0x42]) + sleb64(packed) + bytes([0x0B]))
+    fn3 = bytes([0x00, 0x0B])
+    code_body = (
+        bytes([4])
+        + uleb(len(fn0)) + fn0
+        + uleb(len(fn1)) + fn1
+        + uleb(len(fn2)) + fn2
+        + uleb(len(fn3)) + fn3
+    )
+    code_sec = wasm_section(10, code_body)
+    data_sec = wasm_section(
+        11,
+        bytes([1, 0x00, 0x41]) + sleb64(data_offset) + bytes([0x0B]) + uleb(len(resp_bytes)) + resp_bytes,
+    )
+    return b"\x00asm\x01\x00\x00\x00" + type_sec + func_sec + mem_sec + export_sec + code_sec + data_sec
+
+
+def write_wasm_plugin(
+    plugins_dir: Path,
+    plugin_id: str,
+    title: str,
+    wasm_bytes: bytes,
+    *,
+    slot: str = "inspector",
+    action_id: str = "run",
+) -> None:
+    pdir = plugins_dir / plugin_id
+    pdir.mkdir(parents=True, exist_ok=True)
+    (pdir / "mod.wasm").write_bytes(wasm_bytes)
+    contrib_section = {
+        "inspector": "inspectors",
+        "transform": "transforms",
+        "command": "commands",
+    }[slot]
+    manifest = f"""schema_version = 1
+id = "{plugin_id}"
+name = "{title}"
+version = "0.1.0"
+slots = ["{slot}"]
+
+[runtime]
+runtime = "wasm"
+module_rel_path = "mod.wasm"
+fuel_limit = 5_000_000
+memory_limit_bytes = 16_777_216
+tier2_capable = true
+
+[[contributes.{contrib_section}]]
+id = "{action_id}"
+title = "{title}"
+"""
+    (pdir / "plugin.toml").write_text(manifest, encoding="utf-8")
+
+
+def setup_test_plugins_dir(base_dir: Path) -> Path:
+    plugins_dir = base_dir / "plugins"
+    plugins_dir.mkdir(parents=True, exist_ok=True)
+    # Copy real reference plugins (calc + json-inspect)
+    shutil.copytree(REPO_PLUGINS / "calc", plugins_dir / "calc")
+    shutil.copytree(REPO_PLUGINS / "json-inspect", plugins_dir / "json-inspect")
+
+    xss_vector = (
+        '<script>window.__xssExecuted=true</script>'
+        '<img src="https://evil.example/exfil.png" onerror="window.__xssExecuted=true">'
+        '<svg onload="window.__xssExecuted=true"><foreignObject>'
+        '<iframe src="https://evil.example/frame"></iframe></foreignObject></svg>'
+        '<a href="javascript:window.__xssExecuted=true" style="color:red">evil</a>'
+    )
+
+    evil_views = [
+        (
+            "evil-md",
+            "Evil Markdown View",
+            {
+                "kind": "view",
+                "title": f"MD {xss_vector}",
+                "view": {
+                    "kind": "markdown",
+                    "markdown": f"# Evil\n\n{xss_vector}\n\n![track](https://evil.example/pixel.gif)\n\n[js](javascript:window.__xssExecuted=true)",
+                },
+            },
+        ),
+        (
+            "evil-mermaid",
+            "Evil Mermaid View",
+            {
+                "kind": "view",
+                "title": "Mermaid SEC-10",
+                "view": {
+                    "kind": "mermaid",
+                    "source": 'graph TD\n  A["<script>window.__xssExecuted=true</script>"] --> B["<foreignObject><iframe></iframe></foreignObject>"]\n  click A "javascript:window.__xssExecuted=true"',
+                },
+            },
+        ),
+        (
+            "evil-diff",
+            "Evil Diff View",
+            {
+                "kind": "view",
+                "title": "Diff SEC-10",
+                "view": {
+                    "kind": "diff",
+                    "before": f"old\n{xss_vector}",
+                    "after": f"new\n{xss_vector}",
+                    "before_label": xss_vector,
+                    "after_label": xss_vector,
+                },
+            },
+        ),
+        (
+            "evil-table",
+            "Evil Table View",
+            {
+                "kind": "view",
+                "title": "Table SEC-10",
+                "view": {
+                    "kind": "table",
+                    "columns": ["col1", xss_vector],
+                    "rows": [["row1", xss_vector]],
+                },
+            },
+        ),
+        (
+            "evil-kv",
+            "Evil KV View",
+            {
+                "kind": "view",
+                "title": "KV SEC-10",
+                "view": {
+                    "kind": "kv",
+                    "items": [{"key": xss_vector, "value": xss_vector}],
+                },
+            },
+        ),
+        (
+            "evil-code",
+            "Evil Code View",
+            {
+                "kind": "view",
+                "title": "Code SEC-10",
+                "view": {
+                    "kind": "code",
+                    "lang": f"json {xss_vector}",
+                    "code": xss_vector,
+                },
+            },
+        ),
+        (
+            "evil-gutter",
+            "Evil Gutter Pill",
+            {
+                "kind": "gutter",
+                "annotations": [{"line": 1, "text": f"= {xss_vector}", "copy": "SAFE_COPY_42"}],
+            },
+        ),
+        (
+            "evil-toast",
+            "Evil Toast",
+            {
+                "kind": "toast",
+                "level": "warning",
+                "message": f"Toast {xss_vector}",
+            },
+        ),
+    ]
+
+    for pid, title, payload in evil_views:
+        write_wasm_plugin(plugins_dir, pid, title, build_zero_import_wasm(payload))
+
+    # Infinite-loop WASM module: loop (void) br 0 end; i64.const 0; end (valid i64 return signature)
+    loop_wasm = build_zero_import_wasm(invoke_body=bytes([0x00, 0x03, 0x40, 0x0C, 0x00, 0x0B, 0x42, 0x00, 0x0B]))
+    write_wasm_plugin(plugins_dir, "loop-bomb", "Infinite Loop Bomb", loop_wasm)
+
+    # Unbounded memory.grow(1024) OOM bomb (64 MiB attempt; Section-5 clamp forces -1 -> trap)
+    grow_trap_body = bytes(
+        [
+            0x00,
+            0x41, 0x80, 0x08,  # i32.const 1024 (64 MiB)
+            0x40, 0x00,        # memory.grow 0
+            0x41, 0x00,
+            0x48,              # i32.lt_s
+            0x04, 0x40,        # if
+            0x00,              # unreachable
+            0x0B,
+            0x42, 0x00,
+            0x0B,
+        ]
+    )
+    oom_wasm = build_zero_import_wasm(mem_flags=0x00, min_pages=1, invoke_body=grow_trap_body)
+    write_wasm_plugin(plugins_dir, "oom-bomb", "OOM Grow Bomb", oom_wasm)
+
+    return plugins_dir
+
+
+def wait_for_open_url(data_dir: Path, env: dict[str, str], timeout_s: float = 15.0) -> tuple[str, int]:
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        proc = subprocess.run(
+            [str(BIN), "--data-dir", str(data_dir), "--json", "open"],
+            text=True,
+            capture_output=True,
+            env=env,
+            timeout=10,
+        )
+        if proc.returncode == 0:
+            j = json.loads(proc.stdout)
+            return j["data"]["url"], int(j["data"]["port"])
+        time.sleep(0.15)
+    raise RuntimeError("timed out waiting for mynote daemon OpenTicket")
+
+
+def scan_files_for_secrets(paths: list[Path], needles: list[bytes]) -> list[tuple[str, str]]:
+    hits: list[tuple[str, str]] = []
+    for root in paths:
+        if root.is_file():
+            targets = [root]
+        elif root.is_dir():
+            targets = [p for p in root.rglob("*") if p.is_file()]
+        else:
+            continue
+        for p in targets:
+            data = p.read_bytes()
+            for n in needles:
+                if n in data:
+                    hits.append((str(p), n.decode("utf-8", errors="replace")))
+    return hits
+
+
+def run_cmd_palette_plugin(page, plugin_id: str, slot: str, action_id: str) -> None:
+    page.keyboard.press(f"{MOD_KEY}+k")
+    page.wait_for_selector('[data-testid="cmd-palette-modal"]', state="visible", timeout=8000)
+    page.fill('[data-testid="cmd-palette-input"]', plugin_id)
+    selector = f'[data-testid="cmd-item-plugin-{plugin_id}-{slot}-{action_id}"]'
+    page.wait_for_selector(selector, state="visible", timeout=8000)
+    page.click(selector)
+
+
+def audit_engine(p, engine_name: str, data_dir: Path, plugins_dir: Path, daemon_log_path: Path) -> None:
+    env = os.environ.copy()
+    env["MYNOTE_PLUGINS_DIR"] = str(plugins_dir)
+
+    open_url, port = wait_for_open_url(data_dir, env)
+
+    # Create fresh blocks for this engine run
+    add_t1 = subprocess.run(
+        [str(BIN), "--data-dir", str(data_dir), "--json", "add", "10 + 32", "--lang", "calc"],
+        text=True,
+        capture_output=True,
+        env=env,
+        check=True,
+        timeout=10,
+    )
+    t1_blk_id = json.loads(add_t1.stdout)["data"]["block_id"]
+
+    add_t2 = subprocess.run(
+        [str(BIN), "--data-dir", str(data_dir), "--json", "add", "initial-tier2-seed", "--lang", "calc"],
+        text=True,
+        capture_output=True,
+        env=env,
+        check=True,
+        timeout=10,
+    )
+    t2_blk_id = json.loads(add_t2.stdout)["data"]["block_id"]
+
+    passphrase = "SEC10-Vault-Passphrase-99!"
+    t2_calc_canary = f"SEC10_T2_CALC_{engine_name.upper()}_88421"
+    t2_json_canary = f"SEC10_T2_JSON_{engine_name.upper()}_99102"
+
+    external_requests: list[str] = []
+    invoke_urls: list[str] = []
+    format_urls: list[str] = []
+    wasm_fetch_urls: list[str] = []
+    observed_http_bodies: list[tuple[str, str]] = []
+    console_errors: list[str] = []
+    csp_headers: list[str] = []
+
+    browser_type = getattr(p, engine_name)
+    browser = browser_type.launch()
+    try:
+        context = browser.new_context(viewport={"width": 1280, "height": 860}, locale="en-US")
+        context.add_init_script(INIT_HARNESS_JS)
+        page = context.new_page()
+
+        page.on("pageerror", lambda err: console_errors.append(f"pageerror: {err}"))
+        page.on(
+            "console",
+            lambda m: console_errors.append(f"console.error: {m.text}") if m.type == "error" else None,
+        )
+
+        def on_route(route):
+            parsed = urllib.parse.urlparse(route.request.url)
+            if parsed.scheme in ("http", "https") and (parsed.hostname or "").lower() not in LOOPBACK_HOSTS:
+                external_requests.append(route.request.url)
+                route.abort()
+                return
+            route.continue_()
+
+        page.route("**/*", on_route)
+
+        def on_request(req):
+            if "/v1/local/plugins/" in req.url and req.url.endswith("/invoke"):
+                invoke_urls.append(req.url)
+            if "/v1/local/format" in req.url:
+                format_urls.append(req.url)
+            if req.url.endswith("/module.wasm"):
+                wasm_fetch_urls.append(req.url)
+            body = req.post_data or ""
+            if body:
+                observed_http_bodies.append((f"REQ {req.method} {req.url}", body))
+
+        def on_response(res):
+            if res.url.startswith(f"http://localhost:{port}/"):
+                csp = res.headers.get("content-security-policy", "")
+                if csp:
+                    csp_headers.append(csp)
+            if "/v1/local/" in res.url and not res.url.endswith("/module.wasm"):
+                try:
+                    observed_http_bodies.append((f"RES {res.status} {res.url}", res.text()))
+                except Exception:
+                    pass
+
+        page.on("request", on_request)
+        page.on("response", on_response)
+
+        page.goto(open_url, wait_until="networkidle")
+        page.wait_for_selector(f'[data-block-id="{t1_blk_id}"]', timeout=15000)
+
+        # Verify strict CSP includes worker-src 'self' and zero unsafe-inline
+        assert csp_headers, f"[{engine_name}] expected CSP headers on localhost responses"
+        root_csp = csp_headers[0]
+        assert "default-src 'none'" in root_csp, root_csp
+        assert "script-src 'self' 'wasm-unsafe-eval'" in root_csp, root_csp
+        assert "worker-src 'self'" in root_csp, root_csp
+        assert "'unsafe-inline'" not in root_csp, root_csp
+
+        # ---------- Check 1: SEC-10 XSS & CSP Audit across ALL 6 DeclarativeView types + Gutter + Toast ----------
+        t1_card = page.locator(f'[data-block-id="{t1_blk_id}"]')
+        t1_card.locator(".cm-content").click()
+
+        for pid, expected_kind in [
+            ("evil-md", "markdown"),
+            ("evil-mermaid", "mermaid"),
+            ("evil-diff", "diff"),
+            ("evil-table", "table"),
+            ("evil-kv", "kv"),
+            ("evil-code", "code"),
+        ]:
+            run_cmd_palette_plugin(page, pid, "inspector", "run")
+            page.wait_for_selector(
+                f'[data-testid="plugin-view-modal"][data-view-kind="{expected_kind}"]',
+                state="visible",
+                timeout=10000,
+            )
+            if expected_kind == "mermaid":
+                page.wait_for_selector('[data-testid="plugin-view-modal"] svg', timeout=10000)
+            findings = page.evaluate(
+                DOM_SEC10_AUDIT_JS,
+                ['[data-testid="plugin-view-modal"]', ".block-stream", ".toast"],
+            )
+            assert findings == [], f"[{engine_name}] SEC-10 DOM violation in {pid}: {findings}"
+            assert page.evaluate("() => window.__xssExecuted") is False, f"[{engine_name}] XSS executed in {pid}!"
+            page.keyboard.press("Escape")
+            page.wait_for_selector('[data-testid="plugin-view-modal"]', state="hidden", timeout=5000)
+
+        # Evil gutter via block overflow menu (`···`) + click-to-copy check
+        t1_card.locator(".cm-content").click()
+        page.click(f'[data-testid="more-btn-{t1_blk_id}"]')
+        t1_gutter_action = t1_card.locator('[data-testid="plugin-action-evil-gutter-inspector-run"]')
+        t1_gutter_action.wait_for(state="visible", timeout=5000)
+        t1_gutter_action.click()
+        pill = t1_card.locator('[data-testid="cm-plugin-gutter-pill"]')
+        pill.wait_for(state="visible", timeout=8000)
+        assert "<script>" in (pill.text_content() or ""), "gutter pill must render literal escaped text"
+        pill.click()
+        page.wait_for_function('() => window.__clipboardWrites.includes("SAFE_COPY_42")', timeout=5000)
+
+        # Evil toast via Cmd+K
+        run_cmd_palette_plugin(page, "evil-toast", "inspector", "run")
+        page.wait_for_function(
+            '() => (document.querySelector(".toast")?.textContent || "").includes("<script>")',
+            timeout=5000,
+        )
+
+        all_dom_findings = page.evaluate(
+            DOM_SEC10_AUDIT_JS,
+            [".topbar", ".block-stream", ".toast", '[data-testid="cmd-palette-modal"]'],
+        )
+        assert all_dom_findings == [], f"[{engine_name}] DOM audit findings: {all_dom_findings}"
+        assert external_requests == [], f"[{engine_name}] external requests leaked: {external_requests}"
+        csp_violations = page.evaluate("() => window.__cspViolations")
+        assert csp_violations == [], f"[{engine_name}] CSP violations: {csp_violations}"
+        print(f"[sec-10:{engine_name}] 1. All 6 DeclarativeView types + gutter + toast passed XSS/CSP audit OK")
+
+        # ---------- Check 2: SEC-03 / SEC-10 Unlocked Tier 2 Vault Web Worker Isolation ----------
+        # Initialize or Unlock Vault
+        vault_text = page.locator('[data-testid="vault-btn"]').text_content() or ""
+        if "Unlocked" not in vault_text:
+            page.click('[data-testid="vault-btn"]')
+            if page.locator('[data-testid="vault-passphrase-confirm"]').is_visible():
+                page.fill('[data-testid="vault-passphrase-input"]', passphrase)
+                page.fill('[data-testid="vault-passphrase-confirm"]', passphrase)
+            else:
+                page.fill('[data-testid="vault-passphrase-input"]', passphrase)
+            page.click('[data-testid="vault-submit-btn"]')
+            page.wait_for_function(
+                '() => document.querySelector(\'[data-testid="vault-btn"]\')?.textContent?.includes("Unlocked")',
+                timeout=15000,
+            )
+
+        # Lock t2_blk_id into Tier 2 Vault
+        t2_card = page.locator(f'[data-block-id="{t2_blk_id}"]')
+        t2_card.locator(".cm-content").click()
+        page.click(f'[data-testid="more-btn-{t2_blk_id}"]')
+        page.click(f'[data-testid="lock-btn-{t2_blk_id}"]')
+        page.fill('[data-testid="lock-hint-input"]', f"SEC10-{engine_name}")
+        page.click('[data-testid="lock-confirm-btn"]')
+        page.wait_for_selector(f'[data-block-id="{t2_blk_id}"][data-locked="true"]', timeout=10000)
+
+        # Clear Tier 1 tracking counters before Tier 2 operations!
+        invoke_urls.clear()
+        format_urls.clear()
+
+        # Type Tier-2-only canary math expression into the locked block
+        t2_cm = t2_card.locator(".cm-content")
+        t2_cm.click()
+        page.keyboard.press(f"{MOD_KEY}+a")
+        page.keyboard.type(f"# {t2_calc_canary}\n21 * 2")
+        # Flush save via Mod+s so Tier 2 ciphertext is persisted before running plugins
+        page.keyboard.press(f"{MOD_KEY}+s")
+        time.sleep(0.25)
+
+        # 2a. Run `calc` `eval-gutter` in dedicated 'self' Web Worker via block menu
+        t2_cm.click()
+        page.click(f'[data-testid="more-btn-{t2_blk_id}"]')
+        t2_gutter_action = t2_card.locator('[data-testid="plugin-action-calc-inspector-eval-gutter"]')
+        t2_gutter_action.wait_for(state="visible", timeout=5000)
+        t2_gutter_action.click()
+        t2_pill = t2_card.locator('[data-testid="cm-plugin-gutter-pill"]')
+        t2_pill.wait_for(state="visible", timeout=10000)
+        assert "42" in (t2_pill.text_content() or ""), f"unexpected calc gutter: {t2_pill.text_content()}"
+
+        # 2b. Run `calc` `eval-replace` in Web Worker -> local WasmVaultSession.encryptUpdate -> PATCH mnb1_b64!
+        t2_cm.click()
+        run_cmd_palette_plugin(page, "calc", "transform", "eval-replace")
+        page.wait_for_function(
+            f"""() => {{
+                const el = document.querySelector('[data-block-id="{t2_blk_id}"] .cm-content');
+                return el && el.textContent && el.textContent.includes("21 * 2 = 42") && el.textContent.includes("{t2_calc_canary}");
+            }}""",
+            timeout=10000,
+        )
+
+        # 2c. Switch language to json, type Tier-2 JSON canary, run `json-inspect` (`inspect-kv` & `canonical-json`)
+        t2_card.locator("select.lang-select").select_option("json")
+        t2_cm.click()
+        page.keyboard.press(f"{MOD_KEY}+a")
+        page.keyboard.type(f'{{"z":1,"canary":"{t2_json_canary}"}}')
+        page.keyboard.press(f"{MOD_KEY}+s")
+        time.sleep(0.25)
+
+        run_cmd_palette_plugin(page, "json-inspect", "transform", "canonical-json")
+        page.wait_for_function(
+            f"""() => {{
+                const el = document.querySelector('[data-block-id="{t2_blk_id}"] .cm-content');
+                return el && el.textContent && el.textContent.includes('"canary": "{t2_json_canary}"');
+            }}""",
+            timeout=10000,
+        )
+
+        t2_cm.click()
+        run_cmd_palette_plugin(page, "json-inspect", "inspector", "inspect-kv")
+        page.wait_for_selector('[data-testid="plugin-view-modal"][data-view-kind="kv"]', state="visible", timeout=8000)
+        assert t2_json_canary in (page.locator('[data-testid="plugin-view-body"]').text_content() or "")
+
+        # Assert ZERO /invoke or /format requests occurred on locked Tier 2 block!
+        assert invoke_urls == [], f"[{engine_name}] SEC-10 VIOLATION: Tier 2 block called /invoke: {invoke_urls}"
+        assert format_urls == [], f"[{engine_name}] SEC-03 VIOLATION: Tier 2 block called /format: {format_urls}"
+        assert any("/v1/local/plugins/calc/module.wasm" in u for u in wasm_fetch_urls), wasm_fetch_urls
+        assert any("/v1/local/plugins/json-inspect/module.wasm" in u for u in wasm_fetch_urls), wasm_fetch_urls
+
+        # Assert Worker messages NEVER contained VKEK, passphrase, MNW1, or session handles!
+        worker_msgs = page.evaluate("() => window.__workerMessages")
+        assert len(worker_msgs) >= 4, f"[{engine_name}] expected >= 4 Worker messages, got {len(worker_msgs)}"
+        allowed_worker_keys = {"id", "pluginId", "wasmBytes", "maxPages", "slot", "action", "plaintext", "lang", "args"}
+        for wm in worker_msgs:
+            unexpected = set(wm["keys"]) - allowed_worker_keys
+            assert not unexpected, f"[{engine_name}] unexpected keys sent to Worker: {unexpected}"
+            assert passphrase not in wm["serialized"], f"[{engine_name}] passphrase leaked to Worker!"
+            assert "vkek" not in wm["serialized"].lower(), f"[{engine_name}] vkek leaked to Worker!"
+
+        # Assert actor = "plugin:json-inspect" was recorded on the Tier 2 block leaf without leaking plaintext
+        blk_json = page.evaluate(
+            f'async () => (await (await fetch("/v1/local/blocks/{t2_blk_id}")).json()).data'
+        )
+        assert blk_json["is_locked"] is True
+        assert blk_json["content"] is None
+        display_leaf = [v for v in blk_json["versions"] if v["is_display"]][0]
+        assert display_leaf["actor"] == "plugin:json-inspect", display_leaf
+
+        # 2d. visibilitychange -> "hidden" immediately wipes Tier 2 view modal, gutter pills, and locks Vault!
+        page.evaluate(
+            """() => {
+                Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "hidden" });
+                document.dispatchEvent(new Event("visibilitychange"));
+            }"""
+        )
+        page.wait_for_selector('[data-testid="plugin-view-modal"]', state="hidden", timeout=5000)
+        assert page.locator('[data-testid="plugin-view-body"]').text_content() == ""
+        assert t2_card.locator('[data-testid="cm-plugin-gutter-pill"]').count() == 0
+        page.evaluate(
+            """() => {
+                Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "visible" });
+                document.dispatchEvent(new Event("visibilitychange"));
+            }"""
+        )
+        print(f"[sec-10:{engine_name}] 2. Unlocked Tier 2 Web Worker isolation + visibility scrub passed OK")
+
+        # ---------- Check 3: OOM Grow Bomb & Infinite-Loop Worker Termination + Clean Recovery ----------
+        # Re-unlock Vault
+        page.click('[data-testid="vault-btn"]')
+        page.fill('[data-testid="vault-passphrase-input"]', passphrase)
+        page.click('[data-testid="vault-submit-btn"]')
+        page.wait_for_function(
+            '() => document.querySelector(\'[data-testid="vault-btn"]\')?.textContent?.includes("Unlocked")',
+            timeout=15000,
+        )
+        t2_card.locator("select.lang-select").select_option("calc")
+        t2_cm = t2_card.locator(".cm-content")
+        t2_cm.click()
+        page.keyboard.press(f"{MOD_KEY}+a")
+        page.keyboard.type(f"# {t2_calc_canary}\n6 * 7")
+        page.keyboard.press(f"{MOD_KEY}+s")
+        time.sleep(0.2)
+
+        # 3a. OOM grow bomb fails deterministically inside Worker without crashing
+        t2_cm.click()
+        run_cmd_palette_plugin(page, "oom-bomb", "inspector", "run")
+        page.wait_for_function(
+            '() => (document.querySelector(".toast.error")?.textContent || "").includes("PLUGIN_")',
+            timeout=8000,
+        )
+
+        # 3b. Infinite loop bomb is terminated cleanly via worker.terminate() within ~2s!
+        term_before = page.evaluate("() => window.__workerTerminatedCount")
+        t2_cm.click()
+        run_cmd_palette_plugin(page, "loop-bomb", "inspector", "run")
+        page.wait_for_function(
+            """() => (document.querySelector(".toast.error")?.textContent || "").includes("PLUGIN_RESOURCE_EXCEEDED")""",
+            timeout=8000,
+        )
+        term_after = page.evaluate("() => window.__workerTerminatedCount")
+        assert term_after > term_before, f"[{engine_name}] expected worker.terminate() on infinite loop"
+
+        # Editor remains responsive immediately and next plugin call spawns a fresh Worker cleanly!
+        t2_cm.click()
+        run_cmd_palette_plugin(page, "calc", "inspector", "eval-gutter")
+        t2_card.locator('[data-testid="cm-plugin-gutter-pill"]').wait_for(state="visible", timeout=8000)
+        assert "42" in (t2_card.locator('[data-testid="cm-plugin-gutter-pill"]').text_content() or "")
+
+        # Forensic scan of HTTP bodies, Daemon log, and SQLite/mirror on disk for Tier 2 canaries & passphrase!
+        needles_str = [passphrase, t2_calc_canary, t2_json_canary]
+        for label, body in observed_http_bodies:
+            for needle in needles_str:
+                assert needle not in body, f"[{engine_name}] SECRET LEAKED in {label}: {needle}"
+
+        disk_hits = scan_files_for_secrets(
+            [data_dir, daemon_log_path],
+            [s.encode("utf-8") for s in needles_str],
+        )
+        assert disk_hits == [], f"[{engine_name}] SECRET LEAKED to disk/logs: {disk_hits}"
+
+        assert console_errors == [], f"[{engine_name}] unexpected console/page errors: {console_errors}"
+        assert page.evaluate("() => window.__cspViolations") == []
+        assert page.evaluate("() => window.__xssExecuted") is False
+        print(f"[sec-10:{engine_name}] 3. OOM bomb + infinite-loop worker.terminate() + forensic zero-leak passed OK")
+    finally:
+        browser.close()
+
+
+def main() -> None:
+    assert BIN.exists(), f"mynote binary missing at {BIN}"
+    tmp_root = Path(tempfile.mkdtemp(prefix="mynote-m5-sec10-"))
+    data_dir = tmp_root / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    plugins_dir = setup_test_plugins_dir(tmp_root)
+    daemon_log_path = tmp_root / "daemon.log"
+
+    env = os.environ.copy()
+    env["MYNOTE_PLUGINS_DIR"] = str(plugins_dir)
+
+    log_fh = open(daemon_log_path, "wb")
+    daemon = subprocess.Popen(
+        [str(BIN), "--data-dir", str(data_dir), "daemon", "--port", "0", "--no-cloud-sync"],
+        stdout=log_fh,
+        stderr=subprocess.STDOUT,
+        stdin=subprocess.DEVNULL,
+        env=env,
+    )
+    try:
+        with sync_playwright() as p:
+            for engine in ("chromium", "webkit"):
+                audit_engine(p, engine, data_dir, plugins_dir, daemon_log_path)
+        print("[sec-10] ALL CHROMIUM & WEBKIT M5-P3 SEC-10 & TIER-2 WORKER GATES PASSED!")
+    finally:
+        daemon.terminate()
+        try:
+            daemon.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            daemon.kill()
+            daemon.wait(timeout=5)
+        log_fh.close()
+        shutil.rmtree(tmp_root, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    main()

@@ -126,6 +126,8 @@ pub struct PluginSummaryDto {
     pub options: Vec<PluginOptionDef>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub wasm_size_bytes: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub memory_limit_bytes: Option<u32>,
     pub status: String,
 }
 
@@ -143,6 +145,12 @@ impl PluginSummaryDto {
                 clean
             })
             .collect();
+        let memory_limit_bytes = match &item.manifest.runtime {
+            PluginRuntime::Wasm {
+                memory_limit_bytes, ..
+            } => Some(*memory_limit_bytes),
+            PluginRuntime::Exec { .. } => None,
+        };
         Self {
             id: item.manifest.id.to_string(),
             name: item.manifest.name.clone(),
@@ -154,6 +162,7 @@ impl PluginSummaryDto {
             contributes: item.manifest.contributes.clone(),
             options: safe_options,
             wasm_size_bytes: item.wasm_size_bytes,
+            memory_limit_bytes,
             status: "valid".to_string(),
         }
     }

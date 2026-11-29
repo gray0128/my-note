@@ -6,7 +6,7 @@ import {
   type LocaleSwitchHandle,
   type ThemeMenuHandle,
 } from "./components/themeMenu";
-import { BlockStreamController, type SaveContentResult } from "./editor";
+import { BlockStreamController, type BlockPluginMenuAction, type SaveContentResult } from "./editor";
 import {
   formatDeviceName,
   formatHistoryTimestamp,
@@ -18,12 +18,15 @@ import {
   t,
 } from "./i18n";
 import { createIcon, type IconName } from "./icons";
+import { DesktopPluginHost, type DesktopPluginHostOptions } from "./plugins/host";
+import { PluginViewModalController } from "./plugins/renderer";
 import { computeLineDiff } from "./render/diff";
 import { copyDualFormat } from "./render/markdown";
 import {
   createShortcutHint,
   formatShortcutTitle,
   SHORTCUT_CLIPBOARD,
+  SHORTCUT_COMMAND_PALETTE,
   SHORTCUT_COPY_BLOCK,
   SHORTCUT_EDGE_ARROWS,
   SHORTCUT_ESC,
@@ -47,6 +50,9 @@ import type {
   BlockHistoryEntryDto,
   BufferDto,
   LocalWsFrame,
+  PluginResult,
+  PluginSlot,
+  PluginSummaryDto,
   SyncStateLabel,
   SyncStatusDto,
   TrashActionPrepareResponse,
@@ -107,6 +113,11 @@ export class MyNoteApp {
   private bufferFilterQuery = "";
   private bufferActiveIndex = 0;
   private creatingBuffer = false;
+  private plugins: PluginSummaryDto[] = [];
+  private cmdFilterQuery = "";
+  private cmdActiveIndex = 0;
+  private pluginHost: DesktopPluginHost;
+  private pluginViewModal: PluginViewModalController;
   private vaultFieldSeq = 0;
   private knownBufferBlockCounts = new Map<string, number>();
   private disconnectWs: (() => void) | null = null;
@@ -122,6 +133,8 @@ export class MyNoteApp {
   private newBlkLabelEl!: HTMLSpanElement;
   private findBtnEl!: HTMLButtonElement;
   private findBtnLabelEl!: HTMLSpanElement;
+  private cmdPaletteBtnEl!: HTMLButtonElement;
+  private cmdPaletteLabelEl!: HTMLSpanElement;
   private vimBtnEl!: HTMLButtonElement;
   private vaultBtnEl!: HTMLButtonElement;
   private syncPillEl!: HTMLButtonElement;
@@ -166,14 +179,26 @@ export class MyNoteApp {
   private bufferFooterEl!: HTMLElement;
   private dialogBackdropEl!: HTMLElement;
   private dialogModalEl!: HTMLElement;
+  private cmdBackdropEl!: HTMLElement;
+  private cmdModalEl!: HTMLElement;
+  private cmdCloseBtnEl!: HTMLButtonElement;
+  private cmdInputEl!: HTMLInputElement;
+  private cmdListEl!: HTMLElement;
+  private cmdFooterEl!: HTMLElement;
   private shortcutsBackdropEl!: HTMLElement;
   private shortcutsModalEl!: HTMLElement;
   private toastEl!: HTMLElement;
   public stream!: BlockStreamController;
 
-  constructor(private root: HTMLElement, private api: LocalApiClient) {
+  constructor(
+    private root: HTMLElement,
+    private api: LocalApiClient,
+    pluginHostOpts?: DesktopPluginHostOptions,
+  ) {
     initTheme();
     syncDocumentLocale("app.title");
+    this.pluginHost = new DesktopPluginHost(this.api, pluginHostOpts);
+    this.pluginViewModal = new PluginViewModalController((msg, isError) => this.showToast(msg, isError));
     this.buildShell();
     this.bindGlobalKeys();
     this.unsubLocale = subscribeLocale(() => this.applyLocale());
@@ -194,6 +219,7 @@ export class MyNoteApp {
     this.updateTrashCount(boot.trash_count);
     this.updateClipCount(boot.clip_count ?? 0);
     void this.clipDrawer.refresh({ silent: true });
+    void this.refreshPlugins({ silent: true });
     this.stream.setBlocks(boot.blocks);
     if (this.activeBufferId) {
       this.knownBufferBlockCounts.set(this.activeBufferId, boot.blocks.length);
@@ -227,6 +253,8 @@ export class MyNoteApp {
     this.themeMenu?.destroy();
     this.localeSwitch?.destroy();
     this.clipDrawer?.destroy();
+    this.pluginViewModal.destroy();
+    this.pluginHost.destroy();
     this.lockVaultNow({ skipFlush: true, silent: true });
     this.disconnectWs?.();
     if (this.toastTimer !== null) {
@@ -258,9 +286,14 @@ export class MyNoteApp {
       }
       this.vaultSession = null;
     }
+    this.pluginHost.scrubTier2State();
+    this.pluginViewModal.scrubIfTier2();
     this.stream.clearUnlockedVaultPlaintext();
     if (this.hasLockedHistoryOpen()) {
       this.closeHistoryDrawer();
+    }
+    if (this.isCommandPaletteOpen()) {
+      this.renderCommandPaletteList();
     }
     this.renderVaultBtn();
     if (!opts.silent) {
@@ -368,6 +401,20 @@ export class MyNoteApp {
     this.findBtnEl.title = t("topbar.findTitle");
     this.findBtnEl.addEventListener("click", () => this.toggleFindBar(true));
 
+    this.cmdPaletteBtnEl = document.createElement("button");
+    this.cmdPaletteBtnEl.type = "button";
+    this.cmdPaletteBtnEl.className = "btn btn-ghost btn-icon-only";
+    this.cmdPaletteBtnEl.dataset.testid = "cmd-palette-btn";
+    this.cmdPaletteBtnEl.setAttribute("aria-label", t("topbar.commands"));
+    this.cmdPaletteBtnEl.title = t("topbar.commandsTitle", {
+      shortcut: formatShortcutTitle(SHORTCUT_COMMAND_PALETTE),
+    });
+    this.cmdPaletteLabelEl = document.createElement("span");
+    this.cmdPaletteLabelEl.className = "sr-only";
+    this.cmdPaletteLabelEl.textContent = t("topbar.commands");
+    this.cmdPaletteBtnEl.append(createIcon("terminal", "xs"), this.cmdPaletteLabelEl);
+    this.cmdPaletteBtnEl.addEventListener("click", () => this.toggleCommandPalette());
+
     this.vimBtnEl = document.createElement("button");
     this.vimBtnEl.type = "button";
     this.vimBtnEl.className = "btn btn-chip btn-toggle";
@@ -449,6 +496,7 @@ export class MyNoteApp {
     right.append(
       this.newBlkBtnEl,
       this.findBtnEl,
+      this.cmdPaletteBtnEl,
       this.vimBtnEl,
       this.createTopbarSep(),
       this.clipInboxBtnEl,
@@ -555,6 +603,9 @@ export class MyNoteApp {
       },
       onVaultActivity: () => this.resetVaultIdleTimer(),
       onOpenShortcuts: () => this.openShortcutsModal(),
+      onOpenCommandPalette: () => this.toggleCommandPalette(),
+      getPluginActionsForBlock: (blk, editable) => this.getPluginActionsForBlock(blk, editable),
+      onInvokePluginAction: (blk, item) => this.invokePluginFromBlockMenu(blk, item),
     });
 
     // Recycle Bin drawer
@@ -726,6 +777,71 @@ export class MyNoteApp {
     this.shortcutsModalEl.setAttribute("aria-modal", "true");
     this.shortcutsBackdropEl.appendChild(this.shortcutsModalEl);
 
+    // M5 Command Palette modal (Cmd/Ctrl+K — unified commands & plugins)
+    this.cmdBackdropEl = document.createElement("div");
+    this.cmdBackdropEl.className = "modal-backdrop hidden";
+    this.cmdBackdropEl.dataset.testid = "cmd-palette-backdrop";
+    this.cmdBackdropEl.addEventListener("click", (ev) => {
+      if (ev.target === this.cmdBackdropEl) this.closeCommandPalette();
+    });
+    this.cmdModalEl = document.createElement("div");
+    this.cmdModalEl.className = "modal buffer-switcher-modal cmd-palette-modal";
+    this.cmdModalEl.dataset.testid = "cmd-palette-modal";
+    this.cmdModalEl.setAttribute("role", "dialog");
+    this.cmdModalEl.setAttribute("aria-modal", "true");
+    this.cmdModalEl.setAttribute("aria-label", t("cmd.modalTitle"));
+
+    const cmdSearchRow = document.createElement("div");
+    cmdSearchRow.className = "modal-search-row";
+    const cmdInputWrap = document.createElement("div");
+    cmdInputWrap.className = "find-input-wrap modal-filter-wrap";
+    cmdInputWrap.appendChild(createIcon("terminal", "xs", "find-input-icon"));
+    this.cmdInputEl = document.createElement("input");
+    this.cmdInputEl.type = "search";
+    this.cmdInputEl.className = "input";
+    this.cmdInputEl.placeholder = t("cmd.filterPlaceholder");
+    this.cmdInputEl.dataset.testid = "cmd-palette-input";
+    this.cmdInputEl.addEventListener("input", () => {
+      this.cmdFilterQuery = this.cmdInputEl.value;
+      this.cmdActiveIndex = 0;
+      this.renderCommandPaletteList();
+    });
+    this.cmdInputEl.addEventListener("keydown", (ev) => {
+      if (ev.isComposing || ev.keyCode === 229) return;
+      const items = this.getCommandPaletteItems();
+      if (ev.key === "ArrowDown") {
+        ev.preventDefault();
+        this.stepCommandPaletteSelection(items, 1);
+      } else if (ev.key === "ArrowUp") {
+        ev.preventDefault();
+        this.stepCommandPaletteSelection(items, -1);
+      } else if (ev.key === "Enter") {
+        ev.preventDefault();
+        const picked = items[this.cmdActiveIndex];
+        if (picked && !picked.disabledReason) {
+          void this.executeCommandPaletteItem(picked);
+        }
+      } else if (ev.key === "Escape") {
+        ev.preventDefault();
+        this.closeCommandPalette();
+      }
+    });
+    cmdInputWrap.appendChild(this.cmdInputEl);
+    this.cmdCloseBtnEl = this.createCloseButton(() => this.closeCommandPalette(), "cmd-palette-close");
+    cmdSearchRow.append(cmdInputWrap, this.cmdCloseBtnEl);
+
+    this.cmdListEl = document.createElement("div");
+    this.cmdListEl.className = "modal-list";
+    this.cmdListEl.dataset.testid = "cmd-palette-list";
+    this.cmdListEl.setAttribute("role", "listbox");
+
+    this.cmdFooterEl = document.createElement("div");
+    this.cmdFooterEl.className = "modal-hints";
+    this.renderCmdPaletteHints();
+
+    this.cmdModalEl.append(cmdSearchRow, this.cmdListEl, this.cmdFooterEl);
+    this.cmdBackdropEl.appendChild(this.cmdModalEl);
+
     this.toastEl = document.createElement("div");
     this.toastEl.className = "toast hidden";
     this.toastEl.setAttribute("role", "status");
@@ -737,6 +853,8 @@ export class MyNoteApp {
       workspace,
       this.modalBackdropEl,
       this.dialogBackdropEl,
+      this.cmdBackdropEl,
+      this.pluginViewModal.backdropEl,
       this.shortcutsBackdropEl,
       this.clipDrawer.previewBackdropEl,
       this.toastEl,
@@ -752,6 +870,11 @@ export class MyNoteApp {
     this.newBlkBtnEl.title = t("topbar.newBlockTitle");
     this.findBtnLabelEl.textContent = t("topbar.find");
     this.findBtnEl.title = t("topbar.findTitle");
+    this.cmdPaletteBtnEl.setAttribute("aria-label", t("topbar.commands"));
+    this.cmdPaletteBtnEl.title = t("topbar.commandsTitle", {
+      shortcut: formatShortcutTitle(SHORTCUT_COMMAND_PALETTE),
+    });
+    this.cmdPaletteLabelEl.textContent = t("topbar.commands");
     this.vimBtnEl.textContent = t("topbar.vim");
     this.vimBtnEl.title = this.vimEnabled ? t("topbar.vimTitleOn") : t("topbar.vimTitleOff");
 
@@ -800,6 +923,14 @@ export class MyNoteApp {
     if (!this.modalBackdropEl.classList.contains("hidden")) {
       this.renderBufferModalList();
     }
+    this.cmdModalEl.setAttribute("aria-label", t("cmd.modalTitle"));
+    this.updateCloseButtonLocale(this.cmdCloseBtnEl);
+    this.cmdInputEl.placeholder = t("cmd.filterPlaceholder");
+    this.renderCmdPaletteHints();
+    if (this.isCommandPaletteOpen()) {
+      this.renderCommandPaletteList();
+    }
+    this.pluginViewModal.refreshLocale();
 
     // In-place update across all block cards without unmounting CM6 views or clearing Vault RAM
     this.stream.refreshLocale();
@@ -814,10 +945,13 @@ export class MyNoteApp {
 
   private onVisibilityChange = (): void => {
     if (document.visibilityState === "hidden") {
-      // H18 / SEC-03: Wipe any open passphrase/recovery inputs immediately on hide.
+      // H18 / SEC-03 / SEC-10: Wipe open dialogs, Tier 2 plugin Worker memory, and Tier 2 plugin views on hide.
       if (!this.dialogBackdropEl.classList.contains("hidden")) {
         this.closeDialog();
       }
+      this.closeCommandPalette();
+      this.pluginHost.scrubTier2State();
+      this.pluginViewModal.scrubIfTier2();
       // Flush dirty blocks synchronously (keepalive) before immediately zeroizing Vault VKEK & scrubbing DOM (`SEC-03`).
       if (this.stream.hasDirtyBlocks()) {
         void this.stream.flushAllDirty({ keepalive: true });
@@ -834,6 +968,9 @@ export class MyNoteApp {
     if (!this.dialogBackdropEl.classList.contains("hidden")) {
       this.closeDialog();
     }
+    this.closeCommandPalette();
+    this.pluginHost.scrubTier2State();
+    this.pluginViewModal.scrubIfTier2();
     if (this.stream.hasDirtyBlocks()) {
       void this.stream.flushAllDirty({ keepalive: true });
     }
@@ -856,14 +993,26 @@ export class MyNoteApp {
     if (ev.defaultPrevented || ev.isComposing) return;
     const mod = ev.metaKey || ev.ctrlKey;
     const shortcutsOpen = !this.shortcutsBackdropEl.classList.contains("hidden");
+    const cmdOpen = this.isCommandPaletteOpen();
+    const pluginViewOpen = this.pluginViewModal.isOpen();
     const modalOpen =
       !this.modalBackdropEl.classList.contains("hidden") ||
       !this.dialogBackdropEl.classList.contains("hidden") ||
+      cmdOpen ||
+      pluginViewOpen ||
       shortcutsOpen;
     if (!mod) {
       if (ev.key === "Escape") {
         if (this.clipDrawer.isPreviewOpen()) {
           this.clipDrawer.closeImagePreview();
+          return;
+        }
+        if (pluginViewOpen) {
+          this.pluginViewModal.close();
+          return;
+        }
+        if (cmdOpen) {
+          this.closeCommandPalette();
           return;
         }
         this.closeShortcutsModal();
@@ -872,6 +1021,13 @@ export class MyNoteApp {
         this.toggleFindBar(false);
         this.closeHistoryDrawer();
         this.clipDrawer.close();
+      }
+      return;
+    }
+    if (!ev.shiftKey && !ev.altKey && (ev.key.toLowerCase() === "k" || ev.code === "KeyK")) {
+      if (!modalOpen || cmdOpen) {
+        ev.preventDefault();
+        this.toggleCommandPalette();
       }
       return;
     }
@@ -3536,6 +3692,7 @@ export class MyNoteApp {
       {
         title: t("shortcuts.groupNavigation"),
         items: [
+          { label: t("shortcuts.itemCommandPalette"), tokens: SHORTCUT_COMMAND_PALETTE },
           { label: t("shortcuts.itemSwitchBuffer"), tokens: SHORTCUT_SWITCH_BUFFER },
           { label: t("shortcuts.itemFind"), tokens: SHORTCUT_FIND },
           { label: t("shortcuts.itemToggleClip"), tokens: SHORTCUT_CLIPBOARD },
@@ -3819,6 +3976,759 @@ export class MyNoteApp {
     } else {
       const parsed = parseWasmError(e);
       this.showToast(parsed.code !== "WASM_ERROR" ? `${parsed.code}: ${parsed.message}` : parsed.message, true);
+    }
+  }
+
+  // ---------- M5 Command Palette (Cmd/Ctrl+K) & Dual-Host Plugin Execution ----------
+
+  async refreshPlugins(opts: { silent?: boolean } = {}): Promise<void> {
+    if (!this.api.listPlugins) return;
+    try {
+      const report = await this.api.listPlugins();
+      this.plugins = [...report.plugins];
+      if (this.isCommandPaletteOpen()) {
+        this.renderCommandPaletteList();
+      }
+    } catch (err) {
+      if (!opts.silent) {
+        this.handleErr(err);
+      }
+    }
+  }
+
+  private static matchesPluginLangs(languages: readonly string[] | undefined, blockLang: string): boolean {
+    if (!languages || languages.length === 0) return true;
+    const norm = blockLang.trim().toLowerCase();
+    return languages.some((l) => {
+      const candidate = l.trim().toLowerCase();
+      return candidate === "*" || candidate === norm;
+    });
+  }
+
+  private getPluginActionsForBlock(block: BlockDto, editable: boolean): readonly BlockPluginMenuAction[] {
+    if (this.plugins.length === 0) return [];
+    const out: BlockPluginMenuAction[] = [];
+    for (const plugin of this.plugins) {
+      if (plugin.status !== "valid") continue;
+      const tier2Capable = plugin.runtime === "wasm" && plugin.tier2_capable;
+      let disabledReason: string | undefined;
+      if (block.is_locked) {
+        if (!tier2Capable) {
+          disabledReason = t("cmd.lockedUnsupported");
+        } else if (!editable) {
+          disabledReason = t("cmd.unlockVaultFirst");
+        }
+      } else if (!editable) {
+        disabledReason = t("block.toastCannotFormatUnreadable");
+      }
+
+      for (const tr of plugin.contributes.transforms ?? []) {
+        if (!MyNoteApp.matchesPluginLangs(tr.languages, block.lang)) continue;
+        out.push({
+          key: `${plugin.id}:transform:${tr.id}`,
+          pluginId: plugin.id,
+          pluginName: plugin.name,
+          slot: "transform",
+          actionId: tr.id,
+          title: tr.title,
+          tier2Capable,
+          disabledReason,
+        });
+      }
+      for (const cmd of plugin.contributes.commands ?? []) {
+        if (!MyNoteApp.matchesPluginLangs(cmd.languages, block.lang)) continue;
+        out.push({
+          key: `${plugin.id}:command:${cmd.id}`,
+          pluginId: plugin.id,
+          pluginName: plugin.name,
+          slot: "command",
+          actionId: cmd.id,
+          title: cmd.title,
+          tier2Capable,
+          disabledReason,
+        });
+      }
+      for (const ins of plugin.contributes.inspectors ?? []) {
+        if (!MyNoteApp.matchesPluginLangs(ins.languages, block.lang)) continue;
+        out.push({
+          key: `${plugin.id}:inspector:${ins.id}`,
+          pluginId: plugin.id,
+          pluginName: plugin.name,
+          slot: "inspector",
+          actionId: ins.id,
+          title: ins.title,
+          tier2Capable,
+          disabledReason,
+        });
+      }
+    }
+    return out;
+  }
+
+  private async invokePluginFromBlockMenu(block: BlockDto, item: BlockPluginMenuAction): Promise<void> {
+    const plugin = this.plugins.find((p) => p.id === item.pluginId);
+    if (!plugin) return;
+    await this.executePluginAction(plugin, item.slot, item.actionId, block);
+  }
+
+  isCommandPaletteOpen(): boolean {
+    return !this.cmdBackdropEl.classList.contains("hidden");
+  }
+
+  toggleCommandPalette(): void {
+    if (this.isCommandPaletteOpen()) {
+      this.closeCommandPalette();
+    } else {
+      this.openCommandPalette();
+    }
+  }
+
+  openCommandPalette(): void {
+    this.closeShortcutsModal();
+    this.closeBufferModal();
+    this.cmdFilterQuery = "";
+    this.cmdInputEl.value = "";
+    this.cmdActiveIndex = 0;
+    this.renderCommandPaletteList();
+    this.cmdBackdropEl.classList.remove("hidden");
+    this.cmdInputEl.focus();
+    void this.refreshPlugins({ silent: true });
+  }
+
+  closeCommandPalette(): void {
+    this.cmdBackdropEl.classList.add("hidden");
+  }
+
+  private renderCmdPaletteHints(): void {
+    this.cmdFooterEl.replaceChildren();
+    const mkHint = (tokens: readonly ShortcutKeyToken[], labelText: string): HTMLSpanElement => {
+      const span = document.createElement("span");
+      span.className = "modal-hint-item";
+      const lbl = document.createElement("span");
+      lbl.textContent = labelText;
+      span.append(createShortcutHint(tokens), lbl);
+      return span;
+    };
+    this.cmdFooterEl.append(
+      mkHint([{ kind: "up" }, { kind: "down" }], t("buffer.hintNavigate")),
+      mkHint([{ kind: "enter" }], t("cmd.hintRun")),
+      mkHint([{ kind: "esc" }], t("buffer.hintClose")),
+    );
+  }
+
+  private getTargetBlockForPalette(): BlockDto | null {
+    const activeId = this.stream.getActiveBlockId();
+    const list = this.stream.getBlocks();
+    if (activeId) {
+      return list.find((b) => b.id === activeId) ?? null;
+    }
+    return list[0] ?? null;
+  }
+
+  private getCommandPaletteItems(): Array<
+    | {
+        readonly kind: "plugin";
+        readonly group: "plugins";
+        readonly testId: string;
+        readonly icon: IconName;
+        readonly title: string;
+        readonly plugin: PluginSummaryDto;
+        readonly slot: PluginSlot;
+        readonly actionId: string;
+        readonly disabledReason?: string;
+      }
+    | {
+        readonly kind: "builtin";
+        readonly group: "builtin";
+        readonly id: string;
+        readonly testId: string;
+        readonly icon: IconName;
+        readonly title: string;
+        readonly shortcut?: readonly ShortcutKeyToken[];
+        readonly disabledReason?: string;
+        readonly run: () => void | Promise<void>;
+      }
+  > {
+    const query = this.cmdFilterQuery.trim().toLowerCase();
+    const targetBlock = this.getTargetBlockForPalette();
+    const targetEditable = targetBlock ? this.stream.isBlockEditable(targetBlock.id) : false;
+
+    const pluginItems: Array<{
+      readonly kind: "plugin";
+      readonly group: "plugins";
+      readonly testId: string;
+      readonly icon: IconName;
+      readonly title: string;
+      readonly plugin: PluginSummaryDto;
+      readonly slot: PluginSlot;
+      readonly actionId: string;
+      readonly disabledReason?: string;
+    }> = [];
+
+    for (const plugin of this.plugins) {
+      if (plugin.status !== "valid") continue;
+      const tier2Capable = plugin.runtime === "wasm" && plugin.tier2_capable;
+      const pushContrib = (
+        slot: PluginSlot,
+        actionId: string,
+        contribTitle: string,
+        languages: readonly string[] | undefined,
+      ) => {
+        const langMatch = targetBlock
+          ? MyNoteApp.matchesPluginLangs(languages, targetBlock.lang)
+          : !languages || languages.length === 0;
+        if (!langMatch && !query) return;
+
+        const haystack = `${contribTitle} ${plugin.name} ${plugin.id} ${actionId} ${slot}`.toLowerCase();
+        if (query && !haystack.includes(query)) return;
+
+        let disabledReason: string | undefined;
+        if (targetBlock) {
+          if (targetBlock.is_locked) {
+            if (!tier2Capable) {
+              disabledReason = t("cmd.lockedUnsupported");
+            }
+          } else if (!targetEditable) {
+            disabledReason = t("block.toastCannotFormatUnreadable");
+          }
+        } else if (slot !== "command") {
+          disabledReason = t("plugin.errNoActiveBlock");
+        }
+
+        pluginItems.push({
+          kind: "plugin",
+          group: "plugins",
+          testId: `cmd-item-plugin-${plugin.id}-${slot}-${actionId}`,
+          icon: "terminal",
+          title: contribTitle,
+          plugin,
+          slot,
+          actionId,
+          disabledReason,
+        });
+      };
+
+      for (const tr of plugin.contributes.transforms ?? []) {
+        pushContrib("transform", tr.id, tr.title, tr.languages);
+      }
+      for (const cmd of plugin.contributes.commands ?? []) {
+        pushContrib("command", cmd.id, cmd.title, cmd.languages);
+      }
+      for (const ins of plugin.contributes.inspectors ?? []) {
+        pushContrib("inspector", ins.id, ins.title, ins.languages);
+      }
+    }
+
+    const builtInCandidates: Array<{
+      readonly id: string;
+      readonly icon: IconName;
+      readonly title: string;
+      readonly shortcut?: readonly ShortcutKeyToken[];
+      readonly disabledReason?: string;
+      readonly run: () => void | Promise<void>;
+    }> = [
+      {
+        id: "format-block",
+        icon: "code-format",
+        title: t("shortcuts.itemFormatBlock"),
+        shortcut: SHORTCUT_FORMAT,
+        disabledReason: !targetBlock ? t("plugin.errNoActiveBlock") : undefined,
+        run: () => {
+          if (targetBlock) return this.formatBlock(targetBlock);
+        },
+      },
+      {
+        id: "new-block",
+        icon: "plus",
+        title: t("shortcuts.itemNewBlock"),
+        shortcut: SHORTCUT_NEW_BLOCK,
+        run: () => this.insertBlockAfter(this.stream.getActiveBlockId()),
+      },
+      {
+        id: "toggle-preview",
+        icon: "eye",
+        title: t("shortcuts.itemToggleMarkdown"),
+        shortcut: SHORTCUT_MARKDOWN_MODE,
+        disabledReason: !targetBlock || !this.stream.canTogglePreview(targetBlock.id) ? "—" : undefined,
+        run: () => {
+          if (targetBlock) this.stream.toggleBlockSourcePreview(targetBlock.id);
+        },
+      },
+      {
+        id: "switch-buffer",
+        icon: "layers",
+        title: t("shortcuts.itemSwitchBuffer"),
+        shortcut: SHORTCUT_SWITCH_BUFFER,
+        run: () => this.openBufferModal(),
+      },
+      {
+        id: "find",
+        icon: "search",
+        title: t("shortcuts.itemFind"),
+        shortcut: SHORTCUT_FIND,
+        run: () => this.toggleFindBar(true),
+      },
+      {
+        id: "clipboard",
+        icon: "clipboard",
+        title: t("shortcuts.itemToggleClip"),
+        shortcut: SHORTCUT_CLIPBOARD,
+        run: () => this.toggleClipDrawer(),
+      },
+      {
+        id: "vault",
+        icon: this.isVaultUnlocked() ? "lock-open" : "lock",
+        title: t("shortcuts.itemLockVault"),
+        shortcut: SHORTCUT_LOCK_VAULT,
+        run: () => {
+          if (targetBlock && !targetBlock.is_locked) {
+            return this.promptLockBlock(targetBlock);
+          }
+          this.openVaultModal();
+        },
+      },
+      {
+        id: "history",
+        icon: "history",
+        title: t("block.history"),
+        disabledReason: !targetBlock ? t("plugin.errNoActiveBlock") : undefined,
+        run: () => {
+          if (targetBlock) return this.openHistoryDrawer(targetBlock);
+        },
+      },
+      {
+        id: "trash",
+        icon: "trash",
+        title: t("trash.title"),
+        run: () => this.toggleTrash(),
+      },
+      {
+        id: "shortcuts",
+        icon: "keyboard",
+        title: t("shortcuts.itemShowShortcuts"),
+        shortcut: SHORTCUT_HELP,
+        run: () => this.openShortcutsModal(),
+      },
+    ];
+
+    const builtInItems = builtInCandidates
+      .filter((item) => {
+        if (item.id === "toggle-preview" && item.disabledReason === "—" && !query) return false;
+        if (!query) return true;
+        return `${item.title} ${item.id}`.toLowerCase().includes(query);
+      })
+      .map((item) => ({
+        kind: "builtin" as const,
+        group: "builtin" as const,
+        id: item.id,
+        testId: `cmd-item-builtin-${item.id}`,
+        icon: item.icon,
+        title: item.title,
+        shortcut: item.shortcut,
+        disabledReason: item.disabledReason === "—" ? t("plugin.errNoActiveBlock") : item.disabledReason,
+        run: item.run,
+      }));
+
+    return [...pluginItems, ...builtInItems];
+  }
+
+  private stepCommandPaletteSelection(
+    items: ReadonlyArray<{ readonly disabledReason?: string }>,
+    delta: -1 | 1,
+  ): void {
+    if (items.length === 0) return;
+    let next = this.cmdActiveIndex;
+    for (let step = 0; step < items.length; step++) {
+      next = (next + delta + items.length) % items.length;
+      if (!items[next]?.disabledReason) {
+        this.cmdActiveIndex = next;
+        this.syncCommandPaletteHighlight();
+        return;
+      }
+    }
+    this.cmdActiveIndex = (this.cmdActiveIndex + delta + items.length) % items.length;
+    this.syncCommandPaletteHighlight();
+  }
+
+  private slotBadgeLabel(slot: PluginSlot): string {
+    switch (slot) {
+      case "transform":
+        return t("cmd.badgeSlotTransform");
+      case "command":
+        return t("cmd.badgeSlotCommand");
+      case "inspector":
+        return t("cmd.badgeSlotInspector");
+      case "reactor":
+        return "Reactor";
+      default: {
+        const _exhaustive: never = slot;
+        return _exhaustive;
+      }
+    }
+  }
+
+  private renderCommandPaletteList(): void {
+    this.cmdListEl.replaceChildren();
+    const items = this.getCommandPaletteItems();
+    if (items.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "modal-empty";
+      empty.textContent = t("cmd.emptyFilter");
+      this.cmdListEl.appendChild(empty);
+      return;
+    }
+
+    if (this.cmdActiveIndex >= items.length || items[this.cmdActiveIndex]?.disabledReason) {
+      const firstEnabled = items.findIndex((x) => !x.disabledReason);
+      this.cmdActiveIndex = firstEnabled >= 0 ? firstEnabled : 0;
+    }
+
+    let lastGroup: "plugins" | "builtin" | null = null;
+    items.forEach((item, idx) => {
+      if (item.group !== lastGroup) {
+        lastGroup = item.group;
+        const sec = document.createElement("div");
+        sec.className = "cmd-section-label";
+        sec.textContent = item.group === "plugins" ? t("cmd.groupPlugins") : t("cmd.groupBuiltIn");
+        this.cmdListEl.appendChild(sec);
+      }
+
+      const isHighlighted = idx === this.cmdActiveIndex;
+      const isDisabled = Boolean(item.disabledReason);
+      const row = document.createElement("div");
+      row.className = `modal-row cmd-row${isHighlighted ? " is-highlighted" : ""}${isDisabled ? " is-disabled" : ""}`;
+      row.dataset.testid = item.testId;
+      row.setAttribute("role", "option");
+      row.setAttribute("aria-selected", String(isHighlighted));
+      if (isDisabled) {
+        row.setAttribute("aria-disabled", "true");
+        row.title = item.disabledReason ?? "";
+      }
+
+      const leftGroup = document.createElement("span");
+      leftGroup.className = "modal-row-main";
+      leftGroup.appendChild(createIcon(item.icon, "xs", "cmd-row-icon"));
+      const nameEl = document.createElement("span");
+      nameEl.className = "modal-row-name";
+      nameEl.textContent = item.title;
+      leftGroup.appendChild(nameEl);
+
+      const rightGroup = document.createElement("div");
+      rightGroup.className = "cmd-row-meta";
+      if (item.kind === "plugin") {
+        if (item.disabledReason) {
+          const reasonBadge = document.createElement("span");
+          reasonBadge.className = "cmd-badge cmd-badge-muted";
+          reasonBadge.textContent = item.disabledReason;
+          rightGroup.appendChild(reasonBadge);
+        } else if (item.plugin.runtime === "wasm" && item.plugin.tier2_capable) {
+          const t2Badge = document.createElement("span");
+          t2Badge.className = "cmd-badge cmd-badge-tier2";
+          t2Badge.textContent = t("cmd.badgeTier2");
+          rightGroup.appendChild(t2Badge);
+        } else if (item.plugin.runtime === "exec") {
+          const execBadge = document.createElement("span");
+          execBadge.className = "cmd-badge cmd-badge-muted";
+          execBadge.textContent = t("cmd.badgeExec");
+          rightGroup.appendChild(execBadge);
+        }
+        const slotBadge = document.createElement("span");
+        slotBadge.className = "cmd-badge";
+        slotBadge.textContent = `${item.plugin.name} · ${this.slotBadgeLabel(item.slot)}`;
+        rightGroup.appendChild(slotBadge);
+      } else if (item.shortcut) {
+        rightGroup.appendChild(createShortcutHint(item.shortcut));
+      }
+
+      row.append(leftGroup, rightGroup);
+
+      row.addEventListener("mouseenter", () => {
+        if (!isDisabled && this.cmdActiveIndex !== idx) {
+          this.cmdActiveIndex = idx;
+          this.syncCommandPaletteHighlight();
+        }
+      });
+      row.addEventListener("click", () => {
+        if (isDisabled) return;
+        void this.executeCommandPaletteItem(item);
+      });
+      this.cmdListEl.appendChild(row);
+    });
+  }
+
+  private syncCommandPaletteHighlight(): void {
+    const rows = Array.from(this.cmdListEl.querySelectorAll<HTMLElement>(".cmd-row"));
+    rows.forEach((row, i) => {
+      const active = i === this.cmdActiveIndex;
+      row.classList.toggle("is-highlighted", active);
+      row.setAttribute("aria-selected", String(active));
+      if (active) row.scrollIntoView?.({ block: "nearest" });
+    });
+  }
+
+  private async executeCommandPaletteItem(
+    item: ReturnType<MyNoteApp["getCommandPaletteItems"]>[number],
+  ): Promise<void> {
+    this.closeCommandPalette();
+    if (item.kind === "builtin") {
+      await item.run();
+      return;
+    }
+    await this.executePluginAction(item.plugin, item.slot, item.actionId);
+  }
+
+  async executePluginAction(
+    plugin: PluginSummaryDto,
+    slot: PluginSlot,
+    actionId: string,
+    blockOverride?: BlockDto | null,
+  ): Promise<void> {
+    const initialTarget = blockOverride ?? this.getTargetBlockForPalette();
+    if (initialTarget) {
+      await this.stream.flushDirtyBlock(initialTarget.id, { fastSync: true });
+      await this.stream.waitForSaveIdle(initialTarget.id);
+    }
+    const cur = initialTarget
+      ? (this.stream.getBlocks().find((b) => b.id === initialTarget.id) ?? initialTarget)
+      : null;
+
+    // SEC-03 / SEC-10 HARD INVARIANT: Locked Tier 2 Vault blocks NEVER call Daemon `/invoke`!
+    if (cur && cur.is_locked) {
+      if (plugin.runtime !== "wasm" || !plugin.tier2_capable) {
+        this.showToast(t("plugin.errNotTier2Capable", { plugin: plugin.name }), true);
+        return;
+      }
+      const session = this.vaultSession;
+      const lockEpoch = this.stream.getVaultLockEpoch();
+      if (!session || session.isLocked() || !this.stream.isBlockEditable(cur.id)) {
+        if (this.vaultHeader) {
+          this.pendingAfterUnlock = () => this.executePluginAction(plugin, slot, actionId, cur);
+          this.openVaultModal("unlock");
+        } else {
+          this.showToast(t("plugin.errUnlockForPlugin"), true);
+        }
+        return;
+      }
+      if (cur.has_conflict && slot === "transform") {
+        this.showToast(t("plugin.errResolveConflictFirst"), true);
+        return;
+      }
+
+      try {
+        const plaintext = this.stream.getBlockDraftContent(cur.id);
+        const expectedHeads = this.stream.getExpectedHeadsForBlock(cur.id);
+        const result = await this.pluginHost.invokeTier2Wasm({
+          plugin,
+          slot,
+          action: actionId,
+          plaintext,
+          lang: cur.lang,
+        });
+        if (
+          !this.isVaultUnlocked() ||
+          this.vaultSession !== session ||
+          isPageHidden() ||
+          this.stream.getVaultLockEpoch() !== lockEpoch
+        ) {
+          return;
+        }
+        this.resetVaultIdleTimer();
+        await this.applyTier2PluginResult(cur, plugin, result, session, lockEpoch, expectedHeads);
+      } catch (err) {
+        this.handleErr(err);
+      }
+      return;
+    }
+
+    if (!cur && slot !== "command") {
+      this.showToast(t("plugin.errNoActiveBlock"), true);
+      return;
+    }
+    if (cur && cur.content === null) {
+      this.showToast(t("block.toastCannotFormatUnreadable"), true);
+      return;
+    }
+    if (cur && cur.has_conflict && slot === "transform") {
+      this.showToast(t("plugin.errResolveConflictFirst"), true);
+      return;
+    }
+
+    try {
+      const resp = await this.pluginHost.invokeTier1Daemon({
+        plugin,
+        slot,
+        action: actionId,
+        blockId: cur?.id,
+        isBlockLocked: false,
+        expectedHeads: cur ? this.stream.getExpectedHeadsForBlock(cur.id) : undefined,
+      });
+      this.applyTier1PluginResult(cur, plugin, resp.result, resp.block);
+    } catch (err) {
+      this.handleErr(err);
+    }
+  }
+
+  private async applyTier2PluginResult(
+    cur: BlockDto,
+    plugin: PluginSummaryDto,
+    result: PluginResult,
+    session: WasmVaultSession,
+    lockEpoch: number,
+    expectedHeads: string[],
+  ): Promise<void> {
+    switch (result.kind) {
+      case "noop":
+        return;
+      case "toast":
+        this.showToast(result.message, result.level === "error" || result.level === "warning");
+        return;
+      case "gutter":
+        this.stream.setBlockGutterAnnotations(cur.id, result.annotations);
+        return;
+      case "view":
+        this.pluginViewModal.open({
+          title: result.title,
+          pluginName: plugin.name,
+          view: result.view,
+          isTier2: true,
+        });
+        return;
+      case "replace_content": {
+        if (cur.has_conflict) {
+          this.showToast(t("plugin.errResolveConflictFirst"), true);
+          return;
+        }
+        const mat = this.findTier2KeyMaterial(cur);
+        if (!mat) {
+          this.showToast(t("vault.errMissingMnw1"), true);
+          return;
+        }
+        const nextLang = result.lang && result.lang.trim() ? result.lang.trim() : cur.lang;
+        const enc = session.encryptUpdate(
+          JSON.stringify({ block_id: cur.id }),
+          mat.keyId,
+          b64ToBytes(mat.mnw1B64),
+          result.content,
+          nextLang,
+        );
+        const op_id = enc.opId;
+        const key_id = enc.keyId;
+        const mnb1_b64 = bytesToB64(enc.mnb1);
+        enc.free();
+        const updated = await this.api.patchBlock(cur.id, {
+          expected_heads: expectedHeads,
+          op_id,
+          key_id,
+          mnb1_b64,
+          ...(nextLang !== cur.lang ? { lang: nextLang } : {}),
+          actor: `plugin:${plugin.id}`,
+          fast_sync: true,
+        });
+        const keepUnlocked =
+          this.isVaultUnlocked() && !isPageHidden() && this.stream.getVaultLockEpoch() === lockEpoch;
+        this.stream.applyAuthoritativeBlock(
+          updated,
+          this.activeBufferId,
+          keepUnlocked ? result.content : undefined,
+        );
+        this.showToast(t("plugin.toastReplaced", { plugin: plugin.name }));
+        return;
+      }
+      case "insert_block": {
+        const targetBufNameOrId = result.buffer?.trim();
+        const resolvedBuf = targetBufNameOrId
+          ? (this.buffers.find((b) => b.id === targetBufNameOrId || b.name === targetBufNameOrId)?.id ??
+            cur.buffer_id)
+          : cur.buffer_id;
+        const afterId =
+          result.after_block_id ?? (resolvedBuf === cur.buffer_id ? cur.id : null);
+        // Encrypt derived block in Vault WASM so Tier 2 secrets never spill to Tier 1 plaintext!
+        const enc = session.encryptNewBlock(
+          JSON.stringify({ buffer_id: resolvedBuf }),
+          result.content,
+          result.lang || "text",
+        );
+        const block_id = enc.blockId;
+        const op_id = enc.opId;
+        const key_id = enc.keyId;
+        const mnb1_b64 = bytesToB64(enc.mnb1);
+        const mnw1_b64 = enc.mnw1 ? bytesToB64(enc.mnw1) : undefined;
+        enc.free();
+        const created = await this.api.createBlock({
+          buffer_id: resolvedBuf,
+          lang: result.lang || "text",
+          after_id: afterId,
+          block_id,
+          op_id,
+          key_id,
+          mnb1_b64,
+          mnw1_b64,
+          actor: `plugin:${plugin.id}`,
+          fast_sync: true,
+        });
+        if (resolvedBuf === this.activeBufferId) {
+          const keepUnlocked =
+            this.isVaultUnlocked() && !isPageHidden() && this.stream.getVaultLockEpoch() === lockEpoch;
+          if (keepUnlocked) {
+            this.stream.setUnlockedPlaintext(created.id, result.content);
+          }
+          this.stream.upsertBlocks([created], [], this.activeBufferId);
+          this.knownBufferBlockCounts.set(this.activeBufferId, this.stream.getBlocks().length);
+        }
+        this.showToast(t("plugin.toastInserted", { plugin: plugin.name }));
+        return;
+      }
+      default: {
+        const _exhaustive: never = result;
+        return _exhaustive;
+      }
+    }
+  }
+
+  private applyTier1PluginResult(
+    cur: BlockDto | null,
+    plugin: PluginSummaryDto,
+    result: PluginResult,
+    updatedBlock?: BlockDto,
+  ): void {
+    switch (result.kind) {
+      case "noop":
+        return;
+      case "toast":
+        this.showToast(result.message, result.level === "error" || result.level === "warning");
+        return;
+      case "gutter":
+        if (cur) {
+          this.stream.setBlockGutterAnnotations(cur.id, result.annotations);
+        }
+        return;
+      case "view":
+        this.pluginViewModal.open({
+          title: result.title,
+          pluginName: plugin.name,
+          view: result.view,
+          isTier2: false,
+        });
+        return;
+      case "replace_content":
+        if (updatedBlock) {
+          this.stream.applyAuthoritativeBlock(updatedBlock, this.activeBufferId);
+        }
+        this.showToast(t("plugin.toastReplaced", { plugin: plugin.name }));
+        return;
+      case "insert_block":
+        if (updatedBlock && updatedBlock.buffer_id === this.activeBufferId) {
+          this.stream.upsertBlocks([updatedBlock], [], this.activeBufferId);
+          if (this.activeBufferId) {
+            this.knownBufferBlockCounts.set(this.activeBufferId, this.stream.getBlocks().length);
+          }
+        }
+        this.showToast(t("plugin.toastInserted", { plugin: plugin.name }));
+        return;
+      default: {
+        const _exhaustive: never = result;
+        return _exhaustive;
+      }
     }
   }
 }
