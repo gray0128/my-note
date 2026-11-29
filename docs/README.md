@@ -22,6 +22,7 @@
 | [`threat-model.md`](./threat-model.md) | 敌手矩阵 T1–T10、分层密钥存放、约 37 天删除上界、同 UID 诚实边界、CSP、手机 PWA 信任边界、剪贴板安全边界、双宿主插件 / Windows 及受控无账号多租户安全边界 |
 | [`cloudflare-cloud-architecture.md`](./cloudflare-cloud-architecture.md) | Cloudflare Workers Paid 极薄盲中继职责、单空间单 DO 惰性初始化 / Alarm / WS Hibernation、R2 类别前置布局与生命周期、Spend Management 与 10 条防坑红线 |
 | [`eval-framework.md`](./eval-framework.md) | Plane A 确定性质量门禁（`proptest`、DST、真实 `workerd` 契约、`INV-RECOVERY`、`SEC-01`–`SEC-10`、`SEC-WIN-*`、`SEC-MT-*`、CLI 黄金测试）与里程碑门禁矩阵（S0 → M6） |
+| [`official-plugins-spec.md`](./official-plugins-spec.md) | 决策 **D12** 官方插件矩阵（`calc`、`json-inspect` 及 8 个新增官方插件逐项精确契约）、最小宿主支撑增量（`MYNOTE_BIN`、命名 Buffer 按需创建、`plugin_options.json` 与 OS 凭据库 `secret` 选项）及跨三平台发布门禁 |
 
 ## 技术 Spike 实测报告（`docs/spikes/`）
 

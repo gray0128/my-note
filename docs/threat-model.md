@@ -414,6 +414,8 @@ $$
 | **6 种声明式 `PluginResult` 安全原语（`SEC-10`）** | 彻底禁止 Obsidian 式主 DOM / 任意 JS 注入，守住 §6 严格 CSP（仅明确 `worker-src 'self'`）；所有视图输出均经现有 `DOMPurify` Markdown / `Pele` 纯 SVG / `diff.ts` / 纯文本组件渲染 | 不防恶意脚本直接修改用户可写的浏览器配置或本机二进制（同 T5） |
 | **严禁云同步自动分发可执行插件** | 守住 T2 / T8 基石：桌面端绝不执行云端同步流下发的代码，防止单点同步凭据或 Cloudflare 账户失守升级为全平台桌面自动 RCE | 插件代码需用户经独立 dotfiles / Git 仓库或包管理器手工同步与审计 |
 
+- **D12 官方插件套件专项安全护栏**：`dev-toolkit`、`agent-board`、`dead-drop`、`oplog-timeline`、`clip-inbox`、`micro-handoff`、`html-capsule`、`query-runner` 共 8 个新增官方插件及 `secret` 选项宿主支撑的逐项安全边界（含 `query-runner` 默认拦截回环/私网/`3xx` 重定向 SSRF 与硬拒访问 `MYNOTE_DATA_DIR` / `mynote.db` 及 `ATTACH DATABASE`、`micro-handoff` 零命令执行与严格 `http(s)://` 白名单防 RCE、`agent-board` 专属 `target_buffer` 防跨 Buffer 提示词注入、`html-capsule` 约 37 天加密碎纸脱管告知与无脚本 `<iframe sandbox="">` 密囊渲染），统一在 [`official-plugins-spec.md`](./official-plugins-spec.md) §2–§3 定义。
+
 ---
 
 ## 11. 受控无账号多租户与设备生命周期管理安全边界（D11，M6）
