@@ -19,6 +19,10 @@ import type {
   ClipScope,
   ClipUndoResponse,
   ClipWatchResponse,
+  DeviceActionCommitResponse,
+  DeviceActionPrepareInput,
+  DeviceActionPrepareResponse,
+  LocalDevicesListResponse,
   LocalWsFrame,
   PluginDiscoveryReport,
   PluginInvokeInput,
@@ -248,6 +252,9 @@ export interface LocalApiClient {
   listPlugins?(): Promise<PluginDiscoveryReport>;
   invokePlugin?(id: string, input: PluginInvokeInput): Promise<PluginInvokeResponse>;
   getPluginWasmBytes?(id: string): Promise<Uint8Array>;
+  listDevices?(): Promise<LocalDevicesListResponse>;
+  prepareDeviceAction?(input: DeviceActionPrepareInput): Promise<DeviceActionPrepareResponse>;
+  commitDeviceAction?(input: { confirm_nonce: string }): Promise<DeviceActionCommitResponse>;
   connectWs(
     onFrame: (frame: LocalWsFrame) => void,
     onConnChange?: (connected: boolean, reconnected?: boolean) => void,
@@ -365,6 +372,17 @@ export function createLocalApiClient(): LocalApiClient {
         body: JSON.stringify(input),
       }),
     getPluginWasmBytes: (id) => reqWasmBytes(`/v1/local/plugins/${encodeURIComponent(id)}/module.wasm`),
+    listDevices: () => reqJson<LocalDevicesListResponse>("/v1/local/devices"),
+    prepareDeviceAction: (input) =>
+      reqJson<DeviceActionPrepareResponse>("/v1/local/devices/actions/prepare", {
+        method: "POST",
+        body: JSON.stringify(input),
+      }),
+    commitDeviceAction: (input) =>
+      reqJson<DeviceActionCommitResponse>("/v1/local/devices/actions/commit", {
+        method: "POST",
+        body: JSON.stringify(input),
+      }),
     connectWs(onFrame, onConnChange, onAuthExpired) {
       let closed = false;
       let hasConnectedOnce = false;

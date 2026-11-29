@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [features]
-default = ["layer1-format", "plugin"]
+default = ["layer1-format", "plugin", "space"]
 layer1-format = [
     "dep:chrono",
     "dep:form_urlencoded",
@@ -17,6 +17,7 @@ layer1-format = [
     "dep:unicode-width",
 ]
 plugin = ["dep:toml"]
+space = []
 
 [dependencies]
 argon2.workspace = true

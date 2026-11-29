@@ -798,18 +798,37 @@ pub fn load_device_credentials(data_dir: &Path) -> Result<Option<DeviceCredentia
     Ok(Some(parsed))
 }
 
+#[cfg(target_os = "macos")]
+fn os_delete_secret(service: &str, account: &str) {
+    let _ = Command::new("/usr/bin/security")
+        .args(["delete-generic-password", "-s", service, "-a", account])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
+#[cfg(target_os = "linux")]
+fn os_delete_secret(service: &str, account: &str) {
+    let _ = Command::new("secret-tool")
+        .args(["clear", "service", service, "account", account])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
+#[cfg(windows)]
+fn os_delete_secret(service: &str, account: &str) {
+    let _ = win_cred_delete(service, account);
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+fn os_delete_secret(_service: &str, _account: &str) {}
+
 /// Remove stored device credentials from both the OS credential manager and local fallback file.
 pub fn delete_device_credentials(data_dir: &Path) {
     if should_use_os_keychain(data_dir) {
         let acct = keychain_account(data_dir);
-        #[cfg(windows)]
-        {
-            let _ = win_cred_delete("mynote.device_credentials", &acct);
-        }
-        #[cfg(not(windows))]
-        {
-            let _ = acct;
-        }
+        os_delete_secret("mynote.device_credentials", &acct);
     }
     let fallback_path = data_dir.join("device_credentials.local.json");
     if fallback_path.exists() {

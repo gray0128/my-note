@@ -11,6 +11,10 @@ export class CloudApiError extends Error {
   }
 }
 
+export function isExplicitDeviceRevokedError(err: unknown): boolean {
+  return err instanceof CloudApiError && err.status === 401 && err.code === "DEVICE_REVOKED";
+}
+
 export type DeviceScope = "read" | "read+clip" | "clip-write" | "read-write";
 
 export interface ClaimPairingResponse {
@@ -247,12 +251,14 @@ export async function fetchCloudStateSnapshot(
   if (!res.ok) {
     let code = res.status === 401 ? "AUTH_REQUIRED" : `HTTP_${res.status}`;
     let msg = `Snapshot fetch failed with HTTP ${res.status}`;
-    try {
-      const parsed = (await res.json()) as { error?: { code?: string; message?: string } };
-      if (parsed?.error?.code) code = parsed.error.code;
-      if (parsed?.error?.message) msg = parsed.error.message;
-    } catch {
-      // ignore
+    if ((res.headers.get("content-type") ?? "").includes("application/json")) {
+      try {
+        const parsed = (await res.json()) as { error?: { code?: string; message?: string } };
+        if (parsed?.error?.code) code = parsed.error.code;
+        if (parsed?.error?.message) msg = parsed.error.message;
+      } catch {
+        // ignore
+      }
     }
     throw new CloudApiError(res.status, code, msg, res.status >= 500);
   }
@@ -371,12 +377,14 @@ export async function getCloudClipBlob(
   if (!res.ok) {
     let code = res.status === 401 ? "AUTH_REQUIRED" : `HTTP_${res.status}`;
     let msg = `Clip blob fetch failed with HTTP ${res.status}`;
-    try {
-      const parsed = (await res.json()) as { error?: { code?: string; message?: string; retryable?: boolean } };
-      if (parsed?.error?.code) code = parsed.error.code;
-      if (parsed?.error?.message) msg = parsed.error.message;
-    } catch {
-      // ignore
+    if ((res.headers.get("content-type") ?? "").includes("application/json")) {
+      try {
+        const parsed = (await res.json()) as { error?: { code?: string; message?: string; retryable?: boolean } };
+        if (parsed?.error?.code) code = parsed.error.code;
+        if (parsed?.error?.message) msg = parsed.error.message;
+      } catch {
+        // ignore
+      }
     }
     throw new CloudApiError(res.status, code, msg, res.status >= 500);
   }

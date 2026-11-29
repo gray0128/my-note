@@ -42,6 +42,7 @@ import {
   fetchCloudKeys,
   fetchCloudStateSnapshot,
   getCloudClipBlob,
+  isExplicitDeviceRevokedError,
   listAllCloudClipsSince,
   postCloudClip,
   pruneCloudClips,
@@ -196,6 +197,7 @@ export class MobilePwaApp {
   private wsConnected = false;
   private disconnectWs: (() => void) | null = null;
   private revoked = false;
+  private revokeWipePromise: Promise<void> | null = null;
   private pairingSnatchWarning = false;
   private syncTruncated = false;
   private pendingSwWorker: ServiceWorker | null = null;
@@ -467,7 +469,9 @@ export class MobilePwaApp {
     if (!this.creds || this.revoked) return;
     this.disconnectWs = connectCloudWs(this.creds.sync_url, this.creds.device_token, {
       onWake: () => void this.syncNow(),
-      onRevoked: () => this.handleDeviceRevoked(),
+      onRevoked: () => {
+        void this.handleDeviceRevoked();
+      },
       onClipWake: () => void this.syncClipsNow(undefined, { full: false }),
       onClipCleared: (frame) => void this.handleRemoteClipCleared(frame.clip_id),
       onAbnormalClose: () => {
@@ -480,14 +484,21 @@ export class MobilePwaApp {
     });
   }
 
-  private handleDeviceRevoked(): void {
+  private handleDeviceRevoked(): Promise<void> {
+    if (this.revokeWipePromise) return this.revokeWipePromise;
+    this.resetLocalStateSync();
     this.revoked = true;
-    this.disconnectWs?.();
-    this.disconnectWs = null;
-    this.lockVaultNow(true);
-    this.destroyClipCodec();
-    this.decryptedClips.clear();
     this.render();
+    const p = clearAllPwaStorage()
+      .catch(() => {
+        // ignore IDB close race
+      })
+      .finally(() => {
+        this.revokeWipePromise = null;
+        this.render();
+      });
+    this.revokeWipePromise = p;
+    return p;
   }
 
   private applyStep(event: unknown): WasmStepOutput {
@@ -624,7 +635,7 @@ export class MobilePwaApp {
         await fetchAndMergeKeys();
       }
 
-      if (lastOut) {
+      if (lastOut && !this.revoked && this.creds) {
         await saveEngineState(lastOut.state, lastOut.keys_digest);
       }
 
@@ -641,8 +652,8 @@ export class MobilePwaApp {
       if (signal.aborted || (e instanceof DOMException && e.name === "AbortError")) {
         return;
       }
-      if (e instanceof CloudApiError && (e.status === 401 || e.code === "DEVICE_REVOKED" || e.code === "AUTH_REQUIRED")) {
-        this.handleDeviceRevoked();
+      if (isExplicitDeviceRevokedError(e)) {
+        await this.handleDeviceRevoked();
         return;
       }
       this.syncStatus = { kind: "offline" };
@@ -1200,6 +1211,7 @@ export class MobilePwaApp {
     this.activeTab = "notes";
     this.clipItemsCipher = [];
     this.decryptedClips.clear();
+    this.cloudClipQuota = null;
     this.clipDraftText = "";
     this.clipEphemeral = false;
     this.clipErrorMsg = null;
@@ -1217,20 +1229,20 @@ export class MobilePwaApp {
       const b = document.createElement("div");
       b.className = "banner banner-error";
       b.dataset.testid = "pwa-revoked-banner";
+      b.setAttribute("role", "alert");
       const msg = document.createElement("span");
       msg.className = "banner-msg";
       msg.append(createIcon("shield-alert", "xs"), document.createTextNode(t("pwa.revoked")));
-      const resetBtn = document.createElement("button");
-      resetBtn.type = "button";
-      resetBtn.className = "btn btn-danger btn-sm";
-      resetBtn.textContent = t("pwa.resetRepair");
-      resetBtn.addEventListener("click", () => {
-        this.resetLocalStateSync();
-        void clearAllPwaStorage().then(() => {
-          this.render();
-        });
+      const dismissBtn = document.createElement("button");
+      dismissBtn.type = "button";
+      dismissBtn.className = "btn btn-sm";
+      dismissBtn.dataset.testid = "pwa-revoked-dismiss";
+      dismissBtn.textContent = t("alert.dismiss");
+      dismissBtn.addEventListener("click", () => {
+        this.revoked = false;
+        this.renderBanner();
       });
-      b.append(msg, resetBtn);
+      b.append(msg, dismissBtn);
       this.bannerEl.appendChild(b);
     } else if (this.pairingSnatchWarning) {
       const b = document.createElement("div");
@@ -1674,7 +1686,11 @@ export class MobilePwaApp {
     try {
       const kr = await fetchCloudKeys(this.creds.sync_url, this.creds.device_token, signal);
       await this.applyClipKeyMaterial(kr.key_material.clip_key);
-    } catch {
+    } catch (e) {
+      if (isExplicitDeviceRevokedError(e)) {
+        await this.handleDeviceRevoked();
+        return null;
+      }
       // keep null
     }
     return this.clipCodec && !this.clipCodec.isZeroized() ? this.clipCodec : null;
@@ -1703,6 +1719,7 @@ export class MobilePwaApp {
         if (prevKid && this.clipCodec && this.clipCodec.clipKid !== prevKid && !full) {
           // ClipKey rotated while online: pull full list under the fresh key.
           const fresh = await listAllCloudClipsSince(this.creds.sync_url, this.creds.device_token, undefined, signal);
+          if (this.revoked || !this.creds) return;
           if (fresh.quota) this.cloudClipQuota = fresh.quota;
           this.clipItemsCipher = await saveClipItems(fresh.items, { replaceAll: true });
           const maxId = this.clipItemsCipher.reduce<string | null>(
@@ -1716,6 +1733,7 @@ export class MobilePwaApp {
         }
       }
 
+      if (this.revoked || !this.creds) return;
       if (full || res.items.length > 0) {
         this.clipItemsCipher = await saveClipItems(res.items, { replaceAll: full });
         const maxId = this.clipItemsCipher.reduce<string | null>(
@@ -1730,8 +1748,8 @@ export class MobilePwaApp {
       }
     } catch (e) {
       if (signal?.aborted || (e instanceof DOMException && e.name === "AbortError")) return;
-      if (e instanceof CloudApiError && (e.status === 401 || e.code === "DEVICE_REVOKED" || e.code === "AUTH_REQUIRED")) {
-        this.handleDeviceRevoked();
+      if (isExplicitDeviceRevokedError(e)) {
+        await this.handleDeviceRevoked();
       }
     }
   }
@@ -1923,8 +1941,8 @@ export class MobilePwaApp {
       }
       return true;
     } catch (e) {
-      if (e instanceof CloudApiError && (e.status === 401 || e.code === "DEVICE_REVOKED")) {
-        this.handleDeviceRevoked();
+      if (isExplicitDeviceRevokedError(e)) {
+        await this.handleDeviceRevoked();
         return false;
       }
       if (e instanceof CloudApiError && e.code === "CLIP_QUOTA_EXCEEDED") {
@@ -1938,7 +1956,7 @@ export class MobilePwaApp {
       return false;
     } finally {
       this.clipSending = false;
-      this.renderMain();
+      if (!this.revoked) this.renderMain();
     }
   }
 
@@ -2022,8 +2040,8 @@ export class MobilePwaApp {
       this.showToast(t("clip.toastSent"));
       return true;
     } catch (e) {
-      if (e instanceof CloudApiError && (e.status === 401 || e.code === "DEVICE_REVOKED")) {
-        this.handleDeviceRevoked();
+      if (isExplicitDeviceRevokedError(e)) {
+        await this.handleDeviceRevoked();
         return false;
       }
       if (e instanceof CloudApiError && e.code === "CLIP_QUOTA_EXCEEDED") {
@@ -2037,7 +2055,7 @@ export class MobilePwaApp {
       return false;
     } finally {
       this.clipSending = false;
-      this.renderMain();
+      if (!this.revoked) this.renderMain();
     }
   }
 
@@ -2045,7 +2063,15 @@ export class MobilePwaApp {
     if (!this.creds || !this.clipCodec || this.clipCodec.isZeroized()) {
       throw new Error(t("clip.errNoKey"));
     }
-    const fetched = await getCloudClipBlob(this.creds.sync_url, this.creds.device_token, item.clip_id);
+    let fetched;
+    try {
+      fetched = await getCloudClipBlob(this.creds.sync_url, this.creds.device_token, item.clip_id);
+    } catch (e) {
+      if (isExplicitDeviceRevokedError(e)) {
+        await this.handleDeviceRevoked();
+      }
+      throw e;
+    }
     const authorDev = fetched.deviceId || item.device_id;
     const rawBytes = this.clipCodec.decryptBlob(item.clip_id, authorDev, fetched.bytes);
     const expectedHash = meta.blob?.sha256_hex?.toLowerCase() ?? "";
@@ -2165,6 +2191,10 @@ export class MobilePwaApp {
       this.renderMain();
       this.showToast(t("clip.toastDeleted"));
     } catch (e) {
+      if (isExplicitDeviceRevokedError(e)) {
+        await this.handleDeviceRevoked();
+        return;
+      }
       this.showToast(e instanceof Error ? e.message : t("pwa.toastSyncFailed"), true);
     }
   }
@@ -2181,6 +2211,10 @@ export class MobilePwaApp {
       this.renderMain();
       this.showToast(t("clip.toastCleared"));
     } catch (e) {
+      if (isExplicitDeviceRevokedError(e)) {
+        await this.handleDeviceRevoked();
+        return;
+      }
       this.showToast(e instanceof Error ? e.message : t("pwa.toastSyncFailed"), true);
     }
   }
@@ -2202,6 +2236,10 @@ export class MobilePwaApp {
         }),
       );
     } catch (e) {
+      if (isExplicitDeviceRevokedError(e)) {
+        await this.handleDeviceRevoked();
+        return;
+      }
       this.showToast(e instanceof Error ? e.message : t("pwa.toastSyncFailed"), true);
     }
   }

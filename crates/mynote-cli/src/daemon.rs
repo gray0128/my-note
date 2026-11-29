@@ -23,12 +23,15 @@ use axum::{Json, Router};
 
 #[path = "daemon_clip.rs"]
 mod daemon_clip;
+#[path = "daemon_devices.rs"]
+mod daemon_devices;
 #[path = "daemon_plugins.rs"]
 mod daemon_plugins;
 use base64::Engine;
 pub use daemon_clip::{
     clip_blob_cache_name, clip_row_to_dto, truncate_clip_preview, ClipItemDto, ClipWatchConfig,
 };
+pub use daemon_devices::PendingDeviceAction;
 use fs2::FileExt;
 use futures_util::{SinkExt, StreamExt};
 use mynote_core::error::{CoreError, ErrorCode};
@@ -81,6 +84,7 @@ pub struct DaemonState {
     pub tickets: Mutex<HashMap<String, Instant>>,
     pub sessions: Mutex<HashSet<String>>,
     pub trash_confirm_nonces: Mutex<HashMap<String, PendingTrashAction>>,
+    pub device_confirm_nonces: Mutex<HashMap<String, PendingDeviceAction>>,
     pub ws_tx: broadcast::Sender<String>,
     pub ipc_event_tx: broadcast::Sender<IpcSubscribeEvent>,
     pub reactor_event_tx: broadcast::Sender<IpcSubscribeEvent>,
@@ -300,19 +304,57 @@ impl DaemonState {
         }
     }
 
+    pub fn has_active_cloud_credentials(&self) -> bool {
+        let store = self.store.lock().unwrap();
+        !store.is_device_revoked() && store.load_credentials().ok().flatten().is_some()
+    }
+
+    /// Enforce `F-MT-04` revoked desktop convergence (`docs/sync-protocol.md` §10.5 (2)):
+    /// NEVER deletes SQLite, `clip_cache/`, or `mirror/`; erases secret `device_token`,
+    /// records `device_revoked_at_ms`, aborts Cloud WS reconnects via `creds_tx`, and
+    /// broadcasts `sync_status` (`state: "device_revoked"`) + `alert` (`code: "DEVICE_REVOKED"`).
+    pub fn handle_device_revoked(&self, message: &str) {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(1)
+            .max(1);
+        {
+            let store = self.store.lock().unwrap();
+            let _ = store.mark_device_revoked(now);
+        }
+        if self.creds_tx.borrow().is_some() {
+            let _ = self.creds_tx.send(None);
+        }
+        self.broadcast_sync_and_trash();
+        self.broadcast_json(serde_json::json!({
+            "type": "alert",
+            "code": "DEVICE_REVOKED",
+            "details": { "message": message }
+        }));
+    }
+
     /// Execute Single-Flight cloud sync round against configured relay and push live UI frames.
     pub async fn run_cloud_sync_now(&self) -> Result<(i64, String, usize), CoreError> {
         let _sf = self.sync_lock.lock().await;
-        let (creds, cur_last_seq, cur_pending) = {
+        let (is_revoked, creds, cur_last_seq, cur_pending) = {
             let store = self.store.lock().unwrap();
-            let c = store.load_credentials()?;
+            let rev = store.is_device_revoked();
+            let c = if rev { None } else { store.load_credentials()? };
             let last_seq = store
                 .get_local_meta("last_seq")
                 .and_then(|s| s.parse::<i64>().ok())
                 .unwrap_or(0);
             let pending = store.pending_op_count();
-            (c, last_seq, pending)
+            (rev, c, last_seq, pending)
         };
+        if is_revoked {
+            return Err(CoreError::new(
+                ErrorCode::DeviceRevoked,
+                "this device token has been revoked",
+                "Local notes remain intact; re-pair or bootstrap a new device token to resume sync",
+            ));
+        }
         let Some(creds) = creds else {
             return Err(CoreError::new(
                 ErrorCode::SyncOffline,
@@ -334,13 +376,10 @@ impl DaemonState {
             Ok(r) => r,
             Err(e) => {
                 if e.code() == ErrorCode::DeviceRevoked {
-                    self.broadcast_json(serde_json::json!({
-                        "type": "alert",
-                        "code": "DEVICE_REVOKED",
-                        "details": { "message": e.message() }
-                    }));
+                    self.handle_device_revoked(e.message());
+                } else {
+                    self.broadcast_sync_and_trash();
                 }
-                self.broadcast_sync_and_trash();
                 return Err(e);
             }
         };
@@ -903,7 +942,11 @@ pub async fn start_daemon_with_clipboard_and_plugins_dir(
     let (ipc_event_tx, _) = broadcast::channel::<IpcSubscribeEvent>(1024);
     let (reactor_event_tx, _) = broadcast::channel::<IpcSubscribeEvent>(1024);
     let sync_notify = Arc::new(Notify::new());
-    let initial_creds = store.load_credentials().ok().flatten();
+    let initial_creds = if store.is_device_revoked() {
+        None
+    } else {
+        store.load_credentials().ok().flatten()
+    };
     let initial_watch_cfg = load_persisted_watch_config(&store);
     let (creds_tx, creds_rx) = watch::channel(initial_creds);
     let (clip_watch_tx, _) = watch::channel(initial_watch_cfg.clone());
@@ -913,6 +956,7 @@ pub async fn start_daemon_with_clipboard_and_plugins_dir(
         tickets: Mutex::new(HashMap::new()),
         sessions: Mutex::new(HashSet::new()),
         trash_confirm_nonces: Mutex::new(HashMap::new()),
+        device_confirm_nonces: Mutex::new(HashMap::new()),
         ws_tx,
         ipc_event_tx,
         reactor_event_tx,
@@ -1083,20 +1127,26 @@ pub async fn start_daemon_with_clipboard_and_plugins_dir(
         let mut rx = shutdown_rx.clone();
         tokio::spawn(async move {
             let mut poll = tokio::time::interval(Duration::from_secs(60));
-            // Trigger initial note sync & non-intrusive clip pull on startup
-            let _ = sync_state.run_cloud_sync_now().await;
-            let _ = sync_state.pull_cloud_clips(false).await;
-            sync_state.spawn_clip_blob_prefetch();
+            // Trigger initial note sync & non-intrusive clip pull on startup ONLY if active credentials exist
+            if sync_state.has_active_cloud_credentials() {
+                let _ = sync_state.run_cloud_sync_now().await;
+                let _ = sync_state.pull_cloud_clips(false).await;
+                sync_state.spawn_clip_blob_prefetch();
+            }
             loop {
                 tokio::select! {
                     _ = rx.changed() => break,
                     _ = sync_state.sync_notify.notified() => {
-                        let _ = sync_state.run_cloud_sync_now().await;
+                        if sync_state.has_active_cloud_credentials() {
+                            let _ = sync_state.run_cloud_sync_now().await;
+                        }
                     }
                     _ = poll.tick() => {
-                        let _ = sync_state.run_cloud_sync_now().await;
-                        let _ = sync_state.pull_cloud_clips(false).await;
-                        sync_state.spawn_clip_blob_prefetch();
+                        if sync_state.has_active_cloud_credentials() {
+                            let _ = sync_state.run_cloud_sync_now().await;
+                            let _ = sync_state.pull_cloud_clips(false).await;
+                            sync_state.spawn_clip_blob_prefetch();
+                        }
                     }
                 }
             }
@@ -1295,6 +1345,15 @@ fn build_router(state: Arc<DaemonState>) -> Router {
             get(daemon_plugins::handle_get_plugin_wasm),
         )
         .route("/v1/local/keys", get(handle_get_keys).post(handle_post_keys))
+        .route("/v1/local/devices", get(daemon_devices::handle_list_devices))
+        .route(
+            "/v1/local/devices/actions/prepare",
+            post(daemon_devices::handle_device_actions_prepare),
+        )
+        .route(
+            "/v1/local/devices/actions/commit",
+            post(daemon_devices::handle_device_actions_commit),
+        )
         .route("/v1/local/sync/status", get(handle_sync_status))
         .route("/v1/local/sync/now", post(handle_sync_now))
         .route(
@@ -1586,6 +1645,8 @@ async fn handle_bootstrap(State(state): State<Arc<DaemonState>>) -> Response {
                 "daemon_version": env!("CARGO_PKG_VERSION"),
                 "device_id": store.device_id().as_str(),
                 "last_hlc": store.last_hlc_string(),
+                "sync_url": store.get_local_meta("sync_url").or_else(|| store.get_local_meta("last_sync_url")),
+                "device_revoked_at_ms": store.device_revoked_at_ms(),
             }))
         })()
     };
@@ -3228,9 +3289,14 @@ async fn dispatch_ipc_request(state: &Arc<DaemonState>, req: LocalIpcRequest) ->
                 } else {
                     (false, Vec::new(), Vec::new())
                 };
-                let creds = store.load_credentials().ok().flatten();
+                let creds = if store.is_device_revoked() {
+                    None
+                } else {
+                    store.load_credentials().ok().flatten()
+                };
                 (bufs_changed, creds, blocks, ipc_events)
             };
+            let has_creds = new_creds.is_some();
             if *state.creds_tx.borrow() != new_creds {
                 let _ = state.creds_tx.send(new_creds);
             }
@@ -3246,9 +3312,11 @@ async fn dispatch_ipc_request(state: &Arc<DaemonState>, req: LocalIpcRequest) ->
                 for ev in refreshed_ipc_events {
                     state.broadcast_ipc_event(ev);
                 }
-                state.broadcast_sync_and_trash();
             }
-            state.sync_notify.notify_one();
+            state.broadcast_sync_and_trash();
+            if has_creds {
+                state.sync_notify.notify_one();
+            }
             LocalIpcResponse {
                 ok: true,
                 version: None,

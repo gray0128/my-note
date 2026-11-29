@@ -700,4 +700,259 @@ describe("cloud-cf M1 Thin Blind Sync Relay Contract Suite (real workerd)", () =
     expect(confDefaultJson.results[0].state).toBe("scheduled");
     expect(confDefaultJson.results[0].not_before_ms).toBeGreaterThanOrEqual(Date.now() + 6 * 86_400_000);
   });
+
+  it("M6-1 INV-MT-NO-SELF-LOCKOUT: enforces last active desktop guard, ?confirm_self=true, pending_claim physical cleanup, PATCH rename, and online/status/space_quota", async () => {
+    const stub = env.SYNC_DO.get(env.SYNC_DO.idFromName("m6-1-device-lifecycle"));
+    const deskAToken = "tok_m6_desk_a";
+    const bootRes = await stub.fetch("https://relay.test/v1/devices/bootstrap", {
+      method: "POST",
+      headers: { authorization: `Bearer ${env.BOOTSTRAP_TOKEN}`, "content-type": "application/json" },
+      body: JSON.stringify({
+        device_name: "MacMini",
+        token_sha256_hex: await sha256Hex(deskAToken),
+        device_id: "dev_m6deska01",
+      }),
+    });
+    expect(bootRes.status).toBe(200);
+    const boot = (await bootRes.json()) as { device_id: string; epoch: string };
+    const authA = { authorization: `Bearer ${deskAToken}`, "content-type": "application/json" };
+
+    // Push 1 op so ops_bytes_used > 0
+    const pushRes = await stub.fetch("https://relay.test/v1/sync/push", {
+      method: "POST",
+      headers: authA,
+      body: JSON.stringify({
+        expected_epoch: boot.epoch,
+        ops: [{ op_id: "01JDF9M6000000000000000001", key_id: null, envelope_b64: b64("m6_op_payload_bytes") }],
+      }),
+    });
+    expect(pushRes.status).toBe(200);
+
+    // Pair an active read+clip phone AND create an unclaimed read-write desktop ticket
+    const phoneToken = "tok_m6_phone";
+    const addPhoneRes = await stub.fetch("https://relay.test/v1/devices", {
+      method: "POST",
+      headers: authA,
+      body: JSON.stringify({
+        device_name: "iPhone 17",
+        scope: "read+clip",
+        token_sha256_hex: await sha256Hex(phoneToken),
+        ciphertext_b64: b64("mnpr_phone"),
+        device_id: "dev_m6phone01",
+      }),
+    });
+    expect(addPhoneRes.status).toBe(200);
+    const phonePair = (await addPhoneRes.json()) as { device_id: string; pair_id: string };
+    expect(
+      (
+        await stub.fetch("https://relay.test/v1/devices/pair-claim", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ pair_id: phonePair.pair_id }),
+        })
+      ).status,
+    ).toBe(200);
+
+    const pendingDeskToken = "tok_m6_pending_desk";
+    const addPendingRes = await stub.fetch("https://relay.test/v1/devices", {
+      method: "POST",
+      headers: authA,
+      body: JSON.stringify({
+        device_name: "UnclaimedWindows",
+        scope: "read-write",
+        token_sha256_hex: await sha256Hex(pendingDeskToken),
+        ciphertext_b64: b64("mnpr_pending"),
+        device_id: "dev_m6pend001",
+      }),
+    });
+    expect(addPendingRes.status).toBe(200);
+    const pendingPair = (await addPendingRes.json()) as { device_id: string; pair_id: string; expires_at_ms: number };
+
+    // Connect phone WebSocket so online=true for phone, online=false for deskA
+    const wsRes = await stub.fetch("https://relay.test/v1/sync/ws", {
+      headers: { authorization: `Bearer ${phoneToken}`, upgrade: "websocket" },
+    });
+    expect(wsRes.status).toBe(101);
+    const phoneWs = wsRes.webSocket!;
+    phoneWs.accept();
+
+    // GET /v1/devices surfaces status, online, is_current, pending_ticket_expires_at_ms, and space_quota
+    const list1Res = await stub.fetch("https://relay.test/v1/devices", { headers: authA });
+    expect(list1Res.status).toBe(200);
+    const list1 = (await list1Res.json()) as {
+      ok: boolean;
+      devices: Array<{
+        device_id: string;
+        device_name: string;
+        scope: string;
+        status: string;
+        online: boolean;
+        is_current: boolean;
+        pending_ticket_expires_at_ms: number | null;
+      }>;
+      space_quota: {
+        active_devices: number;
+        max_devices: number | null;
+        ops_bytes_used: number;
+        ops_bytes_limit: number | null;
+        clip_bytes_used: number;
+        clip_bytes_limit: number;
+      };
+    };
+    expect(list1.space_quota).toEqual({
+      active_devices: 3, // deskA (active) + phone (active) + pendingDesk (pending_claim)
+      max_devices: null,
+      ops_bytes_used: "m6_op_payload_bytes".length,
+      ops_bytes_limit: null,
+      clip_bytes_used: 0,
+      clip_bytes_limit: 5 * 1024 * 1024 * 1024,
+    });
+    const dDeskA = list1.devices.find((d) => d.device_id === "dev_m6deska01")!;
+    const dPhone = list1.devices.find((d) => d.device_id === "dev_m6phone01")!;
+    const dPend = list1.devices.find((d) => d.device_id === "dev_m6pend001")!;
+    expect(dDeskA).toMatchObject({ status: "active", online: false, is_current: true, pending_ticket_expires_at_ms: null });
+    expect(dPhone).toMatchObject({ status: "active", online: true, is_current: false, pending_ticket_expires_at_ms: null });
+    expect(dPend).toMatchObject({
+      status: "pending_claim",
+      online: false,
+      is_current: false,
+      pending_ticket_expires_at_ms: pendingPair.expires_at_ms,
+    });
+
+    // INV-MT-NO-SELF-LOCKOUT: Even with an active phone AND an unclaimed read-write ticket,
+    // revoking the sole active read-write desktop MUST return 409 LAST_ADMIN_DEVICE_REFUSED (with or without confirm_self)!
+    for (const qs of ["", "?confirm_self=true"]) {
+      const selfLockRes = await stub.fetch(`https://relay.test/v1/devices/dev_m6deska01${qs}`, {
+        method: "DELETE",
+        headers: authA,
+      });
+      expect(selfLockRes.status).toBe(409);
+      expect(await selfLockRes.json()).toMatchObject({
+        ok: false,
+        error: { code: "LAST_ADMIN_DEVICE_REFUSED", retryable: false },
+      });
+    }
+
+    // Cancelling pending_claim physically deletes ticket + unactivated row and decrements active_devices slot
+    const cancelPendRes = await stub.fetch("https://relay.test/v1/devices/dev_m6pend001", {
+      method: "DELETE",
+      headers: authA,
+    });
+    expect(cancelPendRes.status).toBe(200);
+    expect(await cancelPendRes.json()).toMatchObject({
+      ok: true,
+      device_id: "dev_m6pend001",
+      cancelled_pending_claim: true,
+      revoked_at_ms: null,
+    });
+    expect(
+      (
+        await stub.fetch("https://relay.test/v1/devices/pair-claim", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ pair_id: pendingPair.pair_id }),
+        })
+      ).status,
+    ).toBe(404);
+    const listAfterCancel = (await (await stub.fetch("https://relay.test/v1/devices", { headers: authA })).json()) as typeof list1;
+    expect(listAfterCancel.devices.some((d) => d.device_id === "dev_m6pend001")).toBe(false);
+    expect(listAfterCancel.space_quota.active_devices).toBe(2);
+
+    // PATCH /v1/devices/:id rename validation (1..=64 trimmed chars, non-read-write forbidden)
+    expect(
+      (
+        await stub.fetch("https://relay.test/v1/devices/dev_m6deska01", {
+          method: "PATCH",
+          headers: { authorization: `Bearer ${phoneToken}`, "content-type": "application/json" },
+          body: JSON.stringify({ device_name: "Pwned" }),
+        })
+      ).status,
+    ).toBe(403);
+    for (const badName of ["", "   ", "x".repeat(65)]) {
+      expect(
+        (
+          await stub.fetch("https://relay.test/v1/devices/dev_m6phone01", {
+            method: "PATCH",
+            headers: authA,
+            body: JSON.stringify({ device_name: badName }),
+          })
+        ).status,
+      ).toBe(400);
+    }
+    const patchOk = await stub.fetch("https://relay.test/v1/devices/dev_m6phone01", {
+      method: "PATCH",
+      headers: authA,
+      body: JSON.stringify({ device_name: "  iPhone Pro Max  " }),
+    });
+    expect(patchOk.status).toBe(200);
+    expect(await patchOk.json()).toEqual({
+      ok: true,
+      device_id: "dev_m6phone01",
+      device_name: "iPhone Pro Max",
+    });
+
+    // Pair & claim a second active read-write desktop (deskB)
+    const deskBToken = "tok_m6_desk_b";
+    const addDeskBRes = await stub.fetch("https://relay.test/v1/devices", {
+      method: "POST",
+      headers: authA,
+      body: JSON.stringify({
+        device_name: "OmarchyWorkstation",
+        scope: "read-write",
+        token_sha256_hex: await sha256Hex(deskBToken),
+        ciphertext_b64: b64("mnpr_deskb"),
+        device_id: "dev_m6deskb02",
+      }),
+    });
+    const deskBPair = (await addDeskBRes.json()) as { pair_id: string };
+    expect(
+      (
+        await stub.fetch("https://relay.test/v1/devices/pair-claim", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ pair_id: deskBPair.pair_id }),
+        })
+      ).status,
+    ).toBe(200);
+    const authB = { authorization: `Bearer ${deskBToken}`, "content-type": "application/json" };
+
+    // With 2 active desktops, self-revoke WITHOUT ?confirm_self=true MUST fail with 400 INVALID_ARGUMENT
+    const selfNoConfirm = await stub.fetch("https://relay.test/v1/devices/dev_m6deskb02", {
+      method: "DELETE",
+      headers: authB,
+    });
+    expect(selfNoConfirm.status).toBe(400);
+    expect(await selfNoConfirm.json()).toMatchObject({ ok: false, error: { code: "INVALID_ARGUMENT" } });
+
+    // Self-revoke WITH ?confirm_self=true succeeds, disconnects WS, and leaves deskA protected by INV-MT-NO-SELF-LOCKOUT again!
+    const selfConfirmed = await stub.fetch("https://relay.test/v1/devices/dev_m6deskb02?confirm_self=true", {
+      method: "DELETE",
+      headers: authB,
+    });
+    expect(selfConfirmed.status).toBe(200);
+    expect(await selfConfirmed.json()).toMatchObject({
+      ok: true,
+      device_id: "dev_m6deskb02",
+      cancelled_pending_claim: false,
+    });
+    expect((await stub.fetch("https://relay.test/v1/devices", { headers: authB })).status).toBe(401);
+
+    // Revoke phone -> WS receives device_revoked & closes 4401; PATCH on revoked device rejected
+    const phoneMsgs: string[] = [];
+    let phoneCloseCode = 0;
+    phoneWs.addEventListener("message", (ev) => phoneMsgs.push(String(ev.data)));
+    phoneWs.addEventListener("close", (ev) => { phoneCloseCode = ev.code; });
+    expect((await stub.fetch("https://relay.test/v1/devices/dev_m6phone01", { method: "DELETE", headers: authA })).status).toBe(200);
+    await vi.waitFor(() => expect(phoneCloseCode).toBe(4401));
+    expect(phoneMsgs.some((m) => m.includes('"device_revoked"'))).toBe(true);
+    expect(
+      (
+        await stub.fetch("https://relay.test/v1/devices/dev_m6phone01", {
+          method: "PATCH",
+          headers: authA,
+          body: JSON.stringify({ device_name: "Ghost" }),
+        })
+      ).status,
+    ).toBe(400);
+  });
 });

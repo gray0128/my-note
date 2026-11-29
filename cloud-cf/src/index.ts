@@ -833,20 +833,86 @@ export class SyncJournalDO extends DurableObject<Env> {
     }
 
     if (req.method === "GET" && path === "/v1/devices") {
-      return jsonRes({ ok: true, devices: this.sql.exec(`SELECT device_id, device_name, scope, last_pulled_seq, last_seen_at_ms, created_at_ms, claimed_at_ms, revoked_at_ms FROM devices ORDER BY created_at_ms ASC`).toArray() });
+      const onlineIds = new Set<string>();
+      for (const ws of this.ctx.getWebSockets()) {
+        const meta = ws.deserializeAttachment() as WsMeta | null;
+        if (meta?.deviceId) onlineIds.add(meta.deviceId);
+      }
+      const pendingExp = new Map<string, number>();
+      for (const t of this.sql.exec(`SELECT device_id, MAX(expires_at_ms) AS exp FROM pairing_tickets WHERE expires_at_ms > ? GROUP BY device_id`, now).toArray()) {
+        if (t.exp !== null && t.exp !== undefined) pendingExp.set(String(t.device_id), Number(t.exp));
+      }
+      const rows = this.sql.exec(`SELECT device_id, device_name, scope, last_pulled_seq, last_seen_at_ms, created_at_ms, claimed_at_ms, revoked_at_ms FROM devices ORDER BY created_at_ms ASC`).toArray();
+      let activeSlots = 0;
+      const devices = rows.map((r) => {
+        const id = String(r.device_id);
+        const claimedAt = r.claimed_at_ms === null ? null : Number(r.claimed_at_ms);
+        const revokedAt = r.revoked_at_ms === null ? null : Number(r.revoked_at_ms);
+        if (revokedAt === null) activeSlots++;
+        const status = revokedAt !== null ? "revoked" : claimedAt === null ? "pending_claim" : "active";
+        return {
+          device_id: id, device_name: String(r.device_name), scope: String(r.scope),
+          last_pulled_seq: Number(r.last_pulled_seq), last_seen_at_ms: Number(r.last_seen_at_ms),
+          created_at_ms: Number(r.created_at_ms), claimed_at_ms: claimedAt, revoked_at_ms: revokedAt,
+          status, online: status === "active" && onlineIds.has(id), is_current: id === auth.deviceId,
+          pending_ticket_expires_at_ms: pendingExp.get(id) ?? null,
+        };
+      });
+      const maxDevRaw = this.metaGet("max_devices"), opsLimRaw = this.metaGet("ops_quota_bytes");
+      const maxDevices = maxDevRaw && INT_RE.test(maxDevRaw) && Number(maxDevRaw) > 0 ? Number(maxDevRaw) : null;
+      const opsBytesLimit = opsLimRaw && INT_RE.test(opsLimRaw) && Number(opsLimRaw) > 0 ? Number(opsLimRaw) : null;
+      const opsBytesUsed = Number(this.sql.exec(`SELECT COALESCE(SUM(LENGTH(envelope)), 0) AS b FROM ops`).toArray()[0]?.b ?? 0);
+      const cq = this.clipQuota(now);
+      return jsonRes({
+        ok: true,
+        devices,
+        space_quota: {
+          active_devices: activeSlots, max_devices: maxDevices,
+          ops_bytes_used: opsBytesUsed, ops_bytes_limit: opsBytesLimit,
+          clip_bytes_used: cq.used_bytes, clip_bytes_limit: cq.limit_bytes,
+        },
+      });
     }
 
-    const deleteMatch = path.match(/^\/v1\/devices\/([^/]+)$/);
-    if (req.method === "DELETE" && deleteMatch) {
-      const targetId = decodeURIComponent(deleteMatch[1]);
-      if (!this.sql.exec(`SELECT 1 FROM devices WHERE device_id = ?`, targetId).toArray()[0]) throw new RelayError(404, "NOT_FOUND", `device ${targetId} not found`);
-      this.ctx.storage.transactionSync(() => {
-        this.sql.exec(`UPDATE devices SET revoked_at_ms = COALESCE(revoked_at_ms, ?) WHERE device_id = ?`, now, targetId);
+    const devMatch = path.match(/^\/v1\/devices\/([^/]+)$/);
+    if (req.method === "PATCH" && devMatch) {
+      const targetId = decodeURIComponent(devMatch[1]);
+      const b = (await req.json()) as { device_name?: unknown };
+      const name = typeof b.device_name === "string" ? b.device_name.trim() : "";
+      const cpLen = [...name].length;
+      if (cpLen < 1 || cpLen > 64) throw new RelayError(400, "INVALID_ARGUMENT", "device_name must be 1..=64 characters");
+      const row = this.sql.exec(`SELECT revoked_at_ms FROM devices WHERE device_id = ?`, targetId).toArray()[0];
+      if (!row) throw new RelayError(404, "NOT_FOUND", `device ${targetId} not found`);
+      if (row.revoked_at_ms !== null) throw new RelayError(400, "INVALID_ARGUMENT", `cannot rename revoked device ${targetId}`);
+      this.sql.exec(`UPDATE devices SET device_name = ? WHERE device_id = ?`, name, targetId);
+      return jsonRes({ ok: true, device_id: targetId, device_name: name });
+    }
+
+    if (req.method === "DELETE" && devMatch) {
+      const targetId = decodeURIComponent(devMatch[1]);
+      const confirmSelf = url.searchParams.get("confirm_self") === "true";
+      const out = this.ctx.storage.transactionSync(() => {
+        const row = this.sql.exec(`SELECT scope, claimed_at_ms, revoked_at_ms FROM devices WHERE device_id = ?`, targetId).toArray()[0];
+        if (!row) throw new RelayError(404, "NOT_FOUND", `device ${targetId} not found`);
+        if (row.claimed_at_ms === null) {
+          this.sql.exec(`DELETE FROM pairing_tickets WHERE device_id = ?`, targetId);
+          this.sql.exec(`DELETE FROM devices WHERE device_id = ? AND claimed_at_ms IS NULL`, targetId);
+          return { cancelledPending: true, revokedAt: null as number | null, disconnect: false };
+        }
+        if (row.revoked_at_ms !== null) {
+          this.sql.exec(`DELETE FROM pairing_tickets WHERE device_id = ?`, targetId);
+          return { cancelledPending: false, revokedAt: Number(row.revoked_at_ms), disconnect: false };
+        }
+        const rem = Number(this.sql.exec(`SELECT COUNT(*) AS c FROM devices WHERE scope = 'read-write' AND claimed_at_ms IS NOT NULL AND revoked_at_ms IS NULL AND device_id != ?`, targetId).toArray()[0]?.c ?? 0);
+        if (rem === 0) throw new RelayError(409, "LAST_ADMIN_DEVICE_REFUSED", "Cannot revoke the last active read-write desktop device", false);
+        if (targetId === auth.deviceId && !confirmSelf) throw new RelayError(400, "INVALID_ARGUMENT", "Revoking the current device requires ?confirm_self=true", false);
+        this.sql.exec(`UPDATE devices SET revoked_at_ms = ? WHERE device_id = ?`, now, targetId);
         this.sql.exec(`DELETE FROM pairing_tickets WHERE device_id = ?`, targetId);
+        return { cancelledPending: false, revokedAt: now, disconnect: true };
       });
       await this.rescheduleAlarm(now);
-      this.disconnectDeviceWs(targetId);
-      return jsonRes({ ok: true, device_id: targetId, revoked_at_ms: now });
+      if (out.disconnect) this.disconnectDeviceWs(targetId);
+      return jsonRes({ ok: true, device_id: targetId, cancelled_pending_claim: out.cancelledPending, revoked_at_ms: out.revokedAt });
     }
 
     throw new RelayError(404, "NOT_FOUND", `unknown endpoint ${req.method} ${path}`);

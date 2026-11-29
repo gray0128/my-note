@@ -27,6 +27,12 @@ pub enum ErrorCode {
     NoOnlineDesktop,
     RateLimited,
     ClipQuotaExceeded,
+    #[cfg(feature = "space")]
+    SpaceAlreadyInitialized,
+    #[cfg(feature = "space")]
+    LastAdminDeviceRefused,
+    #[cfg(feature = "space")]
+    SpaceQuotaExceeded,
     FormatSyntaxError,
     #[cfg(feature = "plugin")]
     PluginInvalidManifest,
@@ -46,6 +52,8 @@ impl ErrorCode {
             | Self::EmptyStdinRefused
             | Self::InteractionRequired
             | Self::UiConfirmationRequired => 2,
+            #[cfg(feature = "space")]
+            Self::SpaceAlreadyInitialized => 2,
             #[cfg(feature = "plugin")]
             Self::PluginInvalidManifest => 2,
             Self::NotFound | Self::InTrash => 3,
@@ -54,6 +62,8 @@ impl ErrorCode {
             | Self::CasMismatch
             | Self::KeyPendingShred
             | Self::ShredStale => 4,
+            #[cfg(feature = "space")]
+            Self::LastAdminDeviceRefused => 4,
             Self::BlockLocked
             | Self::KeyShredded
             | Self::KeyUnknown
@@ -62,6 +72,8 @@ impl ErrorCode {
             | Self::DeviceRevoked
             | Self::TokenScopeForbidden => 5,
             Self::SyncOffline | Self::NoOnlineDesktop | Self::RateLimited | Self::ClipQuotaExceeded => 6,
+            #[cfg(feature = "space")]
+            Self::SpaceQuotaExceeded => 6,
             Self::FormatSyntaxError => 7,
             #[cfg(feature = "plugin")]
             Self::PluginResourceExceeded | Self::PluginExecutionFailed => 7,
@@ -84,6 +96,8 @@ impl ErrorCode {
             | Self::KeyPendingShred
             | Self::ShredStale
             | Self::NoOnlineDesktop => 409,
+            #[cfg(feature = "space")]
+            Self::SpaceAlreadyInitialized | Self::LastAdminDeviceRefused => 409,
             Self::BlockLocked => 423,
             Self::KeyShredded => 410,
             Self::GraceTooShort | Self::FormatSyntaxError => 422,
@@ -94,6 +108,8 @@ impl ErrorCode {
             Self::SyncOffline => 503,
             Self::RateLimited => 429,
             Self::ClipQuotaExceeded => 507,
+            #[cfg(feature = "space")]
+            Self::SpaceQuotaExceeded => 507,
             Self::KeyMissing | Self::IntegrityError => 500,
         }
     }
@@ -135,6 +151,12 @@ impl ErrorCode {
             Self::NoOnlineDesktop => "NO_ONLINE_DESKTOP",
             Self::RateLimited => "RATE_LIMITED",
             Self::ClipQuotaExceeded => "CLIP_QUOTA_EXCEEDED",
+            #[cfg(feature = "space")]
+            Self::SpaceAlreadyInitialized => "SPACE_ALREADY_INITIALIZED",
+            #[cfg(feature = "space")]
+            Self::LastAdminDeviceRefused => "LAST_ADMIN_DEVICE_REFUSED",
+            #[cfg(feature = "space")]
+            Self::SpaceQuotaExceeded => "SPACE_QUOTA_EXCEEDED",
             Self::FormatSyntaxError => "FORMAT_SYNTAX_ERROR",
             #[cfg(feature = "plugin")]
             Self::PluginInvalidManifest => "PLUGIN_INVALID_MANIFEST",
@@ -256,6 +278,43 @@ mod tests {
                 "PLUGIN_EXECUTION_FAILED",
                 7,
                 422,
+                false,
+            ),
+        ];
+        for (code, wire, exit, http, retryable) in cases {
+            assert_eq!(code.as_str(), wire);
+            assert_eq!(code.exit_code(), exit);
+            assert_eq!(code.http_status(), http);
+            assert_eq!(code.retryable(), retryable);
+            let json = serde_json::to_string(&code).unwrap();
+            assert_eq!(json, format!("\"{wire}\""));
+            assert_eq!(serde_json::from_str::<ErrorCode>(&json).unwrap(), code);
+        }
+    }
+
+    #[cfg(feature = "space")]
+    #[test]
+    fn m6_space_and_device_error_code_mappings() {
+        let cases = [
+            (
+                ErrorCode::SpaceAlreadyInitialized,
+                "SPACE_ALREADY_INITIALIZED",
+                2,
+                409,
+                false,
+            ),
+            (
+                ErrorCode::LastAdminDeviceRefused,
+                "LAST_ADMIN_DEVICE_REFUSED",
+                4,
+                409,
+                false,
+            ),
+            (
+                ErrorCode::SpaceQuotaExceeded,
+                "SPACE_QUOTA_EXCEEDED",
+                6,
+                507,
                 false,
             ),
         ];

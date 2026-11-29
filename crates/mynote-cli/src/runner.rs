@@ -343,12 +343,42 @@ fn rand_bytes_cli<const N: usize>() -> Result<[u8; N], CoreError> {
     Ok(b)
 }
 
-fn now_ms_cli() -> u64 {
+pub(crate) fn now_ms_cli() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(1)
         .max(1)
+}
+
+pub(crate) fn load_active_credentials_or_err(
+    store: &LocalStore,
+    offline_msg: &str,
+    offline_hint: &str,
+) -> Result<mynote_store::DeviceCredentials, CoreError> {
+    if store.is_device_revoked() {
+        return Err(CoreError::new(
+            ErrorCode::DeviceRevoked,
+            "this device token has been revoked",
+            "Local notes remain intact; re-pair or bootstrap a new device token to resume sync",
+        ));
+    }
+    match store.load_credentials()? {
+        Some(c) => Ok(c),
+        None => Err(CoreError::new(ErrorCode::SyncOffline, offline_msg, offline_hint)),
+    }
+}
+
+pub(crate) fn on_relay_err(store: &LocalStore, err: CoreError) -> CoreError {
+    if err.code() == ErrorCode::DeviceRevoked {
+        let _ = store.mark_device_revoked(now_ms_cli() as i64);
+        let _ = try_send_ipc(
+            store.data_dir(),
+            &LocalIpcRequest::Poke { fast_flush: false },
+            Duration::from_secs(2),
+        );
+    }
+    err
 }
 
 /// Compute the echo-suppressed Windows console input mode (`(mode | ENABLE_LINE_INPUT | ENABLE_PROCESSED_INPUT) & !ENABLE_ECHO_INPUT`).
@@ -1149,20 +1179,27 @@ fn handle_device_claim(
         Ok(r) => r,
         Err(err) => return emit_error(&err, mode, empty_meta(started), quiet),
     };
-    // Perform an immediate pull so synced notes/keys hydrate cleanly right after claim
-    if let Ok(mut store) = LocalStore::open(data_dir) {
+    let daemon_poked = matches!(
+        try_send_ipc(
+            data_dir,
+            &LocalIpcRequest::Poke { fast_flush: true },
+            Duration::from_secs(2),
+        ),
+        Ok(Some(ref r)) if r.ok
+    );
+    if daemon_poked {
+        let _ = try_send_ipc(
+            data_dir,
+            &LocalIpcRequest::SyncNow { wait: true },
+            Duration::from_secs(15),
+        );
+    } else if let Ok(mut store) = LocalStore::open(data_dir) {
         if let Ok(Some(creds)) = store.load_credentials() {
             if let Ok(client) = RelayClient::from_credentials(&creds) {
                 let _ = run_async(client.run_sync_round(&mut store, creds.scope != "read-write"));
             }
         }
     }
-    // Notify any already-running local daemon to hot-reload SMKs, credentials, and WS loop
-    let _ = try_send_ipc(
-        data_dir,
-        &LocalIpcRequest::Poke { fast_flush: true },
-        Duration::from_secs(2),
-    );
     match mode {
         OutputMode::Json | OutputMode::Jsonl => emit_json(&receipt, empty_meta(started)),
         OutputMode::Human => println!(
@@ -2437,16 +2474,15 @@ fn handle_sync(
                 return Ok(0);
             }
 
-            let Some(creds) = store.load_credentials()? else {
-                return Err(CoreError::new(
-                    ErrorCode::SyncOffline,
-                    "sync relay is offline or not configured on this device",
-                    "Local writes are safely persisted; configure Cloudflare relay via 'mynote device bootstrap' or retry once online",
-                ));
-            };
+            let creds = load_active_credentials_or_err(
+                store,
+                "sync relay is offline or not configured on this device",
+                "Local writes are safely persisted; configure Cloudflare relay via 'mynote device bootstrap' or retry once online",
+            )?;
             let client = RelayClient::from_credentials(&creds)?;
             let read_only = creds.scope != "read-write" || matches!(action, SyncCommand::Pull);
-            let report = run_async(client.run_sync_round(store, read_only))?;
+            let report =
+                run_async(client.run_sync_round(store, read_only)).map_err(|e| on_relay_err(store, e))?;
             match mode {
                 OutputMode::Json | OutputMode::Jsonl => {
                     emit_json(&report, store_meta(store, started, None));
@@ -2890,17 +2926,16 @@ fn handle_device(
                 ));
             }
             let parsed_scope = scope.parse::<mynote_core::model::DeviceScope>()?;
-            let Some(creds) = store.load_credentials()? else {
-                return Err(CoreError::new(
-                    ErrorCode::SyncOffline,
-                    "sync relay is not configured on this device",
-                    "Run 'mynote device bootstrap --url <https://...>' first",
-                ));
-            };
+            let creds = load_active_credentials_or_err(
+                store,
+                "sync relay is not configured on this device",
+                "Run 'mynote device bootstrap --url <https://...>' first",
+            )?;
             let client = RelayClient::from_credentials(&creds)?;
             let clip_key_opt = match parsed_scope {
                 mynote_core::model::DeviceScope::ClipWrite | mynote_core::model::DeviceScope::ReadClip => {
-                    let (ck, key, _gen) = run_async(ensure_clip_key(store, &client))?;
+                    let (ck, key, _gen) =
+                        run_async(ensure_clip_key(store, &client)).map_err(|e| on_relay_err(store, e))?;
                     Some((ck, key))
                 }
                 mynote_core::model::DeviceScope::ReadWrite => {
@@ -2913,7 +2948,8 @@ fn handle_device(
                 _ => store.current_smks_for_pairing(),
             };
             let ticket =
-                run_async(client.create_pairing_ticket(&name, parsed_scope.as_str(), smks, clip_key_opt))?;
+                run_async(client.create_pairing_ticket(&name, parsed_scope.as_str(), smks, clip_key_opt))
+                    .map_err(|e| on_relay_err(store, e))?;
             println!(
                 "One-time pairing ticket created for device {} (scope={}, valid 10 min):",
                 ticket.device_id, ticket.scope
@@ -2936,6 +2972,7 @@ fn handle_device(
             Ok(0)
         }
         DeviceCommand::Refresh { device_id } => {
+            let dev_id = DeviceId::parse(&device_id)?;
             require_tty(non_interactive, "device refresh")?;
             if mode != OutputMode::Human {
                 return Err(CoreError::new(
@@ -2944,84 +2981,144 @@ fn handle_device(
                     "Run 'mynote device refresh <device_id>' in an interactive terminal without --json",
                 ));
             }
-            let Some(creds) = store.load_credentials()? else {
-                return Err(CoreError::new(
-                    ErrorCode::SyncOffline,
-                    "sync relay is not configured on this device",
-                    "Run 'mynote device bootstrap --url <https://...>' first",
-                ));
-            };
+            let creds = load_active_credentials_or_err(
+                store,
+                "sync relay is not configured on this device",
+                "Run 'mynote device bootstrap --url <https://...>' first",
+            )?;
             let client = RelayClient::from_credentials(&creds)?;
-            let smks = store.current_smks_for_pairing();
-            let ticket = run_async(client.create_refresh_ticket(&device_id, smks))?;
+            let target_scope = run_async(client.list_devices())
+                .map_err(|e| on_relay_err(store, e))?
+                .into_iter()
+                .find(|d| d.device_id == dev_id.as_str())
+                .map(|d| d.scope)
+                .unwrap_or_else(|| "read-write".to_string());
+            let clip_key_opt = match target_scope.as_str() {
+                "clip-write" | "read+clip" => {
+                    let (ck, key, _gen) =
+                        run_async(ensure_clip_key(store, &client)).map_err(|e| on_relay_err(store, e))?;
+                    Some((ck, key))
+                }
+                "read" => None,
+                _ => store.unwrap_local_clip_key()?.map(|(ck, key, _)| (ck, key)),
+            };
+            let smks = if target_scope == "clip-write" {
+                Vec::new()
+            } else {
+                store.current_smks_for_pairing()
+            };
+            let ticket = run_async(client.create_refresh_ticket_with_clip(
+                dev_id.as_str(),
+                &target_scope,
+                smks,
+                clip_key_opt,
+            ))
+            .map_err(|e| on_relay_err(store, e))?;
             println!(
-                "One-time SMK refresh ticket created for device {} (valid 10 min):",
-                ticket.device_id
+                "One-time key refresh ticket created for device {} (scope={}, valid 10 min):",
+                ticket.device_id, target_scope
             );
             println!("\n{}\n", render_terminal_qr(&ticket.pairing_code));
             println!("Refresh code:\n  {}\n", ticket.pairing_code);
             println!(
-                "Run 'mynote device claim' on device {} and paste the code above.",
+                "Run 'mynote device claim' (or paste in mobile PWA Keys) on device {}.",
                 ticket.device_id
             );
             Ok(0)
         }
         DeviceCommand::Claim => unreachable!("handled prior to opening store"),
         DeviceCommand::Ls => {
-            let Some(creds) = store.load_credentials()? else {
-                return Err(CoreError::new(
-                    ErrorCode::SyncOffline,
-                    "sync relay is offline or not configured",
-                    "Run 'mynote device bootstrap --url <https://...>' once Cloudflare relay is deployed",
-                ));
-            };
+            let creds = load_active_credentials_or_err(
+                store,
+                "sync relay is offline or not configured",
+                "Run 'mynote device bootstrap --url <https://...>' once Cloudflare relay is deployed",
+            )?;
             let client = RelayClient::from_credentials(&creds)?;
-            let devices = run_async(client.list_devices())?;
+            let mut resp = run_async(client.list_devices_with_quota()).map_err(|e| on_relay_err(store, e))?;
+            let current_id = store.device_id().as_str();
+            for d in &mut resp.devices {
+                if d.device_id == current_id {
+                    d.is_current = true;
+                }
+            }
             match mode {
-                OutputMode::Json => emit_json(&devices, store_meta(store, started, None)),
-                OutputMode::Jsonl => emit_jsonl(&devices),
+                OutputMode::Json => emit_json(&resp, store_meta(store, started, None)),
+                OutputMode::Jsonl => emit_jsonl(&resp.devices),
                 OutputMode::Human => {
-                    for d in &devices {
-                        let st = if d.revoked_at_ms.is_some() {
-                            "REVOKED"
-                        } else {
-                            "active"
-                        };
+                    for d in &resp.devices {
+                        let cur = if d.is_current { "*" } else { " " };
+                        let online_tag = if d.online { "online" } else { "offline" };
                         println!(
-                            "{}  {:14} {:10} {:7} last_seq={}",
-                            d.device_id, d.device_name, d.scope, st, d.last_pulled_seq
+                            "{cur} {}  {:14} {:10} {:13} {:7} last_seq={}",
+                            d.device_id, d.device_name, d.scope, d.status, online_tag, d.last_pulled_seq
+                        );
+                    }
+                    if let Some(ref q) = resp.space_quota {
+                        let max_dev = q
+                            .max_devices
+                            .map(|m| m.to_string())
+                            .unwrap_or_else(|| "unlimited".to_string());
+                        println!(
+                            "space_quota: active_devices={}/{}  ops_bytes={}  clip_bytes={}",
+                            q.active_devices, max_dev, q.ops_bytes_used, q.clip_bytes_used
                         );
                     }
                 }
             }
             Ok(0)
         }
-        DeviceCommand::Revoke { device_id } => {
-            let Some(creds) = store.load_credentials()? else {
-                return Err(CoreError::new(
-                    ErrorCode::SyncOffline,
-                    "sync relay is offline or not configured",
-                    "Run 'mynote device bootstrap --url <https://...>' first",
-                ));
-            };
+        DeviceCommand::Revoke {
+            device_id,
+            confirm_self,
+        } => {
+            let dev_id = DeviceId::parse(&device_id)?;
+            let creds = load_active_credentials_or_err(
+                store,
+                "sync relay is offline or not configured",
+                "Run 'mynote device bootstrap --url <https://...>' first",
+            )?;
             let client = RelayClient::from_credentials(&creds)?;
-            let revoked_scope = run_async(client.list_devices())
+            let target_info = run_async(client.list_devices())
                 .ok()
-                .and_then(|devs| devs.into_iter().find(|d| d.device_id == device_id))
-                .map(|d| d.scope);
-            let revoked_at_ms = run_async(client.revoke_device(&device_id))?;
-            let hint = match revoked_scope.as_deref() {
-                Some("clip-write") => {
-                    "Run 'mynote clip rotate-key' to rotate ClipKey and wipe cloud clipboard history"
+                .and_then(|devs| devs.into_iter().find(|d| d.device_id == dev_id.as_str()));
+            let revoked_scope = target_info.as_ref().map(|d| d.scope.clone());
+            let receipt = run_async(client.revoke_device_with_options(dev_id.as_str(), confirm_self))
+                .map_err(|e| on_relay_err(store, e))?;
+            if !receipt.cancelled_pending_claim && dev_id.as_str() == store.device_id().as_str() {
+                let _ =
+                    store.mark_device_revoked(receipt.revoked_at_ms.unwrap_or_else(|| now_ms_cli() as i64));
+                let _ = try_send_ipc(
+                    store.data_dir(),
+                    &LocalIpcRequest::Poke { fast_flush: false },
+                    Duration::from_secs(2),
+                );
+            }
+            let (recommended_followup, hint) = if receipt.cancelled_pending_claim {
+                (
+                    "none",
+                    "Cancelled unclaimed pairing ticket; no key rotation needed unless the pairing code was exposed",
+                )
+            } else {
+                match revoked_scope.as_deref() {
+                    Some("clip-write") => (
+                        "clip_rotate",
+                        "Run 'mynote clip rotate-key' to rotate ClipKey and wipe cloud clipboard history",
+                    ),
+                    Some("read") => (
+                        "keyring_rotate",
+                        "Run 'mynote keyring rotate' to prevent the revoked device from decrypting future notes",
+                    ),
+                    Some("read+clip") | Some("read-write") | None | Some(_) => (
+                        "both",
+                        "Run 'mynote keyring rotate' and 'mynote clip rotate-key' to rotate SMK and ClipKey if compromised",
+                    ),
                 }
-                Some("read+clip") => {
-                    "Run 'mynote keyring rotate' and 'mynote clip rotate-key' to rotate SMK and ClipKey"
-                }
-                _ => "Run 'mynote keyring rotate' to prevent the revoked device from decrypting future notes",
             };
             let data = serde_json::json!({
-                "device_id": device_id,
-                "revoked_at_ms": revoked_at_ms,
+                "device_id": receipt.device_id,
+                "cancelled_pending_claim": receipt.cancelled_pending_claim,
+                "revoked_at_ms": receipt.revoked_at_ms,
+                "recommended_followup": recommended_followup,
                 "hint": hint,
             });
             match mode {
@@ -3029,7 +3126,15 @@ fn handle_device(
                     emit_json(data, store_meta(store, started, None));
                 }
                 OutputMode::Human => {
-                    println!("revoked device {device_id} at {revoked_at_ms}");
+                    if receipt.cancelled_pending_claim {
+                        println!("cancelled unclaimed pairing ticket for {}", receipt.device_id);
+                    } else {
+                        println!(
+                            "revoked device {} at {}",
+                            receipt.device_id,
+                            receipt.revoked_at_ms.unwrap_or(0)
+                        );
+                    }
                     println!("hint: {hint}");
                 }
             }
@@ -3048,19 +3153,18 @@ fn handle_keyring(
     match action {
         KeyringCommand::Rotate => {
             require_tty(non_interactive, "keyring rotate")?;
-            let Some(creds) = store.load_credentials()? else {
-                return Err(CoreError::new(
-                    ErrorCode::SyncOffline,
-                    "keyring rotate requires cloud sync connectivity to publish the new SMK generation",
-                    "Configure cloud sync via 'mynote device bootstrap' and re-run 'mynote keyring rotate'",
-                ));
-            };
+            let creds = load_active_credentials_or_err(
+                store,
+                "keyring rotate requires cloud sync connectivity to publish the new SMK generation",
+                "Configure cloud sync via 'mynote device bootstrap' and re-run 'mynote keyring rotate'",
+            )?;
             let client = RelayClient::from_credentials(&creds)?;
             // Pre-flight relay reachability BEFORE mutating local keys or SMK generations.
-            let _ = run_async(client.fetch_remote_keys())?;
+            let _ = run_async(client.fetch_remote_keys()).map_err(|e| on_relay_err(store, e))?;
             let (new_gen, new_kid) = store.rotate_smk()?;
             // Push updated block_keys + RecoveryKeyringV1 immediately to the relay
-            let report = run_async(client.run_sync_round(store, false))?;
+            let report =
+                run_async(client.run_sync_round(store, false)).map_err(|e| on_relay_err(store, e))?;
             let _ = try_send_ipc(
                 store.data_dir(),
                 &LocalIpcRequest::Poke { fast_flush: true },

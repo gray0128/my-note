@@ -10,7 +10,7 @@ use mynote_core::crypto::{
     decrypt_pairing_ticket, encrypt_pairing_ticket, PairingPayloadV1, SmkGenerationBytes,
 };
 use mynote_core::error::{CoreError, ErrorCode};
-use mynote_core::ids::{ClipKid, DeviceId, JournalEpoch, KeyId, MarkId, OpId};
+use mynote_core::ids::{ClipId, ClipKid, DeviceId, JournalEpoch, KeyId, MarkId, OpId};
 use mynote_core::model::{DeviceScope, KeyRecordRow, ShredMarkRow, ShredMarkState};
 use mynote_core::sync::{
     step, AckedOp, KeyTableSyncDto, PushRequestDto, RemoteEnvelopeRow, ShredResultDto, SyncCommand, SyncEvent,
@@ -78,8 +78,10 @@ fn build_http_client() -> Result<Client, CoreError> {
 fn map_error_code(code: &str) -> ErrorCode {
     match code {
         "INVALID_ARGUMENT" => ErrorCode::InvalidArgument,
+        "SPACE_ALREADY_INITIALIZED" => ErrorCode::SpaceAlreadyInitialized,
         "NOT_FOUND" => ErrorCode::NotFound,
         "CAS_MISMATCH" => ErrorCode::CasMismatch,
+        "LAST_ADMIN_DEVICE_REFUSED" => ErrorCode::LastAdminDeviceRefused,
         "KEY_SHREDDED" => ErrorCode::KeyShredded,
         "KEY_UNKNOWN" => ErrorCode::KeyUnknown,
         "KEY_PENDING_SHRED" => ErrorCode::KeyPendingShred,
@@ -91,8 +93,27 @@ fn map_error_code(code: &str) -> ErrorCode {
         "NO_ONLINE_DESKTOP" => ErrorCode::NoOnlineDesktop,
         "RATE_LIMITED" => ErrorCode::RateLimited,
         "CLIP_QUOTA_EXCEEDED" => ErrorCode::ClipQuotaExceeded,
+        "SPACE_QUOTA_EXCEEDED" => ErrorCode::SpaceQuotaExceeded,
         "INTEGRITY_ERROR" => ErrorCode::IntegrityError,
         _ => ErrorCode::SyncOffline,
+    }
+}
+
+fn default_relay_hint(code: ErrorCode) -> &'static str {
+    match code {
+        ErrorCode::LastAdminDeviceRefused => {
+            "Register or pair another active read-write desktop before revoking this last admin desktop"
+        }
+        ErrorCode::DeviceRevoked => {
+            "Local notes remain intact; re-pair or bootstrap a new device token to resume sync"
+        }
+        ErrorCode::SpaceAlreadyInitialized => {
+            "This space invite has already been claimed; use 'mynote device add' or 'mynote space recover'"
+        }
+        ErrorCode::SpaceQuotaExceeded => {
+            "Space device or storage quota reached; revoke unused devices or prune old clipboard blobs"
+        }
+        _ => "Check sync status and retry",
     }
 }
 
@@ -150,11 +171,12 @@ async fn parse_relay_json(res: reqwest::Response) -> Result<serde_json::Value, C
             .and_then(|e| e.get("message"))
             .and_then(|v| v.as_str())
             .unwrap_or("sync relay rejected request");
-        let mut ce = CoreError::new(
-            map_error_code(code_str),
-            format!("relay HTTP {}: {msg}", status.as_u16()),
-            "Check sync status and retry",
-        );
+        let mapped = map_error_code(code_str);
+        let hint = err_obj
+            .and_then(|e| e.get("hint"))
+            .and_then(|v| v.as_str())
+            .unwrap_or_else(|| default_relay_hint(mapped));
+        let mut ce = CoreError::new(mapped, format!("relay HTTP {}: {msg}", status.as_u16()), hint);
         if let Some(details) = err_obj.and_then(|e| e.get("details")).cloned() {
             ce = ce.with_details(details);
         }
@@ -235,6 +257,42 @@ pub fn render_terminal_qr(payload: &str) -> String {
     }
 }
 
+/// Render a pure local `<svg>` QR code with zero external URLs, zero `<script>`, and zero inline `style=`
+/// attributes so strict CSP (`style-src 'self' 'nonce-...'`) never flags a violation (`M6-1`).
+pub fn render_svg_qr(payload: &str) -> Result<String, CoreError> {
+    let qr = qrcode::QrCode::new(payload.as_bytes()).map_err(|e| {
+        CoreError::new(
+            ErrorCode::InvalidArgument,
+            format!("failed to encode QR payload: {e}"),
+            "Shorten pairing payload",
+        )
+    })?;
+    let width = qr.width();
+    let colors = qr.into_colors();
+    let qz = 4usize;
+    let dim = width + qz * 2;
+    let mut path_d = String::with_capacity(width * width * 4);
+    for y in 0..width {
+        let mut x = 0usize;
+        while x < width {
+            if colors[y * width + x] == qrcode::Color::Dark {
+                let start = x;
+                while x < width && colors[y * width + x] == qrcode::Color::Dark {
+                    x += 1;
+                }
+                let run = x - start;
+                use std::fmt::Write as _;
+                let _ = write!(path_d, "M{} {}h{}v1h-{}z", start + qz, y + qz, run, run);
+            } else {
+                x += 1;
+            }
+        }
+    }
+    Ok(format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {dim} {dim}\" role=\"img\" aria-label=\"Pairing QR code\" shape-rendering=\"crispEdges\"><rect width=\"{dim}\" height=\"{dim}\" fill=\"#ffffff\"/><path fill=\"#000000\" d=\"{path_d}\"/></svg>"
+    ))
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct BootstrapReceipt {
     pub device_id: String,
@@ -266,10 +324,56 @@ pub struct RemoteDeviceInfo {
     pub device_id: String,
     pub device_name: String,
     pub scope: String,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub online: bool,
+    #[serde(default)]
+    pub is_current: bool,
+    #[serde(default)]
+    pub pending_ticket_expires_at_ms: Option<i64>,
     pub last_pulled_seq: i64,
     pub last_seen_at_ms: i64,
     pub created_at_ms: i64,
     pub claimed_at_ms: Option<i64>,
+    pub revoked_at_ms: Option<i64>,
+}
+
+impl RemoteDeviceInfo {
+    pub fn normalize_status(&mut self) {
+        if self.status.is_empty() {
+            self.status = if self.revoked_at_ms.is_some() {
+                "revoked".to_string()
+            } else if self.claimed_at_ms.is_none() {
+                "pending_claim".to_string()
+            } else {
+                "active".to_string()
+            };
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpaceQuotaDto {
+    pub active_devices: usize,
+    pub max_devices: Option<usize>,
+    pub ops_bytes_used: u64,
+    pub ops_bytes_limit: Option<u64>,
+    pub clip_bytes_used: u64,
+    pub clip_bytes_limit: Option<u64>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct DevicesListResponse {
+    pub devices: Vec<RemoteDeviceInfo>,
+    pub space_quota: Option<SpaceQuotaDto>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct RevokeDeviceReceipt {
+    pub device_id: String,
+    #[serde(default)]
+    pub cancelled_pending_claim: bool,
     pub revoked_at_ms: Option<i64>,
 }
 
@@ -506,22 +610,77 @@ impl RelayClient {
         })
     }
 
-    /// `POST /v1/devices/:id/refresh`: create 10-min one-time SMK refresh ticket for an existing active device.
+    /// `POST /v1/devices/:id/refresh`: create 10-min one-time key refresh ticket for an existing active device.
     pub async fn create_refresh_ticket(
         &self,
         target_device_id: &str,
         smks: Vec<SmkGenerationBytes>,
     ) -> Result<PairingTicketReceipt, CoreError> {
+        self.create_refresh_ticket_with_clip(target_device_id, "existing", smks, None)
+            .await
+    }
+
+    /// `POST /v1/devices/:id/refresh`: create 10-min one-time SMK/ClipKey refresh ticket scoped to target device.
+    pub async fn create_refresh_ticket_with_clip(
+        &self,
+        target_device_id: &str,
+        target_scope: &str,
+        smks: Vec<SmkGenerationBytes>,
+        clip_key: Option<(ClipKid, Zeroizing<[u8; 32]>)>,
+    ) -> Result<PairingTicketReceipt, CoreError> {
         let dev_id = DeviceId::parse(target_device_id)?;
+        let (ticket_smks, ticket_clip_kid, ticket_clip_key) = match target_scope {
+            "clip-write" => {
+                let (ck, key) = clip_key.ok_or_else(|| {
+                    CoreError::new(
+                        ErrorCode::KeyMissing,
+                        "clip-write refresh ticket requires an initialized ClipKey",
+                        "Initialize ClipKey before refreshing a clip-write device",
+                    )
+                })?;
+                (Vec::new(), Some(ck), Some(*key))
+            }
+            "read+clip" => {
+                if smks.is_empty() {
+                    return Err(CoreError::new(
+                        ErrorCode::KeyMissing,
+                        "read+clip refresh ticket requires SMK generations",
+                        "Unlock keyring before refreshing",
+                    ));
+                }
+                let (ck, key) = clip_key.ok_or_else(|| {
+                    CoreError::new(
+                        ErrorCode::KeyMissing,
+                        "read+clip refresh ticket requires an initialized ClipKey",
+                        "Initialize ClipKey before refreshing a read+clip device",
+                    )
+                })?;
+                (smks, Some(ck), Some(*key))
+            }
+            "read" => {
+                if smks.is_empty() {
+                    return Err(CoreError::new(
+                        ErrorCode::KeyMissing,
+                        "read refresh ticket requires SMK generations",
+                        "Unlock keyring before refreshing",
+                    ));
+                }
+                (smks, None, None)
+            }
+            _ => match clip_key {
+                Some((ck, key)) => (smks, Some(ck), Some(*key)),
+                None => (smks, None, None),
+            },
+        };
         let pair_id = hex_encode(&rand_bytes::<16>()?);
         let k_pair = Zeroizing::new(rand_bytes::<32>()?);
         let payload = PairingPayloadV1 {
-            smks,
+            smks: ticket_smks,
             device_token: None,
             device_id: dev_id.clone(),
             sync_url: self.base_url.clone(),
-            clip_kid: None,
-            clip_key: None,
+            clip_kid: ticket_clip_kid,
+            clip_key: ticket_clip_key,
         };
         let ct = encrypt_pairing_ticket(&pair_id, &k_pair, &payload, rand_bytes::<24>()?)?;
         let b64 = base64::engine::general_purpose::STANDARD;
@@ -529,7 +688,7 @@ impl RelayClient {
             "pair_id": pair_id,
             "ciphertext_b64": b64.encode(&ct),
         });
-        let path = format!("/v1/devices/{}/refresh", target_device_id);
+        let path = format!("/v1/devices/{}/refresh", dev_id.as_str());
         let res = self
             .add_headers(self.http.post(self.endpoint(&path)).json(&body))
             .send()
@@ -547,7 +706,7 @@ impl RelayClient {
         Ok(PairingTicketReceipt {
             device_id: dev_id.to_string(),
             pair_id,
-            scope: "existing".to_string(),
+            scope: target_scope.to_string(),
             expires_at_ms,
             pairing_code,
         })
@@ -608,14 +767,24 @@ impl RelayClient {
                     "Generate a fresh pairing code",
                 )
             })?;
-            let _store = LocalStore::open_for_claim(
+            if let Err(local_err) = LocalStore::open_for_claim(
                 data_dir,
                 payload.device_id.clone(),
                 &payload.smks,
                 &payload.sync_url,
                 token,
                 &scope,
-            )?;
+            ) {
+                Self::best_effort_cleanup_uninstalled_claim(
+                    &payload.sync_url,
+                    &sync_url,
+                    payload.device_id.as_str(),
+                    token,
+                    data_dir,
+                )
+                .await;
+                return Err(local_err);
+            }
         }
         Ok(ClaimReceipt {
             kind,
@@ -626,7 +795,49 @@ impl RelayClient {
         })
     }
 
-    pub async fn list_devices(&self) -> Result<Vec<RemoteDeviceInfo>, CoreError> {
+    async fn best_effort_cleanup_uninstalled_claim(
+        payload_sync_url: &str,
+        code_sync_url: &str,
+        claimed_device_id: &str,
+        claimed_token: &str,
+        data_dir: &std::path::Path,
+    ) {
+        let target_url = if payload_sync_url.trim().is_empty() {
+            code_sync_url
+        } else {
+            payload_sync_url
+        };
+        if let Ok(self_client) = Self::new(target_url, Some(claimed_token.to_string())) {
+            if self_client
+                .revoke_device_with_options(claimed_device_id, true)
+                .await
+                .is_ok()
+            {
+                return;
+            }
+        }
+        let norm_target = target_url.trim().trim_end_matches('/');
+        let existing_creds = if data_dir.join("mynote.db").exists()
+            && data_dir.join("smk_keyring.local.json").exists()
+        {
+            LocalStore::open(data_dir)
+                .ok()
+                .filter(|s| !s.is_device_revoked())
+                .and_then(|s| s.load_credentials().ok().flatten())
+                .filter(|c| c.scope == "read-write" && c.sync_url.trim().trim_end_matches('/') == norm_target)
+        } else {
+            None
+        };
+        if let Some(creds) = existing_creds {
+            if let Ok(admin_client) = Self::from_credentials(&creds) {
+                let _ = admin_client
+                    .revoke_device_with_options(claimed_device_id, false)
+                    .await;
+            }
+        }
+    }
+
+    pub async fn list_devices_with_quota(&self) -> Result<DevicesListResponse, CoreError> {
         let res = self
             .add_headers(self.http.get(self.endpoint("/v1/devices")))
             .send()
@@ -639,17 +850,65 @@ impl RelayClient {
                 )
             })?;
         let val = parse_relay_json(res).await?;
-        serde_json::from_value(val["devices"].clone()).map_err(|e| {
-            CoreError::new(
-                ErrorCode::IntegrityError,
-                format!("invalid devices response: {e}"),
-                "Verify relay",
-            )
-        })
+        let mut devices: Vec<RemoteDeviceInfo> =
+            serde_json::from_value(val["devices"].clone()).map_err(|e| {
+                CoreError::new(
+                    ErrorCode::IntegrityError,
+                    format!("invalid devices response: {e}"),
+                    "Verify relay",
+                )
+            })?;
+        for d in &mut devices {
+            d.normalize_status();
+        }
+        let space_quota = val
+            .get("space_quota")
+            .and_then(|q| serde_json::from_value::<SpaceQuotaDto>(q.clone()).ok());
+        Ok(DevicesListResponse { devices, space_quota })
     }
 
-    pub async fn revoke_device(&self, device_id: &str) -> Result<i64, CoreError> {
-        let path = format!("/v1/devices/{}", device_id);
+    pub async fn list_devices(&self) -> Result<Vec<RemoteDeviceInfo>, CoreError> {
+        Ok(self.list_devices_with_quota().await?.devices)
+    }
+
+    pub async fn rename_device(&self, device_id: &str, device_name: &str) -> Result<String, CoreError> {
+        let dev_id = DeviceId::parse(device_id)?;
+        let trimmed = device_name.trim();
+        if trimmed.is_empty() || trimmed.chars().count() > 64 {
+            return Err(CoreError::new(
+                ErrorCode::InvalidArgument,
+                "device_name must be 1..=64 characters",
+                "Provide a non-empty device name up to 64 characters",
+            ));
+        }
+        let path = format!("/v1/devices/{}", dev_id.as_str());
+        let body = serde_json::json!({ "device_name": trimmed });
+        let res = self
+            .add_headers(self.http.patch(self.endpoint(&path)).json(&body))
+            .send()
+            .await
+            .map_err(|e| {
+                CoreError::new(
+                    ErrorCode::SyncOffline,
+                    format!("rename device failed: {e}"),
+                    "Retry online",
+                )
+            })?;
+        let val = parse_relay_json(res).await?;
+        Ok(val["device_name"].as_str().unwrap_or(trimmed).to_string())
+    }
+
+    pub async fn revoke_device_with_options(
+        &self,
+        device_id: &str,
+        confirm_self: bool,
+    ) -> Result<RevokeDeviceReceipt, CoreError> {
+        let dev_id = DeviceId::parse(device_id)?;
+        let path = if confirm_self {
+            format!("/v1/devices/{}?confirm_self=true", dev_id.as_str())
+        } else {
+            format!("/v1/devices/{}", dev_id.as_str())
+        };
         let res = self
             .add_headers(self.http.delete(self.endpoint(&path)))
             .send()
@@ -662,7 +921,22 @@ impl RelayClient {
                 )
             })?;
         let val = parse_relay_json(res).await?;
-        Ok(val["revoked_at_ms"].as_i64().unwrap_or(now_ms() as i64))
+        let cancelled_pending = val["cancelled_pending_claim"].as_bool().unwrap_or(false);
+        let revoked_at_ms = if cancelled_pending {
+            None
+        } else {
+            Some(val["revoked_at_ms"].as_i64().unwrap_or(now_ms() as i64))
+        };
+        Ok(RevokeDeviceReceipt {
+            device_id: val["device_id"].as_str().unwrap_or(dev_id.as_str()).to_string(),
+            cancelled_pending_claim: cancelled_pending,
+            revoked_at_ms,
+        })
+    }
+
+    pub async fn revoke_device(&self, device_id: &str) -> Result<i64, CoreError> {
+        let receipt = self.revoke_device_with_options(device_id, false).await?;
+        Ok(receipt.revoked_at_ms.unwrap_or_else(|| now_ms() as i64))
     }
 }
 
@@ -1820,8 +2094,18 @@ where
                 }
             }
             Err(tokio_tungstenite::tungstenite::Error::Http(resp)) if resp.status().as_u16() == 401 => {
-                // Device revoked or unauthenticated: stop hammering the relay until credentials update.
-                on_event(CloudWsEvent::DeviceRevoked);
+                // Only emit DeviceRevoked when the 401 body explicitly reports DEVICE_REVOKED (`F-MT-04`);
+                // always stop reconnecting on HTTP 401 until credentials update.
+                let is_explicit_revoked = resp
+                    .body()
+                    .as_deref()
+                    .and_then(|b| serde_json::from_slice::<serde_json::Value>(b).ok())
+                    .and_then(|v| v.get("error")?.get("code")?.as_str().map(str::to_string))
+                    .as_deref()
+                    == Some("DEVICE_REVOKED");
+                if is_explicit_revoked {
+                    on_event(CloudWsEvent::DeviceRevoked);
+                }
                 return;
             }
             Err(_) => {}
@@ -2090,7 +2374,8 @@ impl RelayClient {
 
     /// `GET /v1/clip/:clip_id/blob`: fetch raw `MNC1` (`payload_type=1`) blob from R2 via Worker.
     pub async fn clip_get_blob(&self, clip_id: &str) -> Result<RemoteClipBlob, CoreError> {
-        let path = format!("/v1/clip/{clip_id}/blob");
+        let cid = ClipId::parse(clip_id)?;
+        let path = format!("/v1/clip/{cid}/blob");
         let res = self
             .add_headers(self.http.get(self.endpoint(&path)))
             .send()
@@ -2175,9 +2460,20 @@ impl RelayClient {
         scope: Option<&str>,
     ) -> Result<CloudClipDeleteReceipt, CoreError> {
         let path = match clip_id {
-            Some(id) => format!("/v1/clip/{id}"),
+            Some(id) => {
+                let cid = ClipId::parse(id)?;
+                format!("/v1/clip/{cid}")
+            }
             None => match scope {
-                Some(sc) => format!("/v1/clip?scope={sc}"),
+                Some("cloud") => "/v1/clip?scope=cloud".to_string(),
+                Some("all") => "/v1/clip?scope=all".to_string(),
+                Some(other) => {
+                    return Err(CoreError::new(
+                        ErrorCode::InvalidArgument,
+                        format!("invalid clip delete scope '{other}'"),
+                        "Use 'cloud' or 'all'",
+                    ));
+                }
                 None => "/v1/clip".to_string(),
             },
         };

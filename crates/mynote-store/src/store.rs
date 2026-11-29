@@ -3,8 +3,8 @@
 //! `VACUUM INTO` backups, Heynote import (`M1-5`), SMK rotation, and offline restore (`INV-RECOVERY`).
 
 use crate::credentials::{
-    exclude_from_os_backups, load_device_credentials, save_device_credentials, write_atomic_0600,
-    DeviceCredentials,
+    delete_device_credentials, exclude_from_os_backups, load_device_credentials, save_device_credentials,
+    write_atomic_0600, DeviceCredentials,
 };
 use crate::heynote::{load_heynote_path, ParsedHeynoteBuffer};
 use crate::schema::{init_connection, vacuum_into};
@@ -548,10 +548,11 @@ impl LocalStore {
             .optional()
             .ok()
             .flatten();
-        let hlc_clock = match last_hlc_str.and_then(|s| Hlc::parse(&s).ok()) {
-            Some(h) => HlcClock::new(device_id.clone(), h.wall_ms.max(now_ms())),
-            None => HlcClock::new(device_id.clone(), now_ms()),
-        };
+        let prior_hlcs: Vec<Hlc> = last_hlc_str
+            .and_then(|s| Hlc::parse(&s).ok())
+            .into_iter()
+            .collect();
+        let hlc_clock = Self::build_hlc_clock_for_device(device_id.clone(), &prior_hlcs);
 
         let mut store = Self {
             data_dir,
@@ -610,9 +611,30 @@ impl LocalStore {
         Ok((cur, map))
     }
 
-    /// Reload SMK generations from disk (e.g. after CLI `keyring rotate` / `keyring unlock` / `device claim`
-    /// while the daemon is already running) and backfill any placeholder `Ulid::ZERO` `block_keys`.
+    fn build_hlc_clock_for_device(device_id: DeviceId, prior_hlcs: &[Hlc]) -> HlcClock {
+        let now = now_ms();
+        let mut clock = HlcClock::new(device_id, now);
+        for h in prior_hlcs {
+            let _ = clock.receive(now, h);
+        }
+        clock
+    }
+
+    /// Reload local `device_id` / `hlc_clock` and SMK generations from disk (e.g. after CLI
+    /// `keyring rotate` / `keyring unlock` / `device claim` while the daemon is already running)
+    /// and backfill any placeholder `Ulid::ZERO` `block_keys`.
     pub fn reload_smks_from_disk(&mut self) -> Result<bool, CoreError> {
+        if let Some(dev_str) = self.get_local_meta("device_id") {
+            let disk_dev = DeviceId::parse(dev_str)?;
+            if disk_dev != self.device_id {
+                let mut priors = vec![self.hlc_clock.current()];
+                if let Some(db_h) = self.last_hlc_string().and_then(|s| Hlc::parse(&s).ok()) {
+                    priors.push(db_h);
+                }
+                self.hlc_clock = Self::build_hlc_clock_for_device(disk_dev.clone(), &priors);
+                self.device_id = disk_dev;
+            }
+        }
         let path = self.data_dir.join("smk_keyring.local.json");
         let (cur, map) = Self::load_local_smks(&path)?;
         let changed = cur != self.current_smk_kid
@@ -791,7 +813,9 @@ impl LocalStore {
     }
 
     pub fn sync_state_label(&self) -> &'static str {
-        if self.pending_op_count() > 0 {
+        if self.is_device_revoked() {
+            "device_revoked"
+        } else if self.pending_op_count() > 0 {
             "pending_offline"
         } else if self.has_any_conflict() {
             "conflict_present"
@@ -3971,9 +3995,9 @@ impl LocalStore {
         })
     }
 
-    /// Initialize an empty data directory when joining an existing cloud account via `mynote device claim`
-    /// (`kind = "add"`). Installs the claimed `device_id`, SMKs, and sync credentials without creating a
-    /// redundant local `"scratch"` buffer or random recovery bundle.
+    /// Initialize an empty data directory, or re-pair a `device_revoked` desktop store in-place (`F-MT-04`),
+    /// when joining an existing cloud space via `mynote device claim` (`kind = "add"`).
+    /// Non-revoked already-initialized directories are refused (`INVALID_ARGUMENT`).
     pub fn open_for_claim(
         data_dir: impl AsRef<Path>,
         device_id: DeviceId,
@@ -3990,15 +4014,49 @@ impl LocalStore {
             ));
         }
         let data_dir = data_dir.as_ref().to_path_buf();
-        if data_dir.join("mynote.db").exists() || data_dir.join("smk_keyring.local.json").exists() {
-            return Err(CoreError::new(
-                ErrorCode::InvalidArgument,
-                format!(
-                    "target data directory '{}' is already initialized; refusing to overwrite existing local data",
-                    data_dir.display()
-                ),
-                "Use an empty --data-dir for claiming a new device, or use 'mynote device refresh' for an existing device",
-            ));
+        let db_path = data_dir.join("mynote.db");
+        let smk_path = data_dir.join("smk_keyring.local.json");
+        if db_path.exists() || smk_path.exists() {
+            let can_repair_revoked = db_path.exists()
+                && smk_path.exists()
+                && rusqlite::Connection::open_with_flags(
+                    &db_path,
+                    rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+                )
+                .ok()
+                .is_some_and(|ro| {
+                    let has_dev: Option<String> = ro
+                        .query_row("SELECT value FROM local_meta WHERE key = 'device_id'", [], |r| {
+                            r.get(0)
+                        })
+                        .optional()
+                        .ok()
+                        .flatten();
+                    let rev_ms: Option<i64> = ro
+                        .query_row(
+                            "SELECT value FROM local_meta WHERE key = 'device_revoked_at_ms'",
+                            [],
+                            |r| r.get::<_, String>(0),
+                        )
+                        .optional()
+                        .ok()
+                        .flatten()
+                        .and_then(|s| s.parse::<i64>().ok());
+                    has_dev.is_some() && rev_ms.is_some()
+                });
+            if !can_repair_revoked {
+                return Err(CoreError::new(
+                    ErrorCode::InvalidArgument,
+                    format!(
+                        "target data directory '{}' is already initialized; refusing to overwrite existing local data",
+                        data_dir.display()
+                    ),
+                    "Use an empty --data-dir for claiming a new device, or use 'mynote device refresh' for an existing device",
+                ));
+            }
+            let mut store = Self::open(&data_dir)?;
+            store.re_pair_revoked_in_place(device_id, smks_in, sync_url, device_token, scope)?;
+            return Ok(store);
         }
         let backups_dir = data_dir.join("backups");
         let mirror_dir = data_dir.join("mirror");
@@ -4007,7 +4065,6 @@ impl LocalStore {
         ensure_private_dir(&mirror_dir)?;
         exclude_from_os_backups(&data_dir);
 
-        let db_path = data_dir.join("mynote.db");
         let conn = Connection::open(&db_path).map_err(|e| {
             CoreError::new(
                 ErrorCode::IntegrityError,
@@ -4027,6 +4084,7 @@ impl LocalStore {
             }
         }
 
+        let norm_url = sync_url.trim().trim_end_matches('/');
         conn.execute(
             "INSERT OR REPLACE INTO local_meta (key, value) VALUES ('device_id', ?1)",
             [device_id.as_str()],
@@ -4044,7 +4102,12 @@ impl LocalStore {
         .ok();
         conn.execute(
             "INSERT OR REPLACE INTO local_meta (key, value) VALUES ('sync_url', ?1)",
-            [sync_url],
+            [norm_url],
+        )
+        .ok();
+        conn.execute(
+            "INSERT OR REPLACE INTO local_meta (key, value) VALUES ('last_sync_url', ?1)",
+            [norm_url],
         )
         .ok();
         conn.execute(
@@ -4053,17 +4116,136 @@ impl LocalStore {
         )
         .ok();
 
-        Self::save_local_smks(&data_dir.join("smk_keyring.local.json"), latest_kid, &map)?;
+        Self::save_local_smks(&smk_path, latest_kid, &map)?;
         save_device_credentials(
             &data_dir,
             &DeviceCredentials {
-                sync_url: sync_url.to_string(),
+                sync_url: norm_url.to_string(),
                 device_token: device_token.to_string(),
                 scope: scope.to_string(),
             },
         )?;
         drop(conn);
         Self::open(&data_dir)
+    }
+
+    /// Re-pair a `device_revoked` desktop store in-place without wiping `mynote.db`, `mirror/`, or
+    /// `clip_cache/` (`F-MT-04`). Verifies compatible `sync_url` and overlapping SMK generations,
+    /// merges any newly rotated SMKs, updates `device_id` + `hlc_clock`, resets `last_seq = 0`, and
+    /// installs the new `DeviceCredentials` (clearing `device_revoked_at_ms`).
+    pub fn re_pair_revoked_in_place(
+        &mut self,
+        new_device_id: DeviceId,
+        smks_in: &[SmkGenerationBytes],
+        sync_url: &str,
+        device_token: &str,
+        scope: &str,
+    ) -> Result<(), CoreError> {
+        if !self.is_device_revoked() {
+            return Err(CoreError::new(
+                ErrorCode::InvalidArgument,
+                "cannot re-pair an active non-revoked desktop store in-place",
+                "Use 'mynote device refresh' to refresh keys on an active device, or an empty --data-dir to claim a new device",
+            ));
+        }
+        if smks_in.is_empty() {
+            return Err(CoreError::new(
+                ErrorCode::IntegrityError,
+                "pairing payload contains zero SMK generations",
+                "Re-generate a read-write or read pairing code on an active desktop",
+            ));
+        }
+        let norm_url = sync_url.trim().trim_end_matches('/');
+        if norm_url.is_empty() {
+            return Err(CoreError::new(
+                ErrorCode::InvalidArgument,
+                "pairing sync_url cannot be empty",
+                "Re-generate the pairing code on an active desktop",
+            ));
+        }
+        if let Some(prev_url) = self
+            .get_local_meta("sync_url")
+            .or_else(|| self.get_local_meta("last_sync_url"))
+            .map(|u| u.trim().trim_end_matches('/').to_string())
+            .filter(|u| !u.is_empty())
+        {
+            if prev_url != norm_url {
+                return Err(CoreError::new(
+                    ErrorCode::InvalidArgument,
+                    format!(
+                        "pairing sync_url '{norm_url}' does not match revoked store sync_url '{prev_url}'"
+                    ),
+                    "Generate a pairing ticket from an active desktop in the same sync space, or use an empty --data-dir",
+                ));
+            }
+        }
+
+        for entry in smks_in {
+            if let Some(existing) = self.smks.get(&entry.smk_kid) {
+                if existing.as_ref() != entry.key {
+                    return Err(CoreError::new(
+                        ErrorCode::IntegrityError,
+                        format!(
+                            "pairing SMK generation '{}' conflicts with existing local key material",
+                            entry.smk_kid
+                        ),
+                        "Verify the pairing code came from the same vault",
+                    ));
+                }
+            }
+        }
+        if !self.smks.is_empty() {
+            let has_overlap = smks_in.iter().any(|e| self.smks.contains_key(&e.smk_kid));
+            if !has_overlap {
+                return Err(CoreError::new(
+                    ErrorCode::InvalidArgument,
+                    "pairing SMK keyring has no overlap with revoked store SMK generations",
+                    "Generate a pairing ticket from an active desktop in the same space, or use an empty --data-dir",
+                ));
+            }
+        } else if let Ok(kr) = self.current_keyring() {
+            let has_kr_overlap = smks_in.iter().any(|e| e.smk_kid == kr.current_smk_kid);
+            if !has_kr_overlap {
+                return Err(CoreError::new(
+                    ErrorCode::InvalidArgument,
+                    "pairing SMK keyring does not match revoked store keyring",
+                    "Generate a pairing ticket from an active desktop in the same space, or use an empty --data-dir",
+                ));
+            }
+        }
+
+        let mut next_smks = self.smks.clone();
+        let mut next_cur_kid = self.current_smk_kid;
+        for entry in smks_in {
+            next_smks.insert(entry.smk_kid, Zeroizing::new(entry.key));
+            if entry.smk_kid > next_cur_kid {
+                next_cur_kid = entry.smk_kid;
+            }
+        }
+        Self::save_local_smks(
+            &self.data_dir.join("smk_keyring.local.json"),
+            next_cur_kid,
+            &next_smks,
+        )?;
+        self.smks = next_smks;
+        self.current_smk_kid = next_cur_kid;
+
+        let mut priors = vec![self.hlc_clock.current()];
+        if let Some(db_h) = self.last_hlc_string().and_then(|s| Hlc::parse(&s).ok()) {
+            priors.push(db_h);
+        }
+        self.set_local_meta("device_id", new_device_id.as_str())?;
+        self.set_local_meta("last_seq", "0")?;
+        self.hlc_clock = Self::build_hlc_clock_for_device(new_device_id.clone(), &priors);
+        self.device_id = new_device_id;
+        self.save_credentials(&DeviceCredentials {
+            sync_url: norm_url.to_string(),
+            device_token: device_token.to_string(),
+            scope: scope.to_string(),
+        })?;
+        let _ = self.backfill_unknown_block_keys()?;
+        let _ = self.rematerialize_unavailable()?;
+        Ok(())
     }
 
     /// Initialize an empty data directory when recovering an existing cloud account via
@@ -4184,8 +4366,102 @@ impl LocalStore {
     pub fn save_credentials(&self, creds: &DeviceCredentials) -> Result<(), CoreError> {
         save_device_credentials(&self.data_dir, creds)?;
         self.set_local_meta("sync_url", &creds.sync_url)?;
+        self.set_local_meta("last_sync_url", &creds.sync_url)?;
         self.set_local_meta("device_scope", &creds.scope)?;
+        self.clear_device_revoked()?;
         Ok(())
+    }
+
+    pub fn device_revoked_at_ms(&self) -> Option<i64> {
+        self.get_local_meta("device_revoked_at_ms")
+            .and_then(|s| s.parse::<i64>().ok())
+    }
+
+    pub fn is_device_revoked(&self) -> bool {
+        self.device_revoked_at_ms().is_some()
+    }
+
+    /// Record desktop device revocation (`F-MT-04`, `docs/sync-protocol.md` §10.5 (2)):
+    /// NEVER deletes SQLite tables, `clip_cache/`, or `mirror/`; erases only secret `device_token`
+    /// while preserving `sync_url` / `last_sync_url` and setting `device_revoked_at_ms`.
+    pub fn mark_device_revoked(&self, now_ms_val: i64) -> Result<(), CoreError> {
+        let preserved_url = load_device_credentials(&self.data_dir)
+            .ok()
+            .flatten()
+            .map(|c| c.sync_url.clone())
+            .or_else(|| self.get_local_meta("sync_url"))
+            .or_else(|| self.get_local_meta("last_sync_url"));
+        delete_device_credentials(&self.data_dir);
+        if let Some(url) = preserved_url.filter(|u| !u.trim().is_empty()) {
+            self.set_local_meta("sync_url", &url)?;
+            self.set_local_meta("last_sync_url", &url)?;
+        }
+        self.set_local_meta("device_revoked_at_ms", &now_ms_val.max(1).to_string())?;
+        Ok(())
+    }
+
+    pub fn clear_device_revoked(&self) -> Result<(), CoreError> {
+        self.conn
+            .execute("DELETE FROM local_meta WHERE key = 'device_revoked_at_ms'", [])
+            .map_err(|e| {
+                CoreError::new(
+                    ErrorCode::IntegrityError,
+                    e.to_string(),
+                    "clear device_revoked_at_ms",
+                )
+            })?;
+        Ok(())
+    }
+
+    /// `UnclaimedFresh` predicate (`docs/data-structures.md` §4.1, `F-MT-01`):
+    /// true iff `sync_url IS NULL`, `device_revoked_at_ms IS NULL`, `blocks` == 0, `clip_items` == 0,
+    /// `buffers` has at most the single initial `"scratch"` buffer, and `sync_ops` has at most that 1 buffer CREATE.
+    pub fn is_unclaimed_fresh(&self) -> bool {
+        if self.get_local_meta("sync_url").is_some() || self.is_device_revoked() {
+            return false;
+        }
+        let block_count: i64 = self
+            .conn
+            .query_row("SELECT COUNT(*) FROM blocks", [], |r| r.get(0))
+            .unwrap_or(1);
+        if block_count != 0 {
+            return false;
+        }
+        let clip_count: i64 = self
+            .conn
+            .query_row("SELECT COUNT(*) FROM clip_items", [], |r| r.get(0))
+            .unwrap_or(1);
+        if clip_count != 0 {
+            return false;
+        }
+        let non_scratch_bufs: i64 = self
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM buffers WHERE name != 'scratch' OR state != 'ACTIVE'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(1);
+        let total_bufs: i64 = self
+            .conn
+            .query_row("SELECT COUNT(*) FROM buffers", [], |r| r.get(0))
+            .unwrap_or(2);
+        if non_scratch_bufs != 0 || total_bufs > 1 {
+            return false;
+        }
+        let total_ops: i64 = self
+            .conn
+            .query_row("SELECT COUNT(*) FROM sync_ops", [], |r| r.get(0))
+            .unwrap_or(2);
+        let non_buf_create_ops: i64 = self
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM sync_ops WHERE entity_type != 'buffer' OR op_type != 'CREATE'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(1);
+        total_ops <= 1 && non_buf_create_ops == 0
     }
 
     pub fn current_smks_for_pairing(&self) -> Vec<SmkGenerationBytes> {

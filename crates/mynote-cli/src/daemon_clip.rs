@@ -226,7 +226,7 @@ impl DaemonState {
         };
         let rows = {
             let store = self.store.lock().unwrap();
-            if store.load_credentials().ok().flatten().is_none() {
+            if store.is_device_revoked() || store.load_credentials().ok().flatten().is_none() {
                 return;
             }
             store
@@ -249,6 +249,10 @@ impl DaemonState {
                         self.broadcast_clip_changed(vec![dto], Vec::new(), false);
                     }
                 }
+                Err(e) if e.code() == ErrorCode::DeviceRevoked => {
+                    self.handle_device_revoked(e.message());
+                    break;
+                }
                 Err(e) if e.code() == ErrorCode::SyncOffline => break,
                 Err(_) => continue,
             }
@@ -262,11 +266,7 @@ impl DaemonState {
                 self.sync_notify.notify_one();
             }
             CloudWsEvent::DeviceRevoked => {
-                self.broadcast_json(serde_json::json!({
-                    "type": "alert",
-                    "code": "DEVICE_REVOKED",
-                    "details": { "message": "this device token has been revoked" }
-                }));
+                self.handle_device_revoked("this device token has been revoked");
             }
             CloudWsEvent::ClipWake { clip_id, .. } => {
                 let st = Arc::clone(self);
@@ -314,22 +314,44 @@ impl DaemonState {
         wake_clip_id: Option<&str>,
     ) -> Result<Vec<ClipItemDto>, CoreError> {
         let _guard = self.clip_sync_lock.lock().await;
-        let (creds_opt, local_device_id, cursor) = {
+        let (is_revoked, creds_opt, local_device_id, cursor) = {
             let store = self.store.lock().unwrap();
+            let rev = store.is_device_revoked();
             (
-                store.load_credentials()?,
+                rev,
+                if rev { None } else { store.load_credentials()? },
                 store.device_id().as_str().to_string(),
                 store.get_clip_cursor(),
             )
         };
+        if is_revoked {
+            return Ok(Vec::new());
+        }
         let Some(creds) = creds_opt else {
             return Ok(Vec::new());
         };
         let client = RelayClient::from_credentials(&creds)?;
-        let (mut clip_kid, mut clip_key, _gen) = ensure_clip_key_with_mutex(&self.store, &client).await?;
+        let (mut clip_kid, mut clip_key, _gen) = match ensure_clip_key_with_mutex(&self.store, &client).await
+        {
+            Ok(v) => v,
+            Err(e) => {
+                if e.code() == ErrorCode::DeviceRevoked {
+                    self.handle_device_revoked(e.message());
+                }
+                return Err(e);
+            }
+        };
 
         let (mut remote_items, quota_opt): (Vec<RemoteClipItem>, Option<CloudClipQuota>) =
-            client.clip_list_all_since(cursor.as_deref()).await?;
+            match client.clip_list_all_since(cursor.as_deref()).await {
+                Ok(v) => v,
+                Err(e) => {
+                    if e.code() == ErrorCode::DeviceRevoked {
+                        self.handle_device_revoked(e.message());
+                    }
+                    return Err(e);
+                }
+            };
         self.update_cloud_clip_quota(quota_opt);
         if remote_items.is_empty() {
             if auto_apply {
@@ -709,7 +731,19 @@ impl DaemonState {
         }
 
         // 2. Cache miss: stream-download from relay, decrypt MNC1, verify sha256_hex, cache 0600
-        let creds = self.store.lock().unwrap().load_credentials()?.ok_or_else(|| {
+        let (is_revoked, creds_opt) = {
+            let store = self.store.lock().unwrap();
+            let rev = store.is_device_revoked();
+            (rev, if rev { None } else { store.load_credentials()? })
+        };
+        if is_revoked {
+            return Err(CoreError::new(
+                ErrorCode::DeviceRevoked,
+                "this device token has been revoked",
+                "Local notes and cached clips remain intact; re-pair to download uncached cloud blobs",
+            ));
+        }
+        let creds = creds_opt.ok_or_else(|| {
             CoreError::new(
                 ErrorCode::SyncOffline,
                 format!(
@@ -720,7 +754,15 @@ impl DaemonState {
             )
         })?;
         let client = RelayClient::from_credentials(&creds)?;
-        let remote_blob = client.clip_get_blob(&row.clip_id).await?;
+        let remote_blob = match client.clip_get_blob(&row.clip_id).await {
+            Ok(b) => b,
+            Err(e) => {
+                if e.code() == ErrorCode::DeviceRevoked {
+                    self.handle_device_revoked(e.message());
+                }
+                return Err(e);
+            }
+        };
 
         let cid = ClipId::parse(&row.clip_id)?;
         let ckid = ClipKid::parse(&row.clip_kid)?;
@@ -1020,7 +1062,12 @@ pub(super) async fn handle_post_clip(
 ) -> Response {
     match post_clip_inner(&state, body).await {
         Ok(val) => ok_json(val),
-        Err(e) => core_err_to_response(e),
+        Err(e) => {
+            if e.code() == ErrorCode::DeviceRevoked {
+                state.handle_device_revoked(e.message());
+            }
+            core_err_to_response(e)
+        }
     }
 }
 
@@ -1043,7 +1090,11 @@ async fn push_text_clip_persisted(
     let now = now_ms_daemon();
     let (creds_opt, device_id, clip_id) = {
         let mut store = state.store.lock().unwrap();
-        let creds = store.load_credentials()?;
+        let creds = if store.is_device_revoked() {
+            None
+        } else {
+            store.load_credentials()?
+        };
         let dev = store.device_id().clone();
         let cid = store.next_clip_id(now as u64)?;
         (creds, dev, cid)
@@ -1212,7 +1263,11 @@ async fn push_image_clip_persisted(
     let now = now_ms_daemon();
     let (creds_opt, device_id, clip_id) = {
         let mut store = state.store.lock().unwrap();
-        let creds = store.load_credentials()?;
+        let creds = if store.is_device_revoked() {
+            None
+        } else {
+            store.load_credentials()?
+        };
         let dev = store.device_id().clone();
         let cid = store.next_clip_id(now as u64)?;
         (creds, dev, cid)
@@ -1318,13 +1373,21 @@ async fn post_clip_inner(
                     ));
                 }
                 let now = now_ms_daemon();
-                let (creds_opt, device_id, clip_id) = {
+                let (is_revoked, creds_opt, device_id, clip_id) = {
                     let mut store = state.store.lock().unwrap();
-                    let creds = store.load_credentials()?;
+                    let rev = store.is_device_revoked();
+                    let creds = if rev { None } else { store.load_credentials()? };
                     let dev = store.device_id().clone();
                     let cid = store.next_clip_id(now as u64)?;
-                    (creds, dev, cid)
+                    (rev, creds, dev, cid)
                 };
+                if is_revoked {
+                    return Err(CoreError::new(
+                        ErrorCode::DeviceRevoked,
+                        "this device token has been revoked",
+                        "Re-pair or bootstrap a new device token before sending ephemeral clips",
+                    ));
+                }
                 let creds = creds_opt.ok_or_else(|| {
                     CoreError::new(
                         ErrorCode::SyncOffline,
@@ -1559,7 +1622,19 @@ pub(super) async fn handle_clear_clips(
     let mut cloud_deleted = 0usize;
     let mut cloud_freed = 0u64;
     if scope == "cloud" || scope == "all" {
-        let creds_opt = match state.store.lock().unwrap().load_credentials() {
+        let (is_revoked, creds_res) = {
+            let store = state.store.lock().unwrap();
+            let rev = store.is_device_revoked();
+            (rev, if rev { Ok(None) } else { store.load_credentials() })
+        };
+        if is_revoked && scope == "cloud" {
+            return core_err_to_response(CoreError::new(
+                ErrorCode::DeviceRevoked,
+                "this device token has been revoked",
+                "Use scope 'local' or re-pair device to clear cloud clipboard",
+            ));
+        }
+        let creds_opt = match creds_res {
             Ok(c) => c,
             Err(e) => return core_err_to_response(e),
         };
@@ -1575,7 +1650,12 @@ pub(super) async fn handle_clear_clips(
                     cloud_freed = rec.freed_bytes;
                     state.update_cloud_clip_quota(rec.quota);
                 }
-                Err(e) => return core_err_to_response(e),
+                Err(e) => {
+                    if e.code() == ErrorCode::DeviceRevoked {
+                        state.handle_device_revoked(e.message());
+                    }
+                    return core_err_to_response(e);
+                }
             }
             if scope == "cloud" {
                 let _ = state.store.lock().unwrap().set_clip_cursor(None);
@@ -1684,7 +1764,19 @@ pub(super) async fn handle_prune_clips(
 
     let mut cloud_res = None;
     if scope == "cloud" || scope == "all" {
-        let creds_opt = match state.store.lock().unwrap().load_credentials() {
+        let (is_revoked, creds_res) = {
+            let store = state.store.lock().unwrap();
+            let rev = store.is_device_revoked();
+            (rev, if rev { Ok(None) } else { store.load_credentials() })
+        };
+        if is_revoked && scope == "cloud" {
+            return core_err_to_response(CoreError::new(
+                ErrorCode::DeviceRevoked,
+                "this device token has been revoked",
+                "Use scope 'local' or re-pair device to prune cloud clipboard",
+            ));
+        }
+        let creds_opt = match creds_res {
             Ok(c) => c,
             Err(e) => return core_err_to_response(e),
         };
@@ -1706,7 +1798,12 @@ pub(super) async fn handle_prune_clips(
                     state.update_cloud_clip_quota(rec.quota.clone());
                     cloud_res = Some(rec);
                 }
-                Err(e) => return core_err_to_response(e),
+                Err(e) => {
+                    if e.code() == ErrorCode::DeviceRevoked {
+                        state.handle_device_revoked(e.message());
+                    }
+                    return core_err_to_response(e);
+                }
             }
         } else if scope == "cloud" {
             return core_err_to_response(CoreError::new(
@@ -1756,9 +1853,16 @@ pub(super) async fn handle_delete_clip(
     State(state): State<Arc<DaemonState>>,
     AxumPath(clip_id): AxumPath<String>,
 ) -> Response {
-    let creds_opt = match state.store.lock().unwrap().load_credentials() {
-        Ok(c) => c,
-        Err(e) => return core_err_to_response(e),
+    let creds_opt = {
+        let store = state.store.lock().unwrap();
+        if store.is_device_revoked() {
+            None
+        } else {
+            match store.load_credentials() {
+                Ok(c) => c,
+                Err(e) => return core_err_to_response(e),
+            }
+        }
     };
     let mut cloud_deleted = 0usize;
     if let Some(creds) = creds_opt {
@@ -1771,7 +1875,12 @@ pub(super) async fn handle_delete_clip(
                 cloud_deleted = rec.deleted_count;
                 state.update_cloud_clip_quota(rec.quota);
             }
-            Err(e) => return core_err_to_response(e),
+            Err(e) => {
+                if e.code() == ErrorCode::DeviceRevoked {
+                    state.handle_device_revoked(e.message());
+                }
+                return core_err_to_response(e);
+            }
         }
     }
     let local_existed = {
