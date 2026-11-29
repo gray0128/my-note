@@ -500,6 +500,24 @@ pub enum ExtCommand {
         #[arg(long = "arg", value_name = "KEY=VAL")]
         args: Vec<String>,
     },
+
+    /// Inspect or update persistent plugin options and OS credential store secrets
+    Config {
+        /// Installed plugin ID (matches ^[a-z0-9][a-z0-9_-]{1,39}$)
+        plugin_id: String,
+
+        /// Set a non-secret option (KEY=VAL, repeatable; rejected for secret options)
+        #[arg(long = "set", value_name = "KEY=VAL")]
+        set: Vec<String>,
+
+        /// Store a secret option in the OS credential store (reads /dev/tty or piped stdin)
+        #[arg(long = "set-secret", value_name = "KEY")]
+        set_secret: Option<String>,
+
+        /// Reset a non-secret option to manifest default or delete a stored secret (repeatable)
+        #[arg(long = "unset", value_name = "KEY")]
+        unset: Vec<String>,
+    },
 }
 
 #[derive(Debug, Subcommand)]

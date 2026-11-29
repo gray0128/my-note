@@ -33,3 +33,4 @@ build_plugin() {
 
 build_plugin "calc" "mynote_plugin_calc" "calc.wasm"
 build_plugin "json-inspect" "mynote_plugin_json_inspect" "json_inspect.wasm"
+build_plugin "dev-toolkit" "mynote_plugin_dev_toolkit" "dev_toolkit.wasm"

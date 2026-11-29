@@ -124,6 +124,8 @@ pub struct PluginSummaryDto {
     pub contributes: PluginContributes,
     #[serde(default)]
     pub options: Vec<PluginOptionDef>,
+    #[serde(default)]
+    pub configured_secrets: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub wasm_size_bytes: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -133,6 +135,10 @@ pub struct PluginSummaryDto {
 
 impl PluginSummaryDto {
     pub fn from_discovered(item: &DiscoveredPlugin) -> Self {
+        Self::from_discovered_with_data_dir(item, None)
+    }
+
+    pub fn from_discovered_with_data_dir(item: &DiscoveredPlugin, data_dir: Option<&Path>) -> Self {
         let safe_options: Vec<PluginOptionDef> = item
             .manifest
             .options
@@ -145,6 +151,9 @@ impl PluginSummaryDto {
                 clean
             })
             .collect();
+        let configured_secrets = data_dir
+            .and_then(|dir| mynote_store::configured_plugin_secrets(dir, &item.manifest).ok())
+            .unwrap_or_default();
         let memory_limit_bytes = match &item.manifest.runtime {
             PluginRuntime::Wasm {
                 memory_limit_bytes, ..
@@ -161,6 +170,7 @@ impl PluginSummaryDto {
             slots: item.manifest.slots.clone(),
             contributes: item.manifest.contributes.clone(),
             options: safe_options,
+            configured_secrets,
             wasm_size_bytes: item.wasm_size_bytes,
             memory_limit_bytes,
             status: "valid".to_string(),
@@ -242,6 +252,8 @@ pub struct WasmPluginHost {
     data_dir_override: Option<PathBuf>,
     engine: OnceLock<Engine>,
     module_cache: Mutex<HashMap<PathBuf, CachedWasmModule>>,
+    cached_device_id: Mutex<Option<(PathBuf, String)>>,
+    options_lock: Mutex<()>,
     instantiation_count: AtomicUsize,
     compilation_count: AtomicUsize,
     exec_host: crate::exec_host::ExecPluginHost,
@@ -276,6 +288,8 @@ impl WasmPluginHost {
             data_dir_override: None,
             engine: OnceLock::new(),
             module_cache: Mutex::new(HashMap::new()),
+            cached_device_id: Mutex::new(None),
+            options_lock: Mutex::new(()),
             instantiation_count: AtomicUsize::new(0),
             compilation_count: AtomicUsize::new(0),
             exec_host: crate::exec_host::ExecPluginHost::new(),
@@ -288,6 +302,8 @@ impl WasmPluginHost {
             data_dir_override: None,
             engine: OnceLock::new(),
             module_cache: Mutex::new(HashMap::new()),
+            cached_device_id: Mutex::new(None),
+            options_lock: Mutex::new(()),
             instantiation_count: AtomicUsize::new(0),
             compilation_count: AtomicUsize::new(0),
             exec_host: crate::exec_host::ExecPluginHost::new(),
@@ -300,6 +316,8 @@ impl WasmPluginHost {
             data_dir_override: Some(data_dir),
             engine: OnceLock::new(),
             module_cache: Mutex::new(HashMap::new()),
+            cached_device_id: Mutex::new(None),
+            options_lock: Mutex::new(()),
             instantiation_count: AtomicUsize::new(0),
             compilation_count: AtomicUsize::new(0),
             exec_host: crate::exec_host::ExecPluginHost::new(),
@@ -312,6 +330,8 @@ impl WasmPluginHost {
             data_dir_override: Some(data_dir),
             engine: OnceLock::new(),
             module_cache: Mutex::new(HashMap::new()),
+            cached_device_id: Mutex::new(None),
+            options_lock: Mutex::new(()),
             instantiation_count: AtomicUsize::new(0),
             compilation_count: AtomicUsize::new(0),
             exec_host: crate::exec_host::ExecPluginHost::new(),
@@ -324,6 +344,15 @@ impl WasmPluginHost {
 
     pub fn data_dir(&self) -> Option<&Path> {
         self.data_dir_override.as_deref()
+    }
+
+    pub fn effective_data_dir(&self) -> Option<PathBuf> {
+        self.data_dir_override.clone().or_else(|| {
+            std::env::var("MYNOTE_DATA_DIR")
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+                .map(PathBuf::from)
+        })
     }
 
     pub fn instantiation_count(&self) -> usize {
@@ -354,6 +383,31 @@ impl WasmPluginHost {
         self.exec_host
             .reactor_limiter()
             .record_runtime_error(plugin_id, err);
+    }
+
+    pub fn reserve_reactor_slot(&self, plugin_id: &PluginId) -> Result<(), CoreError> {
+        self.exec_host.reactor_limiter().check_and_reserve(plugin_id)
+    }
+
+    pub fn record_reactor_invocation_done(&self, plugin_id: &PluginId) {
+        self.exec_host
+            .reactor_limiter()
+            .record_invocation_completed(plugin_id);
+    }
+
+    fn resolve_cached_device_id(&self, data_dir: Option<&Path>) -> Option<String> {
+        let dir = data_dir?;
+        {
+            let guard = self.cached_device_id.lock().unwrap();
+            if let Some((cached_dir, cached_id)) = guard.as_ref() {
+                if cached_dir == dir {
+                    return Some(cached_id.clone());
+                }
+            }
+        }
+        let dev_id = mynote_store::LocalStore::read_device_id_if_initialized(dir)?.to_string();
+        *self.cached_device_id.lock().unwrap() = Some((dir.to_path_buf(), dev_id.clone()));
+        Some(dev_id)
     }
 
     pub fn shutdown(&self) {
@@ -696,8 +750,10 @@ impl WasmPluginHost {
             event: req.event.as_ref(),
             args: &req.args,
         };
-        let req_bytes = serde_json::to_vec(&envelope)
-            .map_err(|e| execution_failed(format!("failed to serialize plugin request JSON: {e}")))?;
+        let req_bytes = zeroize::Zeroizing::new(
+            serde_json::to_vec(&envelope)
+                .map_err(|e| execution_failed(format!("failed to serialize plugin request JSON: {e}")))?,
+        );
         let req_len = u32::try_from(req_bytes.len())
             .map_err(|_| resource_exceeded("plugin request payload exceeds u32::MAX"))?;
 
@@ -860,7 +916,11 @@ impl WasmPluginHost {
     pub fn discovery_report(&self) -> PluginDiscoveryReport {
         let dir_str = self.plugins_dir().map(|p| p.display().to_string());
         let (discovered, errors) = self.discover_all();
-        let plugins = discovered.iter().map(PluginSummaryDto::from_discovered).collect();
+        let data_dir = self.effective_data_dir();
+        let plugins = discovered
+            .iter()
+            .map(|item| PluginSummaryDto::from_discovered_with_data_dir(item, data_dir.as_deref()))
+            .collect();
         let reactor_stats = self.exec_host.reactor_limiter().all_stats();
         PluginDiscoveryReport {
             plugins_dir: dir_str,
@@ -868,6 +928,33 @@ impl WasmPluginHost {
             errors,
             reactor_stats,
         }
+    }
+
+    pub fn inspect_installed_plugin_options(
+        &self,
+        raw_id: &str,
+        fallback_data_dir: &Path,
+    ) -> Result<mynote_store::PluginOptionsViewDto, CoreError> {
+        let (manifest, _plugin_dir) = self.find_plugin_manifest(raw_id)?;
+        let _guard = self.options_lock.lock().unwrap();
+        let dir = self.effective_data_dir();
+        let target_dir = dir.as_deref().unwrap_or(fallback_data_dir);
+        mynote_store::inspect_plugin_options(target_dir, &manifest)
+    }
+
+    pub fn update_installed_plugin_options(
+        &self,
+        raw_id: &str,
+        fallback_data_dir: &Path,
+        set_values: &BTreeMap<String, serde_json::Value>,
+        set_secrets: &BTreeMap<String, zeroize::Zeroizing<String>>,
+        unset_keys: &[String],
+    ) -> Result<mynote_store::PluginOptionsViewDto, CoreError> {
+        let (manifest, _plugin_dir) = self.find_plugin_manifest(raw_id)?;
+        let _guard = self.options_lock.lock().unwrap();
+        let dir = self.effective_data_dir();
+        let target_dir = dir.as_deref().unwrap_or(fallback_data_dir);
+        mynote_store::apply_plugin_options_update(target_dir, &manifest, set_values, set_secrets, unset_keys)
     }
 
     fn load_and_verify_plugin_dir(
@@ -990,6 +1077,27 @@ impl WasmPluginHost {
         plugin_dir: &Path,
         params: &InstalledInvokeParams<'_>,
     ) -> Result<WasmInvokeOutcome, CoreError> {
+        self.invoke_installed_plugin_inner(manifest, plugin_dir, params, true)
+    }
+
+    /// Execute an installed Tier 1 plugin when the caller (`run_reactor_event_sync`) manages
+    /// `reserve_reactor_slot` before execution and `record_reactor_invocation_done` after SQLite commit.
+    pub fn invoke_installed_plugin_prechecked(
+        &self,
+        manifest: &PluginManifestV1,
+        plugin_dir: &Path,
+        params: &InstalledInvokeParams<'_>,
+    ) -> Result<WasmInvokeOutcome, CoreError> {
+        self.invoke_installed_plugin_inner(manifest, plugin_dir, params, false)
+    }
+
+    fn invoke_installed_plugin_inner(
+        &self,
+        manifest: &PluginManifestV1,
+        plugin_dir: &Path,
+        params: &InstalledInvokeParams<'_>,
+        manage_reactor_limiter: bool,
+    ) -> Result<WasmInvokeOutcome, CoreError> {
         if params.is_locked {
             return Err(CoreError::new(
                 ErrorCode::BlockLocked,
@@ -1001,11 +1109,30 @@ impl WasmPluginHost {
             ));
         }
 
-        if params.slot == PluginSlot::Reactor {
-            self.exec_host.reactor_limiter().check_and_record(&manifest.id)?;
+        let track_reactor_completion = manage_reactor_limiter && params.slot == PluginSlot::Reactor;
+        if track_reactor_completion {
+            self.reserve_reactor_slot(&manifest.id)?;
         }
 
-        let merged_args = merge_option_defaults(&manifest.options, params.caller_args);
+        let outcome = self.execute_installed_plugin_body(manifest, plugin_dir, params);
+        if track_reactor_completion {
+            self.record_reactor_invocation_done(&manifest.id);
+        }
+        outcome
+    }
+
+    fn execute_installed_plugin_body(
+        &self,
+        manifest: &PluginManifestV1,
+        plugin_dir: &Path,
+        params: &InstalledInvokeParams<'_>,
+    ) -> Result<WasmInvokeOutcome, CoreError> {
+        let effective_dir = self.effective_data_dir();
+        let merged_args = mynote_store::merge_tier1_invocation_args(
+            effective_dir.as_deref(),
+            manifest,
+            params.caller_args,
+        )?;
 
         match &manifest.runtime {
             PluginRuntime::Wasm {
@@ -1018,7 +1145,7 @@ impl WasmPluginHost {
                 let (module, _bytes, cache_hit) =
                     self.load_cached_wasm_file(&wasm_path, *fuel_limit, *memory_limit_bytes)?;
 
-                let req = WasmInvokeRequest {
+                let mut req = WasmInvokeRequest {
                     plugin_id: manifest.id.to_string(),
                     slot: params.slot,
                     action: params.action.to_string(),
@@ -1027,11 +1154,15 @@ impl WasmPluginHost {
                     block_id: params.block_id.map(str::to_string),
                     buffer_id: params.buffer_id.map(str::to_string),
                     event: params.event.cloned(),
-                    args: merged_args,
+                    args: (*merged_args).clone(),
                 };
-                self.invoke_compiled_module(&module, *fuel_limit, *memory_limit_bytes, &req, cache_hit)
+                let res =
+                    self.invoke_compiled_module(&module, *fuel_limit, *memory_limit_bytes, &req, cache_hit);
+                mynote_store::zeroize_json_map(&mut req.args);
+                res
             }
             PluginRuntime::Exec { .. } => {
+                let cached_dev_id = self.resolve_cached_device_id(effective_dir.as_deref());
                 let exec_out = self.exec_host.invoke_exec_plugin(
                     manifest,
                     plugin_dir,
@@ -1047,7 +1178,8 @@ impl WasmPluginHost {
                         requires_clip_write: params.requires_clip_write,
                         event: params.event,
                         merged_args: &merged_args,
-                        data_dir: self.data_dir(),
+                        data_dir: effective_dir.as_deref(),
+                        device_id: cached_dev_id.as_deref(),
                     },
                 )?;
                 Ok(WasmInvokeOutcome {
@@ -1390,25 +1522,6 @@ pub fn parse_cli_kv_args(raw_pairs: &[String]) -> Result<BTreeMap<String, serde_
     Ok(map)
 }
 
-fn merge_option_defaults(
-    defs: &[PluginOptionDef],
-    caller_args: &BTreeMap<String, serde_json::Value>,
-) -> BTreeMap<String, serde_json::Value> {
-    let mut out = BTreeMap::new();
-    for def in defs {
-        if def.kind == PluginOptionKind::Secret {
-            continue;
-        }
-        if let Some(ref d) = def.default {
-            out.insert(def.key.clone(), d.clone());
-        }
-    }
-    for (k, v) in caller_args {
-        out.insert(k.clone(), v.clone());
-    }
-    out
-}
-
 fn classify_wasmi_error(stage: &str, err: WasmiError) -> CoreError {
     if let Some(trap_code) = err.as_trap_code() {
         if matches!(trap_code, TrapCode::OutOfFuel | TrapCode::GrowthOperationLimited) {
@@ -1435,9 +1548,18 @@ fn classify_wasmi_error(stage: &str, err: WasmiError) -> CoreError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mynote_core::plugin::{DEFAULT_WASM_FUEL_LIMIT, DEFAULT_WASM_MEMORY_LIMIT_BYTES};
+    use mynote_core::plugin::{DeclarativeView, DEFAULT_WASM_FUEL_LIMIT, DEFAULT_WASM_MEMORY_LIMIT_BYTES};
 
-    fn invoke_raw_abi_envelope(wasm_bytes: &[u8], raw_json: &[u8]) -> PluginResult {
+    fn repo_root() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .to_path_buf()
+    }
+
+    fn invoke_raw_abi_envelope_result(wasm_bytes: &[u8], raw_json: &[u8]) -> Result<PluginResult, CoreError> {
         let host = WasmPluginHost::new();
         let module = host.compile_and_verify_zero_import(wasm_bytes).unwrap();
         let mut store = host
@@ -1457,19 +1579,19 @@ mod tests {
         let packed = fn_invoke.call(&mut store, (ptr, req_len)).unwrap();
         let (resp_ptr, resp_len) = unpack_abi_ptr_len(packed);
         let resp_bytes = memory.data(&store)[resp_ptr as usize..(resp_ptr + resp_len) as usize].to_vec();
-        PluginResult::from_json_bytes(&resp_bytes).unwrap()
+        PluginResult::from_json_bytes(&resp_bytes)
+    }
+
+    fn invoke_raw_abi_envelope(wasm_bytes: &[u8], raw_json: &[u8]) -> PluginResult {
+        invoke_raw_abi_envelope_result(wasm_bytes, raw_json).unwrap()
     }
 
     #[test]
     fn reference_wasm_json_parsers_decode_surrogate_pairs_and_reject_lone_surrogates() {
-        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .unwrap()
-            .parent()
-            .unwrap()
-            .to_path_buf();
+        let root = repo_root();
         let calc_wasm = fs::read(root.join("plugins/calc/calc.wasm")).unwrap();
         let json_wasm = fs::read(root.join("plugins/json-inspect/json_inspect.wasm")).unwrap();
+        let dev_wasm = fs::read(root.join("plugins/dev-toolkit/dev_toolkit.wasm")).unwrap();
 
         // Direct ASCII-escaped surrogate pair in raw request JSON sent to `calc.wasm`
         let calc_ok = invoke_raw_abi_envelope(
@@ -1511,5 +1633,342 @@ mod tests {
             }
             other => panic!("expected ReplaceContent from json_inspect.wasm, got {other:?}"),
         }
+
+        // Direct ASCII-escaped surrogate pair & lone-surrogate rejection on `dev_toolkit.wasm`
+        let dt_ok = invoke_raw_abi_envelope(
+            &dev_wasm,
+            br#"{"v":1,"plugin_id":"dev-toolkit","slot":"transform","action":"url-encode","content":"\ud83d\ude80","lang":"text","args":{}}"#,
+        );
+        match dt_ok {
+            PluginResult::ReplaceContent { content, lang } => {
+                assert_eq!(content, "%F0%9F%9A%80");
+                assert_eq!(lang, None);
+            }
+            other => panic!("expected ReplaceContent from dev_toolkit.wasm, got {other:?}"),
+        }
+        let dt_bad = invoke_raw_abi_envelope_result(
+            &dev_wasm,
+            br#"{"v":1,"plugin_id":"dev-toolkit","slot":"transform","action":"url-encode","content":"\ud83d","lang":"text","args":{}}"#,
+        )
+        .unwrap_err();
+        assert_eq!(dt_bad.code(), ErrorCode::PluginExecutionFailed);
+    }
+
+    #[test]
+    fn dev_toolkit_wasm_runs_through_wasmi_host_under_50_kib_zero_imports_and_all_actions() {
+        let plugin_dir = repo_root().join("plugins/dev-toolkit");
+        let manifest_str = fs::read_to_string(plugin_dir.join("plugin.toml")).unwrap();
+        let manifest = PluginManifestV1::from_toml_str(&manifest_str).unwrap();
+        assert_eq!(manifest.id.as_str(), "dev-toolkit");
+        assert!(manifest.tier2_capable());
+        assert_eq!(
+            manifest.slots,
+            vec![PluginSlot::Transform, PluginSlot::Command, PluginSlot::Inspector]
+        );
+        assert_eq!(manifest.options.len(), 2);
+
+        let wasm_bytes = fs::read(plugin_dir.join("dev_toolkit.wasm")).unwrap();
+        assert!(
+            wasm_bytes.len() < 50 * 1024,
+            "dev_toolkit.wasm ({} B) exceeds < 50 KiB reference plugin budget",
+            wasm_bytes.len()
+        );
+
+        let sandbox = std::env::temp_dir().join(format!(
+            "mn-wasm-host-dt-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let installed_dir = sandbox.join("plugins/dev-toolkit");
+        let data_dir = sandbox.join("data");
+        fs::create_dir_all(&installed_dir).unwrap();
+        fs::create_dir_all(&data_dir).unwrap();
+        fs::copy(plugin_dir.join("plugin.toml"), installed_dir.join("plugin.toml")).unwrap();
+        fs::copy(
+            plugin_dir.join("dev_toolkit.wasm"),
+            installed_dir.join("dev_toolkit.wasm"),
+        )
+        .unwrap();
+
+        let host = WasmPluginHost::with_plugins_and_data_dir(Some(sandbox.join("plugins")), data_dir);
+
+        // 1. Zero-import static verification before instantiation + ABI v1 + Tier 2 verified byte serving
+        let compiled = host.compile_and_verify_zero_import(&wasm_bytes).unwrap();
+        assert_eq!(host.instantiation_count(), 0);
+        host.probe_abi_version(
+            &compiled,
+            DEFAULT_WASM_FUEL_LIMIT,
+            DEFAULT_WASM_MEMORY_LIMIT_BYTES,
+        )
+        .unwrap();
+        assert_eq!(host.instantiation_count(), 1);
+        let tier2_bytes = host.read_tier2_verified_wasm_bytes("dev-toolkit").unwrap();
+        assert_eq!(tier2_bytes, wasm_bytes);
+
+        let call_host = |slot: PluginSlot,
+                         action: &str,
+                         content: &str,
+                         args: &BTreeMap<String, serde_json::Value>|
+         -> Result<WasmInvokeOutcome, CoreError> {
+            host.invoke_installed_plugin(
+                &manifest,
+                &installed_dir,
+                &InstalledInvokeParams {
+                    slot,
+                    action,
+                    content,
+                    lang: "text",
+                    block_id: None,
+                    buffer_id: None,
+                    is_locked: false,
+                    requires_clip_read: false,
+                    requires_clip_write: false,
+                    event: None,
+                    caller_args: args,
+                },
+            )
+        };
+
+        let empty_args = BTreeMap::new();
+
+        // 2. `semantic-diff`: recursive JSON key canonicalization (`===` delimiter & `args.right`), custom delimiter, and error path
+        let diff_out = call_host(
+            PluginSlot::Command,
+            "semantic-diff",
+            "{\"z\":1,\"nested\":{\"b\":2,\"a\":1}}\r\n===\r\n{\n  \"nested\": { \"a\": 1, \"b\": 2 },\n  \"z\": 1\n}",
+            &empty_args,
+        )
+        .unwrap();
+        assert!(
+            diff_out.cache_hit,
+            "module cached during read_tier2_verified_wasm_bytes must hit cache"
+        );
+        assert!(diff_out.fuel_consumed > 0);
+        match diff_out.result {
+            PluginResult::View {
+                title,
+                view:
+                    DeclarativeView::Diff {
+                        before,
+                        after,
+                        before_label,
+                        after_label,
+                    },
+            } => {
+                assert_eq!(title, "Semantic Diff");
+                assert_eq!(before_label.as_deref(), Some("Left"));
+                assert_eq!(after_label.as_deref(), Some("Right"));
+                assert_eq!(before, after);
+                assert_eq!(
+                    before,
+                    "{\n  \"nested\": {\n    \"a\": 1,\n    \"b\": 2\n  },\n  \"z\": 1\n}"
+                );
+            }
+            other => panic!("expected View::Diff, got {other:?}"),
+        }
+
+        let mut compact_right_args = BTreeMap::new();
+        compact_right_args.insert("indent".to_string(), serde_json::json!(0));
+        compact_right_args.insert("right".to_string(), serde_json::json!("{\"a\":1,\"b\":9}"));
+        let right_diff = call_host(
+            PluginSlot::Inspector,
+            "semantic-diff",
+            "{\"b\":2,\"a\":1}",
+            &compact_right_args,
+        )
+        .unwrap();
+        match right_diff.result {
+            PluginResult::View {
+                view: DeclarativeView::Diff { before, after, .. },
+                ..
+            } => {
+                assert_eq!(before, "{\"a\":1,\"b\":2}");
+                assert_eq!(after, "{\"a\":1,\"b\":9}");
+            }
+            other => panic!("expected compact View::Diff, got {other:?}"),
+        }
+
+        let missing_delim_err = call_host(
+            PluginSlot::Command,
+            "semantic-diff",
+            "single side without delimiter",
+            &empty_args,
+        )
+        .unwrap_err();
+        assert_eq!(missing_delim_err.code(), ErrorCode::PluginExecutionFailed);
+
+        // 3. `inspect-tokens`: JWT, 10/13-digit Epoch, URL + decoded query, IPv4 CIDR, and 5-field Cron
+        let jwt = "eyJhbGciOiJIUzI1NiIsImtpZCI6ImstMSIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJteW5vdGUiLCJzdWIiOiJ1LTQyIiwiYXVkIjoiYXBpIiwiaWF0IjoxNzAwMDAwMDAwLCJuYmYiOjE3MDAwMDAwNjAsImV4cCI6MTcwMDAwMzYwMH0.c2ln";
+        let token_sample = format!(
+            "Authorization: Bearer {jwt}\n\
+             ts_sec=1709164800 ts_ms=1700000000789\n\
+             url=https://example.org/v1/items?tag=a%20b&k=1\n\
+             net=10.10.0.5/30 p2p=10.10.1.0/31 host=10.10.2.9/32\n\
+             */15 9-17 * * 1-5"
+        );
+        let tok_out = call_host(
+            PluginSlot::Inspector,
+            "inspect-tokens",
+            &token_sample,
+            &empty_args,
+        )
+        .unwrap();
+        let kv: BTreeMap<String, String> = match tok_out.result {
+            PluginResult::View {
+                view: DeclarativeView::Kv { items },
+                ..
+            } => items.into_iter().map(|it| (it.key, it.value)).collect(),
+            other => panic!("expected View::Kv, got {other:?}"),
+        };
+        assert_eq!(kv.get("jwt.alg").map(String::as_str), Some("HS256"));
+        assert_eq!(kv.get("jwt.kid").map(String::as_str), Some("k-1"));
+        assert_eq!(kv.get("jwt.iss").map(String::as_str), Some("mynote"));
+        assert_eq!(kv.get("jwt.sub").map(String::as_str), Some("u-42"));
+        assert_eq!(kv.get("jwt.aud").map(String::as_str), Some("api"));
+        assert_eq!(
+            kv.get("jwt.iat").map(String::as_str),
+            Some("2023-11-14T22:13:20Z")
+        );
+        assert_eq!(
+            kv.get("jwt.nbf").map(String::as_str),
+            Some("2023-11-14T22:14:20Z")
+        );
+        assert_eq!(
+            kv.get("jwt.exp").map(String::as_str),
+            Some("2023-11-14T23:13:20Z")
+        );
+        assert_eq!(kv.get("jwt.ttl_sec").map(String::as_str), Some("3600"));
+        assert_eq!(
+            kv.get("epoch.1709164800").map(String::as_str),
+            Some("2024-02-29T00:00:00Z")
+        );
+        assert_eq!(
+            kv.get("epoch.1700000000789").map(String::as_str),
+            Some("2023-11-14T22:13:20.789Z")
+        );
+        assert_eq!(kv.get("url.scheme").map(String::as_str), Some("https"));
+        assert_eq!(kv.get("url.host").map(String::as_str), Some("example.org"));
+        assert_eq!(kv.get("url.path").map(String::as_str), Some("/v1/items"));
+        assert_eq!(kv.get("query.tag").map(String::as_str), Some("a b"));
+        assert_eq!(
+            kv.get("cidr.netmask").map(String::as_str),
+            Some("255.255.255.252")
+        );
+        assert_eq!(kv.get("cidr.network").map(String::as_str), Some("10.10.0.4"));
+        assert_eq!(kv.get("cidr.broadcast").map(String::as_str), Some("10.10.0.7"));
+        assert_eq!(kv.get("cidr.usable_hosts").map(String::as_str), Some("2"));
+        assert_eq!(kv.get("cidr[1].usable_hosts").map(String::as_str), Some("2"));
+        assert_eq!(kv.get("cidr[2].usable_hosts").map(String::as_str), Some("1"));
+        assert_eq!(kv.get("cron.expr").map(String::as_str), Some("*/15 9-17 * * 1-5"));
+        assert!(kv.get("cron.schedule").unwrap().contains("every 15 minutes"));
+
+        // 4. `inline-hints`: 1-based gutter annotations for JWT, Epoch, CIDR, and Cron
+        let hints_input = format!("unmatched header\n{jwt}\nts=1700000000\n192.168.1.0/24\n0 4 * * *");
+        let hints_out = call_host(PluginSlot::Inspector, "inline-hints", &hints_input, &empty_args).unwrap();
+        match hints_out.result {
+            PluginResult::Gutter { annotations } => {
+                assert_eq!(annotations.len(), 4);
+                assert_eq!(annotations[0].line, 2);
+                assert!(annotations[0].text.contains("jwt: HS256 sub=u-42"));
+                assert_eq!(annotations[0].copy.as_deref(), Some("2023-11-14T23:13:20Z"));
+                assert_eq!(annotations[1].line, 3);
+                assert_eq!(annotations[1].copy.as_deref(), Some("2023-11-14T22:13:20Z"));
+                assert_eq!(annotations[2].line, 4);
+                assert!(annotations[2].text.contains("254 hosts"));
+                assert_eq!(annotations[3].line, 5);
+                assert_eq!(annotations[3].copy.as_deref(), Some("at 04:00 every day"));
+            }
+            other => panic!("expected Gutter, got {other:?}"),
+        }
+
+        // 5. `base64-encode`/`decode`, `url-encode`/`decode`, and non-empty zero-byte fuse
+        let b64_enc = call_host(
+            PluginSlot::Transform,
+            "base64-encode",
+            "mynote 零知识?a+b/c",
+            &empty_args,
+        )
+        .unwrap();
+        let encoded_b64 = match b64_enc.result {
+            PluginResult::ReplaceContent { content, lang } => {
+                assert_eq!(lang, None);
+                content
+            }
+            other => panic!("expected ReplaceContent, got {other:?}"),
+        };
+        let urlsafe_unpadded = encoded_b64
+            .trim_end_matches('=')
+            .replace('+', "-")
+            .replace('/', "_");
+        let b64_dec = call_host(
+            PluginSlot::Transform,
+            "base64-decode",
+            &urlsafe_unpadded,
+            &empty_args,
+        )
+        .unwrap();
+        assert_eq!(
+            b64_dec.result,
+            PluginResult::ReplaceContent {
+                content: "mynote 零知识?a+b/c".to_string(),
+                lang: None,
+            }
+        );
+
+        let url_enc = call_host(
+            PluginSlot::Transform,
+            "url-encode",
+            "k=v 1&lang=中文",
+            &empty_args,
+        )
+        .unwrap();
+        let encoded_url = match url_enc.result {
+            PluginResult::ReplaceContent { content, .. } => content,
+            other => panic!("expected ReplaceContent, got {other:?}"),
+        };
+        assert_eq!(encoded_url, "k%3Dv%201%26lang%3D%E4%B8%AD%E6%96%87");
+        let url_dec = call_host(PluginSlot::Transform, "url-decode", &encoded_url, &empty_args).unwrap();
+        assert_eq!(
+            url_dec.result,
+            PluginResult::ReplaceContent {
+                content: "k=v 1&lang=中文".to_string(),
+                lang: None,
+            }
+        );
+
+        // Non-empty whitespace-only base64 decodes to 0 bytes -> trips zero-byte fuse (`PLUGIN_EXECUTION_FAILED`)
+        let fuse_err =
+            call_host(PluginSlot::Transform, "base64-decode", "   \r\n\t  ", &empty_args).unwrap_err();
+        assert_eq!(fuse_err.code(), ErrorCode::PluginExecutionFailed);
+
+        // Empty input -> empty output is legitimate and allowed
+        let empty_b64 = call_host(PluginSlot::Transform, "base64-encode", "", &empty_args).unwrap();
+        assert_eq!(
+            empty_b64.result,
+            PluginResult::ReplaceContent {
+                content: String::new(),
+                lang: None,
+            }
+        );
+
+        // Invalid syntax / non-UTF-8 decoded bytes -> `PLUGIN_EXECUTION_FAILED`
+        for (act, bad_in) in [
+            ("base64-decode", "!!!invalid-b64!!!"),
+            ("base64-decode", "//79"),
+            ("url-decode", "abc%2"),
+            ("url-decode", "%FF%FE"),
+        ] {
+            let err = call_host(PluginSlot::Transform, act, bad_in, &empty_args).unwrap_err();
+            assert_eq!(
+                err.code(),
+                ErrorCode::PluginExecutionFailed,
+                "for {act}({bad_in})"
+            );
+        }
+
+        let _ = fs::remove_dir_all(&sandbox);
     }
 }

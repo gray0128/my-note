@@ -1179,6 +1179,7 @@ events = ["block.saved", "clip.ephemeral"]
                     content: "seed AUTO_TRIGGER note".to_string(),
                     lang: Some("markdown".to_string()),
                     after_id: None,
+                    create_named_buffer_if_missing: false,
                 },
             },
             Duration::from_secs(5),

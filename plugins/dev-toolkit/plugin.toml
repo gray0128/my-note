@@ -1,0 +1,88 @@
+schema_version = 1
+id = "dev-toolkit"
+name = "Developer Diagnostics & Codec Toolkit"
+version = "0.1.0"
+description = "Zero-import semantic JSON/text diff, JWT/Epoch/URL/CIDR/Cron token inspector, inline gutter hints, and Base64/URL codecs."
+slots = ["transform", "command", "inspector"]
+runtime = "wasm"
+module_rel_path = "dev_toolkit.wasm"
+tier2_capable = true
+
+[[options]]
+key = "indent"
+kind = "number"
+label = "JSON Diff Indent"
+description = "JSON canonicalization indentation spaces in semantic-diff (0..=8, 0 for compact single-line)"
+default = 2
+
+[[options]]
+key = "delimiter"
+kind = "string"
+label = "Diff Delimiter"
+description = "Non-empty single-line delimiter splitting left and right sections when args.right is omitted"
+default = "==="
+
+[[contributes.transforms]]
+id = "base64-encode"
+title = "Base64 Encode"
+languages = ["text", "json", "jwt"]
+
+[[contributes.transforms]]
+id = "base64-decode"
+title = "Base64 Decode"
+languages = ["text", "json", "jwt"]
+
+[[contributes.transforms]]
+id = "url-encode"
+title = "URL Percent-Encode"
+languages = ["text", "http"]
+
+[[contributes.transforms]]
+id = "url-decode"
+title = "URL Percent-Decode"
+languages = ["text", "http"]
+
+[[contributes.commands]]
+id = "semantic-diff"
+title = "Semantic Diff"
+languages = ["json", "text", "sql", "yaml", "toml"]
+
+[[contributes.commands]]
+id = "inspect-tokens"
+title = "Inspect Tokens (JWT / Epoch / URL / CIDR / Cron)"
+languages = ["text", "json", "jwt", "http"]
+
+[[contributes.commands]]
+id = "base64-encode"
+title = "Base64 Encode"
+languages = ["text", "json", "jwt"]
+
+[[contributes.commands]]
+id = "base64-decode"
+title = "Base64 Decode"
+languages = ["text", "json", "jwt"]
+
+[[contributes.commands]]
+id = "url-encode"
+title = "URL Percent-Encode"
+languages = ["text", "http"]
+
+[[contributes.commands]]
+id = "url-decode"
+title = "URL Percent-Decode"
+languages = ["text", "http"]
+
+[[contributes.inspectors]]
+id = "semantic-diff"
+title = "Semantic Diff"
+languages = ["json", "text"]
+
+[[contributes.inspectors]]
+id = "inspect-tokens"
+title = "Inspect Tokens (JWT / Epoch / URL / CIDR / Cron)"
+languages = ["text", "json", "jwt", "http"]
+
+[[contributes.inspectors]]
+id = "inline-hints"
+title = "Inline Token & Timestamp Gutter"
+languages = ["text", "json", "jwt", "http"]

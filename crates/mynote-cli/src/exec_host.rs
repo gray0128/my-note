@@ -30,6 +30,8 @@ pub const DEFAULT_REACTOR_WINDOW_MS: u64 = 60_000;
 
 pub const ENV_EXEC_PLUGIN_ID: &str = "MYNOTE_EXEC_PLUGIN_ID";
 pub const ENV_EXEC_SCOPES: &str = "MYNOTE_EXEC_SCOPES";
+pub const ENV_MYNOTE_BIN: &str = "MYNOTE_BIN";
+pub const ENV_MYNOTE_DEVICE_ID: &str = "MYNOTE_DEVICE_ID";
 
 const MAX_STDERR_TAIL_BYTES: usize = 4_096;
 const MAX_WORKER_LINE_BYTES: usize = 16 * 1024 * 1024;
@@ -103,6 +105,7 @@ pub struct ExecInvokeParams<'a> {
     pub event: Option<&'a serde_json::Value>,
     pub merged_args: &'a BTreeMap<String, serde_json::Value>,
     pub data_dir: Option<&'a Path>,
+    pub device_id: Option<&'a str>,
 }
 
 /// Outcome of a Level 1 `exec` plugin invocation.
@@ -391,7 +394,9 @@ pub fn resolve_cross_os_entry(
 
 fn map_launcher_error(launcher: &str, err: SubprocessError) -> CoreError {
     match err {
-        SubprocessError::BatchScriptForbidden(msg) => invalid_manifest(msg),
+        SubprocessError::BatchScriptForbidden(msg) | SubprocessError::InvalidTarget(msg) => {
+            invalid_manifest(msg)
+        }
         other => execution_failed(format!(
             "failed to resolve '{launcher}' interpreter binary on PATH: {other}"
         )),
@@ -497,11 +502,126 @@ pub fn parse_scopes_env(raw: &str) -> Vec<ExecScope> {
         .collect()
 }
 
-fn build_injected_plugin_env(
+/// Resolve the absolute `MYNOTE_BIN` path injected into `exec` plugin subprocesses
+/// (`docs/official-plugins-spec.md` §2.1):
+/// 1. Explicit non-empty `MYNOTE_BIN` override (validated via `validate_executable_target`, preserved verbatim);
+/// 2. `std::env::current_exe()` when its filename is `mynote` / `mynote.exe` (stripping Windows `\\?\`);
+/// 3. Parent/sibling `mynote` (`mynote.exe` on Windows) when running inside a Cargo test binary (`target/debug/deps/...`).
+pub fn resolve_mynote_bin() -> Result<PathBuf, CoreError> {
+    let env_override = std::env::var(ENV_MYNOTE_BIN).ok();
+    let current_exe = std::env::current_exe().ok();
+    resolve_mynote_bin_with(env_override.as_deref(), current_exe.as_deref())
+}
+
+pub fn resolve_mynote_bin_with(
+    env_override: Option<&str>,
+    current_exe: Option<&Path>,
+) -> Result<PathBuf, CoreError> {
+    if let Some(raw) = env_override {
+        if !raw.is_empty() {
+            validate_executable_target(raw)
+                .map_err(|e| invalid_manifest(format!("invalid {ENV_MYNOTE_BIN} override: {e}")))?;
+            return Ok(PathBuf::from(raw));
+        }
+    }
+
+    let exe_raw = current_exe.ok_or_else(|| {
+        execution_failed("cannot determine std::env::current_exe() for MYNOTE_BIN; set MYNOTE_BIN explicitly")
+    })?;
+    let canon = fs::canonicalize(exe_raw).unwrap_or_else(|_| exe_raw.to_path_buf());
+    let exe = strip_verbatim_prefix(&canon);
+
+    let exe_str = exe.to_string_lossy();
+    let file_name_lower = exe_str.rsplit(['/', '\\']).next().map(|n| n.to_ascii_lowercase());
+    let (parent_is_deps, parent_is_test_out) = {
+        let mut parts = exe_str.rsplit(['/', '\\']);
+        let _leaf = parts.next();
+        let parent_seg = parts.next().unwrap_or("");
+        (
+            parent_seg.eq_ignore_ascii_case("deps"),
+            parent_seg.eq_ignore_ascii_case("out"),
+        )
+    };
+
+    if matches!(file_name_lower.as_deref(), Some("mynote" | "mynote.exe"))
+        && !parent_is_deps
+        && !parent_is_test_out
+    {
+        validate_executable_target(&exe_str)
+            .map_err(|e| invalid_manifest(format!("invalid current_exe MYNOTE_BIN: {e}")))?;
+        return Ok(exe);
+    }
+
+    let prefer_exe_ext = cfg!(windows) || file_name_lower.as_deref().is_some_and(|n| n.ends_with(".exe"));
+    let bin_names: &[&str] = if prefer_exe_ext {
+        &["mynote.exe", "mynote"]
+    } else {
+        &["mynote"]
+    };
+
+    // Walk up to 6 ancestor directories so both classic Cargo (`target/debug/deps/<test>`)
+    // and Rust 1.100+ `build-dir` layouts (`target/debug/build/<pkg>/<hash>/out/<test>`)
+    // deterministically locate `target/debug/mynote` (`mynote.exe`).
+    let mut candidate_dirs: Vec<&Path> = Vec::with_capacity(6);
+    if parent_is_deps {
+        if let Some(grandparent) = exe.parent().and_then(|p| p.parent()) {
+            candidate_dirs.push(grandparent);
+        }
+    }
+    for anc in exe.ancestors().skip(1).take(6) {
+        if !anc.as_os_str().is_empty() && !candidate_dirs.contains(&anc) {
+            candidate_dirs.push(anc);
+        }
+    }
+
+    for dir in &candidate_dirs {
+        for &bin_name in bin_names {
+            let cand = dir.join(bin_name);
+            #[cfg(unix)]
+            let exists_exec = is_unix_executable(&cand);
+            #[cfg(not(unix))]
+            let exists_exec = cand.is_file();
+            if exists_exec {
+                let resolved = strip_verbatim_prefix(&fs::canonicalize(&cand).unwrap_or(cand));
+                validate_executable_target(&resolved.to_string_lossy())
+                    .map_err(|e| invalid_manifest(format!("invalid resolved MYNOTE_BIN: {e}")))?;
+                return Ok(resolved);
+            }
+        }
+    }
+
+    if let Ok(cargo_bin_raw) = std::env::var("CARGO_BIN_EXE_mynote") {
+        let cargo_bin = Path::new(cargo_bin_raw.trim());
+        if !cargo_bin_raw.trim().is_empty() && cargo_bin.is_file() {
+            let resolved = strip_verbatim_prefix(
+                &fs::canonicalize(cargo_bin).unwrap_or_else(|_| cargo_bin.to_path_buf()),
+            );
+            validate_executable_target(&resolved.to_string_lossy())
+                .map_err(|e| invalid_manifest(format!("invalid CARGO_BIN_EXE_mynote: {e}")))?;
+            return Ok(resolved);
+        }
+    }
+
+    if matches!(file_name_lower.as_deref(), Some("mynote" | "mynote.exe")) {
+        validate_executable_target(&exe.to_string_lossy())
+            .map_err(|e| invalid_manifest(format!("invalid current_exe MYNOTE_BIN: {e}")))?;
+        return Ok(exe);
+    }
+
+    let fallback_dir = candidate_dirs.first().copied().unwrap_or_else(|| Path::new("."));
+    let fallback = strip_verbatim_prefix(&fallback_dir.join(bin_names[0]));
+    validate_executable_target(&fallback.to_string_lossy())
+        .map_err(|e| invalid_manifest(format!("invalid fallback MYNOTE_BIN: {e}")))?;
+    Ok(fallback)
+}
+
+pub fn build_injected_plugin_env(
     plugin_id: &PluginId,
     scopes: &[ExecScope],
     data_dir: Option<&Path>,
-) -> Vec<(String, String)> {
+    device_id: Option<&str>,
+) -> Result<Vec<(String, String)>, CoreError> {
+    let mynote_bin = resolve_mynote_bin()?;
     let mut env = vec![
         ("PYTHONUNBUFFERED".to_string(), "1".to_string()),
         ("PYTHONUTF8".to_string(), "1".to_string()),
@@ -509,15 +629,35 @@ fn build_injected_plugin_env(
         (ENV_EXEC_PLUGIN_ID.to_string(), plugin_id.to_string()),
         ("MYNOTE_ACTOR".to_string(), plugin_id.actor_tag()),
         (ENV_EXEC_SCOPES.to_string(), format_scopes_env(scopes)),
+        (
+            ENV_MYNOTE_BIN.to_string(),
+            mynote_bin.to_string_lossy().to_string(),
+        ),
     ];
-    if let Some(dir) = data_dir {
+    let effective_dir: Option<PathBuf> = if let Some(dir) = data_dir {
+        Some(dir.to_path_buf())
+    } else {
+        std::env::var("MYNOTE_DATA_DIR")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .map(PathBuf::from)
+    };
+    if let Some(ref dir) = effective_dir {
         env.push(("MYNOTE_DATA_DIR".to_string(), dir.to_string_lossy().to_string()));
-    } else if let Ok(existing_dir) = std::env::var("MYNOTE_DATA_DIR") {
-        if !existing_dir.trim().is_empty() {
-            env.push(("MYNOTE_DATA_DIR".to_string(), existing_dir));
-        }
     }
-    env
+    let resolved_device_id: Option<String> = device_id
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| s.trim().to_string())
+        .or_else(|| {
+            effective_dir
+                .as_deref()
+                .and_then(mynote_store::LocalStore::read_device_id_if_initialized)
+                .map(|d| d.to_string())
+        });
+    if let Some(dev_id) = resolved_device_id {
+        env.push((ENV_MYNOTE_DEVICE_ID.to_string(), dev_id));
+    }
+    Ok(env)
 }
 
 // ---------------------------------------------------------------------------
@@ -1102,7 +1242,7 @@ impl ReactorRateLimiter {
         }
     }
 
-    pub fn check_and_record(&self, plugin_id: &PluginId) -> Result<usize, CoreError> {
+    pub fn check_and_reserve(&self, plugin_id: &PluginId) -> Result<(), CoreError> {
         let now = Instant::now();
         let mut guard = self.buckets.lock().unwrap();
         let bucket = guard
@@ -1134,8 +1274,24 @@ impl ReactorRateLimiter {
         }
 
         bucket.timestamps.push_back(now);
+        Ok(())
+    }
+
+    pub fn record_invocation_completed(&self, plugin_id: &PluginId) -> usize {
+        let mut guard = self.buckets.lock().unwrap();
+        let bucket = guard
+            .entry(plugin_id.as_str().to_string())
+            .or_insert_with(|| ReactorBucket {
+                timestamps: VecDeque::new(),
+                stats: ReactorPluginStats::default(),
+            });
         bucket.stats.invocations += 1;
-        Ok(bucket.stats.invocations)
+        bucket.stats.invocations
+    }
+
+    pub fn check_and_record(&self, plugin_id: &PluginId) -> Result<usize, CoreError> {
+        self.check_and_reserve(plugin_id)?;
+        Ok(self.record_invocation_completed(plugin_id))
     }
 
     pub fn record_runtime_error(&self, plugin_id: &PluginId, err: &CoreError) {
@@ -1399,7 +1555,8 @@ impl ExecPluginHost {
         enforce_exec_input_gates(&manifest.id, scopes, params)?;
 
         let resolved_cmd = resolve_cross_os_entry(plugin_dir, entry)?;
-        let injected_env = build_injected_plugin_env(&manifest.id, scopes, params.data_dir);
+        let injected_env =
+            build_injected_plugin_env(&manifest.id, scopes, params.data_dir, params.device_id)?;
 
         let envelope = ExecRequestEnvelope {
             v: PLUGIN_WASM_ABI_VERSION,
@@ -1413,8 +1570,10 @@ impl ExecPluginHost {
             event: params.event,
             args: params.merged_args,
         };
-        let mut req_line = serde_json::to_string(&envelope)
-            .map_err(|e| execution_failed(format!("failed to serialize exec request JSON: {e}")))?;
+        let mut req_line = zeroize::Zeroizing::new(
+            serde_json::to_string(&envelope)
+                .map_err(|e| execution_failed(format!("failed to serialize exec request JSON: {e}")))?,
+        );
         req_line.push('\n');
 
         let timeout = Duration::from_millis(timeout_ms);
@@ -1673,10 +1832,9 @@ fn compute_worker_fingerprint(
 
 fn classify_subprocess_error(plugin_id: &PluginId, err: SubprocessError) -> CoreError {
     match err {
-        SubprocessError::BatchScriptForbidden(msg) => invalid_manifest(format!(
-            "exec plugin '{}' forbidden batch script / cmd.exe target: {msg}",
-            plugin_id
-        )),
+        SubprocessError::BatchScriptForbidden(msg) | SubprocessError::InvalidTarget(msg) => invalid_manifest(
+            format!("exec plugin '{}' forbidden executable target: {msg}", plugin_id),
+        ),
         SubprocessError::TimedOut {
             timeout_ms,
             child_pid,

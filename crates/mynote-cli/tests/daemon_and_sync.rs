@@ -1486,6 +1486,7 @@ async fn regression_recovery_bootstrap_key_table_diff_large_batch_and_daemon_smk
                     content: "encrypted under hot-reloaded SMK".into(),
                     lang: Some("plain".into()),
                     after_id: None,
+                    create_named_buffer_if_missing: false,
                 },
             },
             Duration::from_secs(3),

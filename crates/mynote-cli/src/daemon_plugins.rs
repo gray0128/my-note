@@ -16,6 +16,25 @@ use mynote_core::plugin::{PluginManifestV1, PluginResult, PluginRuntime, PluginS
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+use zeroize::{Zeroize, Zeroizing};
+
+#[derive(Default, Deserialize)]
+pub(crate) struct PutPluginOptionsBody {
+    #[serde(default)]
+    pub values: BTreeMap<String, serde_json::Value>,
+    #[serde(default)]
+    pub secrets: BTreeMap<String, String>,
+    #[serde(default)]
+    pub unset: Vec<String>,
+}
+
+impl Drop for PutPluginOptionsBody {
+    fn drop(&mut self) {
+        for val in self.secrets.values_mut() {
+            val.zeroize();
+        }
+    }
+}
 
 #[derive(Default, Deserialize)]
 pub(crate) struct InvokePluginBody {
@@ -43,6 +62,66 @@ pub(crate) async fn handle_list_plugins(State(state): State<Arc<DaemonState>>) -
             ErrorCode::IntegrityError,
             format!("plugin discovery worker join error: {e}"),
             "Retry plugin listing",
+        )),
+    }
+}
+
+/// `GET /v1/local/plugins/{id}/options` — return redacted persistent & effective options plus
+/// `configured_secrets: string[]` (never returns secret plaintext values).
+pub(crate) async fn handle_get_plugin_options(
+    State(state): State<Arc<DaemonState>>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    let host = state.plugin_host.clone();
+    let data_dir = host
+        .data_dir()
+        .map(std::path::Path::to_path_buf)
+        .unwrap_or_else(|| state.store.lock().unwrap().data_dir().to_path_buf());
+    let res =
+        tokio::task::spawn_blocking(move || host.inspect_installed_plugin_options(&id, &data_dir)).await;
+    match res {
+        Ok(Ok(view)) => ok_json(view),
+        Ok(Err(err)) => core_err_to_response(err),
+        Err(e) => core_err_to_response(CoreError::new(
+            ErrorCode::IntegrityError,
+            format!("plugin options reader join error: {e}"),
+            "Retry fetching plugin options",
+        )),
+    }
+}
+
+/// `PUT /v1/local/plugins/{id}/options` — atomically update non-secret `plugin_options.json`
+/// (`0600` / Windows Protected NTFS DACL) and OS credential store `secrets`, returning redacted view.
+pub(crate) async fn handle_put_plugin_options(
+    State(state): State<Arc<DaemonState>>,
+    AxumPath(id): AxumPath<String>,
+    Json(mut body): Json<PutPluginOptionsBody>,
+) -> Response {
+    let host = state.plugin_host.clone();
+    let data_dir = host
+        .data_dir()
+        .map(std::path::Path::to_path_buf)
+        .unwrap_or_else(|| state.store.lock().unwrap().data_dir().to_path_buf());
+    let values = std::mem::take(&mut body.values);
+    let unset = std::mem::take(&mut body.unset);
+    let mut zeroizing_secrets = BTreeMap::new();
+    for (k, mut v) in std::mem::take(&mut body.secrets) {
+        let z = Zeroizing::new(std::mem::take(&mut v));
+        v.zeroize();
+        zeroizing_secrets.insert(k, z);
+    }
+
+    let res = tokio::task::spawn_blocking(move || {
+        host.update_installed_plugin_options(&id, &data_dir, &values, &zeroizing_secrets, &unset)
+    })
+    .await;
+    match res {
+        Ok(Ok(view)) => ok_json(view),
+        Ok(Err(err)) => core_err_to_response(err),
+        Err(e) => core_err_to_response(CoreError::new(
+            ErrorCode::IntegrityError,
+            format!("plugin options writer join error: {e}"),
+            "Retry updating plugin options",
         )),
     }
 }
@@ -225,7 +304,10 @@ pub(crate) async fn handle_invoke_plugin(
     );
 
     match mutation_res {
-        Ok(Some((receipt, updated_blk))) => {
+        Ok(Some((receipt, updated_blk, created_new_buf))) => {
+            if created_new_buf {
+                state.broadcast_buffers_snapshot(Vec::new());
+            }
             state.broadcast_block_upserted_with_actor(&updated_blk.id, Some(&forced_actor));
             state.sync_notify.notify_one();
             let mut resp = serde_json::json!({
@@ -273,7 +355,7 @@ pub(crate) fn apply_plugin_result_mutation(
     expected_heads: &[String],
     forced_actor: &str,
     result: &PluginResult,
-) -> Result<Option<(mynote_store::WriteReceipt, mynote_store::BlockDetailDto)>, CoreError> {
+) -> Result<Option<(mynote_store::WriteReceipt, mynote_store::BlockDetailDto, bool)>, CoreError> {
     if let PluginRuntime::Exec { ref scopes, .. } = manifest.runtime {
         enforce_exec_output_gates(&manifest.id, scopes, block_ctx.is_some(), result)?;
     }
@@ -315,7 +397,7 @@ pub(crate) fn apply_plugin_result_mutation(
                     store.move_block(&detail.id, None, None, None, Some(l), forced_actor)?;
                 }
                 let updated = store.get_block_for_daemon(&detail.id)?;
-                Ok(Some((wr, updated)))
+                Ok(Some((wr, updated, false)))
             } else {
                 Ok(None)
             }
@@ -329,7 +411,9 @@ pub(crate) fn apply_plugin_result_mutation(
             let mut store = state.store.lock().unwrap();
             let default_buf = block_ctx.map(|d| d.buffer_id.as_str()).unwrap_or("scratch");
             let target_buf = buffer.as_deref().unwrap_or(default_buf);
-            let resolved_buf_id = store.resolve_buffer_id(target_buf)?.to_string();
+            let (resolved_buf, created_new) =
+                store.resolve_or_create_plugin_buffer(target_buf, forced_actor)?;
+            let resolved_buf_id = resolved_buf.to_string();
             let target_after = after_block_id.clone().or_else(|| {
                 block_ctx
                     .filter(|d| d.buffer_id == resolved_buf_id)
@@ -344,7 +428,7 @@ pub(crate) fn apply_plugin_result_mutation(
                 None,
             )?;
             let inserted = store.get_block_for_daemon(&wr.block_id)?;
-            Ok(Some((wr, inserted)))
+            Ok(Some((wr, inserted, created_new)))
         }
         PluginResult::Noop
         | PluginResult::Toast { .. }
@@ -417,7 +501,12 @@ pub(crate) fn run_reactor_event_sync(state: &DaemonState, ev: &IpcSubscribeEvent
             let ctx_block_id = block_ctx.as_ref().map(|d| d.id.as_str());
             let ctx_buffer_id = block_ctx.as_ref().map(|d| d.buffer_id.as_str());
 
-            let outcome = match state.plugin_host.invoke_installed_plugin(
+            if let Err(err) = state.plugin_host.reserve_reactor_slot(&manifest.id) {
+                state.plugin_host.record_reactor_error(&manifest.id, &err);
+                break;
+            }
+
+            let outcome = match state.plugin_host.invoke_installed_plugin_prechecked(
                 &manifest,
                 &plugin_dir,
                 &InstalledInvokeParams {
@@ -437,6 +526,7 @@ pub(crate) fn run_reactor_event_sync(state: &DaemonState, ev: &IpcSubscribeEvent
                 Ok(out) => out,
                 Err(err) => {
                     state.plugin_host.record_reactor_error(&manifest.id, &err);
+                    state.plugin_host.record_reactor_invocation_done(&manifest.id);
                     break;
                 }
             };
@@ -455,7 +545,10 @@ pub(crate) fn run_reactor_event_sync(state: &DaemonState, ev: &IpcSubscribeEvent
                 &forced_actor,
                 &outcome.result,
             ) {
-                Ok(Some((_wr, updated_blk))) => {
+                Ok(Some((_wr, updated_blk, created_new_buf))) => {
+                    if created_new_buf {
+                        state.broadcast_buffers_snapshot(Vec::new());
+                    }
                     state.broadcast_block_upserted_with_actor(&updated_blk.id, Some(&forced_actor));
                     state.sync_notify.notify_one();
                 }
@@ -464,6 +557,7 @@ pub(crate) fn run_reactor_event_sync(state: &DaemonState, ev: &IpcSubscribeEvent
                     state.plugin_host.record_reactor_error(&manifest.id, &err);
                 }
             }
+            state.plugin_host.record_reactor_invocation_done(&manifest.id);
         }
     }
 }

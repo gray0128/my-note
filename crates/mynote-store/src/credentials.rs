@@ -11,10 +11,10 @@
 
 use mynote_core::error::{CoreError, ErrorCode};
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 use std::process::{Command, Stdio};
-use zeroize::{Zeroize, ZeroizeOnDrop};
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
 pub struct DeviceCredentials {
@@ -985,6 +985,241 @@ pub fn delete_device_credentials(data_dir: &Path) {
     delete_clip_write_secret(data_dir);
 }
 
+#[derive(Serialize, Deserialize, Zeroize, ZeroizeOnDrop)]
+struct PluginSecretEnvelope {
+    v: u8,
+    secret: String,
+}
+
+fn validate_plugin_secret_coords(plugin_id: &str, option_key: &str) -> Result<(String, String), CoreError> {
+    let pid = mynote_core::plugin::PluginId::parse(plugin_id).map_err(|_| {
+        CoreError::new(
+            ErrorCode::InvalidArgument,
+            format!("invalid plugin id '{plugin_id}'"),
+            "Plugin ID must match ^[a-z0-9][a-z0-9_-]{1,39}$",
+        )
+    })?;
+    let key = option_key.trim();
+    if key.is_empty()
+        || key.len() > 64
+        || !key
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
+    {
+        return Err(CoreError::new(
+            ErrorCode::InvalidArgument,
+            format!("invalid plugin option key '{option_key}'"),
+            "Option key must match [a-z0-9_-]{1,64}",
+        ));
+    }
+    Ok((pid.to_string(), key.to_string()))
+}
+
+fn canonical_data_dir_hash16(data_dir: &Path) -> String {
+    let abs = if data_dir.is_absolute() {
+        data_dir.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map(|cwd| cwd.join(data_dir))
+            .unwrap_or_else(|_| data_dir.to_path_buf())
+    };
+    let resolved = if let Ok(canon) = std::fs::canonicalize(&abs) {
+        canon
+    } else {
+        let mut cur = abs.as_path();
+        let mut tail = Vec::new();
+        let mut base = None;
+        while let Some(parent) = cur.parent() {
+            if let Some(name) = cur.file_name() {
+                tail.push(name.to_os_string());
+            }
+            if let Ok(c) = std::fs::canonicalize(parent) {
+                base = Some(c);
+                break;
+            }
+            cur = parent;
+        }
+        if let Some(mut b) = base {
+            for part in tail.into_iter().rev() {
+                b.push(part);
+            }
+            b
+        } else {
+            abs
+        }
+    };
+    let raw = resolved.to_string_lossy();
+    let stripped = raw.strip_prefix(r"\\?\").unwrap_or(&raw);
+    let trimmed = stripped.trim_end_matches(['/', '\\']);
+    #[cfg(windows)]
+    let normalized = trimmed.replace('/', "\\").to_ascii_lowercase();
+    #[cfg(not(windows))]
+    let normalized = trimmed.to_string();
+
+    let hash = blake3::hash(normalized.as_bytes());
+    hash.to_hex()[..16].to_string()
+}
+
+fn plugin_secret_account_and_fallback(data_dir: &Path, pid: &str, key: &str) -> (String, PathBuf, PathBuf) {
+    let dir_hash = canonical_data_dir_hash16(data_dir);
+    let account = format!("mynote-{dir_hash}:{pid}:{key}");
+    let secrets_dir = data_dir.join("plugin_secrets");
+    let fallback_path = secrets_dir.join(format!("{pid}.{key}.local.json"));
+    (account, secrets_dir, fallback_path)
+}
+
+/// Store a `PluginOptionKind::Secret` value in the OS credential store (macOS Keychain, Linux
+/// `secret-tool`, Windows Credential Manager + DPAPI) or isolated `0600` / Windows Protected NTFS
+/// DACL fallback (`docs/official-plugins-spec.md` §2.3).
+pub fn save_plugin_secret(
+    data_dir: &Path,
+    plugin_id: &str,
+    option_key: &str,
+    secret: &str,
+) -> Result<(), CoreError> {
+    let (pid, key) = validate_plugin_secret_coords(plugin_id, option_key)?;
+    if secret.is_empty() {
+        return Err(CoreError::new(
+            ErrorCode::InvalidArgument,
+            format!("secret option '{key}' for plugin '{pid}' cannot be empty"),
+            "Provide a non-empty secret value or use --unset to remove it",
+        ));
+    }
+    let env_payload = PluginSecretEnvelope {
+        v: 1,
+        secret: secret.to_string(),
+    };
+    let json = Zeroizing::new(serde_json::to_string(&env_payload).map_err(|e| {
+        CoreError::new(
+            ErrorCode::IntegrityError,
+            e.to_string(),
+            "serialize plugin secret",
+        )
+    })?);
+    let (acct, secrets_dir, fallback_path) = plugin_secret_account_and_fallback(data_dir, &pid, &key);
+    if should_use_os_keychain(data_dir)
+        && cleanup_fallback_after_keychain_store(
+            os_store_secret("mynote.plugin_secret", &acct, &json),
+            &fallback_path,
+        )
+    {
+        return Ok(());
+    }
+    crate::store::ensure_private_dir(data_dir)?;
+    crate::store::ensure_private_dir(&secrets_dir)?;
+    #[cfg(windows)]
+    {
+        use base64::Engine;
+        if let Ok(sealed) = dpapi_protect(json.as_bytes()) {
+            let env = DpapiEnvelope {
+                v: 1,
+                dpapi_b64: base64::engine::general_purpose::STANDARD.encode(sealed),
+            };
+            let env_bytes = serde_json::to_vec(&env).map_err(|e| {
+                CoreError::new(
+                    ErrorCode::IntegrityError,
+                    e.to_string(),
+                    "serialize DPAPI plugin secret envelope",
+                )
+            })?;
+            return write_atomic_0600(&fallback_path, &env_bytes);
+        }
+    }
+    write_atomic_0600(&fallback_path, json.as_bytes())
+}
+
+/// Load a `PluginOptionKind::Secret` value into a `Zeroizing<String>` from the OS credential store
+/// or isolated `0600` / DPAPI fallback (`docs/official-plugins-spec.md` §2.3).
+pub fn load_plugin_secret(
+    data_dir: &Path,
+    plugin_id: &str,
+    option_key: &str,
+) -> Result<Option<Zeroizing<String>>, CoreError> {
+    let (pid, key) = validate_plugin_secret_coords(plugin_id, option_key)?;
+    let (acct, _secrets_dir, fallback_path) = plugin_secret_account_and_fallback(data_dir, &pid, &key);
+    if should_use_os_keychain(data_dir) {
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        if let Some(raw) = os_load_secret("mynote.plugin_secret", &acct) {
+            let raw_z = Zeroizing::new(raw);
+            let mut parsed: PluginSecretEnvelope = serde_json::from_str(&raw_z).map_err(|e| {
+                CoreError::new(
+                    ErrorCode::IntegrityError,
+                    format!("corrupt OS keychain plugin secret ({pid}.{key}): {e}"),
+                    format!("Re-set via 'mynote ext config {pid} --set-secret {key}'"),
+                )
+            })?;
+            return Ok(Some(Zeroizing::new(std::mem::take(&mut parsed.secret))));
+        }
+        #[cfg(windows)]
+        if let Some(raw_z) = win_sec::win_cred_read("mynote.plugin_secret", &acct) {
+            let mut parsed: PluginSecretEnvelope = serde_json::from_str(&raw_z).map_err(|e| {
+                CoreError::new(
+                    ErrorCode::IntegrityError,
+                    format!("corrupt Credential Manager plugin secret ({pid}.{key}): {e}"),
+                    format!("Re-set via 'mynote ext config {pid} --set-secret {key}'"),
+                )
+            })?;
+            return Ok(Some(Zeroizing::new(std::mem::take(&mut parsed.secret))));
+        }
+    }
+    if !fallback_path.exists() {
+        return Ok(None);
+    }
+    let raw = Zeroizing::new(std::fs::read_to_string(&fallback_path).map_err(|e| {
+        CoreError::new(
+            ErrorCode::IntegrityError,
+            format!("cannot read plugin secret '{}': {e}", fallback_path.display()),
+            "Check file permissions on plugin_secrets directory",
+        )
+    })?);
+    #[cfg(windows)]
+    {
+        use base64::Engine;
+        if let Ok(env) = serde_json::from_str::<DpapiEnvelope>(&raw) {
+            let ct = base64::engine::general_purpose::STANDARD
+                .decode(&env.dpapi_b64)
+                .map_err(|e| {
+                    CoreError::new(
+                        ErrorCode::IntegrityError,
+                        format!("corrupt DPAPI plugin secret ({pid}.{key}): {e}"),
+                        format!("Re-set via 'mynote ext config {pid} --set-secret {key}'"),
+                    )
+                })?;
+            let plain = win_sec::dpapi_unprotect(&ct)?;
+            let mut parsed: PluginSecretEnvelope = serde_json::from_slice(&plain).map_err(|e| {
+                CoreError::new(
+                    ErrorCode::IntegrityError,
+                    format!("corrupt DPAPI plugin secret JSON ({pid}.{key}): {e}"),
+                    format!("Re-set via 'mynote ext config {pid} --set-secret {key}'"),
+                )
+            })?;
+            return Ok(Some(Zeroizing::new(std::mem::take(&mut parsed.secret))));
+        }
+    }
+    let mut parsed: PluginSecretEnvelope = serde_json::from_str(&raw).map_err(|e| {
+        CoreError::new(
+            ErrorCode::IntegrityError,
+            format!("corrupt plugin secret file ({pid}.{key}): {e}"),
+            format!("Re-set via 'mynote ext config {pid} --set-secret {key}'"),
+        )
+    })?;
+    Ok(Some(Zeroizing::new(std::mem::take(&mut parsed.secret))))
+}
+
+/// Delete a stored `PluginOptionKind::Secret` from both the OS credential store and local fallback.
+pub fn delete_plugin_secret(data_dir: &Path, plugin_id: &str, option_key: &str) {
+    let Ok((pid, key)) = validate_plugin_secret_coords(plugin_id, option_key) else {
+        return;
+    };
+    let (acct, _secrets_dir, fallback_path) = plugin_secret_account_and_fallback(data_dir, &pid, &key);
+    if should_use_os_keychain(data_dir) {
+        os_delete_secret("mynote.plugin_secret", &acct);
+    }
+    if fallback_path.exists() {
+        let _ = std::fs::remove_file(&fallback_path);
+    }
+}
+
 /// Best-effort Time Machine exclusion on macOS (`docs/threat-model.md` §3.5).
 pub fn exclude_from_os_backups(data_dir: &Path) {
     #[cfg(target_os = "macos")]
@@ -1053,5 +1288,113 @@ mod tests {
         assert!(load_clip_write_secret(&dir).unwrap().is_none());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn plugin_secret_roundtrip_preserves_hex_whitespace_unicode_and_file_permissions() {
+        let mut rnd = [0u8; 8];
+        getrandom::fill(&mut rnd).unwrap();
+        let hex: String = rnd.iter().map(|b| format!("{b:02x}")).collect();
+        let dir_a = std::env::temp_dir().join(format!("mynote-psec-a-{hex}"));
+        let dir_b = std::env::temp_dir().join(format!("mynote-psec-b-{hex}"));
+
+        // Empty secret and invalid identifiers must be rejected with INVALID_ARGUMENT
+        assert_eq!(
+            save_plugin_secret(&dir_a, "html-capsule", "passphrase", "")
+                .unwrap_err()
+                .code(),
+            ErrorCode::InvalidArgument
+        );
+        assert_eq!(
+            save_plugin_secret(&dir_a, "../escape", "passphrase", "secret")
+                .unwrap_err()
+                .code(),
+            ErrorCode::InvalidArgument
+        );
+        assert_eq!(
+            save_plugin_secret(&dir_a, "html-capsule", "bad/key", "secret")
+                .unwrap_err()
+                .code(),
+            ErrorCode::InvalidArgument
+        );
+
+        // Even-length hex token, whitespace-padded secret, and Unicode secret must roundtrip verbatim
+        let hex_token = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let padded_pass = "  correct horse battery staple 🚀  ";
+        save_plugin_secret(&dir_a, "query-runner", "bearer_token", hex_token).unwrap();
+        save_plugin_secret(&dir_a, "html-capsule", "passphrase", padded_pass).unwrap();
+        save_plugin_secret(&dir_b, "query-runner", "bearer_token", "other-dir-token").unwrap();
+
+        assert_eq!(
+            load_plugin_secret(&dir_a, "query-runner", "bearer_token")
+                .unwrap()
+                .unwrap()
+                .as_str(),
+            hex_token
+        );
+        assert_eq!(
+            load_plugin_secret(&dir_a, "html-capsule", "passphrase")
+                .unwrap()
+                .unwrap()
+                .as_str(),
+            padded_pass
+        );
+        assert_eq!(
+            load_plugin_secret(&dir_b, "query-runner", "bearer_token")
+                .unwrap()
+                .unwrap()
+                .as_str(),
+            "other-dir-token"
+        );
+        assert!(load_plugin_secret(&dir_a, "query-runner", "unset_key")
+            .unwrap()
+            .is_none());
+
+        let secret_file = dir_a
+            .join("plugin_secrets")
+            .join("query-runner.bearer_token.local.json");
+        assert!(secret_file.is_file());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&secret_file).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "plugin secret fallback file must be 0600");
+        }
+        #[cfg(windows)]
+        {
+            let sddl = inspect_windows_file_dacl_sddl(&secret_file).unwrap();
+            assert!(
+                sddl.contains("D:P"),
+                "Windows plugin secret file must have Protected DACL: {sddl}"
+            );
+            assert!(
+                !sddl.contains(";WD)"),
+                "Windows plugin secret file must strip Everyone ACE: {sddl}"
+            );
+        }
+
+        delete_plugin_secret(&dir_a, "query-runner", "bearer_token");
+        assert!(!secret_file.exists());
+        assert!(load_plugin_secret(&dir_a, "query-runner", "bearer_token")
+            .unwrap()
+            .is_none());
+        // Sibling plugin and sibling data_dir remain intact
+        assert_eq!(
+            load_plugin_secret(&dir_a, "html-capsule", "passphrase")
+                .unwrap()
+                .unwrap()
+                .as_str(),
+            padded_pass
+        );
+        assert_eq!(
+            load_plugin_secret(&dir_b, "query-runner", "bearer_token")
+                .unwrap()
+                .unwrap()
+                .as_str(),
+            "other-dir-token"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir_a);
+        let _ = std::fs::remove_dir_all(&dir_b);
     }
 }
