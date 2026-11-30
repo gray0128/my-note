@@ -51,7 +51,8 @@ export type IconName =
   | "pause"
   | "play"
   | "keyboard"
-  | "terminal";
+  | "terminal"
+  | "puzzle";
 
 type SvgPrimitive =
   | { readonly tag: "path"; readonly attrs: Readonly<Record<string, string>> }
@@ -297,6 +298,13 @@ const ICON_DEFS: Readonly<Record<IconName, readonly SvgPrimitive[]>> = {
   terminal: [
     { tag: "polyline", attrs: { points: "4 17 10 11 4 5" } },
     { tag: "line", attrs: { x1: "12", y1: "19", x2: "20", y2: "19" } },
+  ],
+  puzzle: [
+    { tag: "rect", attrs: { x: "3.5", y: "3.5", width: "7", height: "7", rx: "1.5" } },
+    { tag: "rect", attrs: { x: "13.5", y: "3.5", width: "7", height: "7", rx: "1.5" } },
+    { tag: "rect", attrs: { x: "3.5", y: "13.5", width: "7", height: "7", rx: "1.5" } },
+    { tag: "path", attrs: { d: "M17 13.5v7" } },
+    { tag: "path", attrs: { d: "M13.5 17h7" } },
   ],
 };
 

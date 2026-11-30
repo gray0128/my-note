@@ -291,6 +291,11 @@ body {
   display: inline-flex;
   align-items: center;
   gap: 8px;
+  min-width: 0;
+}
+
+.pwa-banner-action {
+  flex-shrink: 0;
 }
 
 .banner-warn {
@@ -1080,6 +1085,19 @@ body {
 
 .diagram-viewport:active {
   cursor: grabbing;
+}
+
+.diagram-viewport.is-empty {
+  cursor: default;
+  min-height: 84px;
+}
+
+.diagram-empty {
+  font-size: 12px;
+  color: var(--text-muted);
+  text-align: center;
+  text-wrap: pretty;
+  padding: 8px 12px;
 }
 
 .md-preview pre::-webkit-scrollbar,

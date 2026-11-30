@@ -56,3 +56,22 @@ Run the build script from the repository root (requires `rustup target add wasm3
 ```bash
 ./scripts/build-reference-plugins.sh
 ```
+
+---
+
+## 官方插件中文速览与典型场景
+
+10 款官方插件均可在桌面端顶栏「插件」面板中查看交互式流程动画、修改配置，或点击「插入并试跑」一键生成示例块体验：
+
+| 插件 ID | 中文名称 | 保险库支持 | 典型使用场景 |
+| --- | --- | --- | --- |
+| `calc` | 反应式活算纸 | 支持（零导入 WASM） | 云成本分摊、汇率换算与容量估算；执行 `eval-gutter` 在行尾显示可点击复制的结果胶囊 |
+| `json-inspect` | JSON 规范化与结构检视 | 支持（零导入 WASM） | 递归字典序排键消除伪冲突、`inspect-kv` 展开深层路径、`inspect-table` 将 JSONL 日志转二维表 |
+| `dev-toolkit` | 研发排障与编解码工作台 | 支持（零导入 WASM） | 一键透视日志中的 JWT / Unix 时间戳 / CIDR 子网 / Cron 表达式，或用 `===` 分隔两段乱序配置做语义 Diff |
+| `agent-board` | 跨端 Agent 协同看板 | 仅普通块（Python `exec`） | 多台桌面间通过 `expected_heads` 乐观锁认领与交接任务，并用 `inspect-board` 渲染 Mermaid 流转图 |
+| `clip-inbox` | 剪贴板灵感分拣收件箱 | 仅普通块（Python `exec`） | 手机端保持只读笔记权限发送 `@inbox ...`，常驻桌面自动去重沉淀为 `inbox` 笔记本正式块 |
+| `dead-drop` | 端到端单向盲投递信箱 | 仅普通块（Python `exec`） | 远端定时脚本仅持无解密权的 `clip-write` 令牌单向推送备份/巡检结果，桌面自动归档至 `drops` |
+| `html-capsule` | 离线单文件简报与加密密囊 | 仅普通块（Python `exec`） | 导出零 CDN 离线 HTML，或封装为 60 万次 `PBKDF2-HMAC-SHA256` + `AES-256-GCM` 浏览器本地自解密密囊 |
+| `micro-handoff` | 跨桌面瞬态微接力 | 仅普通块（Python `exec`） | 经 `--ephemeral` 纯内存通道把临时链接抛给另一台在线桌面，零 SQLite / R2 留痕、零自动打开 |
+| `oplog-timeline` | OpLog 变更时间线与换机交接 | 仅普通块（Python `exec`） | 换电脑坐下时运行 `context-handoff`，按 5 分钟窗口汇总最近其他设备改动过的笔记本与块 |
+| `query-runner` | 安全 HTTP 与只读 SQL 执行器 | 仅普通块（Python `exec`） | 在笔记块内复现公网 HTTP 请求（默认开启私网 SSRF 拦截），或在隔离 `:memory:` 内存库即时验证 SQL |

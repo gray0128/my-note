@@ -17,6 +17,7 @@
   "use strict";
 
   const VER = 1;
+  const CLIENT_VERSION = "0.6.1";
   const HDR = 45;
   const TAG = 16;
   const F_EPH = 1;
@@ -921,6 +922,10 @@
         path: "/v1/clip",
         clipId,
         meta,
+        headers: {
+          "Content-Type": "application/json",
+          "X-MyNote-Client-Version": CLIENT_VERSION,
+        },
         jsonBody: {
           clip_id: clipId,
           clip_kid: clipKid,
@@ -947,6 +952,7 @@
       meta,
       headers: {
         "Content-Type": "application/octet-stream",
+        "X-MyNote-Client-Version": CLIENT_VERSION,
         "X-Clip-Id": clipId,
         "X-Clip-Kid": clipKid,
         "X-Clip-Kind": kind,
@@ -1066,6 +1072,7 @@
 
   const api = {
     WIRE_VERSION: VER,
+    CLIENT_VERSION,
     HEADER_LEN: HDR,
     TAG_LEN: TAG,
     FLAG_EPHEMERAL: F_EPH,
@@ -1166,7 +1173,11 @@
       const code = parsePairingCode(raw);
       const req = new Request(code.sync_url + "/v1/devices/pair-claim");
       req.method = "POST";
-      req.headers = { "Content-Type": "application/json", "X-Mynote-Protocol": "1" };
+      req.headers = {
+        "Content-Type": "application/json",
+        "X-Mynote-Protocol": "1",
+        "X-MyNote-Client-Version": CLIENT_VERSION,
+      };
       req.body = JSON.stringify({ pair_id: code.pair_id });
       const res = await req.loadJSON();
       if (!res || res.ok !== true || !res.ciphertext_b64) {
@@ -1426,6 +1437,7 @@
       req.headers = {
         Authorization: "Bearer " + creds.device_token,
         "X-Mynote-Protocol": "1",
+        "X-MyNote-Client-Version": CLIENT_VERSION,
         "Content-Type": "application/json",
       };
       req.body = JSON.stringify(upload.jsonBody);
@@ -1434,6 +1446,7 @@
         {
           Authorization: "Bearer " + creds.device_token,
           "X-Mynote-Protocol": "1",
+          "X-MyNote-Client-Version": CLIENT_VERSION,
         },
         upload.headers,
       );

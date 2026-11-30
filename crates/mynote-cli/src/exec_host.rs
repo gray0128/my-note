@@ -1486,6 +1486,24 @@ impl ExecPluginHost {
         }
     }
 
+    /// Stop and reap a single plugin's persistent `ExecMode::Worker` subprocess if running.
+    pub fn stop_worker(&self, plugin_id: &PluginId) {
+        let maybe_slot = {
+            let (lock, cvar) = &*self.pool;
+            let mut guard = lock.lock().unwrap();
+            let removed = guard.slots.remove(plugin_id.as_str());
+            cvar.notify_all();
+            removed
+        };
+        if let Some(slot_arc) = maybe_slot {
+            if let Ok(mut slot) = slot_arc.lock() {
+                if let Some(w) = slot.worker.take() {
+                    w.kill_and_reap();
+                }
+            }
+        }
+    }
+
     /// Kill and reap all persistent `ExecMode::Worker` processes immediately.
     pub fn shutdown(&self) {
         let slots: Vec<Arc<Mutex<WorkerSlot>>> = {

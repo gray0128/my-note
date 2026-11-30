@@ -1,6 +1,12 @@
 import { LocalApiError, type LocalApiClient } from "../api";
 import { formatClipBytes } from "../clipUtils";
-import { formatHistoryTimestamp, formatLocalDateTime, t } from "../i18n";
+import {
+  formatHistoryTimestamp,
+  formatLocalDateTime,
+  getPlatformUpgradeCommand,
+  normalizeVersionLabel,
+  t,
+} from "../i18n";
 import { createIcon } from "../icons";
 import type {
   DeviceActionPrepareResponse,
@@ -93,6 +99,7 @@ export function sanitizeQrSvgElement(rawSvg: string): SVGSVGElement | null {
 export interface DevicesModalOptions {
   readonly api: LocalApiClient;
   readonly getSyncStatus: () => SyncStatusDto | null;
+  readonly getPlatform?: () => string | undefined;
   readonly onSyncNow: () => Promise<void>;
   readonly onSpaceJoined?: () => Promise<void>;
   readonly showToast: (msg: string, isError?: boolean) => void;
@@ -158,7 +165,7 @@ export class DevicesModalController {
   private loading = false;
   private syncBusy = false;
   private actionBusy = false;
-  private modeState: "ready" | "unconfigured" | "revoked" | "error" = "unconfigured";
+  private modeState: "ready" | "unconfigured" | "revoked" | "upgrade_required" | "error" = "unconfigured";
   private data: LocalDevicesListResponse | null = null;
   private errorDetails: Record<string, unknown> | null = null;
   private errorMessage: string | null = null;
@@ -385,7 +392,12 @@ export class DevicesModalController {
     const seq = ++this.loadSeq;
     const status = this.opts.getSyncStatus();
     if (!this.opts.api.listDevices) {
-      this.modeState = status?.sync_state === "device_revoked" ? "revoked" : "unconfigured";
+      this.modeState =
+        status?.sync_state === "device_revoked"
+          ? "revoked"
+          : status?.sync_state === "upgrade_required" || status?.upgrade_required
+            ? "upgrade_required"
+            : "unconfigured";
       this.data = null;
       this.errorDetails = null;
       this.loading = false;
@@ -412,13 +424,26 @@ export class DevicesModalController {
         this.errorMessage = e.body.message;
         if (e.body.code === "DEVICE_REVOKED") {
           this.modeState = "revoked";
+        } else if (e.status === 426 || e.body.code === "CLIENT_UPGRADE_REQUIRED") {
+          this.modeState = "upgrade_required";
         } else if (e.body.code === "SYNC_OFFLINE") {
-          this.modeState = "unconfigured";
+          this.modeState =
+            status?.sync_state === "upgrade_required" || status?.upgrade_required
+              ? "upgrade_required"
+              : "unconfigured";
         } else {
-          this.modeState = "error";
+          this.modeState =
+            status?.sync_state === "upgrade_required" || status?.upgrade_required
+              ? "upgrade_required"
+              : "error";
         }
       } else {
-        this.modeState = status?.sync_state === "device_revoked" ? "revoked" : "error";
+        this.modeState =
+          status?.sync_state === "device_revoked"
+            ? "revoked"
+            : status?.sync_state === "upgrade_required" || status?.upgrade_required
+              ? "upgrade_required"
+              : "error";
         this.errorMessage = e instanceof Error ? e.message : String(e);
       }
     } finally {
@@ -430,8 +455,65 @@ export class DevicesModalController {
     }
   }
 
+  private resolvePlatform(): string | undefined {
+    const status = this.opts.getSyncStatus();
+    if (typeof this.data?.platform === "string" && this.data.platform.trim()) {
+      return this.data.platform;
+    }
+    if (typeof this.errorDetails?.platform === "string" && this.errorDetails.platform.trim()) {
+      return this.errorDetails.platform;
+    }
+    if (typeof status?.platform === "string" && status.platform.trim()) {
+      return status.platform;
+    }
+    return this.opts.getPlatform?.();
+  }
+
+  private resolveVersionState(): {
+    readonly isUpgradeRequired: boolean;
+    readonly isUpdateAvailable: boolean;
+    readonly minVersion: string | null;
+    readonly latestVersion: string | null;
+    readonly upgradeCommand: string;
+  } {
+    const status = this.opts.getSyncStatus();
+    const isUpgradeRequired =
+      this.modeState === "upgrade_required" ||
+      status?.sync_state === "upgrade_required" ||
+      status?.upgrade_required === true ||
+      this.data?.sync_state === "upgrade_required" ||
+      this.data?.upgrade_required === true;
+    const minRaw =
+      this.data?.min_client_version ??
+      (typeof this.errorDetails?.min_version === "string" ? this.errorDetails.min_version : null) ??
+      (typeof this.errorDetails?.min_client_version === "string"
+        ? this.errorDetails.min_client_version
+        : null) ??
+      status?.min_client_version ??
+      null;
+    const latestRaw =
+      this.data?.latest_client_version ??
+      (typeof this.errorDetails?.latest_version === "string" ? this.errorDetails.latest_version : null) ??
+      (typeof this.errorDetails?.latest_client_version === "string"
+        ? this.errorDetails.latest_client_version
+        : null) ??
+      status?.latest_client_version ??
+      null;
+    const minVersion = normalizeVersionLabel(minRaw);
+    const latestVersion = normalizeVersionLabel(latestRaw);
+    const isUpdateAvailable =
+      !isUpgradeRequired && Boolean(this.data?.update_available ?? status?.update_available);
+    return {
+      isUpgradeRequired,
+      isUpdateAvailable,
+      minVersion,
+      latestVersion,
+      upgradeCommand: getPlatformUpgradeCommand(this.resolvePlatform()),
+    };
+  }
+
   private async handleSyncNowClick(): Promise<void> {
-    if (this.syncBusy || this.modeState === "revoked") return;
+    if (this.syncBusy || this.modeState === "revoked" || this.resolveVersionState().isUpgradeRequired) return;
     this.syncBusy = true;
     this.syncNowBtnEl.disabled = true;
     this.syncNowLabelEl.textContent = t("devices.syncing");
@@ -447,10 +529,14 @@ export class DevicesModalController {
 
   private renderHeaderMeta(): void {
     this.headerMetaEl.replaceChildren();
-    const canManage = this.modeState === "ready" && !this.loading;
+    const { isUpgradeRequired } = this.resolveVersionState();
+    const canManage = this.modeState === "ready" && !this.loading && !isUpgradeRequired;
     this.addBtnEl.disabled = !canManage;
     this.syncNowBtnEl.disabled =
-      this.syncBusy || this.modeState === "revoked" || this.modeState === "unconfigured";
+      this.syncBusy ||
+      isUpgradeRequired ||
+      this.modeState === "revoked" ||
+      this.modeState === "unconfigured";
 
     const spaceId =
       this.data?.space_id ??
@@ -522,7 +608,17 @@ export class DevicesModalController {
       return;
     }
 
+    const verState = this.resolveVersionState();
+
+    if (this.modeState === "upgrade_required") {
+      this.bodyEl.appendChild(this.renderUpgradeRequiredCard(verState));
+      return;
+    }
+
     if (this.modeState === "unconfigured") {
+      if (verState.isUpdateAvailable && verState.latestVersion) {
+        this.bodyEl.appendChild(this.renderUpdateAvailableCard(verState));
+      }
       this.bodyEl.appendChild(this.renderUnconfiguredCallout());
       return;
     }
@@ -533,6 +629,12 @@ export class DevicesModalController {
       errBox.textContent = this.errorMessage ?? "Failed to load devices";
       this.bodyEl.appendChild(errBox);
       return;
+    }
+
+    if (verState.isUpgradeRequired) {
+      this.bodyEl.appendChild(this.renderUpgradeRequiredCard(verState));
+    } else if (verState.isUpdateAvailable) {
+      this.bodyEl.appendChild(this.renderUpdateAvailableCard(verState));
     }
 
     if (this.createdSpaceLocator || this.createdRecoveryWords) {
@@ -622,6 +724,102 @@ export class DevicesModalController {
     pre.textContent = "mynote device claim";
 
     box.append(head, body, hint, pre);
+    return box;
+  }
+
+  private renderUpgradeRequiredCard(verState: {
+    readonly minVersion: string | null;
+    readonly latestVersion: string | null;
+    readonly upgradeCommand: string;
+  }): HTMLElement {
+    const box = document.createElement("section");
+    box.className = "devices-callout devices-callout-warn";
+    box.dataset.testid = "devices-upgrade-required-card";
+    box.setAttribute("role", "alert");
+
+    const head = document.createElement("div");
+    head.className = "devices-callout-head";
+    const titleRow = document.createElement("div");
+    titleRow.className = "devices-callout-title-row";
+    const h3 = document.createElement("h3");
+    h3.textContent = t("devices.upgradeRequiredTitle");
+    titleRow.append(createIcon("alert-triangle", "sm"), h3);
+    head.appendChild(titleRow);
+    if (verState.latestVersion) {
+      const badge = document.createElement("span");
+      badge.className = "devices-badge";
+      badge.textContent = `v${verState.latestVersion}`;
+      head.appendChild(badge);
+    }
+
+    const body = document.createElement("p");
+    body.className = "devices-callout-text";
+    body.textContent = verState.minVersion
+      ? t("devices.upgradeRequiredBody", { min: verState.minVersion })
+      : t("devices.upgradeRequiredBodyNoMin");
+
+    const pre = document.createElement("pre");
+    pre.className = "devices-cli-code";
+    pre.dataset.testid = "devices-upgrade-command";
+    pre.textContent = verState.upgradeCommand;
+
+    const actions = document.createElement("div");
+    actions.className = "devices-form-actions";
+    const copyBtn = document.createElement("button");
+    copyBtn.type = "button";
+    copyBtn.className = "btn btn-primary btn-sm btn-has-icon";
+    copyBtn.dataset.testid = "devices-copy-upgrade-cmd-btn";
+    const copyLbl = document.createElement("span");
+    copyLbl.textContent = t("upgrade.copyCmd");
+    copyBtn.append(createIcon("copy", "xs"), copyLbl);
+    copyBtn.addEventListener("click", () =>
+      this.copyToClipboard(verState.upgradeCommand, t("upgrade.copiedCmd")),
+    );
+    actions.appendChild(copyBtn);
+
+    box.append(head, body, pre, actions);
+    return box;
+  }
+
+  private renderUpdateAvailableCard(verState: {
+    readonly latestVersion: string | null;
+    readonly upgradeCommand: string;
+  }): HTMLElement {
+    const latestLabel = verState.latestVersion ?? "latest";
+    const box = document.createElement("section");
+    box.className = "devices-callout devices-callout-info";
+    box.dataset.testid = "devices-update-available-card";
+
+    const head = document.createElement("div");
+    head.className = "devices-callout-title-row";
+    const h3 = document.createElement("h3");
+    h3.textContent = t("devices.updateAvailableTitle", { latest: latestLabel });
+    head.append(createIcon("download", "sm"), h3);
+
+    const body = document.createElement("p");
+    body.className = "devices-callout-text";
+    body.textContent = t("devices.updateAvailableBody", { latest: latestLabel });
+
+    const pre = document.createElement("pre");
+    pre.className = "devices-cli-code";
+    pre.dataset.testid = "devices-update-command";
+    pre.textContent = verState.upgradeCommand;
+
+    const actions = document.createElement("div");
+    actions.className = "devices-form-actions";
+    const copyBtn = document.createElement("button");
+    copyBtn.type = "button";
+    copyBtn.className = "btn btn-primary btn-sm btn-has-icon";
+    copyBtn.dataset.testid = "devices-copy-update-cmd-btn";
+    const copyLbl = document.createElement("span");
+    copyLbl.textContent = t("upgrade.copyCmd");
+    copyBtn.append(createIcon("copy", "xs"), copyLbl);
+    copyBtn.addEventListener("click", () =>
+      this.copyToClipboard(verState.upgradeCommand, t("upgrade.copiedCmd")),
+    );
+    actions.appendChild(copyBtn);
+
+    box.append(head, body, pre, actions);
     return box;
   }
 

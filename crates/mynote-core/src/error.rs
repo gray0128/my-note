@@ -33,6 +33,8 @@ pub enum ErrorCode {
     LastAdminDeviceRefused,
     #[cfg(feature = "space")]
     SpaceQuotaExceeded,
+    #[cfg(feature = "space")]
+    ClientUpgradeRequired,
     FormatSyntaxError,
     #[cfg(feature = "plugin")]
     PluginInvalidManifest,
@@ -73,7 +75,7 @@ impl ErrorCode {
             | Self::TokenScopeForbidden => 5,
             Self::SyncOffline | Self::NoOnlineDesktop | Self::RateLimited | Self::ClipQuotaExceeded => 6,
             #[cfg(feature = "space")]
-            Self::SpaceQuotaExceeded => 6,
+            Self::SpaceQuotaExceeded | Self::ClientUpgradeRequired => 6,
             Self::FormatSyntaxError => 7,
             #[cfg(feature = "plugin")]
             Self::PluginResourceExceeded | Self::PluginExecutionFailed => 7,
@@ -110,6 +112,8 @@ impl ErrorCode {
             Self::ClipQuotaExceeded => 507,
             #[cfg(feature = "space")]
             Self::SpaceQuotaExceeded => 507,
+            #[cfg(feature = "space")]
+            Self::ClientUpgradeRequired => 426,
             Self::KeyMissing | Self::IntegrityError => 500,
         }
     }
@@ -157,6 +161,8 @@ impl ErrorCode {
             Self::LastAdminDeviceRefused => "LAST_ADMIN_DEVICE_REFUSED",
             #[cfg(feature = "space")]
             Self::SpaceQuotaExceeded => "SPACE_QUOTA_EXCEEDED",
+            #[cfg(feature = "space")]
+            Self::ClientUpgradeRequired => "CLIENT_UPGRADE_REQUIRED",
             Self::FormatSyntaxError => "FORMAT_SYNTAX_ERROR",
             #[cfg(feature = "plugin")]
             Self::PluginInvalidManifest => "PLUGIN_INVALID_MANIFEST",
@@ -315,6 +321,13 @@ mod tests {
                 "SPACE_QUOTA_EXCEEDED",
                 6,
                 507,
+                false,
+            ),
+            (
+                ErrorCode::ClientUpgradeRequired,
+                "CLIENT_UPGRADE_REQUIRED",
+                6,
+                426,
                 false,
             ),
         ];

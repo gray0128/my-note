@@ -30,6 +30,9 @@ import type {
   PluginDiscoveryReport,
   PluginInvokeInput,
   PluginInvokeResponse,
+  PluginOptionsUpdateInput,
+  PluginOptionsViewDto,
+  PluginUninstallReport,
   SyncStatusDto,
   TrashActionPrepareResponse,
   TrashItemDto,
@@ -255,6 +258,9 @@ export interface LocalApiClient {
   listPlugins?(): Promise<PluginDiscoveryReport>;
   invokePlugin?(id: string, input: PluginInvokeInput): Promise<PluginInvokeResponse>;
   getPluginWasmBytes?(id: string): Promise<Uint8Array>;
+  getPluginOptions?(id: string): Promise<PluginOptionsViewDto>;
+  putPluginOptions?(id: string, input: PluginOptionsUpdateInput): Promise<PluginOptionsViewDto>;
+  uninstallPlugin?(id: string, opts?: { purge_config?: boolean }): Promise<PluginUninstallReport>;
   listDevices?(): Promise<LocalDevicesListResponse>;
   prepareDeviceAction?(input: DeviceActionPrepareInput): Promise<DeviceActionPrepareResponse>;
   commitDeviceAction?(input: { confirm_nonce: string }): Promise<DeviceActionCommitResponse>;
@@ -388,6 +394,17 @@ export function createLocalApiClient(): LocalApiClient {
         body: JSON.stringify(input),
       }),
     getPluginWasmBytes: (id) => reqWasmBytes(`/v1/local/plugins/${encodeURIComponent(id)}/module.wasm`),
+    getPluginOptions: (id) => reqJson<PluginOptionsViewDto>(`/v1/local/plugins/${encodeURIComponent(id)}/options`),
+    putPluginOptions: (id, input) =>
+      reqJson<PluginOptionsViewDto>(`/v1/local/plugins/${encodeURIComponent(id)}/options`, {
+        method: "PUT",
+        body: JSON.stringify(input),
+      }),
+    uninstallPlugin: (id, opts) =>
+      reqJson<PluginUninstallReport>(
+        `/v1/local/plugins/${encodeURIComponent(id)}${opts?.purge_config ? "?purge_config=true" : ""}`,
+        { method: "DELETE" },
+      ),
     listDevices: () => reqJson<LocalDevicesListResponse>("/v1/local/devices"),
     prepareDeviceAction: (input) =>
       reqJson<DeviceActionPrepareResponse>("/v1/local/devices/actions/prepare", {

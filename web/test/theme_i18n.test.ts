@@ -728,11 +728,33 @@ describe("Theme controller, Bilingual i18n, CSP & Emoji Hygiene", () => {
     const app = new MyNoteApp(root, api);
     await app.start();
 
-    // Sync pill when synced is whisper-quiet with single dot (NO check-circle svg + dot combo)
+    // Sync pill when synced is whisper-quiet with single dot (NO check-circle svg + dot combo),
+    // keeps sr-only label + hover peek card across state transitions without swapping in SVG icons
     const syncPill = root.querySelector<HTMLButtonElement>('[data-testid="sync-pill"]')!;
+    const syncPeek = root.querySelector<HTMLElement>('[data-testid="sync-peek-card"]')!;
     expect(syncPill.classList.contains("is-quiet")).toBe(true);
     expect(syncPill.querySelector(".sync-dot")).not.toBeNull();
     expect(syncPill.querySelector("svg")).toBeNull();
+    expect(syncPill.querySelector(".sync-label")?.classList.contains("sr-only")).toBe(true);
+    expect(syncPeek.textContent).toContain("Synced");
+
+    const handleWs = (app as unknown as { handleWsFrame(f: unknown): void }).handleWsFrame.bind(app);
+    handleWs({ type: "sync_status", state: "syncing", last_seq: 42, pending_ops: 1 });
+    expect(syncPill.dataset.state).toBe("syncing");
+    expect(syncPill.dataset.pulse).toBeUndefined(); // sub-350ms fast sync does not pulse!
+    expect(syncPill.querySelector("svg")).toBeNull();
+    expect(syncPeek.textContent).toContain("Syncing");
+    expect(syncPeek.textContent).toContain("#42");
+
+    handleWs({ type: "sync_status", state: "pending_offline", last_seq: 42, pending_ops: 3 });
+    expect(syncPill.dataset.state).toBe("pending_offline");
+    expect(syncPill.querySelector(".sync-dot")).not.toBeNull();
+    expect(syncPill.querySelector("svg")).toBeNull();
+    expect(syncPeek.textContent).toContain("Offline (3)");
+
+    handleWs({ type: "sync_status", state: "synced", last_seq: 45, pending_ops: 0 });
+    expect(syncPill.dataset.state).toBe("synced");
+    expect(syncPill.classList.contains("is-quiet")).toBe(true);
 
     // Conflict block renders unmistakable inline conflict badge in header
     const conflictBadge = root.querySelector('[data-testid="conflict-badge-01BLK_THEME_CONFLICT_2"]');

@@ -502,11 +502,74 @@ function sanitizeRenderedSvg(rawSvg: string): string {
   return serializer.serializeToString(verifiedRoot);
 }
 
+export function unwrapMermaidCodeFence(raw: string): string {
+  const withoutBom = raw.startsWith("\uFEFF") ? raw.slice(1) : raw;
+  const trimmed = withoutBom.trim();
+  const openMatch = /^(`{3,}|~{3,})([^\r\n]*)(?:\r?\n([\s\S]*))?$/.exec(trimmed);
+  if (!openMatch) {
+    return withoutBom;
+  }
+  const fence = openMatch[1];
+  const info = openMatch[2].trim().toLowerCase();
+  if (info !== "" && info !== "mermaid" && info !== "mmd" && !info.startsWith("mermaid ")) {
+    return withoutBom;
+  }
+  const rest = openMatch[3] ?? "";
+  const lines = rest.split(/\r?\n/);
+  const closeFenceRe = new RegExp(`^[ \\t]*${fence[0]}{${fence.length},}[ \\t]*$`);
+  let firstCloseIdx = -1;
+  for (let i = 0; i < lines.length; i += 1) {
+    if (closeFenceRe.test(lines[i])) {
+      firstCloseIdx = i;
+      break;
+    }
+  }
+  if (firstCloseIdx === -1) {
+    return rest;
+  }
+  if (firstCloseIdx === lines.length - 1) {
+    return lines.slice(0, firstCloseIdx).join("\n");
+  }
+  return withoutBom;
+}
+
+function extractEmbeddedMermaidFence(raw: string): string | null {
+  const withoutBom = raw.startsWith("\uFEFF") ? raw.slice(1) : raw;
+  const match =
+    /(?:^|\r?\n)[ \t]*(`{3,}|~{3,})[ \t]*(?:mermaid|mmd)\b[^\r\n]*\r?\n([\s\S]*?)\r?\n[ \t]*\1+[ \t]*(?=\r?\n|$)/i.exec(
+      withoutBom,
+    );
+  return match ? match[2] : null;
+}
+
+export function isBlankMermaidSource(raw: string): boolean {
+  const unwrapped = unwrapMermaidCodeFence(raw).trim();
+  if (!unwrapped) {
+    return true;
+  }
+  const strippedInit = unwrapped.replace(/%%\{[\s\S]*?\}%%/g, "");
+  for (const line of strippedInit.split(/\r?\n/)) {
+    const tLine = line.trim();
+    if (!tLine || tLine.startsWith("%%")) {
+      continue;
+    }
+    return false;
+  }
+  return true;
+}
+
 export const peleDiagramRenderer: DiagramRenderer = {
   id: "pele",
   async render(source: string): Promise<DiagramRenderResult> {
     const pele = await loadPele();
-    const result = pele.render(source, {
+    let normalized = unwrapMermaidCodeFence(source);
+    if (!pele.detectType(normalized)) {
+      const embedded = extractEmbeddedMermaidFence(source);
+      if (embedded !== null && pele.detectType(embedded)) {
+        normalized = embedded;
+      }
+    }
+    const result = pele.render(normalized, {
       links: false,
       images: false,
     });
@@ -956,7 +1019,11 @@ function reportWidgetCopyFeedback(
 
 function formatDiagramError(err: unknown): string {
   if (err instanceof Error && err.message.trim()) {
-    return t("diagram.syntaxError", { msg: err.message.trim() });
+    const msg = err.message.trim();
+    if (/no diagram type detected/i.test(msg)) {
+      return t("diagram.errNoDiagramType");
+    }
+    return t("diagram.syntaxError", { msg });
   }
   return t("diagram.syntaxFallback");
 }
@@ -1171,6 +1238,7 @@ export function mountDiagramWidget(
   let destroyed = false;
   let lastError: unknown = null;
   let hasError = false;
+  let isEmptyState = false;
 
   const onZoomIn = (): void => panZoom?.zoomIn();
   const onZoomOut = (): void => panZoom?.zoomOut();
@@ -1287,6 +1355,23 @@ export function mountDiagramWidget(
   const update = async (nextSource: string): Promise<boolean> => {
     currentSource = nextSource;
     const seq = ++renderSeq;
+    if (isBlankMermaidSource(nextSource)) {
+      panZoom?.destroy();
+      panZoom = null;
+      currentSvgEl = null;
+      isEmptyState = true;
+      hasError = false;
+      lastError = null;
+      hintEl.textContent = "";
+      hintEl.classList.add("hidden");
+      hintEl.hidden = true;
+      viewportEl.classList.add("is-empty");
+      const emptyEl = document.createElement("div");
+      emptyEl.className = "diagram-empty";
+      emptyEl.textContent = t("diagram.emptyPlaceholder");
+      viewportEl.replaceChildren(emptyEl);
+      return true;
+    }
     try {
       const rendered = await renderer.render(nextSource);
       if (destroyed || seq !== renderSeq) {
@@ -1295,9 +1380,11 @@ export function mountDiagramWidget(
       const parsedSvg = parseSvgDocument(rendered.svg);
       const adoptedSvg = document.importNode(parsedSvg, true) as SVGSVGElement;
       panZoom?.destroy();
+      viewportEl.classList.remove("is-empty");
       viewportEl.replaceChildren(adoptedSvg);
       currentSvgEl = adoptedSvg;
       panZoom = attachSvgViewBoxPanZoom(viewportEl, adoptedSvg);
+      isEmptyState = false;
       hasError = false;
       lastError = null;
       hintEl.textContent = "";
@@ -1333,6 +1420,12 @@ export function mountDiagramWidget(
       copyPngItem.labelEl.textContent = t("diagram.copyPng");
       copySvgItem.labelEl.textContent = t("diagram.copySvg");
       copySrcItem.labelEl.textContent = t("diagram.copySource");
+      if (isEmptyState) {
+        const emptyEl = viewportEl.querySelector<HTMLElement>(".diagram-empty");
+        if (emptyEl) {
+          emptyEl.textContent = t("diagram.emptyPlaceholder");
+        }
+      }
       if (hasError) {
         hintEl.textContent = formatDiagramError(lastError);
       }

@@ -235,6 +235,8 @@ export interface BlockEditorCallbacks {
   onVaultActivity?(): void;
   onOpenShortcuts?(): void;
   onOpenCommandPalette?(): void;
+  onOpenPluginsModal?(): void;
+  hasInstalledPlugins?(): boolean;
   getPluginActionsForBlock?(block: BlockDto, editable: boolean): readonly BlockPluginMenuAction[];
   onInvokePluginAction?(block: BlockDto, item: BlockPluginMenuAction): Promise<void>;
 }
@@ -2418,7 +2420,8 @@ export class BlockStreamController {
     const editable = this.isEditable(cur);
     const actions = this.cb.getPluginActionsForBlock?.(cur, editable) ?? [];
     const hasGutters = (this.pluginGutters.get(blockId)?.length ?? 0) > 0;
-    if (actions.length === 0 && !hasGutters) return;
+    const canManage = Boolean(this.cb.onOpenPluginsModal && this.cb.hasInstalledPlugins?.());
+    if (actions.length === 0 && !hasGutters && !canManage) return;
 
     for (const item of actions) {
       const btn = document.createElement("button");
@@ -2467,6 +2470,25 @@ export class BlockStreamController {
         this.clearBlockGutterAnnotations(blockId);
       });
       slotEl.appendChild(clearBtn);
+    }
+
+    if (canManage) {
+      const manageBtn = document.createElement("button");
+      manageBtn.type = "button";
+      manageBtn.className = "menu-item";
+      manageBtn.setAttribute("role", "menuitem");
+      manageBtn.dataset.testid = `manage-plugins-${blockId}`;
+      manageBtn.title = t("topbar.pluginsTitle");
+      const lbl = document.createElement("span");
+      lbl.className = "menu-item-label";
+      lbl.textContent = t("plugin.manageMenu");
+      manageBtn.append(createIcon("puzzle", "xs", "menu-item-icon"), lbl);
+      manageBtn.addEventListener("mousedown", (ev) => ev.preventDefault());
+      manageBtn.addEventListener("click", () => {
+        this.closeOpenOverflow(false);
+        this.cb.onOpenPluginsModal?.();
+      });
+      slotEl.appendChild(manageBtn);
     }
 
     const sep = document.createElement("div");

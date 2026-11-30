@@ -20,7 +20,14 @@ import {
   validateClipImageFile,
   type ClipMetaV1,
 } from "../clipUtils";
-import { formatDeviceName, formatHistoryTimestamp, subscribeLocale, syncDocumentLocale, t } from "../i18n";
+import {
+  formatDeviceName,
+  formatHistoryTimestamp,
+  normalizeVersionLabel,
+  subscribeLocale,
+  syncDocumentLocale,
+  t,
+} from "../i18n";
 import { createIcon, type IconName } from "../icons";
 import { initTheme } from "../theme";
 import type { AllowedClipImageMime } from "../types";
@@ -42,6 +49,7 @@ import {
   fetchCloudKeys,
   fetchCloudStateSnapshot,
   getCloudClipBlob,
+  isClientUpgradeRequiredError,
   isExplicitDeviceRevokedError,
   listAllCloudClipsSince,
   postCloudClip,
@@ -162,7 +170,8 @@ type PwaSyncStatus =
   | { readonly kind: "syncing" }
   | { readonly kind: "synced"; readonly seq: number }
   | { readonly kind: "partial"; readonly seq: number }
-  | { readonly kind: "offline" };
+  | { readonly kind: "offline" }
+  | { readonly kind: "upgrade_required" };
 
 /**
  * Mobile Read-Only PWA (`#19 [M2-5]`, D1, `SEC-08`).
@@ -205,6 +214,8 @@ export class MobilePwaApp {
   private disconnectWs: (() => void) | null = null;
   private revoked = false;
   private revokeWipePromise: Promise<void> | null = null;
+  private upgradeRequired = false;
+  private upgradeRequiredMinVersion: string | null = null;
   private pairingSnatchWarning = false;
   private syncTruncated = false;
   private pendingSwWorker: ServiceWorker | null = null;
@@ -368,7 +379,7 @@ export class MobilePwaApp {
       this.stopCamera();
       this.closeModal();
       this.lockVaultNow(true);
-    } else if (document.visibilityState === "visible" && this.creds && !this.revoked) {
+    } else if (document.visibilityState === "visible" && this.creds && !this.revoked && !this.upgradeRequired) {
       if (!this.disconnectWs) this.connectWs();
       void this.syncNow();
     }
@@ -384,14 +395,14 @@ export class MobilePwaApp {
   };
 
   private onPageShow = (): void => {
-    if (this.creds && !this.revoked) {
+    if (this.creds && !this.revoked && !this.upgradeRequired) {
       if (!this.disconnectWs) this.connectWs();
       void this.syncNow();
     }
   };
 
   private onOnline = (): void => {
-    if (this.creds && !this.revoked) {
+    if (this.creds && !this.revoked && !this.upgradeRequired) {
       if (!this.disconnectWs) this.connectWs();
       void this.syncNow();
     }
@@ -473,7 +484,7 @@ export class MobilePwaApp {
   private connectWs(): void {
     this.disconnectWs?.();
     this.disconnectWs = null;
-    if (!this.creds || this.revoked) return;
+    if (!this.creds || this.revoked || this.upgradeRequired) return;
     this.disconnectWs = connectCloudWs(this.creds.sync_url, this.creds.device_token, {
       onWake: () => void this.syncNow(),
       onRevoked: () => {
@@ -482,13 +493,39 @@ export class MobilePwaApp {
       onClipWake: () => void this.syncClipsNow(undefined, { full: false }),
       onClipCleared: (frame) => void this.handleRemoteClipCleared(frame.clip_id),
       onAbnormalClose: () => {
-        if (this.creds && !this.revoked) void this.syncNow();
+        if (this.creds && !this.revoked && !this.upgradeRequired) void this.syncNow();
       },
       onStateChange: (connected) => {
         this.wsConnected = connected;
         this.renderHeader();
       },
     });
+  }
+
+  private handleClientUpgradeRequired(err: unknown): void {
+    const rawMin =
+      err instanceof CloudApiError && typeof err.details?.min_version === "string"
+        ? err.details.min_version
+        : null;
+    const minVer = normalizeVersionLabel(rawMin);
+    this.upgradeRequired = true;
+    if (minVer) {
+      this.upgradeRequiredMinVersion = minVer;
+    }
+    this.syncQueued = false;
+    const prevAbort = this.syncAbort;
+    this.syncAbort = null;
+    this.syncInFlight = false;
+    prevAbort?.abort();
+    this.disconnectWs?.();
+    this.disconnectWs = null;
+    this.wsConnected = false;
+    this.syncStatus = { kind: "upgrade_required" };
+    navigator.serviceWorker
+      ?.getRegistration()
+      .then((r) => r?.update())
+      .catch(() => {});
+    this.render();
   }
 
   private handleDeviceRevoked(): Promise<void> {
@@ -537,7 +574,7 @@ export class MobilePwaApp {
   }
 
   async syncNow(): Promise<void> {
-    if (!this.creds || !this.engine || this.revoked) return;
+    if (!this.creds || !this.engine || this.revoked || this.upgradeRequired) return;
     if (this.syncInFlight) {
       this.syncQueued = true;
       return;
@@ -663,6 +700,10 @@ export class MobilePwaApp {
         await this.handleDeviceRevoked();
         return;
       }
+      if (isClientUpgradeRequiredError(e)) {
+        this.handleClientUpgradeRequired(e);
+        return;
+      }
       this.syncStatus = { kind: "offline" };
       this.showToast(e instanceof Error ? e.message : t("pwa.toastSyncFailed"), true);
     } finally {
@@ -757,6 +798,8 @@ export class MobilePwaApp {
         clip_key: ticketClipKey,
       };
       this.revoked = false;
+      this.upgradeRequired = false;
+      this.upgradeRequiredMinVersion = null;
       this.stateJson = "{}";
       this.keysDigest = null;
       await saveCredentials(this.creds);
@@ -768,6 +811,10 @@ export class MobilePwaApp {
       await this.syncNow();
     } catch (e) {
       this.stopCamera();
+      if (isClientUpgradeRequiredError(e)) {
+        this.handleClientUpgradeRequired(e);
+        return;
+      }
       if (e instanceof CloudApiError && (e.status === 404 || e.status === 410)) {
         this.pairingSnatchWarning = true;
         this.render();
@@ -1080,6 +1127,8 @@ export class MobilePwaApp {
         return { icon: "alert-triangle", label: t("pwa.statusPartial", { seq: this.syncStatus.seq }) };
       case "offline":
         return { icon: "cloud-off", label: t("pwa.statusOffline") };
+      case "upgrade_required":
+        return { icon: "alert-triangle", label: t("pwa.statusUpgradeRequired") };
       case "idle":
         return { icon: "refresh-cw", label: t("pwa.statusIdle") };
       default: {
@@ -1252,6 +1301,8 @@ export class MobilePwaApp {
     }
     this.creds = null;
     this.revoked = false;
+    this.upgradeRequired = false;
+    this.upgradeRequiredMinVersion = null;
     this.stateJson = "{}";
     this.keysDigest = null;
     this.vaultHeaderB64 = null;
@@ -1302,6 +1353,35 @@ export class MobilePwaApp {
       msg.className = "banner-msg";
       msg.append(createIcon("shield-alert", "xs"), document.createTextNode(t("pwa.snatchWarning")));
       b.appendChild(msg);
+      this.bannerEl.appendChild(b);
+    }
+    if (this.upgradeRequired) {
+      const b = document.createElement("div");
+      b.className = "banner banner-warn";
+      b.dataset.testid = "pwa-upgrade-required-banner";
+      b.setAttribute("role", "alert");
+      const msg = document.createElement("span");
+      msg.className = "banner-msg";
+      const text = this.upgradeRequiredMinVersion
+        ? t("pwa.upgradeRequired", { min: this.upgradeRequiredMinVersion })
+        : t("pwa.upgradeRequiredNoMin");
+      msg.append(createIcon("alert-triangle", "xs"), document.createTextNode(text));
+      const reloadBtn = document.createElement("button");
+      reloadBtn.type = "button";
+      reloadBtn.className = "btn btn-primary btn-sm pwa-banner-action";
+      reloadBtn.dataset.testid = "pwa-upgrade-reload-btn";
+      reloadBtn.textContent = t("pwa.upgradeReload");
+      reloadBtn.addEventListener("click", () => {
+        if (this.pendingSwWorker) {
+          try {
+            this.pendingSwWorker.postMessage({ type: "SKIP_WAITING" });
+          } catch {
+            // ignore SW postMessage error before reload
+          }
+        }
+        window.location.reload();
+      });
+      b.append(msg, reloadBtn);
       this.bannerEl.appendChild(b);
     }
     if (this.syncTruncated) {
@@ -1758,6 +1838,10 @@ export class MobilePwaApp {
         await this.handleDeviceRevoked();
         return null;
       }
+      if (isClientUpgradeRequiredError(e)) {
+        this.handleClientUpgradeRequired(e);
+        return null;
+      }
       // keep null
     }
     return this.clipCodec && !this.clipCodec.isZeroized() ? this.clipCodec : null;
@@ -1767,7 +1851,7 @@ export class MobilePwaApp {
     signal?: AbortSignal,
     opts: { full?: boolean; renderAfter?: boolean } = {},
   ): Promise<void> {
-    if (!this.creds || this.revoked) return;
+    if (!this.creds || this.revoked || this.upgradeRequired) return;
     const full = opts.full ?? false;
     try {
       const sinceId = full ? undefined : ((await getLastClipId()) ?? undefined);
@@ -1817,6 +1901,10 @@ export class MobilePwaApp {
       if (signal?.aborted || (e instanceof DOMException && e.name === "AbortError")) return;
       if (isExplicitDeviceRevokedError(e)) {
         await this.handleDeviceRevoked();
+        return;
+      }
+      if (isClientUpgradeRequiredError(e)) {
+        this.handleClientUpgradeRequired(e);
       }
     }
   }
@@ -2012,6 +2100,10 @@ export class MobilePwaApp {
         await this.handleDeviceRevoked();
         return false;
       }
+      if (isClientUpgradeRequiredError(e)) {
+        this.handleClientUpgradeRequired(e);
+        return false;
+      }
       if (e instanceof CloudApiError && e.code === "CLIP_QUOTA_EXCEEDED") {
         this.clipErrorMsg = t("clip.quotaFull");
         this.showToast(this.clipErrorMsg, true);
@@ -2111,6 +2203,10 @@ export class MobilePwaApp {
         await this.handleDeviceRevoked();
         return false;
       }
+      if (isClientUpgradeRequiredError(e)) {
+        this.handleClientUpgradeRequired(e);
+        return false;
+      }
       if (e instanceof CloudApiError && e.code === "CLIP_QUOTA_EXCEEDED") {
         this.clipErrorMsg = t("clip.quotaFull");
         this.showToast(this.clipErrorMsg, true);
@@ -2136,6 +2232,8 @@ export class MobilePwaApp {
     } catch (e) {
       if (isExplicitDeviceRevokedError(e)) {
         await this.handleDeviceRevoked();
+      } else if (isClientUpgradeRequiredError(e)) {
+        this.handleClientUpgradeRequired(e);
       }
       throw e;
     }
@@ -2262,6 +2360,10 @@ export class MobilePwaApp {
         await this.handleDeviceRevoked();
         return;
       }
+      if (isClientUpgradeRequiredError(e)) {
+        this.handleClientUpgradeRequired(e);
+        return;
+      }
       this.showToast(e instanceof Error ? e.message : t("pwa.toastSyncFailed"), true);
     }
   }
@@ -2280,6 +2382,10 @@ export class MobilePwaApp {
     } catch (e) {
       if (isExplicitDeviceRevokedError(e)) {
         await this.handleDeviceRevoked();
+        return;
+      }
+      if (isClientUpgradeRequiredError(e)) {
+        this.handleClientUpgradeRequired(e);
         return;
       }
       this.showToast(e instanceof Error ? e.message : t("pwa.toastSyncFailed"), true);
@@ -2305,6 +2411,10 @@ export class MobilePwaApp {
     } catch (e) {
       if (isExplicitDeviceRevokedError(e)) {
         await this.handleDeviceRevoked();
+        return;
+      }
+      if (isClientUpgradeRequiredError(e)) {
+        this.handleClientUpgradeRequired(e);
         return;
       }
       this.showToast(e instanceof Error ? e.message : t("pwa.toastSyncFailed"), true);

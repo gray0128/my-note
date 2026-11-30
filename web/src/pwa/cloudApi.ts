@@ -1,4 +1,7 @@
+import { CLIENT_VERSION } from "../version";
 import { bytesToB64 } from "../wasm/pwa";
+
+export const PWA_CLIENT_VERSION = CLIENT_VERSION;
 
 export class CloudApiError extends Error {
   constructor(
@@ -6,6 +9,7 @@ export class CloudApiError extends Error {
     public code: string,
     message: string,
     public retryable = false,
+    public details?: Record<string, unknown>,
   ) {
     super(message);
   }
@@ -13,6 +17,13 @@ export class CloudApiError extends Error {
 
 export function isExplicitDeviceRevokedError(err: unknown): boolean {
   return err instanceof CloudApiError && err.status === 401 && err.code === "DEVICE_REVOKED";
+}
+
+export function isClientUpgradeRequiredError(err: unknown): boolean {
+  return (
+    err instanceof CloudApiError &&
+    (err.status === 426 || err.code === "CLIENT_UPGRADE_REQUIRED")
+  );
 }
 
 export type DeviceScope = "read" | "read+clip" | "clip-write" | "read-write";
@@ -165,6 +176,26 @@ function baseUrl(syncUrl: string): string {
   return syncUrl.replace(/\/+$/, "");
 }
 
+function extractVersionDetails(
+  res: Response,
+  bodyDetails?: Record<string, unknown>,
+): Record<string, unknown> | undefined {
+  const headerMin = res.headers.get("x-mynote-min-version")?.trim();
+  const headerLatest = res.headers.get("x-mynote-latest-version")?.trim();
+  if (!bodyDetails && !headerMin && !headerLatest) return undefined;
+  return {
+    ...(headerMin ? { min_version: headerMin } : {}),
+    ...(headerLatest ? { latest_version: headerLatest } : {}),
+    ...(bodyDetails ?? {}),
+  };
+}
+
+function defaultHttpErrorCode(status: number): string {
+  if (status === 401) return "AUTH_REQUIRED";
+  if (status === 426) return "CLIENT_UPGRADE_REQUIRED";
+  return `HTTP_${status}`;
+}
+
 async function reqCloudJson<T extends { ok: true }>(
   url: string,
   init: RequestInit = {},
@@ -172,6 +203,7 @@ async function reqCloudJson<T extends { ok: true }>(
 ): Promise<T> {
   const headers = new Headers(init.headers);
   headers.set("X-Mynote-Protocol", "1");
+  headers.set("X-MyNote-Client-Version", PWA_CLIENT_VERSION);
   if (token) headers.set("Authorization", `Bearer ${token}`);
   if (init.body && !headers.has("Content-Type")) headers.set("Content-Type", "application/json");
 
@@ -190,12 +222,22 @@ async function reqCloudJson<T extends { ok: true }>(
     }
   }
   if (!res.ok) {
-    const err = (parsed as { error?: { code?: string; message?: string; retryable?: boolean } })?.error;
+    const err = (
+      parsed as {
+        error?: {
+          code?: string;
+          message?: string;
+          retryable?: boolean;
+          details?: Record<string, unknown>;
+        };
+      }
+    )?.error;
     throw new CloudApiError(
       res.status,
-      err?.code ?? (res.status === 401 ? "AUTH_REQUIRED" : `HTTP_${res.status}`),
+      err?.code ?? defaultHttpErrorCode(res.status),
       err?.message ?? `Cloud relay returned HTTP ${res.status}`,
       err?.retryable ?? res.status >= 500,
+      extractVersionDetails(res, err?.details),
     );
   }
   if (!parsed || typeof parsed !== "object" || (parsed as { ok?: unknown }).ok !== true) {
@@ -238,6 +280,7 @@ export async function fetchCloudStateSnapshot(
     method: "GET",
     headers: {
       "X-Mynote-Protocol": "1",
+      "X-MyNote-Client-Version": PWA_CLIENT_VERSION,
       Authorization: `Bearer ${token}`,
     },
     redirect: "manual",
@@ -249,18 +292,28 @@ export async function fetchCloudStateSnapshot(
   }
   if (res.status === 404) return null;
   if (!res.ok) {
-    let code = res.status === 401 ? "AUTH_REQUIRED" : `HTTP_${res.status}`;
+    let code = defaultHttpErrorCode(res.status);
     let msg = `Snapshot fetch failed with HTTP ${res.status}`;
+    let bodyDetails: Record<string, unknown> | undefined;
     if ((res.headers.get("content-type") ?? "").includes("application/json")) {
       try {
-        const parsed = (await res.json()) as { error?: { code?: string; message?: string } };
+        const parsed = (await res.json()) as {
+          error?: { code?: string; message?: string; details?: Record<string, unknown> };
+        };
         if (parsed?.error?.code) code = parsed.error.code;
         if (parsed?.error?.message) msg = parsed.error.message;
+        if (parsed?.error?.details) bodyDetails = parsed.error.details;
       } catch {
         // ignore
       }
     }
-    throw new CloudApiError(res.status, code, msg, res.status >= 500);
+    throw new CloudApiError(
+      res.status,
+      code,
+      msg,
+      res.status >= 500,
+      extractVersionDetails(res, bodyDetails),
+    );
   }
   const bytes = new Uint8Array(await res.arrayBuffer());
   const coversSeq = Number.parseInt(res.headers.get("x-covers-seq") ?? "0", 10) || 0;
@@ -365,6 +418,7 @@ export async function getCloudClipBlob(
     method: "GET",
     headers: {
       "X-Mynote-Protocol": "1",
+      "X-MyNote-Client-Version": PWA_CLIENT_VERSION,
       Authorization: `Bearer ${token}`,
     },
     redirect: "manual",
@@ -375,18 +429,33 @@ export async function getCloudClipBlob(
     throw new CloudApiError(res.status || 302, "REDIRECT_REFUSED", `Refused HTTP ${res.status || 302} redirect`);
   }
   if (!res.ok) {
-    let code = res.status === 401 ? "AUTH_REQUIRED" : `HTTP_${res.status}`;
+    let code = defaultHttpErrorCode(res.status);
     let msg = `Clip blob fetch failed with HTTP ${res.status}`;
+    let bodyDetails: Record<string, unknown> | undefined;
     if ((res.headers.get("content-type") ?? "").includes("application/json")) {
       try {
-        const parsed = (await res.json()) as { error?: { code?: string; message?: string; retryable?: boolean } };
+        const parsed = (await res.json()) as {
+          error?: {
+            code?: string;
+            message?: string;
+            retryable?: boolean;
+            details?: Record<string, unknown>;
+          };
+        };
         if (parsed?.error?.code) code = parsed.error.code;
         if (parsed?.error?.message) msg = parsed.error.message;
+        if (parsed?.error?.details) bodyDetails = parsed.error.details;
       } catch {
         // ignore
       }
     }
-    throw new CloudApiError(res.status, code, msg, res.status >= 500);
+    throw new CloudApiError(
+      res.status,
+      code,
+      msg,
+      res.status >= 500,
+      extractVersionDetails(res, bodyDetails),
+    );
   }
   return {
     bytes: new Uint8Array(await res.arrayBuffer()),

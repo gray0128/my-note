@@ -30,6 +30,16 @@ use url::Url;
 use zeroize::Zeroizing;
 
 pub const PAIRING_CODE_PREFIX: &str = "mynote-pair:v1:";
+pub const CLIENT_VERSION_HEADER: &str = "x-mynote-client-version";
+pub const MIN_VERSION_HEADER: &str = "x-mynote-min-version";
+pub const LATEST_VERSION_HEADER: &str = "x-mynote-latest-version";
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RemoteVersionHints {
+    pub min_version: Option<String>,
+    pub latest_version: Option<String>,
+    pub upgrade_required_min_version: Option<String>,
+}
 
 fn now_ms() -> u64 {
     SystemTime::now()
@@ -61,9 +71,15 @@ pub fn sha256_hex(input: &str) -> String {
 }
 
 fn build_http_client() -> Result<Client, CoreError> {
+    let mut default_headers = reqwest::header::HeaderMap::new();
+    default_headers.insert(
+        CLIENT_VERSION_HEADER,
+        reqwest::header::HeaderValue::from_static(env!("CARGO_PKG_VERSION")),
+    );
     // HARD INVARIANT: NEVER follow 302 redirects (anti-Access / captive-portal silent data drop).
     Client::builder()
         .redirect(reqwest::redirect::Policy::none())
+        .default_headers(default_headers)
         .timeout(Duration::from_secs(20))
         .build()
         .map_err(|e| {
@@ -94,6 +110,7 @@ fn map_error_code(code: &str) -> ErrorCode {
         "RATE_LIMITED" => ErrorCode::RateLimited,
         "CLIP_QUOTA_EXCEEDED" => ErrorCode::ClipQuotaExceeded,
         "SPACE_QUOTA_EXCEEDED" => ErrorCode::SpaceQuotaExceeded,
+        "CLIENT_UPGRADE_REQUIRED" => ErrorCode::ClientUpgradeRequired,
         "INTEGRITY_ERROR" => ErrorCode::IntegrityError,
         _ => ErrorCode::SyncOffline,
     }
@@ -113,13 +130,82 @@ fn default_relay_hint(code: ErrorCode) -> &'static str {
         ErrorCode::SpaceQuotaExceeded => {
             "Space device or storage quota reached; revoke unused devices or prune old clipboard blobs"
         }
+        ErrorCode::ClientUpgradeRequired => {
+            "Local notes remain 100% intact; upgrade mynote to the minimum required client version to resume cloud sync"
+        }
         _ => "Check sync status and retry",
     }
 }
 
+fn extract_version_headers(headers: &reqwest::header::HeaderMap) -> (Option<String>, Option<String>) {
+    let min_v = headers
+        .get(MIN_VERSION_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .and_then(mynote_core::normalize_semver);
+    let latest_v = headers
+        .get(LATEST_VERSION_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .and_then(mynote_core::normalize_semver);
+    (min_v, latest_v)
+}
+
+fn merge_version_hints(
+    slot: &Mutex<RemoteVersionHints>,
+    min_v: Option<&str>,
+    latest_v: Option<&str>,
+    upgrade_req_min: Option<&str>,
+) {
+    let mut g = slot.lock().unwrap();
+    if let Some(m) = min_v.and_then(mynote_core::normalize_semver) {
+        g.min_version = Some(m);
+    }
+    if let Some(l) = latest_v.and_then(mynote_core::normalize_semver) {
+        g.latest_version = Some(l);
+    }
+    if let Some(u) = upgrade_req_min.and_then(mynote_core::normalize_semver) {
+        g.upgrade_required_min_version = Some(u);
+    }
+}
+
+pub fn extract_upgrade_versions_from_error(
+    err: &CoreError,
+    client: Option<&RelayClient>,
+) -> (Option<String>, Option<String>) {
+    let det_min = err
+        .details()
+        .and_then(|d| {
+            d.get("min_version")
+                .or_else(|| d.get("min_client_version"))
+                .and_then(|v| v.as_str())
+        })
+        .and_then(mynote_core::normalize_semver);
+    let det_latest = err
+        .details()
+        .and_then(|d| {
+            d.get("latest_version")
+                .or_else(|| d.get("latest_client_version"))
+                .and_then(|v| v.as_str())
+        })
+        .and_then(mynote_core::normalize_semver);
+    let client_hints = client.map(RelayClient::recorded_hints).unwrap_or_default();
+    (
+        det_min
+            .or(client_hints.upgrade_required_min_version)
+            .or(client_hints.min_version),
+        det_latest.or(client_hints.latest_version),
+    )
+}
+
 /// Strictly validates relay response: rejects 3xx redirects, non-JSON Content-Type, or `ok != true`.
-async fn parse_relay_json(res: reqwest::Response) -> Result<serde_json::Value, CoreError> {
+async fn parse_relay_json_with_hints(
+    res: reqwest::Response,
+    hints_slot: Option<&Mutex<RemoteVersionHints>>,
+) -> Result<serde_json::Value, CoreError> {
     let status = res.status();
+    let (hdr_min, hdr_latest) = extract_version_headers(res.headers());
+    if let Some(slot) = hints_slot {
+        merge_version_hints(slot, hdr_min.as_deref(), hdr_latest.as_deref(), None);
+    }
     if status.is_redirection() {
         return Err(CoreError::new(
             ErrorCode::SyncOffline,
@@ -136,7 +222,44 @@ async fn parse_relay_json(res: reqwest::Response) -> Result<serde_json::Value, C
         .and_then(|v| v.to_str().ok())
         .unwrap_or("")
         .to_ascii_lowercase();
-    let media_type = ct.split(';').next().unwrap_or("").trim();
+    let media_type = ct.split(';').next().unwrap_or("").trim().to_string();
+    let text = res.text().await.map_err(|e| {
+        CoreError::new(
+            ErrorCode::SyncOffline,
+            format!("failed reading relay response body: {e}"),
+            "Retry once network stabilizes; local outbox preserved",
+        )
+    })?;
+
+    if status.as_u16() == 426 && media_type != "application/json" {
+        if let Some(slot) = hints_slot {
+            merge_version_hints(
+                slot,
+                hdr_min.as_deref(),
+                hdr_latest.as_deref(),
+                hdr_min.as_deref(),
+            );
+        }
+        let mut details = serde_json::Map::new();
+        details.insert(
+            "client_version".to_string(),
+            serde_json::Value::String(env!("CARGO_PKG_VERSION").to_string()),
+        );
+        if let Some(ref m) = hdr_min {
+            details.insert("min_version".to_string(), serde_json::Value::String(m.clone()));
+        }
+        if let Some(ref l) = hdr_latest {
+            details.insert("latest_version".to_string(), serde_json::Value::String(l.clone()));
+        }
+        let min_desc = hdr_min.as_deref().unwrap_or("newer");
+        return Err(CoreError::new(
+            ErrorCode::ClientUpgradeRequired,
+            format!("relay HTTP 426: client upgrade required (minimum version: {min_desc})"),
+            default_relay_hint(ErrorCode::ClientUpgradeRequired),
+        )
+        .with_details(serde_json::Value::Object(details)));
+    }
+
     if media_type != "application/json" {
         return Err(CoreError::new(
             ErrorCode::SyncOffline,
@@ -147,20 +270,39 @@ async fn parse_relay_json(res: reqwest::Response) -> Result<serde_json::Value, C
             "Check sync URL or proxy/captive portal; local outbox preserved",
         ));
     }
-    let text = res.text().await.map_err(|e| {
-        CoreError::new(
-            ErrorCode::SyncOffline,
-            format!("failed reading relay response body: {e}"),
-            "Retry once network stabilizes; local outbox preserved",
-        )
-    })?;
-    let val: serde_json::Value = serde_json::from_str(&text).map_err(|e| {
-        CoreError::new(
-            ErrorCode::SyncOffline,
-            format!("relay returned malformed JSON (HTTP {}): {e}", status.as_u16()),
-            "Local outbox preserved; retry later",
-        )
-    })?;
+    let val: serde_json::Value = match serde_json::from_str(&text) {
+        Ok(v) => v,
+        Err(_) if status.as_u16() == 426 => {
+            if let Some(slot) = hints_slot {
+                merge_version_hints(
+                    slot,
+                    hdr_min.as_deref(),
+                    hdr_latest.as_deref(),
+                    hdr_min.as_deref(),
+                );
+            }
+            let mut details = serde_json::Map::new();
+            if let Some(ref m) = hdr_min {
+                details.insert("min_version".to_string(), serde_json::Value::String(m.clone()));
+            }
+            if let Some(ref l) = hdr_latest {
+                details.insert("latest_version".to_string(), serde_json::Value::String(l.clone()));
+            }
+            return Err(CoreError::new(
+                ErrorCode::ClientUpgradeRequired,
+                "relay HTTP 426: client upgrade required",
+                default_relay_hint(ErrorCode::ClientUpgradeRequired),
+            )
+            .with_details(serde_json::Value::Object(details)));
+        }
+        Err(e) => {
+            return Err(CoreError::new(
+                ErrorCode::SyncOffline,
+                format!("relay returned malformed JSON (HTTP {}): {e}", status.as_u16()),
+                "Local outbox preserved; retry later",
+            ));
+        }
+    };
     if status != StatusCode::OK || val.get("ok").and_then(|v| v.as_bool()) != Some(true) {
         let err_obj = val.get("error");
         let code_str = err_obj
@@ -171,13 +313,50 @@ async fn parse_relay_json(res: reqwest::Response) -> Result<serde_json::Value, C
             .and_then(|e| e.get("message"))
             .and_then(|v| v.as_str())
             .unwrap_or("sync relay rejected request");
-        let mapped = map_error_code(code_str);
+        let mapped = if status.as_u16() == 426 {
+            ErrorCode::ClientUpgradeRequired
+        } else {
+            map_error_code(code_str)
+        };
         let hint = err_obj
             .and_then(|e| e.get("hint"))
             .and_then(|v| v.as_str())
             .unwrap_or_else(|| default_relay_hint(mapped));
+        let mut details_opt = err_obj.and_then(|e| e.get("details")).cloned();
+        if mapped == ErrorCode::ClientUpgradeRequired {
+            let body_min = details_opt
+                .as_ref()
+                .and_then(|d| d.get("min_version"))
+                .and_then(|v| v.as_str())
+                .and_then(mynote_core::normalize_semver);
+            let body_latest = details_opt
+                .as_ref()
+                .and_then(|d| d.get("latest_version"))
+                .and_then(|v| v.as_str())
+                .and_then(mynote_core::normalize_semver);
+            let eff_min = body_min.or(hdr_min);
+            let eff_latest = body_latest.or(hdr_latest);
+            if let Some(slot) = hints_slot {
+                merge_version_hints(
+                    slot,
+                    eff_min.as_deref(),
+                    eff_latest.as_deref(),
+                    eff_min.as_deref(),
+                );
+            }
+            let mut merged_obj = details_opt
+                .and_then(|v| v.as_object().cloned())
+                .unwrap_or_default();
+            if let Some(m) = eff_min {
+                merged_obj.insert("min_version".to_string(), serde_json::Value::String(m));
+            }
+            if let Some(l) = eff_latest {
+                merged_obj.insert("latest_version".to_string(), serde_json::Value::String(l));
+            }
+            details_opt = Some(serde_json::Value::Object(merged_obj));
+        }
         let mut ce = CoreError::new(mapped, format!("relay HTTP {}: {msg}", status.as_u16()), hint);
-        if let Some(details) = err_obj.and_then(|e| e.get("details")).cloned() {
+        if let Some(details) = details_opt {
             ce = ce.with_details(details);
         }
         return Err(ce);
@@ -429,6 +608,7 @@ pub struct RelayClient {
     http: Client,
     base_url: String,
     bearer_token: Option<String>,
+    recorded_hints: Mutex<RemoteVersionHints>,
 }
 
 impl RelayClient {
@@ -437,11 +617,34 @@ impl RelayClient {
             http: build_http_client()?,
             base_url: base_url.trim_end_matches('/').to_string(),
             bearer_token,
+            recorded_hints: Mutex::new(RemoteVersionHints::default()),
         })
     }
 
     pub fn from_credentials(creds: &DeviceCredentials) -> Result<Self, CoreError> {
         Self::new(&creds.sync_url, Some(creds.device_token.clone()))
+    }
+
+    pub fn recorded_hints(&self) -> RemoteVersionHints {
+        self.recorded_hints.lock().unwrap().clone()
+    }
+
+    pub fn record_response_headers(&self, headers: &reqwest::header::HeaderMap) {
+        let (min_v, latest_v) = extract_version_headers(headers);
+        merge_version_hints(&self.recorded_hints, min_v.as_deref(), latest_v.as_deref(), None);
+    }
+
+    pub fn flush_hints_to_store(&self, store: &LocalStore) {
+        let hints = self.recorded_hints();
+        let _ =
+            store.record_remote_version_hints(hints.min_version.as_deref(), hints.latest_version.as_deref());
+        if let Some(ref req_min) = hints.upgrade_required_min_version {
+            let _ = store.mark_upgrade_required(Some(req_min));
+        }
+    }
+
+    async fn parse_response_json(&self, res: reqwest::Response) -> Result<serde_json::Value, CoreError> {
+        parse_relay_json_with_hints(res, Some(&self.recorded_hints)).await
     }
 
     pub fn space_id(&self) -> mynote_core::space::SpaceId {
@@ -484,7 +687,7 @@ impl RelayClient {
                     "Check Cloudflare Worker URL and network connectivity",
                 )
             })?;
-        let val = parse_relay_json(res).await?;
+        let val = client.parse_response_json(res).await?;
         let resp_space_id = val["space_id"]
             .as_str()
             .unwrap_or(invite.space_id.as_str())
@@ -542,7 +745,7 @@ impl RelayClient {
                     "Check Cloudflare Worker URL and network connectivity",
                 )
             })?;
-        let val = parse_relay_json(res).await?;
+        let val = client.parse_response_json(res).await?;
         let challenge_id = val["challenge_id"]
             .as_str()
             .filter(|s| !s.is_empty())
@@ -613,7 +816,7 @@ impl RelayClient {
                     "Check Cloudflare Worker URL and network connectivity",
                 )
             })?;
-        let val = parse_relay_json(res).await?;
+        let val = client.parse_response_json(res).await?;
         Ok(SpaceRecoverBootstrapReceipt {
             space_id: val["space_id"].as_str().unwrap_or(space_id.as_str()).to_string(),
             device_id: val["device_id"]
@@ -673,7 +876,7 @@ impl RelayClient {
                     "Check Cloudflare Worker URL and network connectivity",
                 )
             })?;
-        let val = parse_relay_json(res).await?;
+        let val = client.parse_response_json(res).await?;
         let resp_device_id = val["device_id"]
             .as_str()
             .unwrap_or(device_id.as_str())
@@ -817,7 +1020,7 @@ impl RelayClient {
                     "Retry online",
                 )
             })?;
-        let val = parse_relay_json(res).await?;
+        let val = self.parse_response_json(res).await?;
         let expires_at_ms = val["expires_at_ms"].as_i64().unwrap_or(0);
         let pairing_code = encode_pairing_code(&self.base_url, &pair_id, &k_pair)?;
         Ok(PairingTicketReceipt {
@@ -928,7 +1131,7 @@ impl RelayClient {
                     "Retry online",
                 )
             })?;
-        let val = parse_relay_json(res).await?;
+        let val = self.parse_response_json(res).await?;
         let expires_at_ms = val["expires_at_ms"].as_i64().unwrap_or(0);
         let pairing_code = encode_pairing_code(&self.base_url, &pair_id, &k_pair)?;
         Ok(PairingTicketReceipt {
@@ -960,7 +1163,7 @@ impl RelayClient {
                     "Check connectivity",
                 )
             })?;
-        let val = parse_relay_json(res).await?;
+        let val = client.parse_response_json(res).await?;
         let kind = val["kind"].as_str().unwrap_or("add").to_string();
         let scope = val["scope"].as_str().unwrap_or("read-write").to_string();
         let ct_b64 = val["ciphertext_b64"].as_str().ok_or_else(|| {
@@ -1129,7 +1332,7 @@ impl RelayClient {
                     "Retry online",
                 )
             })?;
-        let val = parse_relay_json(res).await?;
+        let val = self.parse_response_json(res).await?;
         let mut devices: Vec<RemoteDeviceInfo> =
             serde_json::from_value(val["devices"].clone()).map_err(|e| {
                 CoreError::new(
@@ -1174,7 +1377,7 @@ impl RelayClient {
                     "Retry online",
                 )
             })?;
-        let val = parse_relay_json(res).await?;
+        let val = self.parse_response_json(res).await?;
         Ok(val["device_name"].as_str().unwrap_or(trimmed).to_string())
     }
 
@@ -1200,7 +1403,7 @@ impl RelayClient {
                     "Retry online",
                 )
             })?;
-        let val = parse_relay_json(res).await?;
+        let val = self.parse_response_json(res).await?;
         let cancelled_pending = val["cancelled_pending_claim"].as_bool().unwrap_or(false);
         let revoked_at_ms = if cancelled_pending {
             None
@@ -1310,7 +1513,7 @@ impl RelayClient {
                 "Retry online",
             )
         })?;
-        let val = parse_relay_json(res).await?;
+        let val = self.parse_response_json(res).await?;
         let epoch = JournalEpoch::parse(val["epoch"].as_str().unwrap_or_default())?;
         let keys_digest = val["keys_digest"].as_str().unwrap_or_default().to_string();
         let head_seq = val["head_seq"].as_i64().unwrap_or(0);
@@ -1397,7 +1600,7 @@ impl RelayClient {
                     "Retry online",
                 )
             })?;
-        match parse_relay_json(res).await {
+        match self.parse_response_json(res).await {
             Ok(val) => {
                 let epoch = JournalEpoch::parse(val["epoch"].as_str().unwrap_or_default())?;
                 let head_seq = val["head_seq"].as_i64().unwrap_or(0);
@@ -1477,7 +1680,7 @@ impl RelayClient {
                     "Retry online",
                 )
             })?;
-        let val = parse_relay_json(res).await?;
+        let val = self.parse_response_json(res).await?;
         parse_shred_results(&val)
     }
 
@@ -1496,7 +1699,7 @@ impl RelayClient {
                     "Retry online",
                 )
             })?;
-        let val = parse_relay_json(res).await?;
+        let val = self.parse_response_json(res).await?;
         let mut out = Vec::new();
         if let Some(arr) = val["cancelled"].as_array() {
             for v in arr {
@@ -1530,7 +1733,7 @@ impl RelayClient {
                     "Retry online",
                 )
             })?;
-        let val = parse_relay_json(res).await?;
+        let val = self.parse_response_json(res).await?;
         parse_shred_results(&val)
     }
 
@@ -1561,7 +1764,7 @@ impl RelayClient {
                     "Retry online",
                 )
             })?;
-        parse_relay_json(res).await
+        self.parse_response_json(res).await
     }
 
     /// `GET /v1/snapshots/state`: download latest `MNP1` mobile state snapshot (returns `Ok(None)` on 404).
@@ -1577,6 +1780,7 @@ impl RelayClient {
                     "Retry online",
                 )
             })?;
+        self.record_response_headers(res.headers());
         let status = res.status();
         if status.is_redirection() {
             return Err(CoreError::new(
@@ -1589,7 +1793,7 @@ impl RelayClient {
             return Ok(None);
         }
         if status != StatusCode::OK {
-            let _ = parse_relay_json(res).await?;
+            let _ = self.parse_response_json(res).await?;
             return Ok(None);
         }
         let epoch = res
@@ -1729,7 +1933,7 @@ impl RelayClient {
                     "Retry online",
                 )
             })?;
-        let val = parse_relay_json(res).await?;
+        let val = self.parse_response_json(res).await?;
         let mut records = Vec::new();
         if let Some(arr) = val["key_records"].as_array() {
             for r in arr {
@@ -1901,7 +2105,7 @@ impl RelayClient {
                         "Retry online",
                     )
                 })?;
-            match parse_relay_json(res).await {
+            match self.parse_response_json(res).await {
                 Ok(_) => {
                     return self.fetch_remote_keys().await;
                 }
@@ -1916,6 +2120,29 @@ impl RelayClient {
 
     /// Execute a full Sans-I/O sync round against Cloudflare relay (pull -> key diff -> push -> PITR reconcile -> MNP1 snapshot).
     pub async fn run_sync_round(
+        &self,
+        store: &mut LocalStore,
+        read_only: bool,
+    ) -> Result<SyncRoundReport, CoreError> {
+        let res = self.run_sync_round_inner(store, read_only).await;
+        self.flush_hints_to_store(store);
+        match &res {
+            Ok(_) => {
+                if self.recorded_hints().upgrade_required_min_version.is_none() {
+                    let _ = store.clear_upgrade_required();
+                }
+            }
+            Err(err) if err.code() == ErrorCode::ClientUpgradeRequired => {
+                let (min_v, lat_v) = extract_upgrade_versions_from_error(err, Some(self));
+                let _ = store.record_remote_version_hints(min_v.as_deref(), lat_v.as_deref());
+                let _ = store.mark_upgrade_required(min_v.as_deref());
+            }
+            Err(_) => {}
+        }
+        res
+    }
+
+    async fn run_sync_round_inner(
         &self,
         store: &mut LocalStore,
         read_only: bool,
@@ -2241,6 +2468,11 @@ pub enum CloudWsEvent {
         head_seq: Option<i64>,
     },
     DeviceRevoked,
+    UpgradeRequired {
+        min_version: Option<String>,
+        latest_version: Option<String>,
+        message: String,
+    },
     ClipWake {
         clip_id: String,
         kind: String,
@@ -2285,6 +2517,9 @@ where
         }
         if let Ok(proto) = "1".parse() {
             req.headers_mut().insert("X-Mynote-Protocol", proto);
+        }
+        if let Ok(ver) = env!("CARGO_PKG_VERSION").parse() {
+            req.headers_mut().insert(CLIENT_VERSION_HEADER, ver);
         }
 
         match tokio_tungstenite::connect_async(req).await {
@@ -2388,6 +2623,41 @@ where
                 }
                 return;
             }
+            Err(tokio_tungstenite::tungstenite::Error::Http(resp)) if resp.status().as_u16() == 426 => {
+                let hdr_min = resp
+                    .headers()
+                    .get(MIN_VERSION_HEADER)
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(mynote_core::normalize_semver);
+                let hdr_latest = resp
+                    .headers()
+                    .get(LATEST_VERSION_HEADER)
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(mynote_core::normalize_semver);
+                let parsed_body = resp
+                    .body()
+                    .as_deref()
+                    .and_then(|b| serde_json::from_slice::<serde_json::Value>(b).ok());
+                let body_min = parsed_body
+                    .as_ref()
+                    .and_then(|v| v.get("error")?.get("details")?.get("min_version")?.as_str())
+                    .and_then(mynote_core::normalize_semver);
+                let body_latest = parsed_body
+                    .as_ref()
+                    .and_then(|v| v.get("error")?.get("details")?.get("latest_version")?.as_str())
+                    .and_then(mynote_core::normalize_semver);
+                let message = parsed_body
+                    .as_ref()
+                    .and_then(|v| v.get("error")?.get("message")?.as_str())
+                    .unwrap_or("client upgrade required to connect to cloud sync")
+                    .to_string();
+                on_event(CloudWsEvent::UpgradeRequired {
+                    min_version: body_min.or(hdr_min),
+                    latest_version: body_latest.or(hdr_latest),
+                    message,
+                });
+                return;
+            }
             Err(_) => {}
         }
 
@@ -2411,7 +2681,7 @@ impl RelayClient {
                     "Retry online",
                 )
             })?;
-        let val = parse_relay_json(res).await?;
+        let val = self.parse_response_json(res).await?;
         let Some(o) = val["key_material"]["clip_key"].as_object() else {
             return Ok(None);
         };
@@ -2483,7 +2753,7 @@ impl RelayClient {
                     "Retry online",
                 )
             })?;
-        let val = parse_relay_json(res).await?;
+        let val = self.parse_response_json(res).await?;
         Ok(val["key_material_gens"]["clip_key"].as_i64().unwrap_or(gen))
     }
 
@@ -2515,7 +2785,7 @@ impl RelayClient {
                     "Check network connectivity and retry",
                 )
             })?;
-        let val = parse_relay_json(res).await?;
+        let val = self.parse_response_json(res).await?;
         let quota = val
             .get("quota")
             .and_then(|q| serde_json::from_value::<CloudClipQuota>(q.clone()).ok());
@@ -2560,7 +2830,7 @@ impl RelayClient {
                     "Check network connectivity and retry",
                 )
             })?;
-        let val = parse_relay_json(res).await?;
+        let val = self.parse_response_json(res).await?;
         let quota = val
             .get("quota")
             .and_then(|q| serde_json::from_value::<CloudClipQuota>(q.clone()).ok());
@@ -2591,7 +2861,7 @@ impl RelayClient {
                 "Check network connectivity and retry",
             )
         })?;
-        let val = parse_relay_json(res).await?;
+        let val = self.parse_response_json(res).await?;
         let items: Vec<RemoteClipItem> = serde_json::from_value(val["items"].clone()).map_err(|e| {
             CoreError::new(
                 ErrorCode::IntegrityError,
@@ -2667,6 +2937,7 @@ impl RelayClient {
                     "Check network connectivity and retry",
                 )
             })?;
+        self.record_response_headers(res.headers());
         let status = res.status();
         if status.is_redirection() {
             return Err(CoreError::new(
@@ -2683,7 +2954,7 @@ impl RelayClient {
             ));
         }
         if status != StatusCode::OK {
-            let _ = parse_relay_json(res).await?;
+            let _ = self.parse_response_json(res).await?;
             return Err(CoreError::new(
                 ErrorCode::SyncOffline,
                 format!("clip blob request failed with HTTP {}", status.as_u16()),
@@ -2768,7 +3039,7 @@ impl RelayClient {
                     "Check network connectivity and retry",
                 )
             })?;
-        let val = parse_relay_json(res).await?;
+        let val = self.parse_response_json(res).await?;
         let quota = val
             .get("quota")
             .and_then(|q| serde_json::from_value::<CloudClipQuota>(q.clone()).ok());
@@ -2809,7 +3080,7 @@ impl RelayClient {
                     "Check network connectivity and retry",
                 )
             })?;
-        let val = parse_relay_json(res).await?;
+        let val = self.parse_response_json(res).await?;
         let quota = val
             .get("quota")
             .and_then(|q| serde_json::from_value::<CloudClipQuota>(q.clone()).ok());

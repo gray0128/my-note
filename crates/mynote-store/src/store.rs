@@ -301,6 +301,25 @@ pub struct SyncStatusDto {
     pub recovery_drill_due: bool,
     pub last_recovery_drill_ms: Option<i64>,
     pub last_local_backup_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latest_client_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_client_version: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub update_available: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub upgrade_required: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ReadOnlyVersionHints {
+    pub db_exists: bool,
+    pub remote_min_version: Option<String>,
+    pub remote_latest_version: Option<String>,
+    pub upgrade_required_min_version: Option<String>,
+    pub sync_state: String,
+    pub pending_ops: usize,
+    pub redacted_locked_count: usize,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -357,6 +376,26 @@ fn encode_hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+fn next_patch_semver_fallback(current_version: &str) -> String {
+    if let Some(norm) = mynote_core::normalize_semver(current_version) {
+        let core = norm.split_once('+').map(|(pre, _)| pre).unwrap_or(norm.as_str());
+        let (core_nums, has_pre) = match core.split_once('-') {
+            Some((c, _)) => (c, true),
+            None => (core, false),
+        };
+        if has_pre {
+            return core_nums.to_string();
+        }
+        let mut parts = core_nums.split('.');
+        if let (Some(maj), Some(min), Some(pat)) = (parts.next(), parts.next(), parts.next()) {
+            if let Ok(p) = pat.parse::<u64>() {
+                return format!("{maj}.{min}.{}", p.saturating_add(1));
+            }
+        }
+    }
+    "999999.0.0".to_string()
+}
+
 fn decode_hex_32(s: &str) -> Result<Zeroizing<[u8; 32]>, CoreError> {
     if s.len() != 64 {
         return Err(CoreError::new(
@@ -404,7 +443,7 @@ fn sanitize_mirror_name(name: &str) -> String {
     }
 }
 
-pub(crate) fn ensure_private_dir(path: &Path) -> Result<(), CoreError> {
+pub fn ensure_private_dir(path: &Path) -> Result<(), CoreError> {
     std::fs::create_dir_all(path).map_err(|e| {
         CoreError::new(
             ErrorCode::InvalidArgument,
@@ -590,9 +629,12 @@ impl LocalStore {
         if is_fresh {
             exclude_from_os_backups(&store.data_dir);
             store.create_buffer("scratch", None, "human")?;
-        } else if !store.smks.is_empty() {
-            // Read-only fast-path if no placeholder Ulid::ZERO block_keys exist.
-            let _ = store.backfill_unknown_block_keys();
+        } else {
+            let _ = store.clear_satisfied_upgrade_gate(env!("CARGO_PKG_VERSION"));
+            if !store.smks.is_empty() {
+                // Read-only fast-path if no placeholder Ulid::ZERO block_keys exist.
+                let _ = store.backfill_unknown_block_keys();
+            }
         }
         Ok(store)
     }
@@ -646,6 +688,7 @@ impl LocalStore {
     /// `keyring rotate` / `keyring unlock` / `device claim` while the daemon is already running)
     /// and backfill any placeholder `Ulid::ZERO` `block_keys`.
     pub fn reload_smks_from_disk(&mut self) -> Result<bool, CoreError> {
+        let _ = self.clear_satisfied_upgrade_gate(env!("CARGO_PKG_VERSION"));
         if let Some(dev_str) = self.get_local_meta("device_id") {
             let disk_dev = DeviceId::parse(dev_str)?;
             if disk_dev != self.device_id {
@@ -805,6 +848,102 @@ impl LocalStore {
         DeviceId::parse(raw).ok()
     }
 
+    /// Read D13 version hints and lightweight CLI metadata strictly read-only when `<data_dir>/mynote.db`
+    /// already exists. NEVER creates `<data_dir>` or `mynote.db` on an uninitialized machine.
+    pub fn read_version_hints_if_initialized(data_dir: &Path, current_version: &str) -> ReadOnlyVersionHints {
+        let default_uninit = ReadOnlyVersionHints {
+            db_exists: false,
+            remote_min_version: None,
+            remote_latest_version: None,
+            upgrade_required_min_version: None,
+            sync_state: "unconfigured".to_string(),
+            pending_ops: 0,
+            redacted_locked_count: 0,
+        };
+        let db_path = data_dir.join("mynote.db");
+        if !db_path.is_file() {
+            return default_uninit;
+        }
+        let Ok(conn) = Connection::open_with_flags(
+            &db_path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        ) else {
+            return default_uninit;
+        };
+        let _ = conn.busy_timeout(std::time::Duration::from_millis(1_000));
+        let meta = |key: &str| -> Option<String> {
+            conn.query_row("SELECT value FROM local_meta WHERE key = ?1", [key], |r| {
+                r.get::<_, String>(0)
+            })
+            .optional()
+            .ok()
+            .flatten()
+        };
+        let remote_min_version = meta("remote_min_version").and_then(|s| mynote_core::normalize_semver(&s));
+        let remote_latest_version =
+            meta("remote_latest_version").and_then(|s| mynote_core::normalize_semver(&s));
+        let upgrade_required_min_version = meta("upgrade_required_min_version")
+            .and_then(|s| mynote_core::normalize_semver(&s))
+            .filter(|req_min| {
+                mynote_core::semver_cmp(req_min, current_version) == Some(std::cmp::Ordering::Greater)
+            });
+
+        let pending_ops = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sync_ops WHERE server_seq IS NULL AND sync_blocked_reason IS NULL",
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+            .unwrap_or(0) as usize;
+        let redacted_locked_count = conn
+            .query_row(
+                "SELECT COUNT(*) FROM blocks WHERE state = 'ACTIVE' AND is_locked = 1",
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+            .unwrap_or(0) as usize;
+        let has_conflict = conn
+            .query_row(
+                "SELECT EXISTS(
+                    SELECT 1 FROM block_leaves l
+                    JOIN blocks b ON b.id = l.block_id
+                    WHERE b.state = 'ACTIVE' AND l.body_state != 'TOMBSTONE'
+                    GROUP BY l.block_id HAVING COUNT(*) > 1
+                 )",
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+            .unwrap_or(0)
+            != 0;
+        let is_revoked = meta("device_revoked_at_ms")
+            .and_then(|s| s.parse::<i64>().ok())
+            .is_some();
+        let sync_state = if is_revoked {
+            "device_revoked"
+        } else if upgrade_required_min_version.is_some() {
+            "upgrade_required"
+        } else if pending_ops > 0 {
+            "pending_offline"
+        } else if has_conflict {
+            "conflict_present"
+        } else if meta("sync_url").is_some() {
+            "synced"
+        } else {
+            "unconfigured"
+        }
+        .to_string();
+
+        ReadOnlyVersionHints {
+            db_exists: true,
+            remote_min_version,
+            remote_latest_version,
+            upgrade_required_min_version,
+            sync_state,
+            pending_ops,
+            redacted_locked_count,
+        }
+    }
+
     pub fn has_idempotency_key(&self, idem_key: &str) -> Result<bool, CoreError> {
         let exists: Option<i64> = self
             .conn
@@ -871,8 +1010,14 @@ impl LocalStore {
     }
 
     pub fn sync_state_label(&self) -> &'static str {
+        self.sync_state_label_for(env!("CARGO_PKG_VERSION"))
+    }
+
+    pub fn sync_state_label_for(&self, current_version: &str) -> &'static str {
         if self.is_device_revoked() {
             "device_revoked"
+        } else if self.is_upgrade_required_for(current_version).is_some() {
+            "upgrade_required"
         } else if self.pending_op_count() > 0 {
             "pending_offline"
         } else if self.has_any_conflict() {
@@ -894,6 +1039,10 @@ impl LocalStore {
     }
 
     pub fn sync_status(&self) -> Result<SyncStatusDto, CoreError> {
+        self.sync_status_for(env!("CARGO_PKG_VERSION"))
+    }
+
+    pub fn sync_status_for(&self, current_version: &str) -> Result<SyncStatusDto, CoreError> {
         let meta_str = |k: &str| -> Option<String> {
             self.conn
                 .query_row("SELECT value FROM local_meta WHERE key = ?1", [k], |r| r.get(0))
@@ -938,9 +1087,14 @@ impl LocalStore {
 
         let (check_ok, missing) = self.key_self_check()?;
         let now = now_ms() as i64;
+        let upgrade_req = self.is_upgrade_required_for(current_version);
+        let latest_client_version = self.remote_latest_version();
+        let min_client_version = self.remote_min_version().or_else(|| upgrade_req.clone());
+        let upgrade_required = upgrade_req.is_some();
+        let update_available = self.is_update_available_for(current_version);
 
         Ok(SyncStatusDto {
-            sync_state: self.sync_state_label().to_string(),
+            sync_state: self.sync_state_label_for(current_version).to_string(),
             epoch: meta_str("journal_epoch"),
             last_seq: meta_i64("last_seq").unwrap_or(0),
             pending_ops,
@@ -959,6 +1113,10 @@ impl LocalStore {
             recovery_drill_due: meta_str("recovery_drill_due").as_deref() == Some("1"),
             last_recovery_drill_ms: meta_i64("last_recovery_drill_ms"),
             last_local_backup_ms: meta_i64("last_local_backup_ms"),
+            latest_client_version,
+            min_client_version,
+            update_available,
+            upgrade_required,
         })
     }
 
@@ -4748,7 +4906,8 @@ impl LocalStore {
                      DELETE FROM local_meta WHERE key IN (
                          'space_owner_pk', 'journal_epoch', 'last_seq', 'bootstrap_completed',
                          'space_id', 'space_locator', 'sync_url', 'last_sync_url', 'device_scope',
-                         'device_revoked_at_ms'
+                         'device_revoked_at_ms', 'remote_min_version', 'remote_latest_version',
+                         'upgrade_required_min_version'
                      );",
                 )
                 .map_err(|e| {
@@ -4866,7 +5025,8 @@ impl LocalStore {
                      DELETE FROM local_meta WHERE key IN (
                          'space_owner_pk', 'journal_epoch', 'last_seq', 'bootstrap_completed',
                          'space_id', 'space_locator', 'sync_url', 'last_sync_url', 'device_scope',
-                         'device_revoked_at_ms'
+                         'device_revoked_at_ms', 'remote_min_version', 'remote_latest_version',
+                         'upgrade_required_min_version'
                      );",
                 )
                 .map_err(|e| {
@@ -5151,6 +5311,144 @@ impl LocalStore {
                 )
             })?;
         Ok(())
+    }
+
+    pub fn remote_min_version(&self) -> Option<String> {
+        self.get_local_meta("remote_min_version")
+            .and_then(|s| mynote_core::normalize_semver(&s))
+    }
+
+    pub fn remote_latest_version(&self) -> Option<String> {
+        self.get_local_meta("remote_latest_version")
+            .and_then(|s| mynote_core::normalize_semver(&s))
+    }
+
+    pub fn is_upgrade_required_for(&self, current_version: &str) -> Option<String> {
+        let req_min = self
+            .get_local_meta("upgrade_required_min_version")
+            .and_then(|s| mynote_core::normalize_semver(&s))?;
+        if mynote_core::semver_cmp(&req_min, current_version) == Some(std::cmp::Ordering::Greater) {
+            Some(req_min)
+        } else {
+            None
+        }
+    }
+
+    pub fn is_upgrade_required(&self) -> Option<String> {
+        self.is_upgrade_required_for(env!("CARGO_PKG_VERSION"))
+    }
+
+    pub fn is_update_available_for(&self, current_version: &str) -> bool {
+        let latest_gt = self.remote_latest_version().is_some_and(|lat| {
+            mynote_core::semver_cmp(&lat, current_version) == Some(std::cmp::Ordering::Greater)
+        });
+        latest_gt || self.is_upgrade_required_for(current_version).is_some()
+    }
+
+    pub fn is_update_available(&self) -> bool {
+        self.is_update_available_for(env!("CARGO_PKG_VERSION"))
+    }
+
+    /// Persist piggybacked `x-mynote-min-version` and `x-mynote-latest-version` hints in `local_meta`
+    /// without redundant SQLite writes when unchanged. If `min_version <= current_version`, automatically
+    /// clears any stale `upgrade_required_min_version` gate.
+    pub fn record_remote_version_hints(
+        &self,
+        min_version: Option<&str>,
+        latest_version: Option<&str>,
+    ) -> Result<(), CoreError> {
+        self.record_remote_version_hints_for(min_version, latest_version, env!("CARGO_PKG_VERSION"))
+    }
+
+    pub fn record_remote_version_hints_for(
+        &self,
+        min_version: Option<&str>,
+        latest_version: Option<&str>,
+        current_version: &str,
+    ) -> Result<(), CoreError> {
+        if let Some(norm_min) = min_version.and_then(mynote_core::normalize_semver) {
+            if self.get_local_meta("remote_min_version").as_deref() != Some(norm_min.as_str()) {
+                self.set_local_meta("remote_min_version", &norm_min)?;
+            }
+            if mynote_core::semver_cmp(current_version, &norm_min)
+                .is_some_and(|ord| ord != std::cmp::Ordering::Less)
+            {
+                let _ = self.clear_upgrade_required()?;
+            }
+        }
+        if let Some(norm_latest) = latest_version.and_then(mynote_core::normalize_semver) {
+            if self.get_local_meta("remote_latest_version").as_deref() != Some(norm_latest.as_str()) {
+                self.set_local_meta("remote_latest_version", &norm_latest)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Record D13 `426 CLIENT_UPGRADE_REQUIRED` gate in `local_meta` (`ADR-09`, D13).
+    /// HARD INVARIANT: NEVER erases `device_token` or `DeviceCredentials`!
+    pub fn mark_upgrade_required(&self, min_version: Option<&str>) -> Result<String, CoreError> {
+        self.mark_upgrade_required_for(min_version, env!("CARGO_PKG_VERSION"))
+    }
+
+    pub fn mark_upgrade_required_for(
+        &self,
+        min_version: Option<&str>,
+        current_version: &str,
+    ) -> Result<String, CoreError> {
+        let effective_min = min_version
+            .and_then(mynote_core::normalize_semver)
+            .filter(|m| mynote_core::semver_cmp(m, current_version) == Some(std::cmp::Ordering::Greater))
+            .or_else(|| {
+                self.remote_min_version().filter(|m| {
+                    mynote_core::semver_cmp(m, current_version) == Some(std::cmp::Ordering::Greater)
+                })
+            })
+            .unwrap_or_else(|| next_patch_semver_fallback(current_version));
+
+        if self.get_local_meta("remote_min_version").as_deref() != Some(effective_min.as_str()) {
+            self.set_local_meta("remote_min_version", &effective_min)?;
+        }
+        if self.get_local_meta("upgrade_required_min_version").as_deref() != Some(effective_min.as_str()) {
+            self.set_local_meta("upgrade_required_min_version", &effective_min)?;
+        }
+        Ok(effective_min)
+    }
+
+    /// Automatically clear `upgrade_required_min_version` once `current_version >= upgrade_required_min_version`
+    /// so upgrading the `mynote` binary and restarting immediately resumes sync without re-pairing.
+    pub fn clear_satisfied_upgrade_gate(&self, current_version: &str) -> Result<bool, CoreError> {
+        let Some(raw_min) = self.get_local_meta("upgrade_required_min_version") else {
+            return Ok(false);
+        };
+        let should_clear = match mynote_core::normalize_semver(&raw_min) {
+            Some(norm_min) => mynote_core::semver_cmp(current_version, &norm_min)
+                .is_some_and(|ord| ord != std::cmp::Ordering::Less),
+            None => true,
+        };
+        if should_clear {
+            self.clear_upgrade_required()
+        } else {
+            Ok(false)
+        }
+    }
+
+    pub fn clear_upgrade_required(&self) -> Result<bool, CoreError> {
+        if self.get_local_meta("upgrade_required_min_version").is_none() {
+            return Ok(false);
+        }
+        self.conn
+            .execute(
+                "DELETE FROM local_meta WHERE key = 'upgrade_required_min_version'",
+                [],
+            )
+            .map_err(|e| {
+                CoreError::new(
+                    ErrorCode::IntegrityError,
+                    e.to_string(),
+                    "clear upgrade_required_min_version",
+                )
+            })?;
+        Ok(true)
     }
 
     /// `UnclaimedFresh` predicate (`docs/data-structures.md` §4.1, `F-MT-01`):
@@ -8691,5 +8989,111 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir_rw);
         let _ = std::fs::remove_dir_all(&dir_cw);
+    }
+
+    #[test]
+    fn d13_upgrade_gate_preserves_device_token_self_heals_and_keeps_offline_sync_status_identical() {
+        let uninit_dir = std::env::temp_dir().join(format!("mynote_d13_uninit_probe_{}", now_ms()));
+        let _ = std::fs::remove_dir_all(&uninit_dir);
+        let ro_uninit = LocalStore::read_version_hints_if_initialized(&uninit_dir, "0.6.0");
+        assert!(!ro_uninit.db_exists);
+        assert_eq!(ro_uninit.sync_state, "unconfigured");
+        assert!(
+            !uninit_dir.exists(),
+            "read_version_hints_if_initialized must NEVER create data_dir or mynote.db"
+        );
+
+        let dir = temp_dir("d13_store_gate");
+        let mut store = LocalStore::open(&dir).unwrap();
+
+        // 1. Offline SyncStatusDto must omit all D13 optional fields so G07 stays byte-for-byte identical.
+        let offline_json = serde_json::to_value(store.sync_status().unwrap()).unwrap();
+        let obj = offline_json.as_object().unwrap();
+        assert!(!obj.contains_key("latest_client_version"));
+        assert!(!obj.contains_key("min_client_version"));
+        assert!(!obj.contains_key("update_available"));
+        assert!(!obj.contains_key("upgrade_required"));
+
+        // 2. Install credentials & verify 426 gate NEVER erases device_token and outranks pending_offline.
+        let creds = DeviceCredentials {
+            sync_url: "https://sync.mynote.test".to_string(),
+            device_token: "mnt_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".to_string(),
+            scope: "read-write".to_string(),
+        };
+        store.save_credentials(&creds).unwrap();
+        store
+            .record_remote_version_hints_for(Some("0.1.0"), Some("v0.6.5"), "0.6.0")
+            .unwrap();
+        assert!(store.is_update_available_for("0.6.0"));
+        assert!(store.is_upgrade_required_for("0.6.0").is_none());
+
+        store.mark_upgrade_required_for(Some("v0.7.0"), "0.6.0").unwrap();
+        store
+            .record_remote_version_hints_for(None, Some("0.7.2"), "0.6.0")
+            .unwrap();
+        let _ = store
+            .add_block(
+                "scratch",
+                "written while upgrade gated",
+                Some("text"),
+                None,
+                "human",
+                None,
+            )
+            .unwrap();
+
+        assert_eq!(
+            store.load_credentials().unwrap().unwrap().device_token,
+            creds.device_token,
+            "426 CLIENT_UPGRADE_REQUIRED must NEVER erase device_token"
+        );
+        assert_eq!(store.sync_state_label_for("0.6.0"), "upgrade_required");
+        let st_gated = store.sync_status_for("0.6.0").unwrap();
+        assert_eq!(st_gated.sync_state, "upgrade_required");
+        assert!(st_gated.upgrade_required);
+        assert!(st_gated.update_available);
+        assert_eq!(st_gated.min_client_version.as_deref(), Some("0.7.0"));
+        assert_eq!(st_gated.latest_client_version.as_deref(), Some("0.7.2"));
+
+        // Read-only probe reflects upgrade_required for 0.6.0 and already cleared for 0.7.0 without writing.
+        let ro_old = LocalStore::read_version_hints_if_initialized(&dir, "0.6.0");
+        assert!(ro_old.db_exists);
+        assert_eq!(ro_old.sync_state, "upgrade_required");
+        assert_eq!(ro_old.upgrade_required_min_version.as_deref(), Some("0.7.0"));
+        let ro_new = LocalStore::read_version_hints_if_initialized(&dir, "0.7.0");
+        assert!(ro_new.upgrade_required_min_version.is_none());
+        assert_eq!(ro_new.sync_state, "pending_offline");
+
+        // 3. Pre-release 0.7.0-rc.1 does NOT satisfy 0.7.0, whereas 0.7.0 DOES self-heal!
+        assert!(!store.clear_satisfied_upgrade_gate("0.7.0-rc.1").unwrap());
+        assert_eq!(store.is_upgrade_required_for("0.6.0").as_deref(), Some("0.7.0"));
+        assert!(store.clear_satisfied_upgrade_gate("0.7.0").unwrap());
+        assert!(store.is_upgrade_required_for("0.6.0").is_none());
+        assert_eq!(
+            store.load_credentials().unwrap().unwrap().device_token,
+            creds.device_token
+        );
+
+        // 4. Re-open automatic self-healing when upgrade_required_min_version <= CARGO_PKG_VERSION.
+        store
+            .set_local_meta("upgrade_required_min_version", env!("CARGO_PKG_VERSION"))
+            .unwrap();
+        drop(store);
+        let reopened = LocalStore::open(&dir).unwrap();
+        assert!(
+            reopened.get_local_meta("upgrade_required_min_version").is_none(),
+            "LocalStore::open must automatically self-heal satisfied upgrade_required_min_version"
+        );
+
+        // 5. device_revoked takes top priority over upgrade_required.
+        reopened
+            .mark_upgrade_required_for(Some("99.0.0"), "0.6.0")
+            .unwrap();
+        assert_eq!(reopened.sync_state_label_for("0.6.0"), "upgrade_required");
+        reopened.mark_device_revoked(1_795_000_000_000).unwrap();
+        assert_eq!(reopened.sync_state_label_for("0.6.0"), "device_revoked");
+        drop(reopened);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

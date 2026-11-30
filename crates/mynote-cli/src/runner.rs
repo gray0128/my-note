@@ -230,7 +230,7 @@ fn enforce_cli_exec_plugin_guard(cmd: &Commands) -> Result<(), CoreError> {
     use mynote_core::plugin::ExecScope;
 
     match cmd {
-        Commands::Help { .. } => Ok(()),
+        Commands::Help { .. } | Commands::Version => Ok(()),
         Commands::Vault { .. } => Err(CoreError::new(
             ErrorCode::BlockLocked,
             format!("SEC-10 guard: exec plugin '{pid}' cannot invoke Vault commands"),
@@ -378,6 +378,15 @@ pub(crate) fn load_active_credentials_or_err(
 pub(crate) fn on_relay_err(store: &LocalStore, err: CoreError) -> CoreError {
     if err.code() == ErrorCode::DeviceRevoked {
         let _ = store.mark_device_revoked(now_ms_cli() as i64);
+        let _ = try_send_ipc(
+            store.data_dir(),
+            &LocalIpcRequest::Poke { fast_flush: false },
+            Duration::from_secs(2),
+        );
+    } else if err.code() == ErrorCode::ClientUpgradeRequired {
+        let (min_v, lat_v) = crate::sync_client::extract_upgrade_versions_from_error(&err, None);
+        let _ = store.record_remote_version_hints(min_v.as_deref(), lat_v.as_deref());
+        let _ = store.mark_upgrade_required(min_v.as_deref());
         let _ = try_send_ipc(
             store.data_dir(),
             &LocalIpcRequest::Poke { fast_flush: false },
@@ -693,6 +702,9 @@ fn execute(cli: Cli, mode: OutputMode, started: Instant) -> i32 {
         Commands::Help { topic } => {
             return handle_help(topic.as_deref(), mode, started, quiet);
         }
+        Commands::Version => {
+            return handle_version(&data_dir, mode, started);
+        }
         Commands::Trash {
             action: TrashCommand::Empty,
         } => {
@@ -824,6 +836,7 @@ fn execute(cli: Cli, mode: OutputMode, started: Instant) -> i32 {
             runner_clip::handle_clip(&mut store, action, &actor, non_interactive, mode, started, quiet)
         }
         Commands::Help { .. }
+        | Commands::Version
         | Commands::Restore(_)
         | Commands::Vault { .. }
         | Commands::Daemon(_)
@@ -863,6 +876,85 @@ fn handle_daemon(
         Ok(()) => 0,
         Err(err) => emit_error(&err, mode, empty_meta(started), quiet),
     }
+}
+
+pub fn platform_upgrade_command(platform: &str) -> &'static str {
+    match platform {
+        "windows" => {
+            r#"powershell -NoProfile -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\mynote-task\upgrade.ps1""#
+        }
+        _ => "curl -fsSL https://raw.githubusercontent.com/gray0128/my-note/main/deploy/install.sh | sh",
+    }
+}
+
+fn handle_version(data_dir: &Path, mode: OutputMode, started: Instant) -> i32 {
+    let version = env!("CARGO_PKG_VERSION");
+    let platform = std::env::consts::OS;
+    let arch = std::env::consts::ARCH;
+    let ro = LocalStore::read_version_hints_if_initialized(data_dir, version);
+    let daemon_version = try_send_ipc(data_dir, &LocalIpcRequest::Ping, Duration::from_secs(2))
+        .ok()
+        .flatten()
+        .and_then(|r| r.version);
+    let daemon_version_mismatch = daemon_version.as_deref().is_some_and(|dv| dv != version);
+    let min_client_version = ro
+        .remote_min_version
+        .clone()
+        .or_else(|| ro.upgrade_required_min_version.clone());
+    let latest_client_version = ro.remote_latest_version.clone();
+    let upgrade_required = ro.upgrade_required_min_version.is_some();
+    let update_available = upgrade_required
+        || latest_client_version
+            .as_deref()
+            .is_some_and(|lat| mynote_core::semver_cmp(lat, version) == Some(std::cmp::Ordering::Greater));
+    let upgrade_command = platform_upgrade_command(platform);
+
+    let meta = CliMeta {
+        local_op_count_pending: ro.pending_ops,
+        sync_state: ro.sync_state,
+        redacted_locked_count: ro.redacted_locked_count,
+        duration_ms: started.elapsed().as_millis() as u64,
+    };
+
+    match mode {
+        OutputMode::Json | OutputMode::Jsonl => {
+            emit_json(
+                serde_json::json!({
+                    "version": version,
+                    "platform": platform,
+                    "arch": arch,
+                    "daemon_version": daemon_version,
+                    "daemon_version_mismatch": daemon_version_mismatch,
+                    "latest_client_version": latest_client_version,
+                    "min_client_version": min_client_version,
+                    "update_available": update_available,
+                    "upgrade_required": upgrade_required,
+                    "upgrade_command": upgrade_command,
+                }),
+                meta,
+            );
+        }
+        OutputMode::Human => {
+            println!("mynote {version} ({platform}/{arch})");
+            match &daemon_version {
+                Some(dv) if daemon_version_mismatch => {
+                    println!("daemon: {dv} (version mismatch; restart daemon)");
+                }
+                Some(dv) => println!("daemon: {dv}"),
+                None => println!("daemon: not running"),
+            }
+            if let Some(ref latest) = latest_client_version {
+                println!("latest_client_version: {latest} (update_available={update_available})");
+            }
+            if let Some(ref min_v) = min_client_version {
+                println!("min_client_version: {min_v} (upgrade_required={upgrade_required})");
+            }
+            if upgrade_required || update_available || daemon_version_mismatch {
+                println!("upgrade: {upgrade_command}");
+            }
+        }
+    }
+    0
 }
 
 fn handle_open(data_dir: &Path, mode: OutputMode, started: Instant, quiet: bool) -> i32 {

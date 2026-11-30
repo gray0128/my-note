@@ -1,11 +1,12 @@
 import { DurableObject } from "cloudflare:workers";
-import { buildRecoverMessage, extractBearerToken, hexToBytes, LEGACY_PAIR_ID_RE, PAIR_ID_RE, r2ClipBlobKey, r2HistoryKeysKey, r2LatestKeysKey, r2OpsKey, r2SnapshotKey, routeBearerToken, routePairId, verifyEd25519RecoverSignature, verifyInviteCode, verifySpaceIdMac } from "./space";
+import { buildRecoverMessage, cmpSemver, extractBearerToken, hexToBytes, LEGACY_PAIR_ID_RE, PAIR_ID_RE, parseSemver, r2ClipBlobKey, r2HistoryKeysKey, r2LatestKeysKey, r2OpsKey, r2SnapshotKey, routeBearerToken, routePairId, verifyEd25519RecoverSignature, verifyInviteCode, verifySpaceIdMac } from "./space";
 import { b64ToBytes, bytesEqual, bytesToB64, computeKeysDigest, encodeMna1, encodeMnks, hexEncode, KeyMaterialEntry, KeyRecordWire, randomDeviceId, randomPairId, sha256Hex, ShredMarkState, ShredMarkWire, timingSafeEqualStr, toU8 } from "./wire";
 
 export interface Env {
   SYNC_DO: DurableObjectNamespace<SyncJournalDO>; ARCHIVE_BUCKET: R2Bucket; BOOTSTRAP_TOKEN: string; SPACE_MASTER_SECRET?: string;
   ALLOW_LEGACY_PRIMARY?: string; ASSETS?: Fetcher; DAILY_ARCHIVE_INTERVAL_MS?: string; PAIRING_TTL_MS?: string; T_GRACE_MIN_MS?: string;
   SHRED_BATCH_LIMIT_24H?: string; ALLOW_TEST_HOOKS?: string; CLIP_MAX_ITEMS?: string; CLIP_TTL_MS?: string; CLIP_QUOTA_BYTES?: string;
+  MIN_CLIENT_VERSION?: string; LATEST_CLIENT_VERSION?: string;
 }
 type Scope = "read" | "read+clip" | "clip-write" | "read-write";
 type ClipKind = "text" | "image";
@@ -15,16 +16,12 @@ interface WsMeta { deviceId: string; scope: Scope; }
 interface KeyRecIn { key_id: string; wrap_gen: number; key_record_b64: string; }
 interface ShredMarkIn { mark_id: string; key_id: string; grace_ms: number; requested_by?: string; }
 interface ShredResultOut { key_id: string; state: ShredMarkState; not_before_ms: number | null; }
-export interface DoInspectSnapshot {
-  initialized: boolean; spaceId: string; epoch: string; dbSize: number; userTables: number; alarmAtMs: number | null;
-  challengeMapSize: number; headSeq: number; lastArchiveSeq: number; currentKeysDigest: string; lastArchivedKeysDigest: string;
-}
+export interface DoInspectSnapshot { initialized: boolean; spaceId: string; epoch: string; dbSize: number; userTables: number; alarmAtMs: number | null; challengeMapSize: number; headSeq: number; lastArchiveSeq: number; currentKeysDigest: string; lastArchivedKeysDigest: string; }
 class RelayError extends Error { constructor(public status: number, public code: string, message: string, public retryable = false, public details?: Record<string, unknown>) { super(message); } }
-const jsonRes = (body: unknown, status = 200, extra?: Record<string, string>): Response =>
-  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", ...extra } });
-const errRes = (status: number, code: string, message: string, retryable = false, details?: Record<string, unknown>, extra?: Record<string, string>): Response =>
-  jsonRes({ ok: false, error: { code, message, retryable, ...(details ? { details } : {}) } }, status, extra);
+const jsonRes = (body: unknown, status = 200, extra?: Record<string, string>): Response => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", ...extra } });
+const errRes = (status: number, code: string, message: string, retryable = false, details?: Record<string, unknown>, extra?: Record<string, string>): Response => jsonRes({ ok: false, error: { code, message, retryable, ...(details ? { details } : {}) } }, status, extra);
 const cancelBody = async (req: Request): Promise<void> => { if (req.body && !req.bodyUsed) { try { await req.body.cancel(); } catch { /* ignore */ } } };
+const LEGACY_HEADERLESS_MAX = parseSemver("0.6.0")!;
 const VALID_SCOPES = new Set<string>(["read", "read+clip", "clip-write", "read-write"]);
 const isScope = (v: unknown): v is Scope => typeof v === "string" && VALID_SCOPES.has(v);
 const isClipKind = (v: unknown): v is ClipKind => v === "text" || v === "image";
@@ -124,10 +121,7 @@ export class SyncJournalDO extends DurableObject<Env> {
       if (checkQuota) this.checkDeviceQuota(deviceId);
       this.sql.exec(`DELETE FROM pairing_tickets WHERE device_id = ?`, deviceId);
     }
-    this.sql.exec(
-      `INSERT INTO devices (device_id, device_name, token_sha256_hex, scope, last_pulled_seq, last_seen_at_ms, created_at_ms, claimed_at_ms, revoked_at_ms) VALUES (?, ?, ?, 'read-write', 0, ?, ?, ?, NULL) ON CONFLICT(device_id) DO UPDATE SET device_name=excluded.device_name, token_sha256_hex=excluded.token_sha256_hex, scope='read-write', last_seen_at_ms=excluded.last_seen_at_ms, claimed_at_ms=excluded.claimed_at_ms, revoked_at_ms=NULL`,
-      deviceId, name, tokenHex.toLowerCase(), now, now, now,
-    );
+    this.sql.exec(`INSERT INTO devices (device_id, device_name, token_sha256_hex, scope, last_pulled_seq, last_seen_at_ms, created_at_ms, claimed_at_ms, revoked_at_ms) VALUES (?, ?, ?, 'read-write', 0, ?, ?, ?, NULL) ON CONFLICT(device_id) DO UPDATE SET device_name=excluded.device_name, token_sha256_hex=excluded.token_sha256_hex, scope='read-write', last_seen_at_ms=excluded.last_seen_at_ms, claimed_at_ms=excluded.claimed_at_ms, revoked_at_ms=NULL`, deviceId, name, tokenHex.toLowerCase(), now, now, now);
     return revoked;
   }
 
@@ -144,24 +138,14 @@ export class SyncJournalDO extends DurableObject<Env> {
   async simulateColdRestartForTest(): Promise<DoInspectSnapshot> { this.assertTestHook(); this.initialized = false; this.spaceId = ""; this.epoch = ""; await this.bootProbe(); return this.inspectDoStateForTest(); }
   async simulateWakeupReschedule(): Promise<number | null> { this.assertTestHook(); await this.rescheduleAlarm(this.nowMs()); return this.ctx.storage.getAlarm(); }
   simulatePitrRollback(keepSeq: number, newEpoch?: string): string {
-    this.assertTestHook();
-    if (!this.initialized) this.initSchema("primary");
-    this.ctx.storage.transactionSync(() => {
-      this.sql.exec(`DELETE FROM ops WHERE seq > ?`, keepSeq);
-      this.epoch = newEpoch ?? crypto.randomUUID();
-      this.metaSet("journal_epoch", this.epoch);
-      this.metaSet("last_archive_seq", "0");
-    });
+    this.assertTestHook(); if (!this.initialized) this.initSchema("primary");
+    this.ctx.storage.transactionSync(() => { this.sql.exec(`DELETE FROM ops WHERE seq > ?`, keepSeq); this.epoch = newEpoch ?? crypto.randomUUID(); this.metaSet("journal_epoch", this.epoch); this.metaSet("last_archive_seq", "0"); });
     return this.epoch;
   }
   async inspectDoStateForTest(): Promise<DoInspectSnapshot> {
     this.assertTestHook();
     const userTables = Number(this.sql.exec(`SELECT COUNT(*) AS c FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%'`).toArray()[0]?.c ?? 0);
-    return {
-      initialized: this.initialized, spaceId: this.spaceId, epoch: this.epoch, dbSize: this.sql.databaseSize, userTables, alarmAtMs: await this.ctx.storage.getAlarm(),
-      challengeMapSize: this.challenges.size, headSeq: this.initialized ? this.headSeq() : 0, lastArchiveSeq: this.initialized ? Number(this.metaGet("last_archive_seq") ?? 0) : 0,
-      currentKeysDigest: this.initialized ? this.loadKeyState().digest : "", lastArchivedKeysDigest: this.initialized ? (this.metaGet("last_archived_keys_digest") ?? "") : "",
-    };
+    return { initialized: this.initialized, spaceId: this.spaceId, epoch: this.epoch, dbSize: this.sql.databaseSize, userTables, alarmAtMs: await this.ctx.storage.getAlarm(), challengeMapSize: this.challenges.size, headSeq: this.initialized ? this.headSeq() : 0, lastArchiveSeq: this.initialized ? Number(this.metaGet("last_archive_seq") ?? 0) : 0, currentKeysDigest: this.initialized ? this.loadKeyState().digest : "", lastArchivedKeysDigest: this.initialized ? (this.metaGet("last_archived_keys_digest") ?? "") : "" };
   }
 
   private createTables(): void {
@@ -942,9 +926,7 @@ export class SyncJournalDO extends DurableObject<Env> {
   }
 }
 
-async function readEdgeJson(req: Request, maxBytes = 65_536): Promise<Record<string, unknown> | null> {
-  try { const raw = await req.clone().text(); return raw.length > maxBytes ? null : (JSON.parse(raw) as Record<string, unknown>); } catch { return null; }
-}
+const readEdgeJson = async (req: Request, maxBytes = 65_536): Promise<Record<string, unknown> | null> => { try { const raw = await req.clone().text(); return raw.length > maxBytes ? null : (JSON.parse(raw) as Record<string, unknown>); } catch { return null; } };
 
 export default {
   async fetch(req: Request, env: Env): Promise<Response> {
@@ -957,37 +939,48 @@ export default {
       }
       await cancelBody(req); return errRes(404, "NOT_FOUND", `unknown endpoint ${req.method} ${path}`);
     }
-    const dispatch = (spaceId: string): Promise<Response> => { edgeDoDispatches++; return env.SYNC_DO.get(env.SYNC_DO.idFromName(spaceId)).fetch(req); };
+    const minVer = parseSemver(env.MIN_CLIENT_VERSION), latestVer = parseSemver(env.LATEST_CLIENT_VERSION);
+    const verHdrs: Record<string, string> = { ...(minVer ? { "x-mynote-min-version": minVer.version } : {}), ...(latestVer ? { "x-mynote-latest-version": latestVer.version } : {}) };
+    const rawHdr = req.headers.get("x-mynote-client-version"), rawClient = rawHdr === null ? null : rawHdr.trim(), clientVer = rawClient === null ? null : parseSemver(rawClient);
+    if (rawClient !== null ? (!clientVer || (minVer !== null && cmpSemver(clientVer, minVer) < 0)) : (minVer !== null && cmpSemver(minVer, LEGACY_HEADERLESS_MAX) > 0)) {
+      await cancelBody(req);
+      const msg = rawClient !== null && !clientVer ? `Invalid X-MyNote-Client-Version header${minVer ? `; minimum supported version is ${minVer.version}` : ""}` : `Client upgrade required: minimum supported version is ${minVer!.version}`;
+      return errRes(426, "CLIENT_UPGRADE_REQUIRED", msg, false, { client_version: rawClient, min_version: minVer?.version ?? null, ...(latestVer ? { latest_version: latestVer.version } : {}) }, verHdrs);
+    }
+    const withVer = (res: Response): Response => {
+      if (res.status === 101 || (!minVer && !latestVer)) return res;
+      const h = new Headers(res.headers);
+      if (minVer) h.set("x-mynote-min-version", minVer.version);
+      if (latestVer) h.set("x-mynote-latest-version", latestVer.version);
+      return new Response(res.body, { status: res.status, statusText: res.statusText, headers: h });
+    };
+    const dispatch = async (spaceId: string): Promise<Response> => { edgeDoDispatches++; return withVer(await env.SYNC_DO.get(env.SYNC_DO.idFromName(spaceId)).fetch(req)); };
+    const edgeErr = async (status: number, code: string, message: string): Promise<Response> => { await cancelBody(req); return errRes(status, code, message, false, undefined, verHdrs); };
     const allowLegacy = env.ALLOW_LEGACY_PRIMARY === "1";
 
     if (req.method === "POST" && path === "/v1/spaces/create") {
       const b = await readEdgeJson(req);
-      if (!b || typeof b.invite_code !== "string") { await cancelBody(req); return errRes(400, "INVALID_ARGUMENT", "invite_code required"); }
+      if (!b || typeof b.invite_code !== "string") return edgeErr(400, "INVALID_ARGUMENT", "invite_code required");
       const v = await verifyInviteCode(b.invite_code, env.SPACE_MASTER_SECRET, Date.now());
-      if (!v.ok) { await cancelBody(req); return errRes(v.status, v.code, v.message); }
-      return dispatch(v.spaceId);
+      return v.ok ? dispatch(v.spaceId) : edgeErr(v.status, v.code, v.message);
     }
     if (req.method === "POST" && path === "/v1/devices/pair-claim") {
       const b = await readEdgeJson(req);
-      if (!b) { await cancelBody(req); return errRes(400, "INVALID_ARGUMENT", "invalid JSON body"); }
+      if (!b) return edgeErr(400, "INVALID_ARGUMENT", "invalid JSON body");
       const r = await routePairId(b.pair_id, env.SPACE_MASTER_SECRET, allowLegacy);
-      if (r.kind === "reject") { await cancelBody(req); return errRes(r.status, r.code, r.message); }
-      return dispatch(r.spaceId);
+      return r.kind === "reject" ? edgeErr(r.status, r.code, r.message) : dispatch(r.spaceId);
     }
     if (req.method === "POST" && (path === "/v1/spaces/recover/challenge" || path === "/v1/spaces/recover/bootstrap")) {
       const b = await readEdgeJson(req);
-      if (!b || typeof b.space_id !== "string" || !b.space_id) { await cancelBody(req); return errRes(400, "INVALID_ARGUMENT", "space_id required"); }
+      if (!b || typeof b.space_id !== "string" || !b.space_id) return edgeErr(400, "INVALID_ARGUMENT", "space_id required");
       const sid = await verifySpaceIdMac(b.space_id, env.SPACE_MASTER_SECRET);
-      if (!sid) { await cancelBody(req); return errRes(401, "AUTH_REQUIRED", "invalid space_id MAC"); }
-      return dispatch(sid);
+      return sid ? dispatch(sid) : edgeErr(401, "AUTH_REQUIRED", "invalid space_id MAC");
     }
     if (req.method === "POST" && path === "/v1/devices/bootstrap") {
       const presented = extractBearerToken(req);
-      if (!env.BOOTSTRAP_TOKEN || !timingSafeEqualStr(presented, env.BOOTSTRAP_TOKEN)) { await cancelBody(req); return errRes(401, "AUTH_REQUIRED", "invalid BOOTSTRAP_TOKEN"); }
-      return dispatch("primary");
+      return !env.BOOTSTRAP_TOKEN || !timingSafeEqualStr(presented, env.BOOTSTRAP_TOKEN) ? edgeErr(401, "AUTH_REQUIRED", "invalid BOOTSTRAP_TOKEN") : dispatch("primary");
     }
     const r = await routeBearerToken(extractBearerToken(req), env.SPACE_MASTER_SECRET, allowLegacy);
-    if (r.kind === "reject") { await cancelBody(req); return errRes(r.status, r.code, r.message); }
-    return dispatch(r.spaceId);
+    return r.kind === "reject" ? edgeErr(r.status, r.code, r.message) : dispatch(r.spaceId);
   },
 };
