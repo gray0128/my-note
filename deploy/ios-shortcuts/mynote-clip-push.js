@@ -1243,7 +1243,7 @@
     return new Uint8Array(arr);
   }
 
-  function tryReadLocalFileInput(candidate) {
+  function tryReadLocalFileInput(candidate, fromExplicitFileUrl) {
     if (candidate === null || candidate === undefined || typeof FileManager === "undefined") {
       return null;
     }
@@ -1251,7 +1251,9 @@
       return null;
     }
     let str = String(candidate);
-    if (str.startsWith("file://")) {
+    const hasFileScheme = /^file:\/\//i.test(str);
+    const isExplicitFile = Boolean(fromExplicitFileUrl) || hasFileScheme;
+    if (hasFileScheme) {
       try {
         str = decodeURIComponent(str.replace(/^file:\/\//i, ""));
       } catch {
@@ -1265,13 +1267,22 @@
     if (!fm || typeof fm.fileExists !== "function" || !fm.fileExists(str)) {
       return null;
     }
-    if (str.toLowerCase().endsWith(".svg")) {
+    if (typeof fm.isDirectory === "function" && fm.isDirectory(str)) {
+      return null;
+    }
+    if (isExplicitFile && str.toLowerCase().endsWith(".svg")) {
       argErr("image/svg+xml is blocked; share SVG as plain text");
     }
-    const rawData =
-      typeof Data !== "undefined" && typeof Data.fromFile === "function"
-        ? Data.fromFile(str)
-        : fm.read(str);
+    let rawData = null;
+    try {
+      rawData =
+        typeof Data !== "undefined" && typeof Data.fromFile === "function"
+          ? Data.fromFile(str)
+          : fm.read(str);
+    } catch (err) {
+      if (isExplicitFile) throw err;
+      return null;
+    }
     if (!rawData) return null;
     const bytes = dataToUint8Array(rawData);
     const detected = detectBitmapMimeFromMagic(bytes);
@@ -1290,6 +1301,9 @@
         }
       }
       return { kind: "image", bytes, mime: detected, width, height };
+    }
+    if (!isExplicitFile) {
+      return null;
     }
     return { kind: "text", text: rawData.toRawString() || "" };
   }
@@ -1358,9 +1372,9 @@
     // 1. Check Shortcuts / Share Sheet image or file input (including file path passed via `args.shortcutParameter`)
     const fileFromUrls =
       typeof args !== "undefined" && args.fileURLs && args.fileURLs.length > 0
-        ? tryReadLocalFileInput(args.fileURLs[0])
+        ? tryReadLocalFileInput(args.fileURLs[0], true)
         : null;
-    const fileFromParam = !fileFromUrls && param !== null && param !== undefined ? tryReadLocalFileInput(param) : null;
+    const fileFromParam = !fileFromUrls && param !== null && param !== undefined ? tryReadLocalFileInput(param, false) : null;
     const localFile = fileFromUrls || fileFromParam;
 
     if (localFile) {
