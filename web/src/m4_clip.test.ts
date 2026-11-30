@@ -1,5 +1,15 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { MyNoteApp } from "./app";
+import {
+  CLIP_DEVICE_NAMES_STORAGE_KEY,
+  CLIP_DRAWER_DEFAULT_WIDTH,
+  CLIP_DRAWER_MAX_VIEWPORT_RATIO,
+  CLIP_DRAWER_MAX_WIDTH,
+  CLIP_DRAWER_MIN_WIDTH,
+  CLIP_DRAWER_WIDTH_STORAGE_KEY,
+  ClipDrawerController,
+} from "./components/clipDrawer";
+import { formatDeviceName } from "./i18n";
 import { MobilePwaApp } from "./pwa/pwaApp";
 import type { LocalApiClient } from "./api";
 import type {
@@ -7,6 +17,7 @@ import type {
   BootstrapResponse,
   BufferDto,
   ClipItemDto,
+  DeviceInfoDto,
   LocalWsFrame,
   SyncStatusDto,
 } from "./types";
@@ -1760,5 +1771,453 @@ describe("M4a-4: Desktop Clipboard UI, Mobile PWA Clipboard/IDB v2/ShareTarget, 
     expect(requestsSent[0].method).toBe("PUT");
     expect(requestsSent[0].url).toBe("https://note.example.com/v1/clip/blob");
     expect(shortcutOutput).toMatch(/^已发送 image\/png \(/);
+  });
+
+  it("12. ClipDrawer resizable width (#119): pointer drag, min/max viewport clamping, keyboard & dblclick reset, localStorage persistence, and zero inline [style] attributes", async () => {
+    const origInnerWidth = window.innerWidth;
+    Object.defineProperty(window, "innerWidth", {
+      value: 1400,
+      configurable: true,
+      writable: true,
+    });
+
+    try {
+      const { api } = makeDesktopClipMockApi([]);
+      const standalone = new ClipDrawerController(api, {
+        getActiveBufferId: () => null,
+        onBlockPromoted: () => {},
+        onFeedback: () => {},
+        onError: () => {},
+      });
+      document.body.appendChild(standalone.element);
+      await standalone.open();
+
+      const resizer = standalone.element.querySelector<HTMLButtonElement>(
+        '[data-testid="clip-drawer-resizer"]',
+      )!;
+      expect(resizer).not.toBeNull();
+      expect(standalone.element.firstElementChild).toBe(resizer);
+      expect(resizer.getAttribute("aria-label")).toBeTruthy();
+      expect(resizer.title).toBeTruthy();
+      expect(standalone.getDrawerWidth()).toBe(CLIP_DRAWER_DEFAULT_WIDTH);
+      expect(standalone.element.dataset.drawerWidth).toBe("400");
+
+      // Pointer drag left from 400 -> 540 (startX=900 -> clientX=760 => delta=+140)
+      resizer.dispatchEvent(
+        new PointerEvent("pointerdown", { bubbles: true, button: 0, clientX: 900, pointerId: 1 }),
+      );
+      expect(standalone.element.classList.contains("is-resizing")).toBe(true);
+      expect(resizer.classList.contains("is-resizing")).toBe(true);
+
+      window.dispatchEvent(
+        new PointerEvent("pointermove", { bubbles: true, clientX: 760, pointerId: 1 }),
+      );
+      expect(standalone.getDrawerWidth()).toBe(540);
+      expect(standalone.element.dataset.drawerWidth).toBe("540");
+
+      window.dispatchEvent(
+        new PointerEvent("pointerup", { bubbles: true, clientX: 760, pointerId: 1 }),
+      );
+      expect(standalone.element.classList.contains("is-resizing")).toBe(false);
+      expect(resizer.classList.contains("is-resizing")).toBe(false);
+      expect(localStorage.getItem(CLIP_DRAWER_WIDTH_STORAGE_KEY)).toBe("540");
+
+      // Clamp at min width (360) when dragging far right
+      resizer.dispatchEvent(
+        new PointerEvent("pointerdown", { bubbles: true, button: 0, clientX: 760, pointerId: 2 }),
+      );
+      window.dispatchEvent(
+        new PointerEvent("pointermove", { bubbles: true, clientX: 1200, pointerId: 2 }),
+      );
+      window.dispatchEvent(
+        new PointerEvent("pointerup", { bubbles: true, clientX: 1200, pointerId: 2 }),
+      );
+      expect(standalone.getDrawerWidth()).toBe(CLIP_DRAWER_MIN_WIDTH);
+      expect(standalone.element.dataset.drawerWidth).toBe("360");
+      expect(localStorage.getItem(CLIP_DRAWER_WIDTH_STORAGE_KEY)).toBe("360");
+
+      // Clamp at viewport max (Math.min(860, Math.floor(1000 * 0.65)) === 650)
+      Object.defineProperty(window, "innerWidth", {
+        value: 1000,
+        configurable: true,
+        writable: true,
+      });
+      resizer.dispatchEvent(
+        new PointerEvent("pointerdown", { bubbles: true, button: 0, clientX: 800, pointerId: 3 }),
+      );
+      window.dispatchEvent(
+        new PointerEvent("pointermove", { bubbles: true, clientX: 100, pointerId: 3 }),
+      );
+      window.dispatchEvent(
+        new PointerEvent("pointerup", { bubbles: true, clientX: 100, pointerId: 3 }),
+      );
+      const expectedViewportCap = Math.min(
+        CLIP_DRAWER_MAX_WIDTH,
+        Math.floor(1000 * CLIP_DRAWER_MAX_VIEWPORT_RATIO),
+      );
+      expect(expectedViewportCap).toBe(650);
+      expect(standalone.getDrawerWidth()).toBe(650);
+      expect(localStorage.getItem(CLIP_DRAWER_WIDTH_STORAGE_KEY)).toBe("650");
+
+      // Wide viewport clamps at hard max (860)
+      Object.defineProperty(window, "innerWidth", {
+        value: 1600,
+        configurable: true,
+        writable: true,
+      });
+      resizer.dispatchEvent(
+        new PointerEvent("pointerdown", { bubbles: true, button: 0, clientX: 900, pointerId: 4 }),
+      );
+      window.dispatchEvent(
+        new PointerEvent("pointermove", { bubbles: true, clientX: 200, pointerId: 4 }),
+      );
+      window.dispatchEvent(
+        new PointerEvent("pointerup", { bubbles: true, clientX: 200, pointerId: 4 }),
+      );
+      expect(standalone.getDrawerWidth()).toBe(CLIP_DRAWER_MAX_WIDTH);
+
+      // Shrinking window re-clamps live width on window resize
+      Object.defineProperty(window, "innerWidth", {
+        value: 900,
+        configurable: true,
+        writable: true,
+      });
+      window.dispatchEvent(new Event("resize"));
+      expect(standalone.getDrawerWidth()).toBe(Math.floor(900 * CLIP_DRAWER_MAX_VIEWPORT_RATIO));
+
+      // Double-click resets width to default 400
+      Object.defineProperty(window, "innerWidth", {
+        value: 1400,
+        configurable: true,
+        writable: true,
+      });
+      resizer.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true }));
+      expect(standalone.getDrawerWidth()).toBe(CLIP_DRAWER_DEFAULT_WIDTH);
+      expect(standalone.element.dataset.drawerWidth).toBe("400");
+      expect(localStorage.getItem(CLIP_DRAWER_WIDTH_STORAGE_KEY)).toBe("400");
+
+      // Keyboard ArrowLeft (+24), ArrowRight (-24), and Home (reset to 400)
+      resizer.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true, cancelable: true }));
+      resizer.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true, cancelable: true }));
+      expect(standalone.getDrawerWidth()).toBe(448);
+      expect(localStorage.getItem(CLIP_DRAWER_WIDTH_STORAGE_KEY)).toBe("448");
+
+      resizer.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true }));
+      expect(standalone.getDrawerWidth()).toBe(424);
+      expect(localStorage.getItem(CLIP_DRAWER_WIDTH_STORAGE_KEY)).toBe("424");
+
+      resizer.dispatchEvent(new KeyboardEvent("keydown", { key: "Home", bubbles: true, cancelable: true }));
+      expect(standalone.getDrawerWidth()).toBe(400);
+
+      // Persist custom width (520) and verify fresh MyNoteApp & ClipDrawerController restore it with ZERO [style]
+      resizer.dispatchEvent(
+        new PointerEvent("pointerdown", { bubbles: true, button: 0, clientX: 800, pointerId: 5 }),
+      );
+      window.dispatchEvent(
+        new PointerEvent("pointermove", { bubbles: true, clientX: 680, pointerId: 5 }),
+      );
+      window.dispatchEvent(
+        new PointerEvent("pointerup", { bubbles: true, clientX: 680, pointerId: 5 }),
+      );
+      expect(standalone.getDrawerWidth()).toBe(520);
+      expect(standalone.element.querySelectorAll("[style]").length).toBe(0);
+      standalone.destroy();
+      standalone.element.remove();
+
+      const reloaded = new ClipDrawerController(api, {
+        getActiveBufferId: () => null,
+        onBlockPromoted: () => {},
+        onFeedback: () => {},
+        onError: () => {},
+      });
+      expect(reloaded.getDrawerWidth()).toBe(520);
+      expect(reloaded.element.dataset.drawerWidth).toBe("520");
+      reloaded.destroy();
+
+      const root = document.getElementById("app")!;
+      const app = new MyNoteApp(root, api);
+      await app.start();
+      root.querySelector<HTMLButtonElement>('[data-testid="clip-inbox-btn"]')!.click();
+      await new Promise((r) => setTimeout(r, 20));
+
+      const appDrawer = root.querySelector<HTMLElement>('[data-testid="clip-drawer"]')!;
+      expect(appDrawer.classList.contains("hidden")).toBe(false);
+      expect(appDrawer.dataset.drawerWidth).toBe("520");
+      expect(appDrawer.querySelectorAll("[style]").length).toBe(0);
+      expect(
+        Array.from(root.querySelectorAll("[style]")).filter((el) => !el.closest(".cm-editor")).length,
+      ).toBe(0);
+      expect(root.querySelectorAll("style").length).toBe(0);
+
+      app.destroy();
+    } finally {
+      Object.defineProperty(window, "innerWidth", {
+        value: origInnerWidth,
+        configurable: true,
+        writable: true,
+      });
+    }
+  });
+
+  it("13. ClipDrawer device name display & hover tooltips (#119): known device names, unknown fallback, separate raw device_id & ISO time tooltips, live rename sync, and unpaired/offline guards", async () => {
+    const t1 = 1764200010000;
+    const t2 = 1764200009000;
+    const t3 = 1764200008000;
+    const initialClips: ClipItemDto[] = [
+      {
+        clip_id: "01CLIPDEV00000000000000001",
+        clip_kid: "01CKID00000000000000000001",
+        device_id: "xvynjks39zwvpd8x",
+        kind: "text",
+        mime: "text/plain",
+        source_mode: "explicit",
+        created_at_ms: t1,
+        expires_at_ms: t1 + 86_400_000,
+        text_preview: "Copied from MacMini",
+        has_blob: false,
+        blob_bytes: null,
+        blob_sha256: null,
+        width: null,
+        height: null,
+        thumb_mime: null,
+        thumb_data_url: null,
+        cached_locally: true,
+      },
+      {
+        clip_id: "01CLIPDEV00000000000000002",
+        clip_kid: "01CKID00000000000000000001",
+        device_id: "dev_iphone00000001",
+        kind: "text",
+        mime: "text/plain",
+        source_mode: "explicit",
+        created_at_ms: t2,
+        expires_at_ms: t2 + 86_400_000,
+        text_preview: "Copied from iPhone",
+        has_blob: false,
+        blob_bytes: null,
+        blob_sha256: null,
+        width: null,
+        height: null,
+        thumb_mime: null,
+        thumb_data_url: null,
+        cached_locally: true,
+      },
+      {
+        clip_id: "01CLIPDEV00000000000000003",
+        clip_kid: "01CKID00000000000000000001",
+        device_id: "unknown_dev_xyz123",
+        kind: "text",
+        mime: "text/plain",
+        source_mode: "explicit",
+        created_at_ms: t3,
+        expires_at_ms: t3 + 86_400_000,
+        text_preview: "Copied from unlisted device",
+        has_blob: false,
+        blob_bytes: null,
+        blob_sha256: null,
+        width: null,
+        height: null,
+        thumb_mime: null,
+        thumb_data_url: null,
+        cached_locally: true,
+      },
+    ];
+
+    let devicesList: DeviceInfoDto[] = [
+      {
+        device_id: "xvynjks39zwvpd8x",
+        device_name: "MacMini",
+        scope: "read-write",
+        status: "active",
+        online: true,
+        is_current: true,
+        pending_ticket_expires_at_ms: null,
+        last_pulled_seq: 1,
+        last_seen_at_ms: t1,
+        created_at_ms: t1 - 10_000,
+        claimed_at_ms: t1 - 10_000,
+        revoked_at_ms: null,
+      },
+      {
+        device_id: "dev_iphone00000001",
+        device_name: "iPhone 16 Pro",
+        scope: "read+clip",
+        status: "active",
+        online: false,
+        is_current: false,
+        pending_ticket_expires_at_ms: null,
+        last_pulled_seq: 1,
+        last_seen_at_ms: t2,
+        created_at_ms: t2 - 10_000,
+        claimed_at_ms: t2 - 10_000,
+        revoked_at_ms: null,
+      },
+    ];
+
+    let listDevicesCalls = 0;
+    const { api } = makeDesktopClipMockApi(initialClips);
+    api.listDevices = async () => {
+      listDevicesCalls++;
+      return {
+        current_device_id: "xvynjks39zwvpd8x",
+        space_id: "sp_test119",
+        space_locator: null,
+        sync_url: "https://sync.example.com",
+        sync_state: "synced",
+        unclaimed_fresh: false,
+        devices: [...devicesList],
+        space_quota: null,
+      };
+    };
+    api.prepareDeviceAction = async () => ({
+      confirm_nonce: "nonce_rename_119",
+      expires_in_ms: 60_000,
+      expires_at_ms: Date.now() + 60_000,
+      summary: { description: "Rename device" },
+    });
+    api.commitDeviceAction = async () => {
+      devicesList = devicesList.map((d) =>
+        d.device_id === "xvynjks39zwvpd8x" ? { ...d, device_name: "MacMini Studio" } : d,
+      );
+      return {
+        action: "rename",
+        device_id: "xvynjks39zwvpd8x",
+        device_name: "MacMini Studio",
+      };
+    };
+
+    const errors: unknown[] = [];
+    const standalone = new ClipDrawerController(api, {
+      getActiveBufferId: () => null,
+      onBlockPromoted: () => {},
+      onFeedback: () => {},
+      onError: (err) => errors.push(err),
+    });
+    document.body.appendChild(standalone.element);
+    await standalone.open();
+    await new Promise((r) => setTimeout(r, 15));
+
+    expect(listDevicesCalls).toBe(1);
+    expect(errors.length).toBe(0);
+
+    const devEl1 = standalone.element.querySelector<HTMLElement>(
+      '[data-testid="clip-item-device-01CLIPDEV00000000000000001"]',
+    )!;
+    const devEl2 = standalone.element.querySelector<HTMLElement>(
+      '[data-testid="clip-item-device-01CLIPDEV00000000000000002"]',
+    )!;
+    const devEl3 = standalone.element.querySelector<HTMLElement>(
+      '[data-testid="clip-item-device-01CLIPDEV00000000000000003"]',
+    )!;
+
+    expect(devEl1.textContent).toBe("MacMini");
+    expect(devEl1.title).toBe("xvynjks39zwvpd8x");
+    expect(devEl2.textContent).toBe("iPhone 16 Pro");
+    expect(devEl2.title).toBe("dev_iphone00000001");
+    expect(devEl3.textContent).toBe(formatDeviceName("unknown_dev_xyz123"));
+    expect(devEl3.title).toBe("unknown_dev_xyz123");
+
+    const timeEl1 = standalone.element.querySelector<HTMLTimeElement>(
+      '[data-testid="clip-item-time-01CLIPDEV00000000000000001"]',
+    )!;
+    const iso1 = new Date(t1).toISOString();
+    expect(timeEl1.tagName.toLowerCase()).toBe("time");
+    expect(timeEl1.dateTime).toBe(iso1);
+    expect(timeEl1.title).toBe(iso1);
+
+    const origin1 = devEl1.parentElement!;
+    expect(origin1.classList.contains("clip-meta-origin")).toBe(true);
+    expect(origin1.title).toBe("");
+    expect(origin1.textContent).toBe(`MacMini · ${timeEl1.textContent}`);
+
+    // Direct updateDeviceNames immediately updates rendered label & persists to localStorage
+    standalone.updateDeviceNames([{ device_id: "dev_iphone00000001", device_name: "Work iPhone" }]);
+    expect(
+      standalone.element.querySelector<HTMLElement>(
+        '[data-testid="clip-item-device-01CLIPDEV00000000000000002"]',
+      )!.textContent,
+    ).toBe("Work iPhone");
+    expect(JSON.parse(localStorage.getItem(CLIP_DEVICE_NAMES_STORAGE_KEY) ?? "{}")).toMatchObject({
+      xvynjks39zwvpd8x: "MacMini",
+      dev_iphone00000001: "Work iPhone",
+    });
+
+    standalone.destroy();
+    standalone.element.remove();
+
+    // Full MyNoteApp integration: DevicesModal rename updates open ClipDrawer immediately
+    const root = document.getElementById("app")!;
+    const app = new MyNoteApp(root, api);
+    await app.start();
+    root.querySelector<HTMLButtonElement>('[data-testid="clip-inbox-btn"]')!.click();
+    await new Promise((r) => setTimeout(r, 20));
+
+    expect(
+      root.querySelector<HTMLElement>(
+        '[data-testid="clip-item-device-01CLIPDEV00000000000000001"]',
+      )!.textContent,
+    ).toBe("MacMini");
+
+    app.openDevicesModal();
+    await new Promise((r) => setTimeout(r, 20));
+    root.querySelector<HTMLButtonElement>('[data-testid="device-rename-xvynjks39zwvpd8x"]')!.click();
+    const renameInput = root.querySelector<HTMLInputElement>(
+      '[data-testid="device-rename-input-xvynjks39zwvpd8x"]',
+    )!;
+    renameInput.value = "MacMini Studio";
+    renameInput.dispatchEvent(new Event("input", { bubbles: true }));
+    root.querySelector<HTMLButtonElement>('[data-testid="device-rename-save-xvynjks39zwvpd8x"]')!.click();
+    await new Promise((r) => setTimeout(r, 30));
+
+    const renamedDevEl = root.querySelector<HTMLElement>(
+      '[data-testid="clip-item-device-01CLIPDEV00000000000000001"]',
+    )!;
+    expect(renamedDevEl.textContent).toBe("MacMini Studio");
+    expect(renamedDevEl.title).toBe("xvynjks39zwvpd8x");
+    expect(
+      Array.from(root.querySelectorAll("[style]")).filter((el) => !el.closest(".cm-editor")).length,
+    ).toBe(0);
+    app.destroy();
+
+    // Unpaired / local-only / 426 gate skips listDevices, and offline failure never triggers onError
+    localStorage.removeItem(CLIP_DEVICE_NAMES_STORAGE_KEY);
+    let gatedCalls = 0;
+    const failingApi: LocalApiClient = {
+      ...api,
+      async listDevices() {
+        gatedCalls++;
+        throw new Error("offline");
+      },
+    };
+    const gatedErrors: unknown[] = [];
+    const gated = new ClipDrawerController(failingApi, {
+      getActiveBufferId: () => null,
+      onBlockPromoted: () => {},
+      onFeedback: () => {},
+      onError: (err) => gatedErrors.push(err),
+      canFetchDevices: () => false,
+    });
+    await gated.open();
+    await new Promise((r) => setTimeout(r, 15));
+    expect(gatedCalls).toBe(0);
+    gated.destroy();
+
+    const offlineDrawer = new ClipDrawerController(failingApi, {
+      getActiveBufferId: () => null,
+      onBlockPromoted: () => {},
+      onFeedback: () => {},
+      onError: (err) => gatedErrors.push(err),
+      canFetchDevices: () => true,
+    });
+    await offlineDrawer.open();
+    await new Promise((r) => setTimeout(r, 15));
+    expect(gatedCalls).toBe(1);
+    expect(gatedErrors.length).toBe(0);
+    expect(
+      offlineDrawer.element.querySelector<HTMLElement>(
+        '[data-testid="clip-item-device-01CLIPDEV00000000000000001"]',
+      )!.textContent,
+    ).toBe(formatDeviceName("xvynjks39zwvpd8x"));
+    offlineDrawer.destroy();
   });
 });

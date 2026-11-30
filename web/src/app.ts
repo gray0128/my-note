@@ -749,6 +749,11 @@ export class MyNoteApp {
       onError: (err) => this.handleErr(err),
       onCountChange: (count) => this.updateClipCount(count),
       onOpenChange: (open) => this.syncClipBtnState(open),
+      canFetchDevices: () => {
+        const state: string = this.syncStatus?.sync_state ?? "";
+        if (this.syncStatus?.upgrade_required) return false;
+        return !["unconfigured", "local_only", "device_revoked", "upgrade_required"].includes(state);
+      },
     });
 
     const workspaceMain = document.createElement("div");
@@ -941,6 +946,7 @@ export class MyNoteApp {
       getPlatform: () => this.getEffectivePlatform(),
       onSyncNow: () => this.triggerSyncNow(),
       onSpaceJoined: () => this.reloadAfterSpaceOnboarding(),
+      onDevicesUpdated: (devices) => this.clipDrawer.updateDeviceNames(devices),
       showToast: (msg, isError) => this.showToast(msg, isError),
     });
 

@@ -2663,8 +2663,62 @@ body {
 /* ---------- M4 Cross-Device Clipboard Drawer ---------- */
 
 .clip-drawer {
-  width: 400px;
-  max-width: 45vw;
+  position: relative;
+  width: var(--clip-drawer-width, 400px);
+  min-width: 360px;
+  max-width: min(860px, 65vw);
+}
+
+.clip-drawer.is-resizing {
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.clip-drawer-resizer {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: -3px;
+  width: 7px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  cursor: col-resize;
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+  z-index: 5;
+}
+
+.clip-drawer-resizer:focus-visible {
+  outline: none;
+}
+
+.clip-drawer-resizer::after {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: 2px;
+  width: 2px;
+  background: transparent;
+  transition: background-color 120ms ease-out;
+}
+
+.clip-drawer-resizer:hover::after,
+.clip-drawer-resizer:focus-visible::after,
+.clip-drawer-resizer.is-resizing::after {
+  background: var(--accent);
+}
+
+@media (max-width: 760px) {
+  .clip-drawer {
+    width: 100%;
+    min-width: 0;
+    max-width: none;
+  }
+
+  .clip-drawer-resizer {
+    display: none;
+  }
 }
 
 .clip-drawer-title-group {
@@ -2943,19 +2997,49 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
+.clip-meta-origin {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.clip-meta-device {
+  color: var(--text-secondary);
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 200px;
+}
+
+.clip-meta-sep {
+  white-space: pre;
+  flex-shrink: 0;
+}
+
+.clip-meta-time {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
 .clip-text-preview {
   margin: 0;
+  width: 100%;
+  box-sizing: border-box;
   padding: 7px 9px;
   border-radius: 5px;
   background: var(--bg-inset);
   font-family: var(--mono);
   font-size: 12px;
   line-height: 1.45;
+  tab-size: 2;
   color: var(--text);
   white-space: pre-wrap;
-  word-break: break-word;
+  overflow-wrap: anywhere;
   display: -webkit-box;
-  -webkit-line-clamp: 4;
+  -webkit-line-clamp: 6;
+  line-clamp: 6;
   -webkit-box-orient: vertical;
   overflow: hidden;
 }

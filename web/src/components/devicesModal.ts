@@ -102,6 +102,7 @@ export interface DevicesModalOptions {
   readonly getPlatform?: () => string | undefined;
   readonly onSyncNow: () => Promise<void>;
   readonly onSpaceJoined?: () => Promise<void>;
+  readonly onDevicesUpdated?: (devices: readonly Pick<DeviceInfoDto, "device_id" | "device_name">[]) => void;
   readonly showToast: (msg: string, isError?: boolean) => void;
 }
 
@@ -416,6 +417,7 @@ export class DevicesModalController {
       this.modeState = "ready";
       this.errorDetails = null;
       this.errorMessage = null;
+      this.opts.onDevicesUpdated?.(res.devices);
     } catch (e) {
       if (seq !== this.loadSeq) return;
       this.data = null;
@@ -1780,6 +1782,7 @@ export class DevicesModalController {
       this.renamingDeviceId = null;
       this.renameDraft = "";
       if (res.action === "rename") {
+        this.opts.onDevicesUpdated?.([{ device_id: res.device_id, device_name: res.device_name }]);
         this.opts.showToast(t("devices.toastRenamed", { name: res.device_name }));
       }
       await this.refresh();
