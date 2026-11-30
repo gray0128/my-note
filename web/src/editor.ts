@@ -314,6 +314,7 @@ export class BlockStreamController {
   private activeFindQuery = "";
   private activeFindHit: { blockId: string; from: number; to: number } | null = null;
   private openOverflow: OverflowMenuState | null = null;
+  private submenuCloseTimer: number | null = null;
   private streamAddBtnEl: HTMLButtonElement | null = null;
   private streamShortcutHintsEl: HTMLElement | null = null;
 
@@ -366,14 +367,81 @@ export class BlockStreamController {
   private onDocKeyDown = (ev: KeyboardEvent): void => {
     if (ev.key === "Escape" && this.openOverflow) {
       ev.preventDefault();
+      if (this.closeSubmenusInMenu(this.openOverflow.menu, true)) {
+        ev.stopPropagation();
+        return;
+      }
       this.closeOpenOverflow(true);
     }
   };
+
+  private clearSubmenuCloseTimer(): void {
+    if (this.submenuCloseTimer !== null) {
+      window.clearTimeout(this.submenuCloseTimer);
+      this.submenuCloseTimer = null;
+    }
+  }
+
+  private closeSubmenusInMenu(menuRoot: ParentNode, restoreTriggerFocus: boolean): boolean {
+    this.clearSubmenuCloseTimer();
+    let closedAny = false;
+    for (const sub of Array.from(menuRoot.querySelectorAll<HTMLElement>(".block-plugins-submenu.is-open"))) {
+      sub.classList.remove("is-open");
+      closedAny = true;
+      const anchor = sub.closest(".menu-submenu-anchor");
+      const trig = anchor?.querySelector<HTMLButtonElement>(".menu-submenu-trigger");
+      if (trig) {
+        trig.setAttribute("aria-expanded", "false");
+        if (restoreTriggerFocus) {
+          trig.focus({ preventScroll: true });
+        }
+      }
+    }
+    if (!closedAny) {
+      for (const trig of Array.from(menuRoot.querySelectorAll<HTMLElement>('.menu-submenu-trigger[aria-expanded="true"]'))) {
+        trig.setAttribute("aria-expanded", "false");
+      }
+    }
+    return closedAny;
+  }
+
+  private getEnabledMenuItemsForList(listEl: HTMLElement): HTMLButtonElement[] {
+    return Array.from(listEl.querySelectorAll<HTMLButtonElement>("button.menu-item")).filter(
+      (btn) =>
+        btn.closest(".menu-list") === listEl &&
+        !btn.disabled &&
+        btn.getAttribute("aria-disabled") !== "true",
+    );
+  }
+
+  private navigateMenuList(ev: KeyboardEvent, listEl: HTMLElement): boolean {
+    if (ev.key !== "ArrowDown" && ev.key !== "ArrowUp" && ev.key !== "Home" && ev.key !== "End") {
+      return false;
+    }
+    ev.preventDefault();
+    ev.stopPropagation();
+    const items = this.getEnabledMenuItemsForList(listEl);
+    if (items.length === 0) return true;
+    const curIdx = document.activeElement instanceof HTMLButtonElement ? items.indexOf(document.activeElement) : -1;
+    let nextIdx = 0;
+    if (ev.key === "Home") {
+      nextIdx = 0;
+    } else if (ev.key === "End") {
+      nextIdx = items.length - 1;
+    } else if (ev.key === "ArrowDown") {
+      nextIdx = curIdx < 0 ? 0 : (curIdx + 1) % items.length;
+    } else {
+      nextIdx = curIdx < 0 ? items.length - 1 : (curIdx - 1 + items.length) % items.length;
+    }
+    items[nextIdx]?.focus({ preventScroll: true });
+    return true;
+  }
 
   private closeOpenOverflow(restoreFocus: boolean): void {
     const cur = this.openOverflow;
     if (!cur) return;
     this.openOverflow = null;
+    this.closeSubmenusInMenu(cur.menu, false);
     if (cur.supportsPopover) {
       try {
         if (cur.menu.matches(":popover-open")) {
@@ -1006,6 +1074,7 @@ export class BlockStreamController {
 
   destroy(): void {
     this.closeOpenOverflow(false);
+    this.clearSubmenuCloseTimer();
     document.removeEventListener("pointerdown", this.onDocPointerDown);
     document.removeEventListener("keydown", this.onDocKeyDown);
     this.container.removeEventListener("click", this.onContainerClick);
@@ -1093,6 +1162,20 @@ export class BlockStreamController {
         copyRichBtn.title = t("block.copyRichTitle");
         const labelSpan = copyRichBtn.querySelector<HTMLElement>(".menu-item-label");
         if (labelSpan) labelSpan.textContent = t("block.copyRich");
+      }
+
+      const pluginSlot = card.querySelector<HTMLElement>(".plugin-actions-slot");
+      if (pluginSlot && pluginSlot.childElementCount > 0) {
+        const wasSubOpen = Boolean(pluginSlot.querySelector(".block-plugins-submenu.is-open"));
+        this.populatePluginActionsSlot(pluginSlot, block.id);
+        if (wasSubOpen) {
+          const nextSub = pluginSlot.querySelector<HTMLElement>(".block-plugins-submenu");
+          const nextTrig = pluginSlot.querySelector<HTMLButtonElement>(".menu-submenu-trigger");
+          if (nextSub && nextTrig) {
+            nextSub.classList.add("is-open");
+            nextTrig.setAttribute("aria-expanded", "true");
+          }
+        }
       }
 
       for (const btn of Array.from(card.querySelectorAll<HTMLButtonElement>(".block-header-right button[data-action]"))) {
@@ -1944,6 +2027,27 @@ export class BlockStreamController {
       ),
     );
 
+    menuList.addEventListener("pointerover", (ev) => {
+      if (!(ev.target instanceof Element)) return;
+      const item = ev.target.closest(".menu-item");
+      if (item && menuList.contains(item) && !item.closest(".menu-submenu-anchor")) {
+        this.closeSubmenusInMenu(menuEl, false);
+      }
+    });
+
+    menuList.addEventListener("keydown", (ev) => {
+      if (this.navigateMenuList(ev, menuList)) {
+        if (
+          !(
+            document.activeElement instanceof HTMLElement &&
+            document.activeElement.classList.contains("menu-submenu-trigger")
+          )
+        ) {
+          this.closeSubmenusInMenu(menuEl, false);
+        }
+      }
+    });
+
     menuEl.appendChild(menuList);
 
     const supportsPopover =
@@ -1961,15 +2065,13 @@ export class BlockStreamController {
         if (opened) {
           this.openOverflow = { anchor: moreAnchor, trigger: moreBtn, menu: menuEl, supportsPopover };
         } else if (this.openOverflow?.menu === menuEl) {
+          this.closeSubmenusInMenu(menuEl, false);
           this.openOverflow = null;
         }
       });
     }
 
-    moreBtn.addEventListener("click", () => {
-      const isSameOpen = this.openOverflow?.menu === menuEl;
-      this.closeOpenOverflow(false);
-      if (isSameOpen) return;
+    const openOverflowMenu = (): void => {
       this.populatePluginActionsSlot(pluginActionsSlot, block.id);
       if (supportsPopover) {
         try {
@@ -1984,6 +2086,25 @@ export class BlockStreamController {
         menuEl.classList.add("is-open");
         moreBtn.setAttribute("aria-expanded", "true");
         this.openOverflow = { anchor: moreAnchor, trigger: moreBtn, menu: menuEl, supportsPopover };
+      }
+    };
+
+    moreBtn.addEventListener("click", () => {
+      const isSameOpen = this.openOverflow?.menu === menuEl;
+      this.closeOpenOverflow(false);
+      if (isSameOpen) return;
+      openOverflowMenu();
+    });
+
+    moreBtn.addEventListener("keydown", (ev) => {
+      if (ev.key === "ArrowDown") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (this.openOverflow?.menu !== menuEl) {
+          this.closeOpenOverflow(false);
+          openOverflowMenu();
+        }
+        this.getEnabledMenuItemsForList(menuList)[0]?.focus({ preventScroll: true });
       }
     });
 
@@ -2414,6 +2535,7 @@ export class BlockStreamController {
   }
 
   private populatePluginActionsSlot(slotEl: HTMLElement, blockId: string): void {
+    this.clearSubmenuCloseTimer();
     slotEl.replaceChildren();
     const cur = this.blocks.find((b) => b.id === blockId);
     if (!cur) return;
@@ -2422,6 +2544,39 @@ export class BlockStreamController {
     const hasGutters = (this.pluginGutters.get(blockId)?.length ?? 0) > 0;
     const canManage = Boolean(this.cb.onOpenPluginsModal && this.cb.hasInstalledPlugins?.());
     if (actions.length === 0 && !hasGutters && !canManage) return;
+
+    const submenuAnchor = document.createElement("div");
+    submenuAnchor.className = "menu-submenu-anchor";
+
+    const submenuTrigger = document.createElement("button");
+    submenuTrigger.type = "button";
+    submenuTrigger.className = "menu-item menu-submenu-trigger";
+    submenuTrigger.setAttribute("role", "menuitem");
+    submenuTrigger.setAttribute("aria-haspopup", "menu");
+    submenuTrigger.setAttribute("aria-expanded", "false");
+    submenuTrigger.dataset.testid = `plugins-submenu-btn-${blockId}`;
+    submenuTrigger.title = t("plugin.submenuTitle");
+    submenuTrigger.addEventListener("mousedown", (ev) => ev.preventDefault());
+
+    const triggerLabel = document.createElement("span");
+    triggerLabel.className = "menu-item-label";
+    triggerLabel.textContent = t("plugin.submenu");
+    submenuTrigger.append(createIcon("puzzle", "xs", "menu-item-icon"), triggerLabel);
+    if (actions.length > 0) {
+      const countBadge = document.createElement("span");
+      countBadge.className = "menu-item-meta";
+      countBadge.textContent = String(actions.length);
+      submenuTrigger.appendChild(countBadge);
+    }
+    submenuTrigger.appendChild(createIcon("chevron-right", "xs", "menu-submenu-chevron"));
+
+    const submenuEl = document.createElement("div");
+    submenuEl.className = "block-plugins-submenu";
+    submenuEl.dataset.testid = `plugins-submenu-${blockId}`;
+
+    const submenuList = document.createElement("div");
+    submenuList.className = "menu-list";
+    submenuList.setAttribute("role", "menu");
 
     for (const item of actions) {
       const btn = document.createElement("button");
@@ -2450,7 +2605,14 @@ export class BlockStreamController {
           }
         });
       }
-      slotEl.appendChild(btn);
+      submenuList.appendChild(btn);
+    }
+
+    if (actions.length > 0 && (hasGutters || canManage)) {
+      const subSep = document.createElement("div");
+      subSep.className = "menu-sep";
+      subSep.setAttribute("role", "separator");
+      submenuList.appendChild(subSep);
     }
 
     if (hasGutters) {
@@ -2469,7 +2631,7 @@ export class BlockStreamController {
         this.closeOpenOverflow(false);
         this.clearBlockGutterAnnotations(blockId);
       });
-      slotEl.appendChild(clearBtn);
+      submenuList.appendChild(clearBtn);
     }
 
     if (canManage) {
@@ -2488,8 +2650,106 @@ export class BlockStreamController {
         this.closeOpenOverflow(false);
         this.cb.onOpenPluginsModal?.();
       });
-      slotEl.appendChild(manageBtn);
+      submenuList.appendChild(manageBtn);
     }
+
+    submenuEl.appendChild(submenuList);
+    submenuAnchor.append(submenuTrigger, submenuEl);
+
+    const positionSubmenu = (): void => {
+      submenuEl.dataset.side = "end";
+      submenuEl.dataset.vside = "down";
+      const anchorRect = submenuAnchor.getBoundingClientRect();
+      const subRect = submenuEl.getBoundingClientRect();
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      const overflowsRight = anchorRect.right + 4 + subRect.width > vw - 8;
+      const canFlipLeft =
+        anchorRect.left - 4 - subRect.width >= 8 || anchorRect.left > vw - anchorRect.right;
+      submenuEl.dataset.side = overflowsRight && canFlipLeft ? "start" : "end";
+
+      const overflowsBottom = anchorRect.top - 4 + subRect.height > vh - 8;
+      const canFlipUp = anchorRect.bottom + 4 - subRect.height >= 8;
+      submenuEl.dataset.vside = overflowsBottom && canFlipUp ? "up" : "down";
+    };
+
+    const openSubmenu = (focusFirst: boolean): void => {
+      this.clearSubmenuCloseTimer();
+      submenuEl.classList.add("is-open");
+      submenuTrigger.setAttribute("aria-expanded", "true");
+      positionSubmenu();
+      if (focusFirst) {
+        this.getEnabledMenuItemsForList(submenuList)[0]?.focus({ preventScroll: true });
+      }
+    };
+
+    const closeSubmenu = (restoreFocus: boolean): void => {
+      this.clearSubmenuCloseTimer();
+      submenuEl.classList.remove("is-open");
+      submenuTrigger.setAttribute("aria-expanded", "false");
+      if (restoreFocus) {
+        submenuTrigger.focus({ preventScroll: true });
+      }
+    };
+
+    let lastHoverOpenMs = -Infinity;
+
+    submenuAnchor.addEventListener("pointerenter", () => {
+      if (!submenuEl.classList.contains("is-open")) {
+        lastHoverOpenMs = performance.now();
+      }
+      openSubmenu(false);
+    });
+    submenuAnchor.addEventListener("mouseenter", () => {
+      if (!submenuEl.classList.contains("is-open")) {
+        lastHoverOpenMs = performance.now();
+      }
+      openSubmenu(false);
+    });
+    submenuAnchor.addEventListener("pointerleave", () => {
+      this.clearSubmenuCloseTimer();
+      this.submenuCloseTimer = window.setTimeout(() => {
+        this.submenuCloseTimer = null;
+        closeSubmenu(false);
+      }, 120);
+    });
+
+    submenuTrigger.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      if (!submenuEl.classList.contains("is-open")) {
+        openSubmenu(false);
+      } else if (performance.now() - lastHoverOpenMs > 400) {
+        closeSubmenu(false);
+      }
+    });
+
+    submenuTrigger.addEventListener("keydown", (ev) => {
+      if (ev.key === "ArrowRight" || ev.key === "Enter" || ev.key === " " || ev.key === "Space") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        openSubmenu(true);
+      } else if (ev.key === "ArrowLeft" && submenuEl.classList.contains("is-open")) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        closeSubmenu(true);
+      }
+    });
+
+    submenuEl.addEventListener("pointerenter", () => {
+      this.clearSubmenuCloseTimer();
+    });
+
+    submenuEl.addEventListener("keydown", (ev) => {
+      if (ev.key === "ArrowLeft" || ev.key === "Escape") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        closeSubmenu(true);
+        return;
+      }
+      this.navigateMenuList(ev, submenuList);
+    });
+
+    slotEl.appendChild(submenuAnchor);
 
     const sep = document.createElement("div");
     sep.className = "menu-sep";

@@ -816,4 +816,347 @@ describe("M5-P3 WASM Worker Sandbox, Section-5 Clamping, Safe Renderers & Cmd+K 
     app.destroy();
     root.remove();
   });
+
+  it("groups block overflow plugin commands into a level-2 submenu with keyboard nav, viewport flip, and zero inline styles", async () => {
+    setLocale("en");
+    const root = document.createElement("div");
+    document.body.appendChild(root);
+
+    const blkCalc: BlockDto = {
+      id: "blk_calc",
+      buffer_id: "buf_1",
+      position: "a0",
+      lang: "calc",
+      is_locked: false,
+      has_unlocked_concurrent_version: false,
+      public_hint: null,
+      head_op_ids: ["op_1"],
+      display_op_id: "op_1",
+      has_conflict: false,
+      content: "21 * 2",
+      versions: [
+        {
+          op_id: "op_1",
+          hlc: "1-0-dev",
+          device_id: "dev_test",
+          actor: "human",
+          is_display: true,
+          is_locked: false,
+          key_id: "key_1",
+          content: "21 * 2",
+        },
+      ],
+      updated_at_ms: 1700000000000,
+    };
+
+    const blkLocked: BlockDto = {
+      id: "blk_locked",
+      buffer_id: "buf_1",
+      position: "a1",
+      lang: "calc",
+      is_locked: true,
+      has_unlocked_concurrent_version: false,
+      public_hint: "vault-math",
+      head_op_ids: ["op_2"],
+      display_op_id: "op_2",
+      has_conflict: false,
+      content: null,
+      versions: [
+        {
+          op_id: "op_2",
+          hlc: "2-0-dev",
+          device_id: "dev_test",
+          actor: "human",
+          is_display: true,
+          is_locked: true,
+          key_id: "key_2",
+          content: null,
+        },
+      ],
+      updated_at_ms: 1700000001000,
+    };
+
+    const plugins: PluginSummaryDto[] = [
+      {
+        id: "calc",
+        name: "Inline Calculator",
+        version: "0.1.0",
+        runtime: "wasm",
+        tier2_capable: true,
+        slots: ["transform", "inspector"],
+        contributes: {
+          transforms: [{ id: "eval-replace", title: "Evaluate & Append Results", languages: ["calc", "text"] }],
+          inspectors: [{ id: "eval-gutter", title: "Annotate Line Results", languages: ["calc", "text"] }],
+        },
+        options: [],
+        status: "valid",
+      },
+      {
+        id: "query-runner",
+        name: "HTTP & SQL Query Runner",
+        version: "0.1.0",
+        runtime: "exec",
+        tier2_capable: false,
+        slots: ["command"],
+        contributes: {
+          commands: [{ id: "run-query", title: "Execute Query", languages: [] }],
+        },
+        options: [],
+        status: "valid",
+      },
+    ];
+
+    const invokeSpy = vi.fn(async () => ({
+      plugin_id: "calc",
+      slot: "inspector" as const,
+      action: "eval-gutter",
+      actor: "plugin:calc",
+      result: {
+        kind: "gutter" as const,
+        annotations: [{ line: 1, text: "= 42", copy: "42" }],
+      },
+      receipt: null,
+    }));
+
+    const api: LocalApiClient = {
+      async bootstrap(): Promise<BootstrapResponse> {
+        return {
+          buffers: [{ id: "buf_1", name: "scratch", position: "a0", updated_at_ms: 1 }],
+          initial_buffer_id: "buf_1",
+          blocks: [blkCalc, blkLocked],
+          sync_status: {
+            sync_state: "unconfigured",
+            epoch: null,
+            last_seq: 0,
+            pending_ops: 0,
+            blocked_ops: 0,
+            clock_skew_ms: 0,
+            key_self_check: { ok: true, last_run_ms: 1, blocks_missing_key: 0 },
+            trash: { count: 0, pending_confirm_count: 0, next_shred_ms: null },
+            recovery_drill_due: false,
+            last_recovery_drill_ms: null,
+            last_local_backup_ms: null,
+          },
+          vault_header: null,
+          trash_count: 0,
+          device_id: "dev_test",
+          last_hlc: null,
+        };
+      },
+      async listBlocks() { return [blkCalc, blkLocked]; },
+      async createBlock() { return blkCalc; },
+      async patchBlock() { return blkCalc; },
+      async resolveBlock() { return blkCalc; },
+      async deleteBlock() { return { in_trash: true, shred_state: "scheduled", shred_not_before_ms: 1 }; },
+      async createBuffer(input) { return { id: "buf_2", name: input.name, position: "a1", updated_at_ms: 2 }; },
+      async renameBuffer(id, name) { return { id, name, position: "a0", updated_at_ms: 2 }; },
+      async deleteBuffer(id) { return { id, name: "scratch", position: "a0", updated_at_ms: 2 }; },
+      async listTrash() { return []; },
+      async restoreTrash() { return blkCalc; },
+      async formatSnippet(input) { return { formatted: input.content }; },
+      async syncNow() { return (await this.bootstrap()).sync_status; },
+      async listPlugins() { return { plugins_dir: "/tmp/plugins", plugins, errors: [] }; },
+      async getPluginOptions(id) {
+        return { plugin_id: id, schema: [], values: {}, effective_values: {}, configured_secrets: [] };
+      },
+      invokePlugin: invokeSpy,
+      connectWs() { return () => {}; },
+    };
+
+    const app = new MyNoteApp(root, api);
+    await app.start();
+    await app.refreshPlugins();
+
+    try {
+      const moreBtn = root.querySelector<HTMLButtonElement>('[data-testid="more-btn-blk_calc"]')!;
+      expect(moreBtn).not.toBeNull();
+
+      // 1. ArrowDown on moreBtn opens level-1 overflow and focuses the single Plugins submenu trigger
+      moreBtn.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+      expect(moreBtn.getAttribute("aria-expanded")).toBe("true");
+
+      const calcCard = root.querySelector<HTMLElement>('[data-block-id="blk_calc"]')!;
+      const level1MenuList = calcCard.querySelector<HTMLElement>(".block-overflow-popover > .menu-list")!;
+      const directPluginItemsAtLevel1 = Array.from(
+        level1MenuList.querySelectorAll<HTMLElement>(".plugin-menu-item"),
+      ).filter((el) => el.closest(".menu-list") === level1MenuList);
+      expect(directPluginItemsAtLevel1).toHaveLength(0);
+
+      const submenuTrigger = calcCard.querySelector<HTMLButtonElement>('[data-testid="plugins-submenu-btn-blk_calc"]')!;
+      const submenu = calcCard.querySelector<HTMLElement>('[data-testid="plugins-submenu-blk_calc"]')!;
+      expect(submenuTrigger).not.toBeNull();
+      expect(submenu).not.toBeNull();
+      expect(document.activeElement).toBe(submenuTrigger);
+      expect(submenuTrigger.getAttribute("aria-haspopup")).toBe("menu");
+      expect(submenuTrigger.getAttribute("aria-expanded")).toBe("false");
+      expect(submenuTrigger.title).toBe("Plugin commands & settings");
+      expect(submenuTrigger.querySelector(".menu-item-label")?.textContent).toBe("Plugins");
+      expect(submenuTrigger.querySelector(".menu-item-meta")?.textContent).toBe("3");
+      expect(submenu.classList.contains("is-open")).toBe(false);
+
+      // 2. Hover (`pointerenter`) opens submenu and measures default `end`/`down` placement
+      submenuTrigger.parentElement!.dispatchEvent(new Event("pointerenter"));
+      expect(submenu.classList.contains("is-open")).toBe(true);
+      expect(submenuTrigger.getAttribute("aria-expanded")).toBe("true");
+      expect(submenu.dataset.side).toBe("end");
+      expect(submenu.dataset.vside).toBe("down");
+      assertDomClean(root);
+
+      // Hovering a sibling level-1 item closes the submenu immediately
+      const historyBtn = calcCard.querySelector<HTMLButtonElement>('[data-testid="history-btn-blk_calc"]')!;
+      historyBtn.dispatchEvent(new Event("pointerover", { bubbles: true }));
+      expect(submenu.classList.contains("is-open")).toBe(false);
+      expect(submenuTrigger.getAttribute("aria-expanded")).toBe("false");
+
+      // 3. Viewport flip: near right & bottom edge flips to `data-side="start"` and `data-vside="up"` with zero inline styles
+      const origInnerWidth = window.innerWidth;
+      const origInnerHeight = window.innerHeight;
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: 1024 });
+      Object.defineProperty(window, "innerHeight", { configurable: true, value: 700 });
+      const anchorEl = submenuTrigger.closest(".menu-submenu-anchor") as HTMLElement;
+      const anchorRectSpy = vi.spyOn(anchorEl, "getBoundingClientRect").mockReturnValue({
+        x: 860,
+        y: 610,
+        left: 860,
+        right: 1000,
+        top: 610,
+        bottom: 642,
+        width: 140,
+        height: 32,
+        toJSON: () => ({}),
+      } as DOMRect);
+      const subRectSpy = vi.spyOn(submenu, "getBoundingClientRect").mockReturnValue({
+        x: 1004,
+        y: 606,
+        left: 1004,
+        right: 1234,
+        top: 606,
+        bottom: 786,
+        width: 230,
+        height: 180,
+        toJSON: () => ({}),
+      } as DOMRect);
+
+      submenuTrigger.click();
+      expect(submenu.classList.contains("is-open")).toBe(true);
+      expect(submenu.dataset.side).toBe("start");
+      expect(submenu.dataset.vside).toBe("up");
+      assertDomClean(root);
+
+      anchorRectSpy.mockRestore();
+      subRectSpy.mockRestore();
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: origInnerWidth });
+      Object.defineProperty(window, "innerHeight", { configurable: true, value: origInnerHeight });
+
+      // 4. Keyboard navigation inside submenu (`ArrowRight`, `ArrowDown`, `ArrowUp`, `ArrowLeft`, `Escape`)
+      submenuTrigger.focus();
+      submenuTrigger.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }));
+      expect(submenu.classList.contains("is-open")).toBe(false);
+
+      submenuTrigger.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+      expect(submenu.classList.contains("is-open")).toBe(true);
+      const replaceBtn = submenu.querySelector<HTMLButtonElement>(
+        '[data-testid="plugin-action-calc-transform-eval-replace"]',
+      )!;
+      const gutterBtn = submenu.querySelector<HTMLButtonElement>(
+        '[data-testid="plugin-action-calc-inspector-eval-gutter"]',
+      )!;
+      const queryBtn = submenu.querySelector<HTMLButtonElement>(
+        '[data-testid="plugin-action-query-runner-command-run-query"]',
+      )!;
+      const manageBtn = submenu.querySelector<HTMLButtonElement>('[data-testid="manage-plugins-blk_calc"]')!;
+      expect(document.activeElement).toBe(replaceBtn);
+
+      replaceBtn.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+      expect(document.activeElement).toBe(gutterBtn);
+      gutterBtn.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true }));
+      expect(document.activeElement).toBe(replaceBtn);
+      replaceBtn.dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true }));
+      expect(document.activeElement).toBe(manageBtn);
+      manageBtn.dispatchEvent(new KeyboardEvent("keydown", { key: "Home", bubbles: true }));
+      expect(document.activeElement).toBe(replaceBtn);
+      expect(queryBtn.disabled).toBe(false);
+
+      // ArrowLeft closes ONLY submenu and restores focus to trigger while keeping level-1 menu open
+      replaceBtn.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }));
+      expect(submenu.classList.contains("is-open")).toBe(false);
+      expect(submenuTrigger.getAttribute("aria-expanded")).toBe("false");
+      expect(document.activeElement).toBe(submenuTrigger);
+      expect(moreBtn.getAttribute("aria-expanded")).toBe("true");
+
+      // Reopen via Enter, then Escape closes ONLY submenu first; second Escape closes level-1 overflow
+      submenuTrigger.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+      expect(submenu.classList.contains("is-open")).toBe(true);
+      expect(document.activeElement).toBe(replaceBtn);
+
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      expect(submenu.classList.contains("is-open")).toBe(false);
+      expect(document.activeElement).toBe(submenuTrigger);
+      expect(moreBtn.getAttribute("aria-expanded")).toBe("true");
+
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      expect(moreBtn.getAttribute("aria-expanded")).toBe("false");
+      expect(document.activeElement).toBe(moreBtn);
+
+      // 5. Invoke plugin action (`eval-gutter`), then verify `clear-gutter` and `manage-plugins` inside submenu
+      moreBtn.click();
+      const subTrig2 = calcCard.querySelector<HTMLButtonElement>('[data-testid="plugins-submenu-btn-blk_calc"]')!;
+      subTrig2.click();
+      calcCard.querySelector<HTMLButtonElement>('[data-testid="plugin-action-calc-inspector-eval-gutter"]')!.click();
+      await new Promise((r) => setTimeout(r, 25));
+      expect(invokeSpy).toHaveBeenCalledTimes(1);
+      expect(calcCard.querySelector('[data-testid="cm-plugin-gutter-pill"]')?.textContent).toBe("= 42");
+      expect(moreBtn.getAttribute("aria-expanded")).toBe("false");
+
+      // Reopen in zh-CN: verify localized submenu, clear-gutter, and DOM cleanliness
+      setLocale("zh-CN");
+      moreBtn.click();
+      const subTrigZh = calcCard.querySelector<HTMLButtonElement>('[data-testid="plugins-submenu-btn-blk_calc"]')!;
+      expect(subTrigZh.querySelector(".menu-item-label")?.textContent).toBe("插件");
+      expect(subTrigZh.title).toBe("插件命令与管理");
+      subTrigZh.click();
+      const clearGutterBtn = calcCard.querySelector<HTMLButtonElement>('[data-testid="clear-gutter-blk_calc"]')!;
+      expect(clearGutterBtn).not.toBeNull();
+      expect(clearGutterBtn.textContent).toContain("清除行尾标注");
+      assertDomClean(root);
+      clearGutterBtn.click();
+      expect(calcCard.querySelector('[data-testid="cm-plugin-gutter-pill"]')).toBeNull();
+
+      // 6. Locked block preserves `disabled` + `disabledReason` `title` on incompatible actions & opens PluginsModal
+      setLocale("en");
+      const lockedMoreBtn = root.querySelector<HTMLButtonElement>('[data-testid="more-btn-blk_locked"]')!;
+      const lockedCard = root.querySelector<HTMLElement>('[data-block-id="blk_locked"]')!;
+      lockedMoreBtn.click();
+      const lockedSubTrig = lockedCard.querySelector<HTMLButtonElement>(
+        '[data-testid="plugins-submenu-btn-blk_locked"]',
+      )!;
+      lockedSubTrig.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+      const lockedCalcAction = lockedCard.querySelector<HTMLButtonElement>(
+        '[data-testid="plugin-action-calc-inspector-eval-gutter"]',
+      )!;
+      const lockedExecAction = lockedCard.querySelector<HTMLButtonElement>(
+        '[data-testid="plugin-action-query-runner-command-run-query"]',
+      )!;
+      const lockedManageBtn = lockedCard.querySelector<HTMLButtonElement>(
+        '[data-testid="manage-plugins-blk_locked"]',
+      )!;
+      expect(lockedCalcAction.disabled).toBe(true);
+      expect(lockedCalcAction.title).toBe("Unlock Vault first");
+      expect(lockedExecAction.disabled).toBe(true);
+      expect(lockedExecAction.title).toBe("Unavailable on Vault blocks");
+      // ArrowRight skips disabled plugin buttons and focuses the enabled Manage Plugins item
+      expect(document.activeElement).toBe(lockedManageBtn);
+      assertDomClean(root);
+
+      lockedManageBtn.click();
+      await new Promise((r) => setTimeout(r, 20));
+      const pluginsDialog = root.querySelector<HTMLDialogElement>('[data-testid="plugins-modal"]')!;
+      expect(pluginsDialog.open || pluginsDialog.hasAttribute("open")).toBe(true);
+      assertDomClean(root);
+    } finally {
+      setLocale("en");
+      app.destroy();
+      root.remove();
+    }
+  });
 });
