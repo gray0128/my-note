@@ -6,7 +6,7 @@ use crate::daemon::{core_err_to_response, ok_json, DaemonState};
 use crate::exec_host::enforce_exec_output_gates;
 use crate::local_ipc::{IpcEventPayload, IpcSubscribeEvent};
 use crate::wasm_host::{resolve_invocation_target, InstalledInvokeParams};
-use axum::extract::{Path as AxumPath, State};
+use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::header::CONTENT_TYPE;
 use axum::http::{HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -122,6 +122,38 @@ pub(crate) async fn handle_put_plugin_options(
             ErrorCode::IntegrityError,
             format!("plugin options writer join error: {e}"),
             "Retry updating plugin options",
+        )),
+    }
+}
+
+#[derive(Default, Deserialize)]
+pub(crate) struct UninstallPluginQuery {
+    #[serde(default)]
+    pub purge_config: bool,
+}
+
+/// `DELETE /v1/local/plugins/{id}` — safely uninstall an installed plugin directory inside
+/// `<plugins_dir>`, stopping any active worker and optionally purging persisted options & OS secrets.
+pub(crate) async fn handle_uninstall_plugin(
+    State(state): State<Arc<DaemonState>>,
+    AxumPath(id): AxumPath<String>,
+    Query(query): Query<UninstallPluginQuery>,
+) -> Response {
+    let host = state.plugin_host.clone();
+    let data_dir = host
+        .data_dir()
+        .map(std::path::Path::to_path_buf)
+        .unwrap_or_else(|| state.store.lock().unwrap().data_dir().to_path_buf());
+    let purge = query.purge_config;
+    let res =
+        tokio::task::spawn_blocking(move || host.uninstall_installed_plugin(&id, &data_dir, purge)).await;
+    match res {
+        Ok(Ok(report)) => ok_json(report),
+        Ok(Err(err)) => core_err_to_response(err),
+        Err(e) => core_err_to_response(CoreError::new(
+            ErrorCode::IntegrityError,
+            format!("plugin uninstall worker join error: {e}"),
+            "Retry uninstalling plugin",
         )),
     }
 }

@@ -674,6 +674,46 @@ describe("Pele SVG diagram rendering, export, pan/zoom, and last-valid-frame pre
 
     widget.destroy();
   });
+
+  it("unwraps fenced ```mermaid blocks, renders quiet empty state on blank input, and localizes missing diagram headers", async () => {
+    const fencedBoard = [
+      "```mermaid",
+      "flowchart LR",
+      '  B0["Agent Handoff Board"]',
+      '  B0 --> T0["task-1: Initial handoff task"]',
+      '  T0 --> S0["status: pending | owner: unassigned"]',
+      "```",
+    ].join("\n");
+
+    const widget = mountDiagramWidget(host, "");
+    expect(await widget.ready).toBe(true);
+    const viewport = host.querySelector(".diagram-viewport") as HTMLDivElement;
+    const hint = host.querySelector(".diagram-syntax-hint") as HTMLDivElement;
+    expect(hint.hidden).toBe(true);
+    expect(viewport.querySelector(".diagram-empty")?.textContent).toContain("flowchart LR");
+
+    expect(await widget.update(fencedBoard)).toBe(true);
+    expect(hint.hidden).toBe(true);
+    expect(viewport.querySelector("svg")).not.toBeNull();
+    expect(viewport.textContent).toContain("Agent Handoff Board");
+
+    const embeddedInProse = [
+      "# Overview",
+      "",
+      "```mermaid",
+      "sequenceDiagram",
+      "  Alice->>Bob: Ping",
+      "```",
+    ].join("\n");
+    expect(await widget.update(embeddedInProse)).toBe(true);
+    expect(viewport.textContent).toContain("Alice");
+
+    expect(await widget.update("not a mermaid diagram at all")).toBe(false);
+    expect(hint.hidden).toBe(false);
+    expect(hint.textContent).toContain("flowchart TD");
+
+    widget.destroy();
+  });
 });
 
 describe("computeInlineWordDiff", () => {

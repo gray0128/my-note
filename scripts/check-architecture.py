@@ -205,7 +205,7 @@ def audit_repo(repo: Path) -> list[tuple[str, str]]:
                             ("ARCH-06", f"{wp.relative_to(repo).as_posix()} contains forbidden UI emoji {emo}")
                         )
 
-    # ARCH-07: Version parity across Cargo.toml, web/package.json, cloud-cf/package.json
+    # ARCH-07: Version parity across Cargo.toml, web/package.json, cloud-cf/package.json & D13 client constants
     root_toml = repo / "Cargo.toml"
     web_pkg = repo / "web" / "package.json"
     cf_pkg = repo / "cloud-cf" / "package.json"
@@ -213,10 +213,21 @@ def audit_repo(repo: Path) -> list[tuple[str, str]]:
         v_cargo = parse_cargo_workspace_version(root_toml.read_text(encoding="utf-8"))
         v_web = json.loads(web_pkg.read_text(encoding="utf-8")).get("version")
         v_cf = json.loads(cf_pkg.read_text(encoding="utf-8")).get("version")
-        if not v_cargo or len({v_cargo, v_web, v_cf}) != 1:
-            failures.append(
-                ("ARCH-07", f"version drift across manifests: Cargo={v_cargo}, web={v_web}, cloud-cf={v_cf}")
-            )
+        seen_versions: dict[str, str | None] = {"Cargo": v_cargo, "web": v_web, "cloud-cf": v_cf}
+        web_ver_ts = repo / "web" / "src" / "version.ts"
+        if web_ver_ts.is_file():
+            m = re.search(r'CLIENT_VERSION\s*=\s*"([^"]+)"', web_ver_ts.read_text(encoding="utf-8"))
+            seen_versions["web/src/version.ts"] = m.group(1) if m else None
+        ios_js = repo / "deploy" / "ios-shortcuts" / "mynote-clip-push.js"
+        if ios_js.is_file():
+            m = re.search(r'CLIENT_VERSION\s*=\s*"([^"]+)"', ios_js.read_text(encoding="utf-8"))
+            seen_versions["mynote-clip-push.js"] = m.group(1) if m else None
+        wrangler_cfg = repo / "cloud-cf" / "wrangler.jsonc"
+        if wrangler_cfg.is_file():
+            m = re.search(r'"LATEST_CLIENT_VERSION"\s*:\s*"([^"]+)"', wrangler_cfg.read_text(encoding="utf-8"))
+            seen_versions["wrangler.LATEST_CLIENT_VERSION"] = m.group(1) if m else None
+        if not v_cargo or len(set(seen_versions.values())) != 1:
+            failures.append(("ARCH-07", f"version drift across manifests/constants: {seen_versions}"))
     else:
         failures.append(("ARCH-07", "missing root Cargo.toml, web/package.json, or cloud-cf/package.json"))
 

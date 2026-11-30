@@ -514,6 +514,25 @@ pub fn apply_plugin_options_update(
     inspect_plugin_options(data_dir, manifest)
 }
 
+/// Purge persisted non-secret options and declared OS credential store secrets for `plugin_id`.
+pub fn purge_plugin_options(
+    data_dir: &Path,
+    plugin_id: &PluginId,
+    secret_keys: &[String],
+) -> Result<(), CoreError> {
+    let path = plugin_options_path(data_dir);
+    if path.exists() {
+        let mut file = read_raw_options_file(data_dir)?;
+        if file.plugins.remove(plugin_id.as_str()).is_some() {
+            write_raw_options_file(data_dir, &file)?;
+        }
+    }
+    for k in secret_keys {
+        delete_plugin_secret(data_dir, plugin_id.as_str(), k);
+    }
+    Ok(())
+}
+
 /// Merge plugin arguments for local Tier 1 host execution ONLY (`docs/official-plugins-spec.md` §2.3 item 4):
 /// `manifest.options[*].default < plugin_options.json + OS credential store secrets < caller_args`.
 ///

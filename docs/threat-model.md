@@ -1,6 +1,6 @@
 # 安全架构与威胁模型规范 (`threat-model.md`)
 
-> 2026-11-28 修订：依据 [第一性原理审查 §9](../review/2026-11-24-first-principles-review.md) 与 [多租户及设备管理专项审查](../review/2026-11-28-controlled-multi-tenant-and-device-review.md) 的决策 D1–D11（含 2026-11-27/28 剪贴板同步拍板 D8 / D8′ / D1′、2026-11-28 Windows 一等桌面平台 D9、`wasmi` 优先双宿主插件体系 D10，以及 M6 受控无账号多租户与设备生命周期管理 D11）更新。
+> 2026-11-30 修订：依据 [第一性原理审查 §9](../review/2026-11-24-first-principles-review.md) 与 [多租户及设备管理专项审查](../review/2026-11-28-controlled-multi-tenant-and-device-review.md) 的决策 D1–D13（含 2026-11-27/28 剪贴板同步拍板 D8 / D8′ / D1′、2026-11-28 Windows 一等桌面平台 D9、`wasmi` 优先双宿主插件体系 D10、M6 受控无账号多租户与设备生命周期管理 D11、2026-11-30 官方插件矩阵 D12，以及边缘客户端版本协商、最小版本门禁与进程外显式升级 D13）更新。
 
 > 本文档是 [总架构设计方案 (`architecture-proposal.md`)](./architecture-proposal.md) 的安全与密码学专项规范，也是本项目**安全承诺的单一事实来源**。它与 [数据结构规范 (`data-structures.md`)](./data-structures.md)、[同步协议 (`sync-protocol.md`)](./sync-protocol.md)、[全链路接口契约 (`interface-contracts.md`)](./interface-contracts.md) 配套执行，界定 `my-note` 在桌面多端同步、块级保险库（Vault）、只读手机 PWA、本地守护进程及同用户 AI Agent 交互场景下的**真实信任边界、密钥存放、删除语义与攻击面防护**。每条承诺都写明「防什么、不防什么」。
 >
@@ -37,7 +37,7 @@
 | **T4：外部粘贴或模型生成的恶意 Markdown / Mermaid / 剪贴板图片内容**（Stored XSS / SVG 注入 / 外链图片信标泄密） | **✅ 阻断** | **✅ 阻断** | Markdown 禁原始 HTML + `DOMPurify` 白名单净化；Mermaid 默认使用纯 SVG 输出的 `Pele` 渲染器；全端启用锁死 `style-src` 与 `img-src` 的严格 CSP（§6）；M4 剪贴板图片严格限定位图白名单（`image/png`、`image/jpeg`、`image/webp`、`image/gif`），**严禁 `image/svg+xml` 走图片渲染**，预览使用 `Blob` + `URL.createObjectURL` 不放宽 CSP（§9）。 |
 | **T5：被 Prompt Injection 劫持的本地同 UID AI Agent（读取）** | **⚠️ 可读取普通块**（符合设计预期） | **⚠️ 防被动读取；不防持久化篡改** | 同 UID 进程可读本地文件、可读 Daemon 凭据与 Secret Service 中的 `SMK`、可用 `script` / `expect` 伪造 PTY——因此 **`isatty` 与 `MYNOTE_ACTOR` 只是体验与审计护栏，不是安全边界**。Tier 2 保证的是「**某一时刻的被动读取**」拿不到明文：常驻 Daemon、本地 SQLite、WAL、FTS、备份与镜像中只有密文。**不防**能持久化篡改执行环境的攻击者（替换用户可写的二进制、shell alias、`formatters.toml`、浏览器 profile / 扩展），它可以等你下一次输入口令。缓解：二进制由包管理器安装到用户不可写的位置；Agent 跑在沙箱 / 容器 / 独立 UID 下（§5.2）。 |
 | **T6：手机 / 笔记本丢失，或退役硬盘被物理取证** | **⚠️ 设备缓存中未碎纸的内容可被读取**；后续内容靠吊销 + 密钥环轮换保护 | **✅ 静态密文；`VKEK` 不落盘**（⚠️ Vault 头部可被离线暴力破解口令） | 手机仅持有 `read` 或（M4 起）`read+clip` 令牌：**丢失后攻击者仍写不进、删不掉任何笔记或密钥**（D1′）；快捷指令发送器仅持单向 `clip-write` 令牌，连历史剪贴板与笔记都不可读（§7.1）。处置 = 吊销令牌 + 密钥环轮换（或对 `clip-write` 执行 `mynote clip rotate-key`，§7.3 / §9）。已离线的失窃设备上的缓存，吊销与碎纸都管不到。Vault 的 KDF 参数按 iPhone 定（§2.1），离线暴力破解成本由口令强度决定。SSD 磨损均衡层的物理残留依赖全盘加密（macOS `FileVault` / Linux `LUKS`）与 iOS 数据保护。 |
-| **T7：二进制供应链**（包管理器分发） | **⚠️ 信任包管理器与维护者发布账号** | **⚠️ 同左** | 不再有自升级通道（`mynote update` 已删除）。分发交给 Homebrew tap / AUR / `cargo install`，完整性校验与回滚由包管理器负责；维护者 GitHub / 包仓库账号开启 2FA，发布产物只由 CI 构建。被篡改的二进制可以读取一切，这是所有本地软件的共同前提（§7.4）。 |
+| **T7：二进制供应链**（包管理器与进程外显式升级） | **⚠️ 信任包管理器 / GitHub Release 与维护者发布账号** | **⚠️ 同左** | **永久禁止应用内后台静默自更新与进程内自改写**（`mynote update` 已删除，F-14；云端响应头 `X-MyNote-Latest-Version` 仅作只读文本提示，绝不触发自动下载或执行，守住 T2 云端失守零桌面 RCE 边界 `[保证]`）。分发交给 Homebrew Formula/Cask、Arch AUR `mynote-bin`、`cargo install` 及进程外显式升级脚本 `deploy/install.sh` / `deploy/windows/upgrade.ps1`（修改任何文件前强制核验 HTTPS `SHA256SUMS.txt` `[保证]`）；维护者 GitHub / 包仓库账号开启 2FA，发布产物与包清单均由 CI 构建。被篡改的二进制可以读取一切，这是所有本地软件的共同前提（§7.5）。 |
 | **T8：被注入的 Agent 或有 bug 的客户端（破坏）**（批量删除、提交垃圾版本、发起碎纸） | **⚠️ 能删进回收站、能写新版本、能请求碎纸；做不到「立即抹除」** | **⚠️ 同左** | op 日志只追加、密文永不删除，垃圾版本可回退；唯一能让数据不可恢复的路径是加密碎纸，而它受**服务端强制的最短宽限期 `T_grace_min` = 24 小时**约束；另有批量阈值、CLI 只能删进回收站、只读令牌不能碎纸、每日密钥自检；所有待删项在宽限期内对全部桌面可见、可撤销；碎纸执行后的最后补救是 R2 中保留 `T_snap` 的历史密钥表快照。**诚实边界**：直接持有令牌与 `SMK` 的代码可绕过 CLI，并伪造「UI 确认」，服务端无法区分——**硬保证只有服务端强制的宽限期**（§3.6）。 |
 | **T9：丢钥匙（自我丢数）**（密钥环、恢复包或密钥表丢失 / 被 bug 删除） | **⚠️ 依赖恢复包与密钥表的可靠性** | **⚠️ 同左，另需 Vault 口令或恢复包** | E2EE 引入了一种新的丢数方式。缓解：**一份统一恢复包**包裹整个密钥环（§2.2）；密钥表按 2P-Set 合并，合并本身不会丢失密钥；每日自检 + INV-KEY-LIVENESS；INV-RECOVERY 演练「零设备 + 恢复包 → 恢复全部未删除数据」；轮换后运行恢复演练验证恢复包有效。 |
 
@@ -252,7 +252,7 @@ $$
 
 1. **二进制由包管理器安装到用户不可写的位置**：Linux 上经 AUR / pacman 安装到 root 所有的 `/usr/bin`。注意 macOS 上 Homebrew 默认前缀 `/opt/homebrew` 归当前用户所有，`/Applications` 通常对 admin 组可写，`cargo install` 安装到 `~/.cargo/bin`，三者都能被同 UID 改写——在 macOS 上此项缓解较弱。
 2. **Agent 跑在沙箱、容器或独立 UID 下**：这是对 T5 / T8 唯一有实效的缓解，推荐作为默认做法。
-3. 不再提供自升级子系统，避免为了自升级而要求二进制用户可写（F-14）。
+3. **永久禁止应用内静默自升级（F-14，D13）**：`mynote` 不内置任何自改写更新逻辑，因此 Arch Linux 经 AUR `mynote-bin` 安装到 root 所有的 `/usr/bin/mynote` 无需向普通用户开放写权限；使用 `deploy/install.sh` 或 Windows `%LOCALAPPDATA%\Programs\mynote\upgrade.ps1` 安装到用户目录时，其同 UID 可写属性与上文 Homebrew / `cargo install` 口径一致。
 
 ---
 
@@ -333,11 +333,12 @@ $$
 - **常规改口令**：用新口令重新包裹 Vault 头部中的 `VKEK`，无需重写业务块。旧头部在 DO PITR 与 R2 密钥表快照中最多再存在约 30 天；在此期间，同时掌握旧口令和这些旧副本的人仍可解开旧头部。
 - **怀疑口令已泄露**：生成新 `VKEK`，追加进密钥环并用它重新包裹全部 Tier 2 BDEK，同时更换口令。由于 op 归档永久保留密文，若攻击者已经拿到过旧的包裹 BDEK，仅轮换 `VKEK` 不足以保护现存内容——还需对敏感 Tier 2 块**换钥**并碎纸旧 BDEK，§3.4 的上界过后旧密文才不可读。
 
-### 7.5 二进制分发与供应链
+### 7.5 二进制分发、边缘版本协商与进程外显式升级（F-14，D13）
 
-- `mynote update` 自升级子系统已删除（§9）。分发交给 Homebrew tap / AUR / `cargo install`，完整性校验与回滚由包管理器负责；用户可写安装位置的影响见 §5.2。
+- **严禁后台静默自更新与遥测轮询**：`mynote update` 应用内自升级子系统已永久删除（§12）。桌面端绝不在后台访问 GitHub 或第三方服务器检查更新，更绝不自动下载并执行远端代码 `[保证]`——因此即便 Cloudflare 同步服失守（T2）伪造任意 `X-MyNote-Latest-Version` / `426 CLIENT_UPGRADE_REQUIRED` 响应，至多只能暂停云端同步（且桌面保留 100% 本地 SQLite 与 `device_token` `[保证]`），无法向桌面植入可执行代码。
+- **包管理器与进程外 SHA-256 强校验升级（`ADR-09`）**：CI 发布流水线基于 `SHA256SUMS.txt` 确定性生成 `mynote.rb`（Homebrew Formula）、`mynote-app.rb`（Homebrew Cask）与 `PKGBUILD` / `.SRCINFO`（Arch Linux AUR `mynote-bin`，安装至 root 所有的 `/usr/bin/mynote`）；对未走系统包管理器的环境，提供需人类显式运行的进程外脚本 [`deploy/install.sh`](../deploy/install.sh) 与 [`deploy/windows/upgrade.ps1`](../deploy/windows/upgrade.ps1)，强制通过 HTTPS 下载并在修改任何本地文件或停止运行守护前严格核验 `SHA256SUMS.txt`（失配立即非零退出且零副作用 `[保证]`），升级时备份 `backups/mynote.prev[.exe]`、仅刷新已安装的官方插件且不触碰 `plugin_options.json` `[保证]`。用户可写安装位置对 T5 的影响见 §5.2。
 - 保留「Schema 迁移前 `VACUUM INTO` 备份」，见 [`interface-contracts.md`](./interface-contracts.md)。
-- Agent 技能规范中不授权 AI 助手安装、升级或降级 `mynote` 二进制。
+- Agent 技能规范（`skill/SKILL.md`）中不授权 AI 助手静默安装、升级或降级 `mynote` 二进制。
 
 ---
 
@@ -443,7 +444,7 @@ M6 在不引入中心账号库的前提下允许 5–50 名受邀亲友共用同
 - **`vault_key_slots` 多槽位包裹（LUKS 模型）与按设备自适应 KDF 参数**：已移除——单套 KDF 参数按 iPhone 定（§9.10）。
 - **WebAuthn PRF 解锁**：推迟，触发条件见审查 §9.11（§9.10）。
 - **Vault 独立的 24 词恢复码**：已并入统一恢复包（F-05、§9.10）。
-- **`mynote update` 自升级子系统**（Ed25519 主备双钥、防降级、原子替换、Daemon 热交接、`update --rollback`）及 T7 中的相关威胁条目：已移除，改由包管理器分发（F-14、F-07）。
+- **`mynote update` 应用内静默自升级子系统**（Ed25519 主备双钥、进程内自改写、Daemon 热交接、`update --rollback`）及 T7 中的相关威胁条目：永久移除（F-14、F-07）；2026-11-30 拍板 **D13** 采用零额外请求的云端响应头版本顺风车、边缘 `426` 非破坏性暂停、CI 包管理器清单生成与进程外 `SHA256SUMS.txt` 强校验显式升级脚本（§7.5）。
 - **Lock-Wins 特例**：已移除，加锁版本作为普通叶子渲染并提示（§9.4）。
 - **系统相机扫码作为 iOS 主配对流程**：已移除，改为 PWA 内扫码 / 粘贴配对码（F-15、§9.2）。
 - **`127.0.0.1` 本地入口**：已移除，统一为 `http://localhost:<port>`（F-15）。

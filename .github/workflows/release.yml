@@ -136,6 +136,7 @@ jobs:
           STAGE="dist/mynote-${TARGET}"
           mkdir -p "$STAGE/skill" "$STAGE/deploy/launchd" "$STAGE/deploy/systemd" "$STAGE/deploy/hyprland" "$STAGE/deploy/ios-shortcuts" "$STAGE/plugins"
           install -m 755 target/release/mynote "$STAGE/mynote"
+          install -m 755 deploy/install.sh "$STAGE/deploy/install.sh"
           install -m 644 skill/SKILL.md "$STAGE/skill/SKILL.md"
           install -m 644 deploy/launchd/com.mynote.daemon.plist "$STAGE/deploy/launchd/com.mynote.daemon.plist"
           install -m 644 deploy/systemd/mynote-daemon.service "$STAGE/deploy/systemd/mynote-daemon.service"
@@ -311,30 +312,75 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.build-web.outputs.tag }}
       - name: Download built release archives
         uses: actions/download-artifact@v4
         with:
           pattern: bundle-*
           merge-multiple: true
           path: release-assets
-      - name: Generate SHA256SUMS.txt
+      - name: Stage upgrade scripts & generate SHA256SUMS.txt
         shell: bash
         run: |
+          install -m 755 deploy/install.sh release-assets/install.sh
+          install -m 644 deploy/windows/upgrade.ps1 release-assets/upgrade.ps1
           cd release-assets
-          ls -lh mynote-*.tar.gz mynote-*.zip MyNote-*.zip
-          sha256sum mynote-*.tar.gz mynote-*.zip MyNote-*.zip > SHA256SUMS.txt
+          ls -lh mynote-*.tar.gz mynote-*.zip MyNote-*.zip install.sh upgrade.ps1
+          sha256sum mynote-*.tar.gz mynote-*.zip MyNote-*.zip install.sh upgrade.ps1 > SHA256SUMS.txt
           cat SHA256SUMS.txt
+      - name: Render & verify Homebrew Formula, Cask, and AUR PKGBUILD manifests
+        shell: bash
+        env:
+          TAG: ${{ needs.build-web.outputs.tag }}
+        run: |
+          python3 scripts/render-package-manifests.py --selftest
+          python3 scripts/render-package-manifests.py \
+            --version "$TAG" \
+            --sha256sums release-assets/SHA256SUMS.txt \
+            --out-dir release-assets \
+            --repo "${{ github.repository }}"
+          ls -la release-assets
       - name: Create or update GitHub Release
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ needs.build-web.outputs.tag }}
         run: |
+          ASSETS=(release-assets/* release-assets/.SRCINFO)
           if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
-            gh release upload "$TAG" release-assets/* --repo "${{ github.repository }}" --clobber
+            gh release upload "$TAG" "${ASSETS[@]}" --repo "${{ github.repository }}" --clobber
           else
-            gh release create "$TAG" release-assets/* \
+            gh release create "$TAG" "${ASSETS[@]}" \
               --repo "${{ github.repository }}" \
               --title "my-note ${TAG}" \
               --generate-notes
           fi
+      - name: Push Formula & Cask to Homebrew Tap (when HOMEBREW_TAP_TOKEN is configured)
+        shell: bash
+        env:
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          HOMEBREW_TAP_REPO: ${{ vars.HOMEBREW_TAP_REPO || 'gray0128/homebrew-tap' }}
+          TAG: ${{ needs.build-web.outputs.tag }}
+        run: |
+          if [ -z "$HOMEBREW_TAP_TOKEN" ]; then
+            echo "HOMEBREW_TAP_TOKEN is not set; skipping Homebrew tap push (manifests are attached to GitHub Release)."
+            exit 0
+          fi
+          TAP_DIR="$(mktemp -d)"
+          trap 'rm -rf "$TAP_DIR"' EXIT
+          git clone "https://x-access-token:${HOMEBREW_TAP_TOKEN}@github.com/${HOMEBREW_TAP_REPO}.git" "$TAP_DIR"
+          mkdir -p "$TAP_DIR/Formula" "$TAP_DIR/Casks"
+          install -m 644 release-assets/mynote.rb "$TAP_DIR/Formula/mynote.rb"
+          install -m 644 release-assets/mynote-app.rb "$TAP_DIR/Casks/mynote-app.rb"
+          cd "$TAP_DIR"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Formula/mynote.rb Casks/mynote-app.rb
+          if git diff --cached --quiet; then
+            echo "Homebrew tap ${HOMEBREW_TAP_REPO} already matches ${TAG}; nothing to commit."
+            exit 0
+          fi
+          git commit -m "mynote ${TAG}"
+          git push origin HEAD

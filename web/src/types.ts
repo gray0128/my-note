@@ -6,7 +6,8 @@ export type SyncStateLabel =
   | "pending_offline"
   | "unconfigured"
   | "conflict_present"
-  | "device_revoked";
+  | "device_revoked"
+  | "upgrade_required";
 
 export interface BufferDto {
   id: string;
@@ -108,6 +109,11 @@ export interface SyncStatusDto {
   recovery_drill_due: boolean;
   last_recovery_drill_ms: number | null;
   last_local_backup_ms: number | null;
+  latest_client_version?: string | null;
+  min_client_version?: string | null;
+  update_available?: boolean;
+  upgrade_required?: boolean;
+  platform?: string;
 }
 
 export interface VaultHeaderDto {
@@ -159,6 +165,11 @@ export interface BootstrapResponse {
   unclaimed_fresh?: boolean;
   sync_url?: string | null;
   device_revoked_at_ms?: number | null;
+  latest_client_version?: string | null;
+  min_client_version?: string | null;
+  update_available?: boolean;
+  upgrade_required?: boolean;
+  platform?: string;
 }
 
 export interface ApiErrorBody {
@@ -296,6 +307,7 @@ export interface AlertFrame {
     | "RECOVERY_DRILL_DUE"
     | "AUTH_REQUIRED"
     | "DEVICE_REVOKED"
+    | "CLIENT_UPGRADE_REQUIRED"
     | "CLIP_SECRET_BLOCKED"
     | "DAEMON_UPDATED";
   details: Record<string, unknown>;
@@ -305,7 +317,16 @@ export type LocalWsFrame =
   | { type: "blocks_changed"; upserted: BlockDto[]; deleted_ids: string[] }
   | { type: "buffers_changed"; upserted: BufferDto[]; deleted_ids: string[] }
   | { type: "trash_changed"; count: number; pending_confirm_count: number; next_shred_ms: number | null }
-  | { type: "sync_status"; state: SyncStateLabel; last_seq: number; pending_ops?: number }
+  | {
+      type: "sync_status";
+      state: SyncStateLabel;
+      last_seq: number;
+      pending_ops?: number;
+      latest_client_version?: string | null;
+      min_client_version?: string | null;
+      update_available?: boolean;
+      upgrade_required?: boolean;
+    }
   | { type: "vault_header_changed"; vault_header: VaultHeaderDto }
   | {
       type: "clip_changed";
@@ -373,6 +394,7 @@ export interface PluginOptionDef {
   readonly key: string;
   readonly kind: PluginOptionKind;
   readonly label?: string;
+  readonly description?: string;
   readonly default?: unknown;
   readonly required?: boolean;
 }
@@ -427,15 +449,45 @@ export interface PluginSummaryDto {
   readonly contributes: PluginContributes;
   readonly options: readonly PluginOptionDef[];
   readonly configured_secrets?: readonly string[];
+  readonly scopes?: readonly string[];
+  readonly plugin_dir?: string;
   readonly wasm_size_bytes?: number;
   readonly memory_limit_bytes?: number;
   readonly status: string;
+}
+
+export interface ReactorPluginStatsDto {
+  readonly invocations: number;
+  readonly rate_limited: number;
+  readonly last_error_code?: string | null;
+  readonly last_error_message?: string | null;
 }
 
 export interface PluginDiscoveryReport {
   readonly plugins_dir: string | null;
   readonly plugins: readonly PluginSummaryDto[];
   readonly errors: readonly PluginDiagnostic[];
+  readonly reactor_stats?: Readonly<Record<string, ReactorPluginStatsDto>>;
+}
+
+export interface PluginOptionsViewDto {
+  readonly plugin_id: string;
+  readonly schema: readonly PluginOptionDef[];
+  readonly values: Readonly<Record<string, unknown>>;
+  readonly effective_values: Readonly<Record<string, unknown>>;
+  readonly configured_secrets: readonly string[];
+}
+
+export interface PluginOptionsUpdateInput {
+  readonly values?: Readonly<Record<string, string | number | boolean>>;
+  readonly secrets?: Readonly<Record<string, string>>;
+  readonly unset?: readonly string[];
+}
+
+export interface PluginUninstallReport {
+  readonly plugin_id: string;
+  readonly removed_dir: string;
+  readonly purged_config: boolean;
 }
 
 export interface PluginInvokeInput {
@@ -499,6 +551,11 @@ export interface LocalDevicesListResponse {
   readonly unclaimed_fresh: boolean;
   readonly devices: readonly DeviceInfoDto[];
   readonly space_quota: SpaceQuotaDto | null;
+  readonly platform?: string;
+  readonly latest_client_version?: string | null;
+  readonly min_client_version?: string | null;
+  readonly update_available?: boolean;
+  readonly upgrade_required?: boolean;
 }
 
 export type DeviceActionPrepareInput =

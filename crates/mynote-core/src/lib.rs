@@ -17,3 +17,8 @@ pub mod snapshot;
 pub mod space;
 pub mod sync;
 pub mod vault;
+#[cfg(feature = "space")]
+pub mod version;
+
+#[cfg(feature = "space")]
+pub use version::{is_valid_semver, normalize_semver, semver_cmp};

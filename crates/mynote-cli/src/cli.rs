@@ -151,6 +151,9 @@ pub enum Commands {
     /// Open the local desktop UI
     Open,
 
+    /// Inspect CLI, running daemon, and cloud relay version status
+    Version,
+
     /// Deep offline help topics: agent, formatting, conflict, locking, upgrade
     Help {
         /// Topic name (agent, formatting, conflict, locking, upgrade) or subcommand name
@@ -461,10 +464,37 @@ pub struct FormatArgs {
 
 #[derive(Debug, Subcommand)]
 pub enum ExtCommand {
-    /// List discovered plugin manifests and validation diagnostics
+    /// List installed plugins and validation diagnostics
     Ls,
 
-    /// Execute a plugin action against a Tier 1 block, stdin, or standalone
+    /// Inspect plugin docs, actions, languages, and options
+    Info {
+        /// Installed plugin ID (matches ^[a-z0-9][a-z0-9_-]{1,39}$)
+        plugin_id: String,
+    },
+
+    /// Validate and install a local plugin directory
+    Install {
+        /// Local directory containing plugin.toml and runtime files
+        path: PathBuf,
+
+        /// Overwrite an existing installed plugin with the same ID
+        #[arg(long)]
+        force: bool,
+    },
+
+    /// Uninstall a plugin directory (optional --purge-config)
+    #[command(alias = "rm")]
+    Uninstall {
+        /// Installed plugin ID (matches ^[a-z0-9][a-z0-9_-]{1,39}$)
+        plugin_id: String,
+
+        /// Also delete persisted options in plugin_options.json and OS credential store secrets
+        #[arg(long)]
+        purge_config: bool,
+    },
+
+    /// Execute a plugin action on a block, stdin, or standalone
     Run {
         /// Installed plugin ID (matches ^[a-z0-9][a-z0-9_-]{1,39}$)
         plugin_id: String,

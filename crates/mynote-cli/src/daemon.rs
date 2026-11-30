@@ -272,12 +272,27 @@ impl DaemonState {
                 "pending_confirm_count": st.trash.pending_confirm_count,
                 "next_shred_ms": st.trash.next_shred_ms
             }));
-            self.broadcast_json(serde_json::json!({
+            let mut sync_frame = serde_json::json!({
                 "type": "sync_status",
                 "state": st.sync_state,
                 "last_seq": st.last_seq,
                 "pending_ops": st.pending_ops
-            }));
+            });
+            if let Some(obj) = sync_frame.as_object_mut() {
+                if let Some(ref latest) = st.latest_client_version {
+                    obj.insert("latest_client_version".to_string(), serde_json::json!(latest));
+                }
+                if let Some(ref min_v) = st.min_client_version {
+                    obj.insert("min_client_version".to_string(), serde_json::json!(min_v));
+                }
+                if st.update_available {
+                    obj.insert("update_available".to_string(), serde_json::json!(true));
+                }
+                if st.upgrade_required {
+                    obj.insert("upgrade_required".to_string(), serde_json::json!(true));
+                }
+            }
+            self.broadcast_json(sync_frame);
             if st.trash.pending_confirm_count > 0 {
                 self.broadcast_json(serde_json::json!({
                     "type": "alert",
@@ -318,7 +333,47 @@ impl DaemonState {
 
     pub fn has_active_cloud_credentials(&self) -> bool {
         let store = self.store.lock().unwrap();
-        !store.is_device_revoked() && store.load_credentials().ok().flatten().is_some()
+        !store.is_device_revoked()
+            && store.is_upgrade_required().is_none()
+            && store.load_credentials().ok().flatten().is_some()
+    }
+
+    /// Enforce D13 `426 CLIENT_UPGRADE_REQUIRED` desktop circuit-breaker (`ADR-09`, D13):
+    /// Persists `upgrade_required_min_version` in `local_meta` while NEVER erasing `device_token`,
+    /// halts Cloud WS reconnects via `creds_tx`, pauses background sync/clip loops, and broadcasts
+    /// `sync_status` (`state: "upgrade_required"`) + `alert` (`code: "CLIENT_UPGRADE_REQUIRED"`).
+    pub fn handle_upgrade_required(&self, min_ver: Option<&str>, latest_ver: Option<&str>, message: &str) {
+        let (eff_min, eff_latest) = {
+            let store = self.store.lock().unwrap();
+            let _ = store.record_remote_version_hints(min_ver, latest_ver);
+            let _ = store.mark_upgrade_required(min_ver);
+            (
+                store.is_upgrade_required().or_else(|| store.remote_min_version()),
+                store.remote_latest_version(),
+            )
+        };
+        if self.creds_tx.borrow().is_some() {
+            let _ = self.creds_tx.send(None);
+        }
+        self.broadcast_sync_and_trash();
+        self.broadcast_json(serde_json::json!({
+            "type": "alert",
+            "code": "CLIENT_UPGRADE_REQUIRED",
+            "details": {
+                "message": message,
+                "min_version": eff_min,
+                "latest_version": eff_latest,
+            }
+        }));
+    }
+
+    pub(crate) fn handle_relay_error(&self, err: &CoreError, client: Option<&RelayClient>) {
+        if err.code() == ErrorCode::DeviceRevoked {
+            self.handle_device_revoked(err.message());
+        } else if err.code() == ErrorCode::ClientUpgradeRequired {
+            let (min_v, lat_v) = crate::sync_client::extract_upgrade_versions_from_error(err, client);
+            self.handle_upgrade_required(min_v.as_deref(), lat_v.as_deref(), err.message());
+        }
     }
 
     /// Enforce `F-MT-04` revoked desktop convergence (`docs/sync-protocol.md` §10.5 (2)):
@@ -387,14 +442,18 @@ impl DaemonState {
         let report = match run_sync_round_with_mutex(&client, &self.store, read_only).await {
             Ok(r) => r,
             Err(e) => {
-                if e.code() == ErrorCode::DeviceRevoked {
-                    self.handle_device_revoked(e.message());
+                if e.code() == ErrorCode::DeviceRevoked || e.code() == ErrorCode::ClientUpgradeRequired {
+                    self.handle_relay_error(&e, Some(&client));
                 } else {
                     self.broadcast_sync_and_trash();
                 }
                 return Err(e);
             }
         };
+
+        if self.creds_tx.borrow().is_none() && self.has_active_cloud_credentials() {
+            let _ = self.creds_tx.send(Some(creds.clone()));
+        }
 
         // Broadcast any remotely pulled changes immediately over `/v1/local/ws`
         if !report.apply_summary.upserted_buffer_ids.is_empty()
@@ -473,6 +532,22 @@ impl DaemonState {
 
 /// Runs `RelayClient::run_sync_round` without holding the `std::sync::Mutex<LocalStore>` across `.await` points!
 async fn run_sync_round_with_mutex(
+    client: &RelayClient,
+    store_mutex: &Mutex<LocalStore>,
+    read_only: bool,
+) -> Result<crate::sync_client::SyncRoundReport, CoreError> {
+    let res = run_sync_round_with_mutex_inner(client, store_mutex, read_only).await;
+    {
+        let store = store_mutex.lock().unwrap();
+        client.flush_hints_to_store(&store);
+        if res.is_ok() && client.recorded_hints().upgrade_required_min_version.is_none() {
+            let _ = store.clear_upgrade_required();
+        }
+    }
+    res
+}
+
+async fn run_sync_round_with_mutex_inner(
     client: &RelayClient,
     store_mutex: &Mutex<LocalStore>,
     read_only: bool,
@@ -961,7 +1036,8 @@ pub async fn start_daemon_with_clipboard_and_plugins_dir(
     let (ipc_event_tx, _) = broadcast::channel::<IpcSubscribeEvent>(1024);
     let (reactor_event_tx, _) = broadcast::channel::<IpcSubscribeEvent>(1024);
     let sync_notify = Arc::new(Notify::new());
-    let initial_creds = if store.is_device_revoked() {
+    let _ = store.clear_satisfied_upgrade_gate(env!("CARGO_PKG_VERSION"));
+    let initial_creds = if store.is_device_revoked() || store.is_upgrade_required().is_some() {
         None
     } else {
         store.load_credentials().ok().flatten()
@@ -1363,6 +1439,10 @@ fn build_router(state: Arc<DaemonState>) -> Router {
         .route("/v1/local/format", post(handle_format))
         .route("/v1/local/plugins", get(daemon_plugins::handle_list_plugins))
         .route(
+            "/v1/local/plugins/{id}",
+            delete(daemon_plugins::handle_uninstall_plugin),
+        )
+        .route(
             "/v1/local/plugins/{id}/options",
             get(daemon_plugins::handle_get_plugin_options).put(daemon_plugins::handle_put_plugin_options),
         )
@@ -1671,6 +1751,10 @@ async fn handle_bootstrap(State(state): State<Arc<DaemonState>>) -> Response {
                 .ok()
                 .map(|pk| base64::engine::general_purpose::STANDARD.encode(pk));
             let blocked_tier2_ops = store.list_blocked_tier2_ops().unwrap_or_default();
+            let latest_client_version = sync_status.latest_client_version.clone();
+            let min_client_version = sync_status.min_client_version.clone();
+            let update_available = sync_status.update_available;
+            let upgrade_required = sync_status.upgrade_required;
             Ok(serde_json::json!({
                 "buffers": buffers,
                 "initial_buffer_id": initial_buffer_id,
@@ -1682,6 +1766,11 @@ async fn handle_bootstrap(State(state): State<Arc<DaemonState>>) -> Response {
                 "trash_count": trash_count,
                 "clip_count": clip_count,
                 "daemon_version": env!("CARGO_PKG_VERSION"),
+                "platform": std::env::consts::OS,
+                "latest_client_version": latest_client_version,
+                "min_client_version": min_client_version,
+                "update_available": update_available,
+                "upgrade_required": upgrade_required,
                 "device_id": store.device_id().as_str(),
                 "last_hlc": store.last_hlc_string(),
                 "space_id": store.space_id(),
@@ -3333,7 +3422,7 @@ async fn dispatch_ipc_request(state: &Arc<DaemonState>, req: LocalIpcRequest) ->
                 } else {
                     (false, Vec::new(), Vec::new())
                 };
-                let creds = if store.is_device_revoked() {
+                let creds = if store.is_device_revoked() || store.is_upgrade_required().is_some() {
                     None
                 } else {
                     store.load_credentials().ok().flatten()

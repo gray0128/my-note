@@ -1,6 +1,6 @@
 # 同步协议与确定性物化规范 (`sync-protocol.md`)
 
-> 2026-11-28 修订：依据 [第一性原理审查 §9](../review/2026-11-24-first-principles-review.md) 的决策 D1–D10（含 2026-11-27 剪贴板同步拍板 D8 / D1′，以及 2026-11-28 Windows 一等桌面平台 D9 与 `wasmi` 优先双宿主插件体系 D10）更新。
+> 2026-11-30 修订：依据 [第一性原理审查 §9](../review/2026-11-24-first-principles-review.md) 与 [多租户及设备管理专项审查](../review/2026-11-28-controlled-multi-tenant-and-device-review.md) 的决策 D1–D13（含 2026-11-27/28 剪贴板同步拍板 D8 / D8′ / D1′、2026-11-28 Windows 一等桌面平台 D9、`wasmi` 优先双宿主插件体系 D10、M6 受控无账号多租户与设备生命周期管理 D11，以及 2026-11-30 边缘版本协商与 `426` 非破坏性熔断自愈 D13）更新。
 
 > 本文档是 [总架构设计方案 (`architecture-proposal.md`)](./architecture-proposal.md) 与 [Cloudflare 云端专项架构 (`cloudflare-cloud-architecture.md`)](./cloudflare-cloud-architecture.md) 的形式化同步协议子规范，并与 [数据结构规范 (`data-structures.md`)](./data-structures.md)、[全链路接口契约 (`interface-contracts.md`)](./interface-contracts.md) 配套执行，将「永不静默丢数（Anti-Wipe by Construction）」与「删除优先、有界时延」收敛为无歧义的因果合并规则、密钥表同步规则、删除 / 碎纸协议与确定性模拟测试契约。
 >
@@ -435,7 +435,7 @@ INV-SHRED-BOUND（碎纸到期后本地数据库、WAL、FTS、本地备份、�
 
 保证：从零设备 + 恢复包 + R2 归档目录，能恢复全部已归档且**未删除**的数据（INV-RECOVERY）。本地 `VACUUM INTO` 备份按 `T_snap` 轮换，只读 Markdown 镜像随删除同步删除文件（见 [`architecture-proposal.md`](./architecture-proposal.md)）。
 
-### 10.5 首次启动 `UnclaimedFresh` 空间引导与被移除设备差异化停机协议（M6，D11）
+### 10.5 首次启动 `UnclaimedFresh` 空间引导、被移除设备停机与 `426` 版本门禁自愈协议（M6 D11 / D13）
 
 1. **桌面 UI 首次启动无死锁空间引导（修正 `F-MT-01`）**：
    - 桌面 Daemon 启动时已创建本地 SQLite 库并生成初始空 `"scratch"` buffer 与 `space_owner_pk`。若用户选择「凭邀请码初始化新云空间」，Daemon 直接复用当前本地库与 `gen = 1` 密钥环调用 `POST /v1/spaces/create`，无需清库（即使已离线记过笔记也会在建空间后自动首轮上推）；
@@ -444,6 +444,10 @@ INV-SHRED-BOUND（碎纸到期后本地数据库、WAL、FTS、本地备份、�
    - **三端桌面（macOS / Omarchy / Windows）**：**严禁自动删除本地 SQLite 数据库、`clip_cache/` 或只读 Markdown 镜像**。收到服务端明确 `DEVICE_REVOKED` 时，立即从凭据存储擦除失效的机密 `device_token`，保留 `sync_url` 与 `space_id`，写入 `local_meta('device_revoked_at_ms')`，使 `sync_state` 持久转入 `"device_revoked"`，并**立即终止云端 WS 重连及后台 60s HTTP 笔记/剪贴板/预取轮询**（零空转请求），向 UI 推送常驻告警引导用户备份或重新配对；
    - **手机只读 PWA**：收到明确 `401 DEVICE_REVOKED` 或 WS `4401` 时，立即断开 WS、清零内存 `VKEK` / `WasmSyncEngine` / `WasmClipCodec`，并**自动清空 IndexedDB 全部 7 张缓存表**，退回未配对引导页并展示「本设备已被桌面端移除」（手机为纯只读派生视图，清空无丢数风险；安全承诺上仅作淘汰旧机礼貌清理，见 [`threat-model.md`](./threat-model.md) §11）；
    - **iOS 快捷指令（`clip-write`）**：弹窗提示设备令牌已失效，引导清除 Scriptable Keychain 并重新粘贴配对码。
+3. **边缘最小版本门禁（HTTP `426 CLIENT_UPGRADE_REQUIRED`）的非破坏性暂停与升级后自动自愈语义（D13）**：
+   - **统一 SemVer 比较规则（Rust Sans-I/O 与 Worker TS 一致）**：先按整数比较 `(major, minor, patch)`；相等时正式版大于预发布版（`0.6.0 > 0.6.0-rc.1`）；同为预发布版时按 `.` 分段逐段比较（纯数字段按数值比较、混合段按 ASCII 字典序比较、纯数字段小于混合段、公共前缀相同时短者较小）；非法版本串返回 `None`/`null` 绝不 panic。
+   - **三端桌面非破坏性熔断与自愈（严格区别于 `DEVICE_REVOKED`）**：桌面收到 `426 CLIENT_UPGRADE_REQUIRED` 时，**严禁删除本地 SQLite / 镜像，也严禁擦除 `device_token` 或系统凭据库中的 `DeviceCredentials` `[保证]`**；仅将服务端返回的 `min_version` / `latest_version` 写入 `local_meta`（`upgrade_required_min_version`、`remote_min_version`、`remote_latest_version`，`PRAGMA user_version` 零迁移），使状态优先级收敛为 `device_revoked > upgrade_required > ...`，立即向 `creds_tx` 发送 `None` 断开云端 WS 并熔断 60s 后台同步与剪贴板轮询（零重连风暴 `[保证]`），同时通过 `/v1/local/ws` 广播 `sync_status`（`state: "upgrade_required"`）与 `alert`（`code: "CLIENT_UPGRADE_REQUIRED"`）。用户通过包管理器或 `install.sh` / `upgrade.ps1` 升级 `mynote` 重启后，`LocalStore` 在打开与初始化时调用 `clear_satisfied_upgrade_gate(CARGO_PKG_VERSION)`：一旦 `current_version >= upgrade_required_min_version`，自动清除 `upgrade_required_min_version` 并凭原 `device_token` 无缝恢复同步（暂停期间离线写入的全部本地 op 自动补推，零丢数 `[保证]`）。
+   - **手机只读 PWA 刷新收敛**：收到 `426 CLIENT_UPGRADE_REQUIRED` 时保留 IndexedDB 配对凭据与离线缓存（绝不清表），暂停后台轮询，主动调用 `navigator.serviceWorker.getRegistration().then(r => r?.update())` 并在页面展示一键刷新更新提示。
 
 ---
 

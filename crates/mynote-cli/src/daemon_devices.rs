@@ -138,6 +138,10 @@ pub(super) async fn handle_list_devices(State(state): State<Arc<DaemonState>>) -
         let sync_state = store.sync_state_label().to_string();
         let revoked_at_ms = store.device_revoked_at_ms();
         let unclaimed_fresh = store.is_unclaimed_fresh();
+        let latest_client_version = store.remote_latest_version();
+        let min_client_version = store.remote_min_version();
+        let update_available = store.is_update_available();
+        let upgrade_required = store.is_upgrade_required().is_some();
         let creds_res = if revoked_at_ms.is_some() {
             Ok(None)
         } else {
@@ -152,6 +156,10 @@ pub(super) async fn handle_list_devices(State(state): State<Arc<DaemonState>>) -
             sync_state,
             revoked_at_ms,
             unclaimed_fresh,
+            latest_client_version,
+            min_client_version,
+            update_available,
+            upgrade_required,
             creds_res,
         )
     };
@@ -165,6 +173,10 @@ pub(super) async fn handle_list_devices(State(state): State<Arc<DaemonState>>) -
         sync_state,
         revoked_at_ms,
         unclaimed_fresh,
+        latest_client_version,
+        min_client_version,
+        update_available,
+        upgrade_required,
         creds_res,
     ) = local_ctx;
 
@@ -189,6 +201,11 @@ pub(super) async fn handle_list_devices(State(state): State<Arc<DaemonState>>) -
                 "sync_state": "device_revoked",
                 "device_revoked_at_ms": rev_ms,
                 "unclaimed_fresh": unclaimed_fresh,
+                "platform": std::env::consts::OS,
+                "latest_client_version": latest_client_version,
+                "min_client_version": min_client_version,
+                "update_available": update_available,
+                "upgrade_required": upgrade_required,
             })),
         );
     }
@@ -208,6 +225,11 @@ pub(super) async fn handle_list_devices(State(state): State<Arc<DaemonState>>) -
                 "sync_url": sync_url,
                 "sync_state": sync_state,
                 "unclaimed_fresh": unclaimed_fresh,
+                "platform": std::env::consts::OS,
+                "latest_client_version": latest_client_version,
+                "min_client_version": min_client_version,
+                "update_available": update_available,
+                "upgrade_required": upgrade_required,
             })),
         );
     };
@@ -222,7 +244,20 @@ pub(super) async fn handle_list_devices(State(state): State<Arc<DaemonState>>) -
             for d in &mut resp.devices {
                 d.is_current = d.device_id == current_device_id;
             }
-            let refreshed_sync_state = state.store.lock().unwrap().sync_state_label().to_string();
+            let (refreshed_sync_state, ref_latest, ref_min, ref_update_avail, ref_upgrade_req) = {
+                let store = state.store.lock().unwrap();
+                client.flush_hints_to_store(&store);
+                if client.recorded_hints().upgrade_required_min_version.is_none() {
+                    let _ = store.clear_upgrade_required();
+                }
+                (
+                    store.sync_state_label().to_string(),
+                    store.remote_latest_version(),
+                    store.remote_min_version(),
+                    store.is_update_available(),
+                    store.is_upgrade_required().is_some(),
+                )
+            };
             ok_json(serde_json::json!({
                 "current_device_id": current_device_id,
                 "space_id": space_id,
@@ -231,13 +266,44 @@ pub(super) async fn handle_list_devices(State(state): State<Arc<DaemonState>>) -
                 "sync_url": creds.sync_url,
                 "sync_state": refreshed_sync_state,
                 "unclaimed_fresh": unclaimed_fresh,
+                "platform": std::env::consts::OS,
+                "latest_client_version": ref_latest,
+                "min_client_version": ref_min,
+                "update_available": ref_update_avail,
+                "upgrade_required": ref_upgrade_req,
                 "devices": resp.devices,
                 "space_quota": resp.space_quota,
             }))
         }
-        Err(e) => {
-            if e.code() == ErrorCode::DeviceRevoked {
-                state.handle_device_revoked(e.message());
+        Err(mut e) => {
+            state.handle_relay_error(&e, Some(&client));
+            if e.code() == ErrorCode::ClientUpgradeRequired {
+                let (ref_min, ref_latest, ref_update_avail, ref_upgrade_req) = {
+                    let store = state.store.lock().unwrap();
+                    (
+                        store.is_upgrade_required().or_else(|| store.remote_min_version()),
+                        store.remote_latest_version(),
+                        store.is_update_available(),
+                        store.is_upgrade_required().is_some(),
+                    )
+                };
+                let mut det = e
+                    .details()
+                    .and_then(|v| v.as_object().cloned())
+                    .unwrap_or_default();
+                det.insert("current_device_id".into(), serde_json::json!(current_device_id));
+                det.insert("space_id".into(), serde_json::json!(space_id));
+                det.insert("space_locator".into(), serde_json::json!(space_locator));
+                det.insert("has_owner_pk".into(), serde_json::json!(has_owner_pk));
+                det.insert("sync_url".into(), serde_json::json!(creds.sync_url));
+                det.insert("sync_state".into(), serde_json::json!("upgrade_required"));
+                det.insert("unclaimed_fresh".into(), serde_json::json!(unclaimed_fresh));
+                det.insert("platform".into(), serde_json::json!(std::env::consts::OS));
+                det.insert("latest_client_version".into(), serde_json::json!(ref_latest));
+                det.insert("min_client_version".into(), serde_json::json!(ref_min));
+                det.insert("update_available".into(), serde_json::json!(ref_update_avail));
+                det.insert("upgrade_required".into(), serde_json::json!(ref_upgrade_req));
+                e = e.with_details(serde_json::Value::Object(det));
             }
             core_err_to_response(e)
         }
@@ -692,11 +758,14 @@ pub(super) async fn handle_device_actions_commit(
     };
 
     match res {
-        Ok(val) => ok_json(val),
+        Ok(val) => {
+            let store = state.store.lock().unwrap();
+            client.flush_hints_to_store(&store);
+            drop(store);
+            ok_json(val)
+        }
         Err(e) => {
-            if e.code() == ErrorCode::DeviceRevoked {
-                state.handle_device_revoked(e.message());
-            }
+            state.handle_relay_error(&e, Some(&client));
             core_err_to_response(e)
         }
     }

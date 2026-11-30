@@ -813,6 +813,20 @@ $metaJson = [ordered]@{
 [System.IO.File]::WriteAllText($metaPath, $metaJson, [System.Text.Encoding]::UTF8)
 Set-OwnerOnlyAcl -TargetPath $metaPath -UserSid $currentUserSidObj
 
+if (-not [string]::IsNullOrWhiteSpace($PSScriptRoot)) {
+    foreach ($helperName in @('install-daemon-task.ps1', 'uninstall-daemon-task.ps1', 'upgrade.ps1')) {
+        $srcHelper = Join-Path $PSScriptRoot $helperName
+        if (Test-Path -LiteralPath $srcHelper -PathType Leaf) {
+            $resolvedSrcHelper = (Resolve-Path -LiteralPath $srcHelper).ProviderPath
+            $dstHelper = Join-Path $runnerBase $helperName
+            if (-not [string]::Equals($resolvedSrcHelper, $dstHelper, [System.StringComparison]::OrdinalIgnoreCase)) {
+                [System.IO.File]::Copy($resolvedSrcHelper, $dstHelper, $true)
+            }
+            Set-OwnerOnlyAcl -TargetPath $dstHelper -UserSid $currentUserSidObj
+        }
+    }
+}
+
 Write-Host "  Mode:     $effectiveMode"
 Write-Host "  Binary:   $resolvedBin"
 Write-Host "  DataDir:  $resolvedDataDir"

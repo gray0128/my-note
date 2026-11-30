@@ -27,7 +27,7 @@ TRANSFORM & OPS:
   recovery    Show recovery bundle on init or run offline recovery drill
   restore     Rebuild offline from local R2 archive directory (--from-archive)
   daemon      Run local desktop HTTP/WS/UDS daemon with embedded Web UI
-  open        Open the local desktop UI
+  open        Open the local desktop UI (or 'version' for CLI/daemon/relay versions)
   help        Deep topics: agent, formatting, conflict, locking, upgrade
 
 GLOBAL FLAGS:
@@ -153,19 +153,15 @@ EXAMPLES:
 
 pub const EXT_AFTER_HELP: &str = "\
 SECURITY & ISOLATION:
-  'mynote ext' runs zero-import WASM and exec plugins, and manages persistent options & OS secrets.
-  Locked Tier 2 blocks exit 5 (BLOCK_LOCKED) on CLI; mutating actions record actor = \"plugin:<id>\".
+  Runs zero-import WASM & exec plugins; locked Tier 2 blocks exit 5 (BLOCK_LOCKED) on CLI.
 
 EXIT CODES:
-  0  Success
-  2  INVALID_ARGUMENT | EMPTY_STDIN_REFUSED | INTERACTION_REQUIRED | PLUGIN_INVALID_MANIFEST
-  3  NOT_FOUND | IN_TRASH
-  4  HEAD_MISMATCH | CONFLICT_PRESENT
-  5  BLOCK_LOCKED (locked Tier 2 block refused)
-  7  PLUGIN_RESOURCE_EXCEEDED | PLUGIN_EXECUTION_FAILED (zero writes; original block untouched)
+  0  Success   2  INVALID_ARGUMENT | PLUGIN_INVALID_MANIFEST   3  NOT_FOUND | IN_TRASH
+  4  HEAD_MISMATCH | CONFLICT_PRESENT   5  BLOCK_LOCKED   7  PLUGIN_EXECUTION_FAILED
 
 EXAMPLES:
-  mynote ext ls --json
+  mynote ext ls --json                        mynote ext info calc
+  mynote ext install ./plugins/calc --force   mynote ext uninstall calc --purge-config
   mynote ext run calc eval-gutter --block <id> --json
   mynote ext config clip-inbox --set auto_promote=true --json";
 
@@ -218,7 +214,7 @@ const TOPIC_AGENT: &str = "\
   3  NOT_FOUND | IN_TRASH (check details.deleted_at_ms; undo via `mynote trash restore <id>`)
   4  HEAD_MISMATCH (retryable; read error.details.actual_heads) | CONFLICT_PRESENT | CAS_MISMATCH | LAST_ADMIN_DEVICE_REFUSED
   5  BLOCK_LOCKED | KEY_SHREDDED | AUTH_REQUIRED | DEVICE_REVOKED | TOKEN_SCOPE_FORBIDDEN
-  6  SYNC_OFFLINE | NO_ONLINE_DESKTOP | RATE_LIMITED | CLIP_QUOTA_EXCEEDED | SPACE_QUOTA_EXCEEDED
+  6  SYNC_OFFLINE | NO_ONLINE_DESKTOP | RATE_LIMITED | CLIP_QUOTA_EXCEEDED | SPACE_QUOTA_EXCEEDED | CLIENT_UPGRADE_REQUIRED
   7  FORMAT_SYNTAX_ERROR | PLUGIN_RESOURCE_EXCEEDED | PLUGIN_EXECUTION_FAILED (zero writes; original block untouched)
   8  KEY_MISSING | INTEGRITY_ERROR (e.g., SCHEMA_TOO_NEW)
 
@@ -297,19 +293,34 @@ const TOPIC_LOCKING: &str = "\
 ";
 
 const TOPIC_UPGRADE: &str = "\
-# mynote help upgrade — Upgrades, Backups & Safe Downgrade Rollback
+# mynote help upgrade — Explicit Upgrades, Edge Version Gate & Safe Rollback
 
-## Distribution & Auto-Backup
-- `mynote` is distributed via package managers (Homebrew tap / AUR / cargo). It never self-updates
-  or phones home in the background.
-- Before any SQLite `PRAGMA user_version` schema migration, `mynote` automatically creates a `0600`
-  snapshot at `<data_dir>/backups/mynote-pre-schema-v<old>.db` via `VACUUM INTO`.
+## Explicit Distribution (Zero Background Silent Self-Update)
+- `mynote` never silently self-updates or rewrites its running binary in the background.
+- Inspect local CLI, running daemon, and relay version hints with `mynote version [--json]`.
+- macOS (verified explicit installer/upgrader, or Homebrew Tap when configured):
+    curl -fsSL https://raw.githubusercontent.com/gray0128/my-note/main/deploy/install.sh | sh
+    brew upgrade gray0128/tap/mynote
+    brew upgrade --cask gray0128/tap/mynote-app
+- Omarchy / Linux (verified explicit installer/upgrader, or Arch AUR `mynote-bin` `PKGBUILD`):
+    curl -fsSL https://raw.githubusercontent.com/gray0128/my-note/main/deploy/install.sh | sh
+    yay -Syu mynote-bin
+- Windows (out-of-process SHA-256 verified PowerShell upgrader):
+    powershell -NoProfile -ExecutionPolicy Bypass -File \"$env:LOCALAPPDATA\\mynote-task\\upgrade.ps1\"
+- `deploy/install.sh` and `deploy/windows/upgrade.ps1` strictly verify `SHA256SUMS.txt` before
+  replacing binaries, preserve `backups/mynote.prev*` when initialized, and restart the daemon.
 
-## Downgrade (`SCHEMA_TOO_NEW`, Exit 8)
-If an older binary opens a newer database (`min_reader_schema_version > supported`), it exits 8
-(`INTEGRITY_ERROR`) without writing anything. To roll back manually:
-1. Stop the daemon (if running).
-2. Reinstall the target older version via your package manager.
-3. Back up current `<data_dir>/mynote.db*` and restore `<data_dir>/backups/mynote-pre-schema-v<old>.db`
-   to `<data_dir>/mynote.db`.
+## Edge `426 CLIENT_UPGRADE_REQUIRED` Gate & Self-Healing
+- If the cloud relay raises `MIN_CLIENT_VERSION` above your binary, `/v1/*` returns HTTP `426`
+  (`CLIENT_UPGRADE_REQUIRED`, exit 6). The desktop daemon pauses Cloud WS & background polling
+  while preserving 100% of local notes and your `device_token`.
+- Upgrading `mynote` and restarting the daemon automatically clears the gate (`upgrade_required`
+  -> `synced`) and resumes sync immediately without re-pairing.
+
+## Pre-Migration Auto-Backup & Downgrade (`SCHEMA_TOO_NEW`, Exit 8)
+- Before any SQLite `PRAGMA user_version` migration, `mynote` snapshots `<data_dir>/mynote.db`
+  to `<data_dir>/backups/mynote-pre-schema-v<old>.db` (`0600`) via `VACUUM INTO`.
+- If an older binary opens a newer schema, it exits 8 (`INTEGRITY_ERROR`) with zero writes:
+  1. Stop the daemon, 2. Restore `mynote.prev` or reinstall the older package, and
+  3. Restore `<data_dir>/backups/mynote-pre-schema-v<old>.db` to `<data_dir>/mynote.db`.
 ";

@@ -89,6 +89,58 @@ pub(crate) fn handle_ext(
             }
             0
         }
+        ExtCommand::Info { plugin_id } => match host.inspect_plugin_detail(plugin_id, data_dir) {
+            Ok(detail) => {
+                match mode {
+                    OutputMode::Json | OutputMode::Jsonl => emit_json(&detail, empty_meta(started)),
+                    OutputMode::Human => render_human_plugin_detail(&detail),
+                }
+                0
+            }
+            Err(err) => emit_error(&err, mode, empty_meta(started), quiet),
+        },
+        ExtCommand::Install { path, force } => match host.install_plugin_from_dir(path, *force, data_dir) {
+            Ok(summary) => {
+                match mode {
+                    OutputMode::Json | OutputMode::Jsonl => emit_json(&summary, empty_meta(started)),
+                    OutputMode::Human => {
+                        println!(
+                            "installed plugin '{}' v{} ({}) -> {}",
+                            summary.id,
+                            summary.version,
+                            summary.runtime,
+                            summary.plugin_dir.as_deref().unwrap_or("")
+                        );
+                    }
+                }
+                0
+            }
+            Err(err) => emit_error(&err, mode, empty_meta(started), quiet),
+        },
+        ExtCommand::Uninstall {
+            plugin_id,
+            purge_config,
+        } => match host.uninstall_installed_plugin(plugin_id, data_dir, *purge_config) {
+            Ok(report) => {
+                match mode {
+                    OutputMode::Json | OutputMode::Jsonl => emit_json(&report, empty_meta(started)),
+                    OutputMode::Human => {
+                        println!(
+                            "uninstalled plugin '{}' ({}){}",
+                            report.plugin_id,
+                            report.removed_dir,
+                            if report.purged_config {
+                                " [purged options & secrets]"
+                            } else {
+                                ""
+                            }
+                        );
+                    }
+                }
+                0
+            }
+            Err(err) => emit_error(&err, mode, empty_meta(started), quiet),
+        },
         ExtCommand::Run {
             plugin_id,
             action_id,
@@ -799,6 +851,187 @@ fn render_human_plugin_output(result: &PluginResult, receipt: Option<&WriteRecei
                         println!("{}", row.join("\t"));
                     }
                 }
+            }
+        }
+    }
+}
+
+fn format_lang_list(langs: &[String]) -> String {
+    if langs.is_empty() {
+        "*".to_string()
+    } else {
+        langs.join(", ")
+    }
+}
+
+fn official_plugin_zh_brief(plugin_id: &str) -> Option<(&'static str, &'static str, &'static str)> {
+    match plugin_id {
+        "calc" => Some((
+            "反应式活算纸",
+            "零导入 WASM 数学求值器，支持变量赋值、行尾计算胶囊与汇总表；兼容已解锁保险库块。",
+            "云成本与汇率速算：在块内逐行定义变量，执行 eval-gutter 显示可复制行尾结果。",
+        )),
+        "json-inspect" => Some((
+            "JSON 规范化与结构检视",
+            "递归按字典序排列 JSON 键名、展开扁平化路径（a.b[0].c）或将 JSONL 渲染为表格；兼容已解锁保险库块。",
+            "接口抓包与日志审阅：运行 inspect-kv 定位深层路径，或用 inspect-table 对齐 JSONL 日志。",
+        )),
+        "dev-toolkit" => Some((
+            "研发排障与编解码工作台",
+            "支持忽略键序的 JSON 语义 Diff、解析 JWT / 时间戳 / URL / CIDR / Cron，以及 Base64 与 URL 编解码；兼容已解锁保险库块。",
+            "线上排障与配置比对：运行 inspect-tokens 换算 UTC 时间与子网范围，或用 === 分隔两段配置做 semantic-diff。",
+        )),
+        "agent-board" => Some((
+            "跨端 Agent 协同看板",
+            "基于端到端加密同步与 expected_heads 乐观锁的多机 Agent 任务认领、交棒与 Mermaid 状态图检视。",
+            "多机开发接力：在 handoff 笔记本维护状态卡，运行 inspect-board 查看任务归属流转图。",
+        )),
+        "clip-inbox" => Some((
+            "剪贴板灵感分拣收件箱",
+            "在保持手机只读笔记权限的前提下，将带 @inbox 前缀的剪贴板文本去重归档至 inbox 笔记本。",
+            "移动端随手记：手机复制 @inbox 开头的待办，桌面自动或经 triage-latest 沉淀为永久笔记块。",
+        )),
+        "dead-drop" => Some((
+            "端到端单向盲投递信箱",
+            "基于无笔记主密钥的 clip-write 单向令牌接收外部加密告警，按 60 秒窗口限流并去重归档至 drops。",
+            "服务器单向回传：远端定时脚本持 clip-write 令牌推送备份结果，桌面自动归档且零笔记泄露风险。",
+        )),
+        "html-capsule" => Some((
+            "离线单文件简报与加密密囊",
+            "导出零外链自包含 HTML 简报，或封装为 60 万次 PBKDF2 + AES-256-GCM 浏览器离线自解密密囊。",
+            "无账号安全外发：设置 passphrase 后执行 export-capsule，对方双击单文件 HTML 输入口令即可离线阅读。",
+        )),
+        "micro-handoff" => Some((
+            "跨桌面瞬态微接力",
+            "经 --ephemeral 纯内存 WebSocket 向当前在线桌面无痕投递 http(s):// 链接（零写库、零自动打开）。",
+            "双桌面甩链接：把临时 PR 链接抛给另一台在线电脑，不污染永久笔记日志与云端剪贴板历史。",
+        )),
+        "oplog-timeline" => Some((
+            "OpLog 变更时间线与换机交接",
+            "只读扫描本地版本历史，按 5 分钟会话窗口折叠高频保存，生成跨设备近期改动摘要或复盘草稿。",
+            "换电脑接续现场：运行 context-handoff 汇总最近 2 小时其他设备修改过的笔记本与块。",
+        )),
+        "query-runner" => Some((
+            "安全 HTTP 与只读 SQL 执行器",
+            "在普通块内调试外部 HTTP 请求（默认开启内网 SSRF 与重定向拦截）或在隔离 :memory: 库验证只读 SQL。",
+            "即时验证 SQL 与接口：在 sql 块建表灌数据后执行 inspect-sql 预览结果表，或用 run-http 复现请求。",
+        )),
+        _ => None,
+    }
+}
+
+fn render_human_plugin_detail(detail: &crate::wasm_host::PluginDetailDto) {
+    let s = &detail.summary;
+    let t2 = if s.tier2_capable {
+        "tier2 (Vault WASM Worker capable)"
+    } else {
+        "tier1-only (refused on locked Vault blocks)"
+    };
+    let slots: Vec<&str> = s.slots.iter().map(|sl| sl.as_str()).collect();
+    if let Some((zh_name, zh_desc, zh_scenario)) = official_plugin_zh_brief(&s.id) {
+        println!("{} · {} ({} v{})", s.name, zh_name, s.id, s.version);
+        println!("  简介:        {zh_desc}");
+        println!("  典型场景:    {zh_scenario}");
+    } else {
+        println!("{} ({} v{})", s.name, s.id, s.version);
+    }
+    if let Some(ref desc) = s.description {
+        println!("  description: {desc}");
+    }
+    println!("  manifest:    {}", detail.manifest_path);
+    println!("  runtime:     {} · {}", s.runtime, t2);
+    if let Some(bytes) = s.wasm_size_bytes {
+        println!("  wasm_size:   {bytes} B");
+    }
+    if !s.scopes.is_empty() {
+        println!("  scopes:      {}", s.scopes.join(", "));
+    }
+    println!("  slots:       {}", slots.join(", "));
+
+    if !s.contributes.transforms.is_empty() {
+        println!(
+            "\n  transforms (Format / Cmd+K / mynote ext run {} <id> --slot transform):",
+            s.id
+        );
+        for tr in &s.contributes.transforms {
+            println!(
+                "    {:22}  [{}]  {}",
+                tr.id,
+                format_lang_list(&tr.languages),
+                tr.title
+            );
+        }
+    }
+    if !s.contributes.commands.is_empty() {
+        println!(
+            "\n  commands (Cmd+K / Block menu / mynote ext run {} <id>):",
+            s.id
+        );
+        for cmd in &s.contributes.commands {
+            println!(
+                "    {:22}  [{}]  {}",
+                cmd.id,
+                format_lang_list(&cmd.languages),
+                cmd.title
+            );
+        }
+    }
+    if !s.contributes.inspectors.is_empty() {
+        println!(
+            "\n  inspectors (Cmd+K / Block menu / mynote ext run {} <id> --slot inspector):",
+            s.id
+        );
+        for ins in &s.contributes.inspectors {
+            println!(
+                "    {:22}  [{}]  {}",
+                ins.id,
+                format_lang_list(&ins.languages),
+                ins.title
+            );
+        }
+    }
+    if !s.contributes.reactors.is_empty() {
+        println!("\n  reactors (automatic background event listener):");
+        for rc in &s.contributes.reactors {
+            let evs: Vec<&str> = rc.events.iter().map(|e| e.as_str()).collect();
+            println!("    {:22}  events=[{}]", rc.id, evs.join(", "));
+        }
+    }
+
+    println!("\n  options (mynote ext config {}):", s.id);
+    if detail.options_view.schema.is_empty() {
+        println!("    (no declared options)");
+    } else {
+        for opt in &detail.options_view.schema {
+            if opt.kind == PluginOptionKind::Secret {
+                let status = if detail.options_view.configured_secrets.contains(&opt.key) {
+                    "[configured in OS credential store]"
+                } else {
+                    "[unset]"
+                };
+                println!("    {:22}  secret   {}", opt.key, status);
+            } else {
+                let eff = detail
+                    .options_view
+                    .effective_values
+                    .get(&opt.key)
+                    .map(ToString::to_string)
+                    .unwrap_or_else(|| "null".to_string());
+                let src = if detail.options_view.values.contains_key(&opt.key) {
+                    "persisted"
+                } else {
+                    "default"
+                };
+                println!(
+                    "    {:22}  {:7}  {} ({})",
+                    opt.key,
+                    format!("{:?}", opt.kind).to_ascii_lowercase(),
+                    eff,
+                    src
+                );
+            }
+            if let Some(ref d) = opt.description {
+                println!("      {d}");
             }
         }
     }

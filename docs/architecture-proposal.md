@@ -1,6 +1,6 @@
 # 轻量级多端可靠同步开发者笔记软件：系统架构与演进方案
 
-> 2026-11-28 修订：依据 [第一性原理审查 §9](../review/2026-11-24-first-principles-review.md) 与 [多租户及设备管理专项审查](../review/2026-11-28-controlled-multi-tenant-and-device-review.md) 的决策 D1–D11（含 D1′、D2′、D5′/D5″ 去 Tauri 壳并增补零依赖纯 Swift 可选薄壳 `apps/macos/`、2026-11-25 真机实测拍板、2026-11-27/28 剪贴板同步与分层留存拍板 D8 / D8′、2026-11-28 Windows 一等桌面平台 D9、`wasmi` 优先双宿主插件体系 D10，以及 M6 受控无账号多租户与设备生命周期管理 D11）更新。
+> 2026-11-30 修订：依据 [第一性原理审查 §9](../review/2026-11-24-first-principles-review.md) 与 [多租户及设备管理专项审查](../review/2026-11-28-controlled-multi-tenant-and-device-review.md) 的决策 D1–D13（含 D1′、D2′、D5′/D5″ 去 Tauri 壳并增补零依赖纯 Swift 可选薄壳 `apps/macos/`、2026-11-25 真机实测拍板、2026-11-27/28 剪贴板同步与分层留存拍板 D8 / D8′、2026-11-28 Windows 一等桌面平台 D9、`wasmi` 优先双宿主插件体系 D10、M6 受控无账号多租户与设备生命周期管理 D11、2026-11-30 官方插件矩阵 D12，以及边缘客户端版本协商、最小版本门禁与进程外显式升级 D13）更新。
 
 > **定位**：面向开发者（及 M6 起 5–50 名受邀亲友独立加密空间，D11）的高频临时记录 / Scratchpad 工具，继承 Heynote「多语言分块 + 一键格式化」的顺手体验，从架构根源消除同步丢数问题，原生适配 **macOS**、**Omarchy（Arch + Hyprland）**、**Windows（M5 升为一等桌面平台，D9）** 与 **移动端（笔记只读 + Vault 解锁 + 独立剪贴板双向图文同步）**，并兼顾**块级加密**、**Markdown/Mermaid 渲染**、**跨端图文剪贴板同步（M4，D8 / D8′：云端 1,000 条/30 天/5 GiB 中继 + 桌面无限归档）**、**`wasmi` 优先跨平台双宿主插件体系（M5，D10）**、**受控无账号多租户与桌面设备生命周期管理（M6，D11）**与 **CLI + Skill（Agent 友好）**。
 >
@@ -52,7 +52,7 @@
 - **G4 秘密不落明文、不以明文进云端。**
 - **G5 Agent 可读写**（通过 CLI）。
 - **G6 Heynote 式分块与格式化，Markdown / Mermaid 渲染，以及零云端侵入的跨平台双宿主插件扩展（M5，D10）。**
-- **C1 一个人能长期维护**：复杂度预算建议为 M1 结束时云端代码 < 500 行 [目标]（M2 实测 `690` 行 `[已测]` <= `700` 行；M4 初版实测 `929` 行 `[已测]`；D8′ 增补 5 GiB 硬配额与 `/v1/clip/prune` 后实测 `1,025` 行 `[已测]` <= `1,050` 行；**M5 Windows 与插件体系对 `cloud-cf/src/` 改动量硬约束为 `0 LOC` `[保证]`，手机 PWA WASM 增量为 `0 B` `[保证]`**；M6 受控无账号多租户与设备生命周期管理批准将 `cloud-cf/src/` 上限调至 **`<= 1,250` 行 `[目标]`**，拆分为 `index.ts` / `space.ts` / `wire.ts`，手机 PWA WASM 仍保持 **`0 B` 增量 `[保证]`**）、core 同步部分 < 3k 行 [目标]（剪贴板与插件领域类型分别置于独立 `clip` / `plugin` 模块，不增加 `sync` 状态机复杂度）；任何新机制都需附上触发它的测量数据（F-08）。
+- **C1 一个人能长期维护**：复杂度预算建议为 M1 结束时云端代码 < 500 行 [目标]（M2 实测 `690` 行 `[已测]` <= `700` 行；M4 初版实测 `929` 行 `[已测]`；D8′ 增补 5 GiB 硬配额与 `/v1/clip/prune` 后实测 `1,025` 行 `[已测]` <= `1,050` 行；**M5 Windows 与插件体系对 `cloud-cf/src/` 改动量硬约束为 `0 LOC` `[保证]`，手机 PWA WASM 增量为 `0 B` `[保证]`**；M6 受控无账号多租户、设备生命周期管理及 D13 边缘版本协商维持 `cloud-cf/src/` 上限 **`<= 1,250` 行 `[目标]`**，M6 初版实测 `1,222` 行 `[已测]`、D13 落地后实测 `1,238` 行 `[已测]` <= `1,250` 行，拆分为 `index.ts` / `space.ts` / `wire.ts`，手机 PWA WASM 仍保持 **`0 B` 增量 `[保证]`**）、core 同步部分 < 3k 行 [目标]（实测 `2,519` 行 `[已测]`；剪贴板与插件领域类型分别置于独立 `clip` / `plugin` 模块，不增加 `sync` 状态机复杂度）；任何新机制都需附上触发它的测量数据（F-08）。
 - **C2 成本约 \$5/月**（Cloudflare Workers Paid）[估算]，并配置支出告警（D4）；M4 图文剪贴板复用 R2 `10 GB/月` 免费额度与零出口流量，M5 纯本地执行无云端增量，M6 受邀空间通过单空间硬配额（默认 `ops=256 MiB`、`clip=512 MiB / 500 条 / 14 天`）与 `INV-MT-IDLE-ALARM` 空闲零唤醒将 15–20 名轻中度亲友租户维持在约 \$5/月套餐内 `[估算]`。
 
 ### 0.2 非目标（Non-goals）
@@ -66,7 +66,7 @@
 - Obsidian 式主页面 JS / DOM 注入插件、捆绑 Node.js / Python 重型运行时、外部公共插件审核商店、以及经 `my-note` 云同步自动分发并执行插件代码（D10，防止击穿 `VKEK` 内存防线与将云端失守升级为全桌面 RCE）。
 - P2P、自托管多节点等去中心化部署。
 - 防御能持久化篡改执行环境的同 UID 攻击者（F-07，见 [`threat-model.md`](./threat-model.md)）。
-- 应用内自升级（交给包管理器，F-14）。
+- 应用内后台静默自升级与进程内自改写（F-14；分发与显式升级交给包管理器及 D13 进程外 SHA-256 强校验脚本 `deploy/install.sh` / `deploy/windows/upgrade.ps1`）。
 
 ### 0.3 成功指标
 
@@ -870,7 +870,11 @@ flowchart LR
 
 ### D12：官方插件矩阵与剩余调研方向正式转化（Epic `#108`，2026-11-30 拍板，排在 M6 之后）
 
-- [ ] **权威规范与 8 个新增官方插件落地（[`official-plugins-spec.md`](./official-plugins-spec.md)，Issue `#109` 规范先行）**：在严守 `cloud-cf/src/` `0 LOC` 改动 `[保证]`、手机 `pkg-pwa` `0 B` 增量 `[保证]`、`evals/` `0` 改动 `[保证]` 与单二进制 `< 15 MiB` `[目标]` 前提下，补齐 `MYNOTE_BIN` 环境变量注入、插件受控块插入的命名 Buffer 按需创建、`mynote ext config` / `/v1/local/plugins/:id/options`（`plugin_options.json` + OS 凭据库 `secret` 隔离），并在既有 `calc`、`json-inspect` 之上交付 `dev-toolkit`（零导入 `#![no_std]` WASM `< 50 KiB` `[目标]`，`tier2_capable = true`）、`agent-board`、`dead-drop`、`oplog-timeline`、`clip-inbox`、`micro-handoff`、`html-capsule`、`query-runner` 共 8 个官方插件并随三平台 Release 归档分发；方向 3（`mynote vault exec` 零落盘注入）维持留核心 CLI 待办，不下放插件域。
+- [x] **权威规范与 8 个新增官方插件落地（[`official-plugins-spec.md`](./official-plugins-spec.md)，Issue `#109` 规范先行，版本升至 `v0.6.0`）**：在严守 `cloud-cf/src/` `0 LOC` 改动 `[保证]`、手机 `pkg-pwa` `0 B` 增量 `[保证]`、`evals/` `0` 改动 `[保证]` 与单二进制 `< 15 MiB` `[目标]` 前提下，补齐 `MYNOTE_BIN` 环境变量注入、插件受控块插入的命名 Buffer 按需创建、`mynote ext config` / `/v1/local/plugins/:id/options`（`plugin_options.json` + OS 凭据库 `secret` 隔离），并在既有 `calc`、`json-inspect` 之上交付 `dev-toolkit`（零导入 `#![no_std]` WASM `47,725 B` `< 50 KiB` `[已测]`，`tier2_capable = true`）、`agent-board`、`dead-drop`、`oplog-timeline`、`clip-inbox`、`micro-handoff`、`html-capsule`、`query-runner` 共 8 个官方插件并随三平台 Release 归档分发；方向 3（`mynote vault exec` 零落盘注入）维持留核心 CLI 待办，不下放插件域。
+
+### D13：边缘客户端版本协商、最小版本门禁与进程外显式升级（2026-11-30 拍板）
+
+- [x] **零后台轮询边缘版本协商、非破坏性 `426` 熔断与进程外验证升级落地**：在严守 `cloud-cf/src/ <= 1,250` LOC `[目标]`（实测 `1,238/1,250` LOC TS `[已测]`、`workerd` 契约测试 `23/23` `[已测]`）、手机 `web/src/wasm/pkg-pwa/` `0 B` diff `[保证]`、`evals/` `0` 改动 `[保证]` 与零后台静默自更新（F-14）前提下，落地：① Cloudflare Worker 边缘 `/v1/*` 零 DO 唤醒 `426 CLIENT_UPGRADE_REQUIRED` 硬门禁与非 `101` 响应头 `X-MyNote-Min-Version` / `X-MyNote-Latest-Version` 顺风车捎带（`deploy-cloud.yml` 自动提取 `Cargo.toml` 版本注入 `LATEST_CLIENT_VERSION`）；② 桌面 Daemon 与 `LocalStore` 非破坏性 `"upgrade_required"` 熔断（保留 `device_token`，停止 WS 与 60s 轮询，升级重启后自动核对版本清除门禁恢复同步 `[保证]`）、只读零建库的 `mynote version [--json]` 与桌面 UI / 手机 PWA 升级引导；③ 进程外 SHA-256 强校验显式升级脚本 [`deploy/install.sh`](../deploy/install.sh) 与 [`deploy/windows/upgrade.ps1`](../deploy/windows/upgrade.ps1)（修改前严格校验 `SHA256SUMS.txt`、已建库备份 `backups/mynote.prev[.exe]`、仅刷新已装官方插件且未建库新机零建库零启守护 `[已测]`）及 CI 确定性包管理器清单生成器 [`scripts/render-package-manifests.py`](../scripts/render-package-manifests.py)（产出 `mynote.rb`、`mynote-app.rb`、`PKGBUILD`、`.SRCINFO` 并在配置 `HOMEBREW_TAP_TOKEN` 时自动推送 Tap）。
 
 ### 按数据触发的待办
 
@@ -885,7 +889,7 @@ flowchart LR
 | WebAuthn PRF | 每天解锁 Vault 超过 N 次，且口令输入成为明显痛点 |
 | `--help-json` 机读参数反射 | `SKILL.md` + L1/L2 `--help` + CLI 黄金测试仍不足以支撑外部自动化工具集成 |
 | Agent 使用 CLI 的统计评测 | CLI 黄金测试都通过，但仍观察到 Agent 系统性用错 CLI |
-| 自升级 | 出现包管理器覆盖不到的分发渠道 |
+| 应用内自升级（后台静默自更新永久禁止） | D13 已通过 Homebrew / AUR 清单生成与进程外 SHA-256 显式升级脚本覆盖三桌面；仅当未来出现上述渠道均无法覆盖的受限环境时再议 |
 
 ---
 
@@ -906,7 +910,7 @@ flowchart LR
 | ADR-06 | **平台形态（macOS / Omarchy / 手机 PWA）** | macOS 与 Omarchy 底座 100% 统一为纯 `mynote` 单二进制（CLI + Daemon + 内嵌 HTML），放弃 macOS Tauri 薄壳与单端 GPUI 重写；macOS 另提供可选的零依赖纯 Swift `WKWebView` 薄壳 [`apps/macos/MyNote.app`](../apps/macos/README.md)（不碰 Keychain、仅连 `daemon.sock`）；手机：只读 PWA + Vault 解锁（Argon2id 定值 `(32768, 2, 1)`）；本地 UI 唯一入口 `http://localhost:<port>`（Windows 扩展见 `ADR-12`） | D1、D5′/D5″、D7、F-15 | **Accepted**（[`s0-2-macos-tauri-shell.md`](./spikes/s0-2-macos-tauri-shell.md)：D5′ 去 Tauri 壳；[`apps/macos/README.md`](../apps/macos/README.md) + PR #70 + `v0.3.2` Release：`MyNote.app` `140 KiB` zip、唤出 `5.1–7.9 ms`、`macos-latest` CI 自检全绿 `[已测]`；[`s0-3-wasm-argon2.md`](./spikes/s0-3-wasm-argon2.md)：iPhone `(32768, 2, 1)` = `1553 ms` `[已测]`；`SEC-03`/`05`/`08` 自动化 Chromium + WebKit 全部绿灯 `[已测]`） |
 | ADR-07 | **编辑器与渲染** | CodeMirror 6 **候选 A：视口虚拟化 + 按源码块独立挂载 `EditorView`** + Markdown 双模 + `Pele` 纯 SVG | F-11 | **Accepted**（[`s0-1-editor-architecture.md`](./spikes/s0-1-editor-architecture.md)：200 块虚拟化挂载 `31.7 ms` `[已测]`；正式 `web/` Vitest `7/7` + Playwright Chromium `SEC-03` 实测绿灯 `[已测]`） |
 | ADR-08 | **Agent 集成** | 纯 CLI（Daemon 运行时 UDS `apply` / 未起时直写 WAL）+ 极轻 `SKILL.md`（L0–L3a，`--help-json` 推迟）；不做本地与云端 MCP；CLI 只能把块删进回收站 | §5.5、D2′ | **Accepted**（`mynote-cli` + UDS `apply` 实时 WS 刷新 + 离线 WAL 回退 + `skill/SKILL.md`（`< 250 tokens`）+ `evals/golden/` `G01–G11` 冻结黄金快照与变异自检（`[eval-only]` PR #40 冻结、PR #47 变异加固）+ PTY Vault/Trash 边界测试在双平台 CI 全绿 `[已测]`） |
-| ADR-09 | **分发与升级** | Homebrew tap / AUR / `cargo install`，二进制装在用户不可写位置；不做自升级；Schema 迁移前 `VACUUM INTO` 备份 | F-14、F-07 | Proposed（`VACUUM INTO` 备份、`SCHEMA_TOO_NEW` 守卫与 systemd/Hyprland/launchd 模板已就绪 `[已测]`；待打包发布） |
+| ADR-09 | **分发、边缘版本协商与显式升级（D13）** | Homebrew Formula/Cask（`mynote.rb`、`mynote-app.rb`）/ Arch AUR `mynote-bin`（安装至 root 所有的 `/usr/bin/mynote`）/ GitHub Releases + 进程外 `SHA256SUMS.txt` 强校验显式升级脚本（`deploy/install.sh`、`deploy/windows/upgrade.ps1`，升级前备份 `backups/mynote.prev[.exe]`、仅刷新已装官方插件且未建库新机绝不提前建库 `[保证]`）；云端边缘 `426 CLIENT_UPGRADE_REQUIRED` 零 DO 唤醒门禁 + `/v1/*` 响应头版本顺风车，桌面保留 `device_token` 非破坏性暂停并在升级后自动自愈；**严禁后台静默自更新与进程内自覆盖 `[保证]`**；Schema 迁移前 `VACUUM INTO` 备份 | F-14、F-07、D13 | Proposed（`VACUUM INTO` 备份、`SCHEMA_TOO_NEW` 守卫、三桌面后台托管模板、`cloud-cf/src/` `1,238/1,250` LOC TS + `workerd` `23/23` 契约测试、`scripts/render-package-manifests.py --selftest` 确定性清单与本地 HTTP 端到端校验及边缘 `426` 自愈闭环已就绪 `[已测]`；待下一 `v*` tag 发布并完成线上 Homebrew Tap / AUR 实装核验后升级为 `Accepted`） |
 | ADR-10 | **质量保障** | 只保留 Plane A 确定性门禁（属性测试、DST、真实 Worker 契约测试、INV-RECOVERY、SEC 取证、格式化幂等、CLI 黄金测试、双平台 CI） | D6 | **Accepted**（双平台 CI + Tier 0 架构变异自检 + 500 种子 M1/M2 DST + 100k 夜间浸泡 + `cloud-cf` 真实 `workerd` 契约与共用场景 + `evals/golden/` `G01–G11` 冻结黄金快照与变异自检（PR #40 / #47）+ `SEC-01`/`03`/`04`/`05`/`06`/`08`/`09` 已全部接入 CI 绿灯 `[已测]`） |
 | ADR-11 | **独立图文剪贴板通道与分层留存** | 与笔记 `ops` 物理隔离；云端 DO SQLite `clip_items` 存最近 1,000 条轻索引（30 天 TTL、≤ `64 KiB` 小文本内联 + ≤ `16 KiB` 缩略图），图片与长文本（单条上限 `10 MiB`）流式存 R2 `clip/blobs/`（**`5 GiB` 硬容量护栏**触顶返 `507 CLIP_QUOTA_EXCEEDED`、31 天前缀生命周期、0 DO PITR、分批 `R2.delete(keys[])`）；桌面本地无限归档 + 单并发后台 Eager Prefetch + 手动 `prune`/`clear`（云端清理与默认 `rotate-key` 均 `scope=cloud` 保留桌面本地归档）；手机 PWA 200 条增量 IndexedDB；四态令牌新增 `read+clip` / `clip-write`（笔记写仍 `403`）；全端统一 `MNC1` + 可轮换 `ClipKey` + 可选 `≤ 256 KiB` 零写库 `--ephemeral` 直推；移动端 → 桌面由 PWA + iOS Shortcuts/Scriptable 分流；macOS 改用原生 `NSPasteboard`（`objc2-app-kit`），Omarchy 改用纯 Rust `wl-clipboard-rs` 多 MIME 与只读 `Watcher`；分 `S-Clip → M4a → M4b` 交付 | D8、D8′、D1′ | Proposed（`S-Clip-3` macOS 真机、`S-Clip-4` Omarchy Hyprland 真机、`S-Clip-5` `workerd` `FixedLengthStream` + 生产 `mynote-archive` 前缀生命周期已全部实测通过 `[已测]`；`S-Clip-1` JS↔Rust 双向互通与 LLInt 基准、`S-Clip-2` `--remove-name-section` 降 WASM 至 `291.31 KiB` gzip -9 与 Playwright WebKit/Chromium 10 MiB + 同步 Promise 写图已实测通过 `[已测]`；D8′ 全链路单测与 `workerd` 契约测试已通过 `[已测]`；待物理 iPhone 补齐 `S-Clip-1`/`S-Clip-2` 真机验证及生产桶前缀生命周期切至 31 天后升级为 `Accepted`） |
 | ADR-12 | **Windows 一等桌面平台** | 将 Windows 升为与 macOS、Omarchy 并列的一等桌面平台：跨平台 `LocalIpc`（Unix `0600` UDS / Windows 用户 SID SDDL Named Pipe，强制 `first_pipe_instance` 与 `reject_remote_clients`）、Credential Manager / DPAPI 与 NTFS 用户专属 ACL、`CONIN$` 无回显口令、Win32 原生剪贴板（`HWND_MESSAGE` + `WM_CLIPBOARDUPDATE` + 隐私格式硬过滤）、加固外部子进程（`SYSTEMROOT` 白名单 + `CREATE_NO_WINDOW` + Job Object + `PYTHONUTF8=1` + 禁 `.bat`/`.cmd`）、`windows-latest` CI 与 Release 预编译包；`cloud-cf` `0 LOC` 改动 | D9、§5.7 | **Accepted**（[`s-win-1-platform.md`](./spikes/s-win-1-platform.md)：`Windows Server 2025` 真机 `8/8` 原语实测通过，Named Pipe SDDL `O:BAD:P(A;;FA;;;OW)` 单帧 `26.0 µs`、Job Object `1.929 ms` 零孤儿回收、`WM_CLIPBOARDUPDATE` `348.7 µs` 与 1080p `CF_DIBV5` 转 PNG `8.41 ms` `[已测]`；PR #92 / #93 落地 `M5-W1..W2` 并在 `windows-latest` CI 常驻通过 `SEC-WIN-PIPE` `4/4`、`SEC-WIN-CLIP` `3/3` 及全量 Workspace / 500 种子 DST `[已测]`；`M5-W3` 落地 `x86_64-pc-windows-msvc` Release ZIP 流水线（剥离单二进制 `12.99 MiB` / `13,619,712 B` `< 15 MiB` `[目标]`，整包 ZIP `5.46 MiB` / `5,720,858 B` `[已测]`）与 [`deploy/windows/`](../deploy/windows/README.md) 无窗口后台托管模板（提权 `0x2000` Job Object 计划任务 + 未提权 `HKCU Run` 自启回退，`windows-latest` PowerShell 5.1 端到端生命周期与覆盖更新校验全绿 `[已测]`）；全程 `cloud-cf/src/` `0 LOC` 改动 `[保证]`、`pkg-pwa` `0 B` 增量 `[保证]`） |
@@ -935,7 +939,7 @@ flowchart LR
 - WebAuthn PRF 多槽位：推迟，口令为主路径（§9.10）。
 - `--help-json` 机读反射：推迟，由 CLI 黄金测试守护机读契约（§9.9）。
 - 分数索引重平衡：删除，保留随机抖动后缀（F-18、§9.4）。
-- `mynote update` 自升级子系统：交给包管理器（F-14）。
+- `mynote update` 应用内后台静默自升级与进程内自改写子系统：永久移除（F-14）；版本提示与显式升级由 D13 边缘响应头顺风车、包管理器清单生成及进程外 SHA-256 强校验脚本（`deploy/install.sh` / `deploy/windows/upgrade.ps1`）承接。
 - Plane B 统计评测与自动爬山：移出路线图（§9.9）。
 - macOS Tauri 薄壳（`shell-macos/`）、Scheme B Bearer 鉴权分支与单端 GPUI 重写：2026-11-25 拍板 D5′ 移除 Tauri 壳、2026-11-28 拍板 D5″ 淘汰单端 GPUI 重写；macOS 原生菜单栏与全局热键改由零第三方依赖可选纯 Swift `WKWebView` 薄壳 [`apps/macos/`](../apps/macos/README.md) 承担，双桌面核心底座保持单一 `mynote` 二进制（§9.8、§9.12）。
 - Obsidian 式进程内 JS / DOM 注入插件、WASI Preview 2 / WIT 破坏浏览器原生零依赖直跑、捆绑 Node.js / Python 运行时、经 `my-note` 云同步自动下发可执行插件代码、`exec` 子进程接触 Tier 2 明文、以及向外部进程暴露高频按键事件 `onKeystroke`：2026-11-28 拍板 D10 明确拒绝，改采 Core WASM 零导入 3-Export ABI 双宿主 + 6 种声明式 `PluginResult` 安全原语（§5.7、ADR-13）。

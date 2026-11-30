@@ -18,7 +18,7 @@
 6. **G6 Heynote 式分块、格式化、Markdown / Pele 渲染与零云端侵入双宿主插件扩展（M5, D10）**。
 
 **复杂度与成本预算**：
-- **C1**：一人可长期维护。M1 结束时 `cloud-cf/src/` 业务代码 `< 500 行` [目标]（M2 实测 `690 行` `[已测]` <= `700 行`；M4 初版实测 `929 行` `[已测]`；D8′ 增补 5 GiB 硬配额与 `/v1/clip/prune` 后实测 `1,025 行` `[已测]` <= `1,050 行`；**M5 硬约束 `cloud-cf/src/` `0 LOC` 改动 `[保证]`、手机 PWA WASM `0 B` 增量 `[保证]`**；**M6 受控无账号多租户与设备管理阶段批准 `cloud-cf/src/` 上限调至 `<= 1,250 行` `[目标]`，手机 PWA WASM 仍保持 `0 B` 增量 `[保证]`**），`mynote-core` 同步核心 `< 3,000 行` [目标]（剪贴板与插件领域契约分别置于独立 `clip` / `plugin` 模块）。任何新增机制必须附上实测触发数据（F-08）。
+- **C1**：一人可长期维护。M1 结束时 `cloud-cf/src/` 业务代码 `< 500 行` [目标]（M2 实测 `690 行` `[已测]` <= `700 行`；M4 初版实测 `929 行` `[已测]`；D8′ 增补 5 GiB 硬配额与 `/v1/clip/prune` 后实测 `1,025 行` `[已测]` <= `1,050 行`；**M5 硬约束 `cloud-cf/src/` `0 LOC` 改动 `[保证]`、手机 PWA WASM `0 B` 增量 `[保证]`**；**M6 受控无账号多租户、设备管理及 D13 边缘版本协商阶段维持 `cloud-cf/src/` 上限 `<= 1,250 行` `[目标]`（M6 初版实测 `1,222 行` `[已测]`，D13 落地后实测 `1,238 行` `[已测]` <= `1,250 行`），手机 PWA WASM 仍保持 `0 B` 增量 `[保证]`**），`mynote-core` 同步核心 `< 3,000 行` [目标]（实测 `2,519 行` `[已测]`；剪贴板与插件领域契约分别置于独立 `clip` / `plugin` 模块）。任何新增机制必须附上实测触发数据（F-08）。
 - **C2**：Cloudflare Workers Paid 约 `\$5/月` [估算]，配置 Spend Management 支出告警（D4）。
 
 ---
@@ -33,7 +33,7 @@
 | 关注域 | 唯一权威文档 | 关键内容 |
 | --- | --- | --- |
 | **正式规范目录总览** | [`docs/README.md`](docs/README.md) | 四类文档边界、全部 SSOT 规范与 `docs/spikes/` 实测报告索引 |
-| **已拍板决策追溯** | [`review/2026-11-24-first-principles-review.md`](review/2026-11-24-first-principles-review.md) §9 & [`review/2026-11-28-controlled-multi-tenant-and-device-review.md`](review/2026-11-28-controlled-multi-tenant-and-device-review.md) | 决策 D1–D11（含 D1′、D2′、D5′/D5″、D8/D8′、D9、D10、D11）及历次补充拍板；已转化至 `docs/`，冲突时以 §9 与专项审查拍板口径核校 |
+| **已拍板决策追溯** | [`review/2026-11-24-first-principles-review.md`](review/2026-11-24-first-principles-review.md) §9 & [`review/2026-11-28-controlled-multi-tenant-and-device-review.md`](review/2026-11-28-controlled-multi-tenant-and-device-review.md) | 决策 D1–D13（含 D1′、D2′、D5′/D5″、D8/D8′、D9、D10、D11、D12、D13）及历次补充拍板；已转化至 `docs/`，冲突时以 §9 与专项审查拍板口径核校 |
 | **总览、ADR 与路线图** | [`docs/architecture-proposal.md`](docs/architecture-proposal.md) | 目标、非目标、Monorepo 布局、S0 → M6 路线图、ADR-01～ADR-14 状态 |
 | **数据结构与线格式** | [`docs/data-structures.md`](docs/data-structures.md) | ULID、定长 HLC、FractionalIndex、M6 自路由标识与离线邀请码、`InnerOpV1`、M5 插件领域契约与 Core WASM 3-Export ABI、信封布局、**全项目唯一 AAD 定义（§3.3）**、全端 DDL |
 | **同步协议与物化语义** | [`docs/sync-protocol.md`](docs/sync-protocol.md) | 路径 γ 多叶子并列、完整因果图 `G(b)`、密钥表 2P-Set、删除/碎纸协议、跨 `epoch` 并集对账、手机状态快照、独立剪贴板通道、M6 首次引导与被移除端停机 |
@@ -93,18 +93,23 @@
   - **边缘零唤醒拦截与惰性 DO 初始化**：单一 `SPACE_MASTER_SECRET` 经 HKDF 域分离派生 `K_route` 与 `K_invite`；自路由 `device_token`（`mnt_<space_id>_<64hex>`）与 `pair_id`（`pr_<space_id>_<32hex>`）必须用精确正则解析（严禁对含 `sp_` 的字符串裸 `split("_")`），MAC 失败在 Worker 边缘直接返回 `401`（**0 次 DO 唤醒**）；`SyncJournalDO` 构造函数在 `space_initialized != '1'` 时**零建表、零写行、零设 Alarm**；非 `primary` DO 在 `POST /v1/devices` 与 `/refresh` 强制校验 `pair_id` 以 `pr_${this.spaceId}_` 开头；
   - **R2 类别前置隔离与空闲 Alarm 不变量**：多租户 R2 键必须坚持「类别前缀在前、`<space_id>` 在后」并由服务端强拼接 `this.spaceId`，共享桶 `clip/blobs/` 孤儿清理前缀生命周期**维持 31 天不变**（受邀空间默认 `clip=512 MiB / 500 条 / 14 天` 到期由 DO Alarm 主动 `R2.delete(keys[])` 回收）；空闲空间仅在满足 `INV-MT-IDLE-ALARM`（`head_seq == last_archive_seq` 且碎纸后 `keys_digest == last_archived_keys_digest` 且无待到期票据/碎纸/剪贴板）时方可免设下一次 Alarm；
   - **防自锁、首次引导保底与被移除端差异化收敛**：`DELETE /v1/devices/:id` 硬拒删除最后一台活跃 `read-write` 桌面（`409 LAST_ADMIN_DEVICE_REFUSED`）；桌面建库即派生持久化非机密 `space_owner_pk`（`owner_sk` 永不落盘），恢复挑战存于 **DO 纯内存有界 Map**（0 SQLite 写）；桌面 UI 首次 `claim`/`recover` 强制校验 `UnclaimedFresh` 并先 `VACUUM INTO backups/pre-join-<ts>.db` 保底；桌面收到 `DEVICE_REVOKED` **严禁删本地 SQLite/镜像**，仅擦除 `device_token` 转入 `"device_revoked"` 态并立即熔断后台 WS / 60s 轮询，而手机只读 PWA 在线收到明确 `DEVICE_REVOKED` 自动清空 IndexedDB 7 张表。
+- **边缘版本协商、最小版本门禁与进程外显式升级红线（D13 / ADR-09）**：
+  - **严禁后台静默自更新与进程内自改写（F-14）**：`mynote` 绝不在后台轮询 GitHub / 遥测端点，绝不自动下载或执行远端二进制 `[保证]`；版本提示仅搭载于既有 `/v1/*` 同步响应头（`X-MyNote-Min-Version` / `X-MyNote-Latest-Version`，严禁包装 `101` WebSocket Upgrade 响应以免破坏 `res.webSocket`）；
+  - **边缘零唤醒 `426` 硬门禁**：Worker 入口在读取请求体、校验 `BOOTSTRAP_TOKEN` 或派发 `SYNC_DO` 之前校验 `X-MyNote-Client-Version` 与 `MIN_CLIENT_VERSION`，过低或非法版本直接在边缘返回 `426 CLIENT_UPGRADE_REQUIRED`（`0` 次 DO 唤醒 `[保证]`；当 `MIN_CLIENT_VERSION <= 0.6.0` 时放行无版本头旧请求保持兼容，显式调高于 `0.6.0` 时一并拦截无头 `/v1/*` 请求）；
+  - **非破坏性暂停与升级后自动自愈**：不同于 `DEVICE_REVOKED`，桌面收到 `426 CLIENT_UPGRADE_REQUIRED` **严禁擦除 `device_token` 或系统凭据库条目 `[保证]`**，仅写入 `local_meta('upgrade_required_min_version')` 转入 `"upgrade_required"` 态并熔断云端 WS 与 60s 后台轮询；升级二进制重启后 `LocalStore` 自动核对 `current_version >= upgrade_required_min_version` 清除门禁并恢复同步；`mynote version [--json]` 在 `mynote.db` 不存在时严禁触发建库 `[保证]`；
+  - **进程外 SHA-256 强校验升级脚本**：`deploy/install.sh` 与 `deploy/windows/upgrade.ps1` 必须在修改任何目标文件或停止运行中守护前完成 `SHA256SUMS.txt` 严格校验（失配或空文件立即非零退出且零副作用 `[保证]`）；已建库升级时先备份 `backups/mynote.prev[.exe]` 并仅刷新已安装的官方插件（不强制安装未选插件、不改动 `plugin_options.json` `[保证]`），未建库新机严禁创建 `mynote.db` 或提前拉起守护 `[保证]`。
 
 ---
 
 ## 4. 已移除 / 推迟的机制（禁止擅自重新引入）
 
-以下机制已在 2026-11-24 审查中明确裁剪或推迟（2026-11-27 随 D8 局部修订），编码时**不要顺手补回**：
+以下机制已在 2026-11-24 审查中明确裁剪或推迟（2026-11-27 随 D8 局部修订，2026-11-30 随 D13 明确升级边界），编码时**不要顺手补回**：
 - **D1′**：手机编辑/追加笔记块、笔记 outbox、移动端 CM6 / Layer 3 格式化；旧版写入 DO SQLite 且声称零 PITR 的 `ephemeral_clips` 表（F-06，已永久废弃；M4 剪贴板走 D8 独立通道）。
 - **D2′ / F-04 / F-05**：`purge_op_ids`、可变 `vault_keys` / `MNK1` / `key_seq` / `INV-SYNC-4`、`vault_key_slots` 多槽位、Vault 第二套恢复码、云端 `/v1/archive/*` 路由。
 - **D3 / F-02 / F-03 / F-18**：`SPAN_PATCH` / delta 链、Loro/Yjs CRDT、HLC 漂移拒收、Lock-Wins 特例、分数索引重平衡。
 - **D4**：DO 滑动窗口 GC、R2 K=5 多代快照 + CAS、「\$0/月免费额度」约束。
 - **D5′ / D5″（2026-11-25 移除 Tauri，2026-11-28 补充可选纯 Swift 壳）**：macOS Tauri 薄壳（`shell-macos/`）、Tauri 自定义协议 `tauri://localhost` / Bearer 鉴权分支与单端 GPUI 重写均永久不引入；双桌面底座保持纯 `mynote` 单二进制（CLI + Daemon + 内嵌 HTML），macOS 另提供零第三方依赖纯 Swift `WKWebView` 可选薄壳 `apps/macos/`（仅连 `daemon.sock`，不碰 Keychain、不改 `SEC-05`）。
-- **D6 / F-13 / F-14 / ADR-08**：本地与云端 MCP、`mynote update` 自升级、WebAuthn PRF、`--help-json`、加密图片附件 `blobs/`、WebSocket 携带 op 顺风车、Plane B 统计评测、自动爬山与 LLM 评委（`evals/archive/` 仅供存档参考）。
+- **D6 / F-13 / F-14 / ADR-08 / D13**：本地与云端 MCP、应用内后台静默自更新与进程内自改写（`mynote update` / `self-update`，D13 仅采用零额外请求的云端响应头版本顺风车、包管理器清单生成与进程外 SHA-256 显式升级脚本 `install.sh` / `upgrade.ps1`）、WebAuthn PRF、`--help-json`、加密图片附件 `blobs/`、WebSocket 携带 op 顺风车、Plane B 统计评测、自动爬山与 LLM 评委（`evals/archive/` 仅供存档参考）。
 - **D10（2026-11-28 插件边界）**：Obsidian 式主 DOM / 任意 JS 注入插件、WASI Preview 2 / WIT 破坏浏览器原生零依赖直跑、捆绑 Node.js / Python 运行时、经 `my-note` 云同步自动分发可执行插件代码、`exec` 子进程接触 Tier 2 明文、以及向外部进程暴露高频按键 `onKeystroke`。
 - **D11（2026-11-28 受控无账号多租户边界）**：公网开放匿名注册、账号密码 / 邮箱找回 / OAuth / 中心路由目录（KV / D1）、跨空间笔记共享与多人协作、手机 PWA 端设备增删管理、以及在普通用户 `mynote` 二进制内暴露 `admin` 子命令（离线邀请码仅由运维脚本 `cloud-cf/scripts/issue-invite.ts` 签发；云端 `/v1/archive/*` 仍保持不引入）。
 

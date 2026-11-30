@@ -1,6 +1,6 @@
 # 基于 Cloudflare 技术栈的自部署云端架构：深度评估与设计方案
 
-> 2026-11-28 修订：依据 [第一性原理审查 §9](../review/2026-11-24-first-principles-review.md) 与 [多租户及设备管理专项审查](../review/2026-11-28-controlled-multi-tenant-and-device-review.md) 的决策 D1–D11（含 2026-11-27/28 剪贴板同步拍板 D8 / D8′ / D1′；M5 Windows 一等桌面平台 D9 与 `wasmi` 优先插件体系 D10 保持 `cloud-cf/src/` **`0 LOC` 改动 `[保证]`**；M6 受控无账号多租户与设备生命周期管理 D11 排在 M5 之后，预算 `<= 1,250` 行 TS `[目标]`）更新。
+> 2026-11-30 修订：依据 [第一性原理审查 §9](../review/2026-11-24-first-principles-review.md) 与 [多租户及设备管理专项审查](../review/2026-11-28-controlled-multi-tenant-and-device-review.md) 的决策 D1–D13（含 2026-11-27/28 剪贴板同步拍板 D8 / D8′ / D1′；M5 Windows 一等桌面平台 D9 与 `wasmi` 优先插件体系 D10 保持 `cloud-cf/src/` **`0 LOC` 改动 `[保证]`**；M6 受控无账号多租户与设备生命周期管理 D11 及 2026-11-30 D13 边缘客户端版本协商统一严守 `cloud-cf/src/ <= 1,250` 行 TS `[目标]`）更新。
 
 > 本文档是 [总架构设计方案 (`architecture-proposal.md`)](./architecture-proposal.md) 的云端专项设计，并与 [数据结构规范 (`data-structures.md`)](./data-structures.md)、[全链路接口契约 (`interface-contracts.md`)](./interface-contracts.md)、[同步协议规范 (`sync-protocol.md`)](./sync-protocol.md)、[安全与威胁模型规范 (`threat-model.md`)](./threat-model.md) 配套执行。结合已确定的核心取舍——**云端自部署在 Cloudflare 技术栈，且不考虑云端 MCP 与本地 MCP（Agent 统一走本地 CLI + Skill）**——本方案聚焦于构建一个**存储层零知识端到端加密（E2EE，服务端不持有任何解密密钥）、零运维、桌面间亚秒级唤醒、个人成本约 \$5/月（Workers Paid）**的极薄同步中继与只读 PWA 托管架构。
 >
@@ -61,7 +61,7 @@
 
 ## 3. 基于 Cloudflare 的推荐云端架构蓝图与极薄服务端职责
 
-整个云端只需部署 **1 个 Cloudflare Worker（M1 预算 `< 500` 行 TypeScript [目标]，M2 实测 `690` 行 `[已测]` <= `700` 行，M4 初版实测 `929` 行 `[已测]`，D8′ 增补 5 GiB 硬配额与 `/v1/clip/prune` 后实测 `1,025` 行 `[已测]` <= `1,050` 行；M5 硬约束 `0 LOC` 改动 `[保证]`；M6 引入受控无账号多租户与设备防自锁后预算 `<= 1,250` 行 `[目标]`，拆分为 `index.ts` / `space.ts` / `wire.ts`，单仓库 `wrangler.jsonc`，只由 CI 发布）**，承载全部云端职责：
+整个云端只需部署 **1 个 Cloudflare Worker（M1 预算 `< 500` 行 TypeScript [目标]，M2 实测 `690` 行 `[已测]` <= `700` 行，M4 初版实测 `929` 行 `[已测]`，D8′ 增补 5 GiB 硬配额与 `/v1/clip/prune` 后实测 `1,025` 行 `[已测]` <= `1,050` 行；M5 硬约束 `0 LOC` 改动 `[保证]`；M6 引入受控无账号多租户与设备防自锁及 D13 边缘版本协商后维持预算 `<= 1,250` 行 `[目标]`，M6 初版实测 `1,222` 行 `[已测]`、D13 落地后实测 `1,238` 行 `[已测]` <= `1,250` 行，拆分为 `index.ts` / `space.ts` / `wire.ts`，单仓库 `wrangler.jsonc`，只由 CI 发布）**，承载全部云端职责：
 
 ```mermaid
 flowchart TD
@@ -122,6 +122,7 @@ flowchart TD
 | 13 | **首台引导与一次性领取配对 / 刷新** | `POST /v1/devices/bootstrap` 凭部署环境变量 `BOOTSTRAP_TOKEN` 注册首台桌面（或全设备丢失后重新接入）；`POST /v1/devices`（`read-write`）与 `POST /v1/devices/:id/refresh` 暂存桌面用 `K_pair` 加密的密文（**服务端不接触明文 `device_token` 或 `K_pair`**，TTL 10 分钟）；`POST /v1/devices/pair-claim` 凭 128 位 `pair_id` **首次领取即删除**，超时未领由 alarm 删除票据并清理未激活的预注册设备。形状见 [`interface-contracts.md`](./interface-contracts.md) §4.2 (5)。 |
 | 14 | **独立图文剪贴板滚动中继与流式 R2（M4，D8 / D8′）** | 维护物理隔离的 `clip_items` 滚动索引（`primary` 默认保留最近 **1,000 条** / **30 天 TTL**，M6 受邀空间默认 **500 条** / **14 天 TTL**，绝不进入每日 op 归档与手机快照）：`POST /v1/clip` 存 `≤ 64 KiB` 小文本（不受 R2 大对象配额阻塞），或对 `ephemeral: true`（`≤ 256 KiB`）执行**零 SQLite / 零 R2 写入**直接广播给在线 `read-write` 桌面 WS（无在线桌面返 `409 NO_ONLINE_DESKTOP`）；`PUT /v1/clip/blob` 执行两段硬配额校验（`primary` `5 GiB`，M6 受邀空间默认 `512 MiB`；超限返 `507 CLIP_QUOTA_EXCEEDED` 并回滚 R2）后流式写 R2；`GET /v1/clip` 支持 `has_more` 分页与 `quota` 返回；`GET /v1/clip/:clip_id/blob` 流式直出；`POST /v1/clip/prune` 与 `DELETE /v1/clip[?scope=cloud\|all]` 支持作用域清理；超条数淘汰、清理与 alarm 到期均分批调用 `R2.delete(keys[])`（单批 ≤ 1,000 键）。 |
 | 15 | **受控无账号多租户路由、惰性 DO 与防自锁设备管理（M6，D11）** | 零 KV / D1，每个空间映射独立 `SyncJournalDO`（`idFromName(space_id)`，运营者存量空间保留 `"primary"`）：① Worker 边缘凭单一 `SPACE_MASTER_SECRET` 派生的 `K_route` / `K_invite` 预校验自路由令牌、配对 ID 与一次性离线邀请码，非法请求在边缘直接 `401/400` 拦截（**0 次 DO 唤醒**）；② `SyncJournalDO` 构造函数执行**惰性只读探测**，未激活空间（`space_initialized != '1'`）除有效 `POST /v1/spaces/create` 外一律返回 `401/404` 且**零建表、零写行、零设 Alarm**；③ 单空间硬配额（默认 `max_devices=12`、`ops_quota_bytes=256 MiB`、`clip=512 MiB / 500 条 / 14 天`）；④ `DELETE /v1/devices/:id` 强制禁止吊销最后一台活跃 `read-write` 桌面（`409 LAST_ADMIN_DEVICE_REFUSED`）；⑤ `POST /v1/spaces/recover/*` 采用 **DO 纯内存有界挑战 Map**（上限 3 条、TTL 5m，0 SQLite 写）+ 原生 WebCrypto `Ed25519` 验签实现全设备丢失自助重连。 |
+| 16 | **边缘客户端版本协商与最小版本门禁（D13）** | Worker 环境变量配置可选 `MIN_CLIENT_VERSION`（默认 `"0.1.0"`）与 `LATEST_CLIENT_VERSION`（CI `deploy-cloud.yml` 每次部署自动从 `Cargo.toml` 读取并经 `--var LATEST_CLIENT_VERSION:"$VER"` 写入）：① 在 `/v1/*` 最外层（读取请求体、校验 `BOOTSTRAP_TOKEN` 或派发 `SYNC_DO` 之前）解析 `X-MyNote-Client-Version`，若版本非法或低于 `MIN_CLIENT_VERSION`（或当 `MIN_CLIENT_VERSION > 0.6.0` 时缺失该头）立即 `cancel` 请求体并在边缘返回 `426 CLIENT_UPGRADE_REQUIRED`（**`0` 次 DO 唤醒 `[保证]`**）；② 在所有非 `101` 的 `/v1/*` HTTP 响应上顺风车附带 `X-MyNote-Min-Version` 与 `X-MyNote-Latest-Version`（**绝不用 `new Response(...)` 重新包装 `101` WebSocket Upgrade 响应**，避免丢失 `res.webSocket` `[保证]`）。 |
 
 **参数**（Q7–Q9、D8 / D8′ 已拍板）：`T_grace` = 7 天（客户端默认值）；`T_grace_min` = 24 小时；`N` = 20 块/天；M4 剪贴板 `CLIP_MAX_ITEMS` = 1,000、`CLIP_TTL_MS` = `30 天`（`2,592,000,000 ms`）、`CLIP_QUOTA_BYTES` = `5 GiB`（`5,368,709,120 B`）、`CLIP_MAX_BLOB_BYTES` = `10 MiB`（密文含信封头上限 `10.5 MiB`）。`T_grace_min`、`N`、`CLIP_*` 与 `BOOTSTRAP_TOKEN` 以 Worker 环境变量 / Secret 配置，**只能经 CI 或控制台修改**，持有设备令牌的攻击者无法调低。
 
@@ -264,10 +265,10 @@ Cloudflare 于 2026-11-13 推出 Spend Management（beta），可分别为 Worke
    - *平台硬约束*：Cloudflare SQLite DO **每条 SQL 查询最多只允许 100 个绑定参数**。若一次批量 `push` 500 条 op 拼成单条多值 `INSERT`，会直接因超过 100 参数上限抛错失败！
    - *强制防御*：批量插入必须在 `ctx.storage.transactionSync(() => { ... })` 同步事务内单行循环执行（每次只绑定少量参数，进程内 SQLite 500 次循环约 1–2 ms [估算]）。二级索引在 Paid 额度下不再严格限制（INV-SYNC-6 已放宽），但仍只建查询真正需要的索引。
 
-4. **【防账单爆炸 #4】严防破坏 WebSocket Hibernation**：
+4. **【防账单爆炸与连接断损 #4】严防破坏 WebSocket Hibernation 与 `101` Upgrade 响应**：
    - 必须使用 `ctx.acceptWebSocket(server)` 而非旧版 `server.accept()`；
    - 必须使用 `ctx.setWebSocketAutoResponse(...)` 处理应用层心跳；
-   - 不要在 DO 中保留未 resolve 的悬挂 Promise 或使用会阻断休眠的第三方 APM/Sentry 包装器；
+   - 不要在 DO 中保留未 resolve 的悬挂 Promise 或使用会阻断休眠的第三方 APM/Sentry 包装器；Worker 入口为 `/v1/*` 附加 `X-MyNote-Min-Version` / `X-MyNote-Latest-Version` 响应头时，必须跳过 `status === 101` 的 WebSocket 握手响应（用 `new Response(...)` 包装 `101` 响应会剥离 `res.webSocket` 导致升级失败）；
    - DO 被休眠回收后内存变量会清空，连接元信息（如 `device_id`、令牌范围）必须通过 `ws.serializeAttachment(...)` 持久化在 WebSocket 附件中。
 
 5. **【防限额击穿 #5】客户端 Single-Flight + 本地合并 + 指数退避**：
@@ -377,6 +378,8 @@ Cloudflare 于 2026-11-13 推出 Spend Management（beta），可分别为 Worke
   - `Slice 1`：`GET /v1/devices` 增加 `online`/`is_current`/`status`/`space_quota`，`PATCH /v1/devices/:id` 改名，`DELETE /v1/devices/:id` 落实 `INV-MT-NO-SELF-LOCKOUT`（`409 LAST_ADMIN_DEVICE_REFUSED`）、`?confirm_self=true` 与未认领票据物理清理；
   - `S-MT-1`（限时 Spike）：在 `spikes/` / `workerd` 验证原生 WebCrypto `Ed25519` 与 Rust 签名互通、惰性 DO 零写库零 Alarm 行为与 `INV-MT-IDLE-ALARM`；
   - `Slice 3`：拆分 `index.ts` / `space.ts` / `wire.ts`，落地单一 `SPACE_MASTER_SECRET` 派生的边缘自路由校验、`ALLOW_LEGACY_PRIMARY` 零停机兼容、惰性 DO 初始化、`POST /v1/spaces/create`、`POST /v1/spaces/recover/*`（纯内存挑战 Map）、R2 类别前置路径隔离、单空间硬配额、`cloud-cf/scripts/issue-invite.ts` 离线签发脚本及 `SEC-MT-01..04` 契约测试。
+- **D13 — 边缘客户端版本协商与最小版本门禁（实测 `1,238/1,250` 行 TS `[已测]`，`workerd` 契约测试 `23/23` `[已测]`，严守 `<= 1,250` 行 `[目标]`）**：
+  - Worker 入口新增零 DO 唤醒 `426 CLIENT_UPGRADE_REQUIRED` 硬门禁（兼容 `MIN_CLIENT_VERSION <= 0.6.0` 无头存量请求）与非 `101` `/v1/*` 响应头 `X-MyNote-Min-Version` / `X-MyNote-Latest-Version` 顺风车；`deploy-cloud.yml` 每次部署自动提取 `Cargo.toml` 版本并传入 `--var LATEST_CLIENT_VERSION:"$VER"`。
 
 ---
 

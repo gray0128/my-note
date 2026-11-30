@@ -1842,3 +1842,272 @@ async fn d12_dev_toolkit_cli_ext_run_ext_config_block_codecs_and_zero_byte_fuse(
     daemon.shutdown();
     let _ = fs::remove_dir_all(&root);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn d12_ext_install_info_and_uninstall_cli_and_daemon() {
+    let root = temp_test_dir("ext-lifecycle");
+    let data_dir = root.join("data");
+    let plugins_dir = root.join("plugins");
+    let staging_dir = root.join("staging");
+    fs::create_dir_all(&plugins_dir).unwrap();
+    fs::create_dir_all(&staging_dir).unwrap();
+
+    // 1. Source plugin with options + secret
+    let src_plugin = staging_dir.join("life-probe-src");
+    fs::create_dir_all(&src_plugin).unwrap();
+    fs::write(
+        src_plugin.join("main.py"),
+        r#"import json, sys
+req = json.loads(sys.stdin.read())
+sys.stdout.write(json.dumps({"kind": "notice", "level": "info", "message": "ok"}) + "\n")
+"#,
+    )
+    .unwrap();
+    fs::write(
+        src_plugin.join("plugin.toml"),
+        r#"schema_version = 1
+id = "life-probe"
+name = "Lifecycle Probe"
+version = "0.2.0"
+description = "Lifecycle install/info/uninstall verification plugin."
+slots = ["command"]
+runtime = "exec"
+scopes = ["block_read"]
+
+[entry]
+launcher = "python"
+script = "main.py"
+
+[[options]]
+key = "tag"
+kind = "string"
+default = "inbox"
+
+[[options]]
+key = "webhook_secret"
+kind = "secret"
+
+[[contributes.commands]]
+id = "ping"
+title = "Ping Probe"
+"#,
+    )
+    .unwrap();
+
+    // 1a. `mynote ext install` succeeds, refuses overwrite without `--force`, succeeds with `--force`
+    let install_out = run_cli_isolated(
+        &data_dir,
+        &plugins_dir,
+        &["ext", "install", src_plugin.to_str().unwrap(), "--json"],
+        None,
+        &[],
+    );
+    assert_eq!(
+        install_out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&install_out.stderr)
+    );
+    let install_j = parse_json_stdout(&install_out);
+    assert_eq!(install_j["data"]["id"], "life-probe");
+    assert_eq!(install_j["data"]["version"], "0.2.0");
+    assert_eq!(install_j["data"]["scopes"], serde_json::json!(["block:read"]));
+    assert!(plugins_dir.join("life-probe").join("plugin.toml").is_file());
+
+    let dup_out = run_cli_isolated(
+        &data_dir,
+        &plugins_dir,
+        &["ext", "install", src_plugin.to_str().unwrap(), "--json"],
+        None,
+        &[],
+    );
+    assert_eq!(dup_out.status.code(), Some(2));
+    assert_eq!(parse_json_stdout(&dup_out)["error"]["code"], "INVALID_ARGUMENT");
+
+    let force_out = run_cli_isolated(
+        &data_dir,
+        &plugins_dir,
+        &[
+            "ext",
+            "install",
+            src_plugin.to_str().unwrap(),
+            "--force",
+            "--json",
+        ],
+        None,
+        &[],
+    );
+    assert_eq!(force_out.status.code(), Some(0));
+
+    // 1b. Symlink inside source plugin directory is rejected before install
+    #[cfg(unix)]
+    {
+        let bad_src = staging_dir.join("symlink-src");
+        fs::create_dir_all(&bad_src).unwrap();
+        fs::copy(src_plugin.join("main.py"), bad_src.join("main.py")).unwrap();
+        fs::write(
+            bad_src.join("plugin.toml"),
+            fs::read_to_string(src_plugin.join("plugin.toml"))
+                .unwrap()
+                .replace("life-probe", "sym-probe"),
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(src_plugin.join("main.py"), bad_src.join("leak.py")).unwrap();
+
+        let sym_out = run_cli_isolated(
+            &data_dir,
+            &plugins_dir,
+            &["ext", "install", bad_src.to_str().unwrap(), "--json"],
+            None,
+            &[],
+        );
+        assert_ne!(sym_out.status.code(), Some(0));
+        assert!(!plugins_dir.join("sym-probe").exists());
+    }
+
+    // 2. Configure option + secret, then inspect via `mynote ext info` (--json & human) with ZERO secret echo
+    let secret_val = "sec-never-echo-998877";
+    let cfg_out = run_cli_isolated(
+        &data_dir,
+        &plugins_dir,
+        &[
+            "ext",
+            "config",
+            "life-probe",
+            "--set",
+            "tag=triage",
+            "--set-secret",
+            "webhook_secret",
+            "--json",
+        ],
+        Some(secret_val.as_bytes()),
+        &[],
+    );
+    assert_eq!(cfg_out.status.code(), Some(0));
+
+    let info_json_out = run_cli_isolated(
+        &data_dir,
+        &plugins_dir,
+        &["ext", "info", "life-probe", "--json"],
+        None,
+        &[],
+    );
+    assert_eq!(info_json_out.status.code(), Some(0));
+    let info_raw = String::from_utf8_lossy(&info_json_out.stdout);
+    assert!(!info_raw.contains(secret_val), "secret leaked in ext info --json");
+    let info_j = parse_json_stdout(&info_json_out);
+    assert_eq!(
+        info_j["data"]["summary"]["description"],
+        "Lifecycle install/info/uninstall verification plugin."
+    );
+    assert_eq!(
+        info_j["data"]["options_view"]["effective_values"]["tag"],
+        "triage"
+    );
+    assert_eq!(
+        info_j["data"]["options_view"]["configured_secrets"],
+        serde_json::json!(["webhook_secret"])
+    );
+    assert!(!info_j["data"]["usage_examples"].as_array().unwrap().is_empty());
+
+    let info_human_out = run_cli_isolated(&data_dir, &plugins_dir, &["ext", "info", "life-probe"], None, &[]);
+    assert_eq!(info_human_out.status.code(), Some(0));
+    let human_txt = String::from_utf8_lossy(&info_human_out.stdout);
+    assert!(!human_txt.contains(secret_val), "secret leaked in human ext info");
+    assert!(human_txt.contains("Lifecycle Probe"));
+    assert!(human_txt.contains("webhook_secret"));
+
+    // 3. CLI `mynote ext uninstall life-probe --purge-config --json` removes files + persisted options + secret
+    let un_out = run_cli_isolated(
+        &data_dir,
+        &plugins_dir,
+        &["ext", "uninstall", "life-probe", "--purge-config", "--json"],
+        None,
+        &[],
+    );
+    assert_eq!(un_out.status.code(), Some(0));
+    let un_j = parse_json_stdout(&un_out);
+    assert_eq!(un_j["data"]["plugin_id"], "life-probe");
+    assert_eq!(un_j["data"]["purged_config"], true);
+    assert!(!plugins_dir.join("life-probe").exists());
+
+    // Re-installing starts with clean default options and empty configured_secrets
+    let reinstall_out = run_cli_isolated(
+        &data_dir,
+        &plugins_dir,
+        &["ext", "install", src_plugin.to_str().unwrap(), "--json"],
+        None,
+        &[],
+    );
+    assert_eq!(reinstall_out.status.code(), Some(0));
+    let post_reinstall_info = parse_json_stdout(&run_cli_isolated(
+        &data_dir,
+        &plugins_dir,
+        &["ext", "info", "life-probe", "--json"],
+        None,
+        &[],
+    ));
+    assert_eq!(
+        post_reinstall_info["data"]["options_view"]["effective_values"]["tag"],
+        "inbox"
+    );
+    assert_eq!(
+        post_reinstall_info["data"]["options_view"]["configured_secrets"],
+        serde_json::json!([])
+    );
+
+    // 4. Daemon `DELETE /v1/local/plugins/:id?purge_config=true` (including broken-manifest cleanup)
+    let broken_dir = plugins_dir.join("broken-plug");
+    fs::create_dir_all(&broken_dir).unwrap();
+    fs::write(broken_dir.join("plugin.toml"), "not valid toml = [[[").unwrap();
+
+    let daemon = start_daemon_with_plugins_dir(
+        DaemonConfig {
+            data_dir: data_dir.clone(),
+            port: 0,
+            enable_cloud_sync: false,
+        },
+        plugins_dir.clone(),
+    )
+    .await
+    .unwrap();
+    let (client, base, host_hdr, origin_hdr, cookie) = authenticate_daemon_http(&daemon).await;
+
+    let del_resp = client
+        .delete(format!("{base}/v1/local/plugins/life-probe?purge_config=true"))
+        .header(HOST, HeaderValue::from_str(&host_hdr).unwrap())
+        .header(ORIGIN, HeaderValue::from_str(&origin_hdr).unwrap())
+        .header(COOKIE, HeaderValue::from_str(&cookie).unwrap())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(del_resp.status().as_u16(), 200);
+    let del_j: Value = del_resp.json().await.unwrap();
+    assert_eq!(del_j["data"]["plugin_id"], "life-probe");
+    assert_eq!(del_j["data"]["purged_config"], true);
+    assert!(!plugins_dir.join("life-probe").exists());
+
+    let del_broken_resp = client
+        .delete(format!("{base}/v1/local/plugins/broken-plug"))
+        .header(HOST, HeaderValue::from_str(&host_hdr).unwrap())
+        .header(ORIGIN, HeaderValue::from_str(&origin_hdr).unwrap())
+        .header(COOKIE, HeaderValue::from_str(&cookie).unwrap())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(del_broken_resp.status().as_u16(), 200);
+    assert!(!broken_dir.exists());
+
+    let del_missing_resp = client
+        .delete(format!("{base}/v1/local/plugins/life-probe"))
+        .header(HOST, HeaderValue::from_str(&host_hdr).unwrap())
+        .header(ORIGIN, HeaderValue::from_str(&origin_hdr).unwrap())
+        .header(COOKIE, HeaderValue::from_str(&cookie).unwrap())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(del_missing_resp.status().as_u16(), 404);
+
+    daemon.shutdown();
+    let _ = fs::remove_dir_all(&root);
+}

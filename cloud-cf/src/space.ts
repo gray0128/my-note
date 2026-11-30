@@ -1,10 +1,12 @@
 export type InvitedSpaceId = string & { readonly __brand: "InvitedSpaceId" };
 export type SpaceId = "primary" | InvitedSpaceId;
+export interface Semver { readonly major: number; readonly minor: number; readonly patch: number; readonly prerelease: readonly string[]; readonly version: string; }
 export interface SpaceQuotas { max_devices: number; ops_quota_bytes: number; clip_quota_bytes: number; clip_max_items: number; clip_ttl_ms: number; }
 export interface InvitePayloadV1 extends SpaceQuotas { v: 1; u: string; space_id: string; exp_ms: number; label?: string; }
 export type InviteVerifyResult = { ok: true; payload: InvitePayloadV1; spaceId: InvitedSpaceId } | { ok: false; status: number; code: string; message: string };
 export type EdgeRouteResult = { kind: "dispatch"; spaceId: SpaceId } | { kind: "reject"; status: number; code: string; message: string };
 
+export const SEMVER_RE = /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/;
 export const SPACE_ID_RE = /^sp_([0-9a-hjkmnp-tv-z]{16})-([0-9a-f]{16})$/;
 export const DEVICE_TOKEN_RE = /^mnt_(sp_[0-9a-hjkmnp-tv-z]{16}-[0-9a-f]{16})_([0-9a-f]{64})$/;
 export const LEGACY_DEVICE_TOKEN_RE = /^mnt_([0-9a-f]{64})$/;
@@ -13,16 +15,37 @@ export const LEGACY_PAIR_ID_RE = /^[0-9a-f]{32}$/;
 export const INVITE_PREFIX = "mynote-invite:v1:", SPACE_LOCATOR_PREFIX = "mynote-space:v1:", DEFAULT_INVITE_TTL_MS = 72 * 3_600_000;
 export const INVITED_DEFAULT_QUOTAS: Readonly<SpaceQuotas> = { max_devices: 12, ops_quota_bytes: 268_435_456, clip_quota_bytes: 536_870_912, clip_max_items: 500, clip_ttl_ms: 1_209_600_000 };
 
-const LOWER_B32 = "0123456789abcdefghjkmnpqrstvwxyz", B64U_RE = /^[A-Za-z0-9_-]+$/, TE = new TextEncoder(), TD = new TextDecoder();
+const LOWER_B32 = "0123456789abcdefghjkmnpqrstvwxyz", B64U_RE = /^[A-Za-z0-9_-]+$/, DIGITS_RE = /^\d+$/, TE = new TextEncoder(), TD = new TextDecoder();
 const asBuf = (u8: Uint8Array): ArrayBuffer => u8.buffer.slice(u8.byteOffset, u8.byteOffset + u8.byteLength) as ArrayBuffer;
 const isPosSafeInt = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v) && v > 0;
 const pad12 = (n: number): string => String(n).padStart(12, "0");
 
+export function parseSemver(raw: unknown): Semver | null {
+  if (typeof raw !== "string") return null;
+  const s = raw.trim(), m = SEMVER_RE.exec(s);
+  if (!m) return null;
+  const major = Number(m[1]), minor = Number(m[2]), patch = Number(m[3]);
+  if (!Number.isSafeInteger(major) || !Number.isSafeInteger(minor) || !Number.isSafeInteger(patch)) return null;
+  return { major, minor, patch, prerelease: m[4] ? m[4].split(".") : [], version: s.startsWith("v") ? s.slice(1) : s };
+}
+export function cmpSemver(a: Semver, b: Semver): -1 | 0 | 1 {
+  if (a.major !== b.major) return a.major < b.major ? -1 : 1;
+  if (a.minor !== b.minor) return a.minor < b.minor ? -1 : 1;
+  if (a.patch !== b.patch) return a.patch < b.patch ? -1 : 1;
+  const pa = a.prerelease, pb = b.prerelease;
+  if (!pa.length || !pb.length) return !pa.length && !pb.length ? 0 : !pa.length ? 1 : -1;
+  for (let i = 0, n = Math.min(pa.length, pb.length); i < n; i++) {
+    if (pa[i] === pb[i]) continue;
+    const na = DIGITS_RE.test(pa[i]), nb = DIGITS_RE.test(pb[i]);
+    if (na && nb) { const ba = BigInt(pa[i]), bb = BigInt(pb[i]); if (ba !== bb) return ba < bb ? -1 : 1; continue; }
+    if (na !== nb) return na ? -1 : 1;
+    return pa[i] < pb[i] ? -1 : 1;
+  }
+  return pa.length < pb.length ? -1 : pa.length > pb.length ? 1 : 0;
+}
 export function ctEqual(a: Uint8Array, b: Uint8Array): boolean {
   if (a.byteLength !== b.byteLength) return false;
-  let d = 0;
-  for (let i = 0; i < a.byteLength; i++) d |= a[i] ^ b[i];
-  return d === 0;
+  let d = 0; for (let i = 0; i < a.byteLength; i++) d |= a[i] ^ b[i]; return d === 0;
 }
 export const bytesToHex = (b: Uint8Array): string => Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
 export const hexToBytes = (hex: string): Uint8Array => Uint8Array.from({ length: hex.length / 2 }, (_, i) => parseInt(hex.slice(i * 2, i * 2 + 2), 16));

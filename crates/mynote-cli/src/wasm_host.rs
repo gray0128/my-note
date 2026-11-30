@@ -126,11 +126,32 @@ pub struct PluginSummaryDto {
     pub options: Vec<PluginOptionDef>,
     #[serde(default)]
     pub configured_secrets: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scopes: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plugin_dir: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub wasm_size_bytes: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub memory_limit_bytes: Option<u32>,
     pub status: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PluginDetailDto {
+    pub summary: PluginSummaryDto,
+    pub manifest_path: String,
+    pub options_view: mynote_store::PluginOptionsViewDto,
+    pub usage_examples: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reactor_stats: Option<crate::exec_host::ReactorPluginStats>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginUninstallReport {
+    pub plugin_id: String,
+    pub removed_dir: String,
+    pub purged_config: bool,
 }
 
 impl PluginSummaryDto {
@@ -154,11 +175,14 @@ impl PluginSummaryDto {
         let configured_secrets = data_dir
             .and_then(|dir| mynote_store::configured_plugin_secrets(dir, &item.manifest).ok())
             .unwrap_or_default();
-        let memory_limit_bytes = match &item.manifest.runtime {
+        let (memory_limit_bytes, scopes) = match &item.manifest.runtime {
             PluginRuntime::Wasm {
                 memory_limit_bytes, ..
-            } => Some(*memory_limit_bytes),
-            PluginRuntime::Exec { .. } => None,
+            } => (Some(*memory_limit_bytes), Vec::new()),
+            PluginRuntime::Exec { scopes, .. } => (
+                None,
+                scopes.iter().map(|s| s.as_colon_str().to_string()).collect(),
+            ),
         };
         Self {
             id: item.manifest.id.to_string(),
@@ -171,6 +195,8 @@ impl PluginSummaryDto {
             contributes: item.manifest.contributes.clone(),
             options: safe_options,
             configured_secrets,
+            scopes,
+            plugin_dir: Some(item.plugin_dir.display().to_string()),
             wasm_size_bytes: item.wasm_size_bytes,
             memory_limit_bytes,
             status: "valid".to_string(),
@@ -1070,6 +1096,214 @@ impl WasmPluginHost {
         ))
     }
 
+    pub fn inspect_plugin_detail(
+        &self,
+        raw_id: &str,
+        fallback_data_dir: &Path,
+    ) -> Result<PluginDetailDto, CoreError> {
+        let (_, plugin_dir) = self.find_plugin_manifest(raw_id)?;
+        let manifest_path = plugin_dir.join("plugin.toml");
+        let discovered = self
+            .load_and_verify_plugin_dir(&plugin_dir, &manifest_path)
+            .map_err(|(_, err)| err)?;
+        let eff_dir = self.effective_data_dir();
+        let target_data_dir = eff_dir.as_deref().unwrap_or(fallback_data_dir);
+        let summary = PluginSummaryDto::from_discovered_with_data_dir(&discovered, Some(target_data_dir));
+        let options_view = {
+            let _guard = self.options_lock.lock().unwrap();
+            mynote_store::inspect_plugin_options(target_data_dir, &discovered.manifest)?
+        };
+        let reactor_stats = discovered.manifest.slots.contains(&PluginSlot::Reactor).then(|| {
+            self.exec_host
+                .reactor_limiter()
+                .stats_for(discovered.manifest.id.as_str())
+        });
+        let usage_examples = build_plugin_usage_examples(&discovered.manifest);
+        Ok(PluginDetailDto {
+            summary,
+            manifest_path: manifest_path.display().to_string(),
+            options_view,
+            usage_examples,
+            reactor_stats,
+        })
+    }
+
+    /// Validate a local plugin source directory (`plugin.toml` + zero-import WASM or `exec` entry)
+    /// and copy regular files into `<plugins_dir>/<plugin_id>/`. Rejects symlinks and overwrites unless `force`.
+    pub fn install_plugin_from_dir(
+        &self,
+        source_dir: &Path,
+        force: bool,
+        fallback_data_dir: &Path,
+    ) -> Result<PluginSummaryDto, CoreError> {
+        if !source_dir.is_dir() {
+            return Err(CoreError::new(
+                ErrorCode::InvalidArgument,
+                format!("plugin source '{}' is not a directory", source_dir.display()),
+                "Pass a directory containing plugin.toml (e.g. 'mynote ext install ./plugins/calc')",
+            ));
+        }
+        let src_manifest = source_dir.join("plugin.toml");
+        if !src_manifest.is_file() {
+            return Err(invalid_manifest(format!(
+                "missing 'plugin.toml' inside '{}'",
+                source_dir.display()
+            )));
+        }
+        let verified = self
+            .load_and_verify_plugin_dir(source_dir, &src_manifest)
+            .map_err(|(_, err)| err)?;
+        let plugin_id = verified.manifest.id.clone();
+
+        let Some(base_dir) = self.plugins_dir() else {
+            return Err(CoreError::new(
+                ErrorCode::InvalidArgument,
+                "cannot resolve local plugins directory",
+                "Set HOME / XDG_CONFIG_HOME / LOCALAPPDATA or MYNOTE_PLUGINS_DIR",
+            ));
+        };
+        mynote_store::store::ensure_private_dir(&base_dir)?;
+
+        let dst_dir = base_dir.join(plugin_id.as_str());
+        let canon_src = fs::canonicalize(source_dir).map_err(|e| {
+            CoreError::new(
+                ErrorCode::InvalidArgument,
+                format!("cannot canonicalize source '{}': {e}", source_dir.display()),
+                "Check directory path and permissions",
+            )
+        })?;
+        validate_regular_plugin_tree(&canon_src)?;
+
+        if dst_dir.exists() {
+            if let Ok(canon_dst) = fs::canonicalize(&dst_dir) {
+                if canon_src == canon_dst {
+                    return Err(CoreError::new(
+                        ErrorCode::InvalidArgument,
+                        format!("plugin '{}' is already at '{}'", plugin_id, dst_dir.display()),
+                        "Run 'mynote ext ls' to verify installed plugins",
+                    ));
+                }
+            }
+            if !force {
+                return Err(CoreError::new(
+                    ErrorCode::InvalidArgument,
+                    format!(
+                        "plugin '{}' is already installed at '{}'",
+                        plugin_id,
+                        dst_dir.display()
+                    ),
+                    format!(
+                        "Pass --force to overwrite ('mynote ext install {} --force')",
+                        source_dir.display()
+                    ),
+                ));
+            }
+            self.exec_host.stop_worker(&plugin_id);
+            remove_plugin_subdir_contained(&base_dir, &dst_dir)?;
+        }
+
+        if let Err(err) = copy_regular_plugin_tree(&canon_src, &dst_dir) {
+            let _ = fs::remove_dir_all(&dst_dir);
+            return Err(err);
+        }
+        self.evict_module_cache_under(&dst_dir);
+
+        let installed = self
+            .load_and_verify_plugin_dir(&dst_dir, &dst_dir.join("plugin.toml"))
+            .map_err(|(_, err)| err)?;
+        let eff_dir = self.effective_data_dir();
+        let target_data_dir = eff_dir.as_deref().unwrap_or(fallback_data_dir);
+        Ok(PluginSummaryDto::from_discovered_with_data_dir(
+            &installed,
+            Some(target_data_dir),
+        ))
+    }
+
+    /// Safely remove an installed plugin directory under `<plugins_dir>`, stopping any active worker,
+    /// evicting compiled WASM cache entries, and optionally purging persisted options & OS secrets.
+    pub fn uninstall_installed_plugin(
+        &self,
+        raw_id: &str,
+        fallback_data_dir: &Path,
+        purge_config: bool,
+    ) -> Result<PluginUninstallReport, CoreError> {
+        let target_id = PluginId::parse(raw_id)?;
+        let Some(base_dir) = self.plugins_dir() else {
+            return Err(CoreError::new(
+                ErrorCode::NotFound,
+                format!("plugin '{}' is not installed", target_id),
+                "Run 'mynote ext ls' to inspect installed plugins",
+            ));
+        };
+        if !base_dir.exists() {
+            return Err(CoreError::new(
+                ErrorCode::NotFound,
+                format!("plugin '{}' is not installed", target_id),
+                "Run 'mynote ext ls' to inspect installed plugins",
+            ));
+        }
+
+        let (maybe_manifest, target_dir) = match self.find_plugin_manifest(target_id.as_str()) {
+            Ok((m, dir)) => (Some(m), dir),
+            Err(_) => {
+                let direct = base_dir.join(target_id.as_str());
+                if fs::symlink_metadata(&direct).is_ok() {
+                    (None, direct)
+                } else {
+                    return Err(CoreError::new(
+                        ErrorCode::NotFound,
+                        format!("plugin '{}' is not installed", target_id),
+                        "Run 'mynote ext ls' to list installed plugins",
+                    ));
+                }
+            }
+        };
+
+        let secret_keys: Vec<String> = maybe_manifest
+            .as_ref()
+            .map(|m| {
+                m.options
+                    .iter()
+                    .filter(|o| o.kind == PluginOptionKind::Secret)
+                    .map(|o| o.key.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        self.exec_host.stop_worker(&target_id);
+        remove_plugin_subdir_contained(&base_dir, &target_dir)?;
+        self.evict_module_cache_under(&target_dir);
+
+        if purge_config {
+            let _guard = self.options_lock.lock().unwrap();
+            let eff_dir = self.effective_data_dir();
+            let target_data_dir = eff_dir.as_deref().unwrap_or(fallback_data_dir);
+            mynote_store::purge_plugin_options(target_data_dir, &target_id, &secret_keys)?;
+        }
+
+        Ok(PluginUninstallReport {
+            plugin_id: target_id.to_string(),
+            removed_dir: target_dir.display().to_string(),
+            purged_config: purge_config,
+        })
+    }
+
+    fn evict_module_cache_under(&self, plugin_dir: &Path) {
+        let canon = fs::canonicalize(plugin_dir).ok();
+        let mut cache = self.module_cache.lock().unwrap();
+        cache.retain(|path, _| {
+            if path.starts_with(plugin_dir) {
+                return false;
+            }
+            if let Some(ref c) = canon {
+                if path.starts_with(c) {
+                    return false;
+                }
+            }
+            true
+        });
+    }
+
     /// Execute an installed Tier 1 plugin (`wasm` via `wasmi` or `exec` via `ExecPluginHost`).
     pub fn invoke_installed_plugin(
         &self,
@@ -1416,6 +1650,216 @@ impl WasmPluginHost {
         }
         matched
     }
+}
+
+fn remove_plugin_subdir_contained(base_dir: &Path, target_dir: &Path) -> Result<(), CoreError> {
+    let canon_base = fs::canonicalize(base_dir).map_err(|e| {
+        CoreError::new(
+            ErrorCode::IntegrityError,
+            format!("cannot canonicalize plugins dir '{}': {e}", base_dir.display()),
+            "Check plugins directory permissions",
+        )
+    })?;
+    let parent = target_dir.parent().ok_or_else(|| {
+        invalid_manifest(format!(
+            "refusing to remove plugin path without parent: '{}'",
+            target_dir.display()
+        ))
+    })?;
+    let canon_parent = fs::canonicalize(parent).map_err(|e| {
+        CoreError::new(
+            ErrorCode::IntegrityError,
+            format!("cannot canonicalize parent '{}': {e}", parent.display()),
+            "Check plugins directory permissions",
+        )
+    })?;
+    if canon_parent != canon_base {
+        return Err(invalid_manifest(format!(
+            "refusing to remove path '{}' outside plugins dir '{}'",
+            target_dir.display(),
+            canon_base.display()
+        )));
+    }
+
+    let meta = fs::symlink_metadata(target_dir).map_err(|e| {
+        CoreError::new(
+            ErrorCode::NotFound,
+            format!("cannot inspect '{}': {e}", target_dir.display()),
+            "Run 'mynote ext ls' to inspect installed plugins",
+        )
+    })?;
+    if meta.file_type().is_symlink() {
+        if fs::remove_file(target_dir).is_err() {
+            fs::remove_dir(target_dir).map_err(|e| {
+                CoreError::new(
+                    ErrorCode::IntegrityError,
+                    format!("failed removing plugin symlink '{}': {e}", target_dir.display()),
+                    "Check directory permissions",
+                )
+            })?;
+        }
+        return Ok(());
+    }
+
+    let canon_target = fs::canonicalize(target_dir).map_err(|e| {
+        CoreError::new(
+            ErrorCode::IntegrityError,
+            format!("cannot canonicalize '{}': {e}", target_dir.display()),
+            "Check directory permissions",
+        )
+    })?;
+    if canon_target == canon_base || !canon_target.starts_with(&canon_base) {
+        return Err(invalid_manifest(format!(
+            "refusing to remove directory '{}' escaping plugins dir '{}'",
+            canon_target.display(),
+            canon_base.display()
+        )));
+    }
+    fs::remove_dir_all(&canon_target).map_err(|e| {
+        CoreError::new(
+            ErrorCode::IntegrityError,
+            format!(
+                "failed removing plugin directory '{}': {e}",
+                canon_target.display()
+            ),
+            "Check directory permissions",
+        )
+    })
+}
+
+fn build_plugin_usage_examples(manifest: &PluginManifestV1) -> Vec<String> {
+    let id = manifest.id.as_str();
+    let mut examples = Vec::new();
+    for tr in &manifest.contributes.transforms {
+        examples.push(format!(
+            "mynote ext run {id} {} --slot transform --block <block_id>",
+            tr.id
+        ));
+    }
+    for cmd in &manifest.contributes.commands {
+        if cmd.languages.is_empty() {
+            examples.push(format!("mynote ext run {id} {}", cmd.id));
+        } else {
+            examples.push(format!("mynote ext run {id} {} --block <block_id>", cmd.id));
+        }
+    }
+    for ins in &manifest.contributes.inspectors {
+        examples.push(format!(
+            "mynote ext run {id} {} --slot inspector --block <block_id>",
+            ins.id
+        ));
+    }
+    if !manifest.options.is_empty() {
+        examples.push(format!("mynote ext config {id}"));
+    }
+    examples.push(format!("mynote ext uninstall {id}"));
+    examples
+}
+
+fn validate_regular_plugin_tree(src: &Path) -> Result<(), CoreError> {
+    const IGNORED_DIRS: &[&str] = &[".git", "target", "__pycache__", "node_modules"];
+    let rd = fs::read_dir(src).map_err(|e| {
+        CoreError::new(
+            ErrorCode::InvalidArgument,
+            format!("cannot read source plugin directory '{}': {e}", src.display()),
+            "Check source directory permissions",
+        )
+    })?;
+    for entry in rd {
+        let entry = entry.map_err(|e| {
+            CoreError::new(
+                ErrorCode::InvalidArgument,
+                format!("directory read error in '{}': {e}", src.display()),
+                "Check source directory permissions",
+            )
+        })?;
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        if IGNORED_DIRS.contains(&name_str.as_ref()) {
+            continue;
+        }
+        let src_path = entry.path();
+        let meta = fs::symlink_metadata(&src_path).map_err(|e| {
+            CoreError::new(
+                ErrorCode::InvalidArgument,
+                format!("cannot stat '{}': {e}", src_path.display()),
+                "Check source file permissions",
+            )
+        })?;
+        if meta.file_type().is_symlink() {
+            return Err(invalid_manifest(format!(
+                "refusing symlink '{}' inside plugin directory",
+                src_path.display()
+            )));
+        }
+        if meta.is_dir() {
+            validate_regular_plugin_tree(&src_path)?;
+        }
+    }
+    Ok(())
+}
+
+fn copy_regular_plugin_tree(src: &Path, dst: &Path) -> Result<(), CoreError> {
+    const IGNORED_DIRS: &[&str] = &[".git", "target", "__pycache__", "node_modules"];
+    fs::create_dir_all(dst).map_err(|e| {
+        CoreError::new(
+            ErrorCode::IntegrityError,
+            format!("cannot create plugin directory '{}': {e}", dst.display()),
+            "Check permissions on local plugins directory",
+        )
+    })?;
+    let rd = fs::read_dir(src).map_err(|e| {
+        CoreError::new(
+            ErrorCode::InvalidArgument,
+            format!("cannot read source plugin directory '{}': {e}", src.display()),
+            "Check source directory permissions",
+        )
+    })?;
+    for entry in rd {
+        let entry = entry.map_err(|e| {
+            CoreError::new(
+                ErrorCode::InvalidArgument,
+                format!("directory read error in '{}': {e}", src.display()),
+                "Check source directory permissions",
+            )
+        })?;
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        if IGNORED_DIRS.contains(&name_str.as_ref()) {
+            continue;
+        }
+        let src_path = entry.path();
+        let meta = fs::symlink_metadata(&src_path).map_err(|e| {
+            CoreError::new(
+                ErrorCode::InvalidArgument,
+                format!("cannot stat '{}': {e}", src_path.display()),
+                "Check source file permissions",
+            )
+        })?;
+        if meta.file_type().is_symlink() {
+            return Err(invalid_manifest(format!(
+                "refusing symlink '{}' inside plugin directory",
+                src_path.display()
+            )));
+        }
+        let dst_path = dst.join(&name);
+        if meta.is_dir() {
+            copy_regular_plugin_tree(&src_path, &dst_path)?;
+        } else if meta.is_file() {
+            fs::copy(&src_path, &dst_path).map_err(|e| {
+                CoreError::new(
+                    ErrorCode::IntegrityError,
+                    format!(
+                        "failed copying '{}' to '{}': {e}",
+                        src_path.display(),
+                        dst_path.display()
+                    ),
+                    "Check disk space and permissions",
+                )
+            })?;
+        }
+    }
+    Ok(())
 }
 
 /// Resolve `(PluginSlot, action_id)` from optional caller parameters and `manifest.contributes`.

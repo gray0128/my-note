@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import { MyNoteApp } from "../src/app";
 import type { LocalApiClient } from "../src/api";
+import { setLocale } from "../src/i18n";
+import { getOfficialPluginMeta } from "../src/plugins/catalog";
 import { DesktopPluginHost, type PluginWorkerLike } from "../src/plugins/host";
 import { mountDeclarativeView, PluginViewModalController } from "../src/plugins/renderer";
 import {
@@ -557,6 +559,259 @@ describe("M5-P3 WASM Worker Sandbox, Section-5 Clamping, Safe Renderers & Cmd+K 
     expect(pill).not.toBeNull();
     expect(pill!.textContent).toBe("= 42 <script>x</script>");
     assertDomClean(root);
+
+    app.destroy();
+    root.remove();
+  });
+
+  it("manages installed plugins, docs, options/secrets, developer guide, and two-step uninstall via PluginsModal", async () => {
+    const root = document.createElement("div");
+    document.body.appendChild(root);
+
+    const blkText: BlockDto = {
+      id: "blk_t1",
+      buffer_id: "buf_1",
+      position: "a0",
+      lang: "text",
+      is_locked: false,
+      has_unlocked_concurrent_version: false,
+      public_hint: null,
+      head_op_ids: ["op_1"],
+      display_op_id: "op_1",
+      has_conflict: false,
+      content: "hello",
+      versions: [
+        {
+          op_id: "op_1",
+          hlc: "1-0-dev",
+          device_id: "dev_test",
+          actor: "human",
+          is_display: true,
+          is_locked: false,
+          key_id: "key_1",
+          content: "hello",
+        },
+      ],
+      updated_at_ms: 1700000000000,
+    };
+
+    let installedPlugins: PluginSummaryDto[] = [
+      {
+        id: "json-inspect",
+        name: "JSON Canonicalizer & Inspector",
+        version: "0.1.0",
+        description: "Canonicalize JSON and inspect key-value summaries.",
+        runtime: "wasm",
+        tier2_capable: true,
+        wasm_size_bytes: 28_672,
+        slots: ["transform", "inspector"],
+        contributes: {
+          transforms: [{ id: "canonicalize", title: "Canonicalize JSON", languages: ["json"] }],
+          inspectors: [{ id: "summary", title: "Inspect JSON Summary", languages: ["json"] }],
+        },
+        options: [],
+        status: "valid",
+      },
+      {
+        id: "query-runner",
+        name: "HTTP & SQL Query Runner",
+        version: "0.1.0",
+        description: "Execute read-only SQL and HTTP snippets locally.",
+        runtime: "exec",
+        tier2_capable: false,
+        scopes: ["block:read", "network:http"],
+        slots: ["command"],
+        contributes: {
+          commands: [{ id: "run-query", title: "Execute Query", languages: [] }],
+        },
+        options: [
+          { key: "timeout_sec", kind: "number", label: "Timeout (s)", default: 10 },
+          { key: "auth_header", kind: "secret", label: "Authorization Secret", description: "Stored in OS keychain." },
+        ],
+        configured_secrets: [],
+        status: "valid",
+      },
+    ];
+
+    let configuredSecrets: string[] = [];
+    let savedTimeout = 10;
+    const putOptionsSpy = vi.fn(async (_id: string, input: { values?: Record<string, unknown>; secrets?: Record<string, string>; unset?: readonly string[] }) => {
+      if (input.values?.timeout_sec !== undefined) {
+        savedTimeout = Number(input.values.timeout_sec);
+      }
+      if (input.secrets?.auth_header) {
+        if (!configuredSecrets.includes("auth_header")) configuredSecrets.push("auth_header");
+      }
+      if (input.unset?.includes("auth_header")) {
+        configuredSecrets = configuredSecrets.filter((k) => k !== "auth_header");
+      }
+      return {
+        plugin_id: "query-runner",
+        schema: installedPlugins[1]!.options,
+        values: { timeout_sec: savedTimeout },
+        effective_values: { timeout_sec: savedTimeout },
+        configured_secrets: [...configuredSecrets],
+      };
+    });
+    const uninstallSpy = vi.fn(async (id: string, opts?: { purge_config?: boolean }) => {
+      installedPlugins = installedPlugins.filter((p) => p.id !== id);
+      return { plugin_id: id, removed_dir: `/tmp/plugins/${id}`, purged_config: Boolean(opts?.purge_config) };
+    });
+
+    const api: LocalApiClient = {
+      async bootstrap(): Promise<BootstrapResponse> {
+        return {
+          buffers: [{ id: "buf_1", name: "scratch", position: "a0", updated_at_ms: 1 }],
+          initial_buffer_id: "buf_1",
+          blocks: [blkText],
+          sync_status: {
+            sync_state: "synced",
+            epoch: "e1",
+            last_seq: 18,
+            pending_ops: 0,
+            blocked_ops: 0,
+            clock_skew_ms: 0,
+            key_self_check: { ok: true, last_run_ms: 1, blocks_missing_key: 0 },
+            trash: { count: 0, pending_confirm_count: 0, next_shred_ms: null },
+            recovery_drill_due: false,
+            last_recovery_drill_ms: null,
+            last_local_backup_ms: null,
+          },
+          vault_header: null,
+          trash_count: 0,
+          device_id: "dev_test",
+          last_hlc: null,
+        };
+      },
+      async listBlocks() { return [blkText]; },
+      async createBlock() { return blkText; },
+      async patchBlock() { return blkText; },
+      async resolveBlock() { return blkText; },
+      async deleteBlock() { return { in_trash: true, shred_state: "scheduled", shred_not_before_ms: 1 }; },
+      async createBuffer(input) { return { id: "buf_2", name: input.name, position: "a1", updated_at_ms: 2 }; },
+      async renameBuffer(id, name) { return { id, name, position: "a0", updated_at_ms: 2 }; },
+      async deleteBuffer(id) { return { id, name: "scratch", position: "a0", updated_at_ms: 2 }; },
+      async listTrash() { return []; },
+      async restoreTrash() { return blkText; },
+      async formatSnippet(input) { return { formatted: input.content }; },
+      async syncNow() { return (await this.bootstrap()).sync_status; },
+      async listPlugins() {
+        return { plugins_dir: "/Users/test/.config/mynote/plugins", plugins: [...installedPlugins], errors: [] };
+      },
+      async getPluginOptions(id) {
+        const p = installedPlugins.find((x) => x.id === id)!;
+        return {
+          plugin_id: id,
+          schema: p.options,
+          values: id === "query-runner" ? { timeout_sec: savedTimeout } : {},
+          effective_values: id === "query-runner" ? { timeout_sec: savedTimeout } : {},
+          configured_secrets: id === "query-runner" ? [...configuredSecrets] : [],
+        };
+      },
+      putPluginOptions: putOptionsSpy,
+      uninstallPlugin: uninstallSpy,
+      connectWs() { return () => {}; },
+    };
+
+    const app = new MyNoteApp(root, api);
+    await app.start();
+    await app.refreshPlugins();
+
+    // 1. In Cmd+K on a `text` block, language-specific `json-inspect` actions remain visible with clear `Requires json` hint
+    app.openCommandPalette();
+    const jsonCmdRow = root.querySelector<HTMLElement>('[data-testid="cmd-item-plugin-json-inspect-transform-canonicalize"]');
+    expect(jsonCmdRow).not.toBeNull();
+    expect(jsonCmdRow?.getAttribute("aria-disabled")).toBe("true");
+    expect(jsonCmdRow?.textContent).toContain("Requires json");
+
+    // 2. Open Plugins modal from Cmd+K header button
+    root.querySelector<HTMLButtonElement>('[data-testid="cmd-open-plugins-btn"]')!.click();
+    await new Promise((r) => setTimeout(r, 20));
+    const dialog = root.querySelector<HTMLDialogElement>('[data-testid="plugins-modal"]')!;
+    expect(dialog.open || dialog.hasAttribute("open")).toBe(true);
+    expect(dialog.querySelector('[data-testid="plugins-dir-path"]')?.textContent).toBe("/Users/test/.config/mynote/plugins");
+    expect(dialog.textContent).toContain("Canonicalize JSON and inspect key-value summaries.");
+    assertDomClean(root);
+
+    // 3. Select `query-runner`, configure number + secret option, verify zero secret echo
+    dialog.querySelector<HTMLButtonElement>('[data-testid="plugin-item-query-runner"]')!.click();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(dialog.textContent).toContain("block:read, network:http");
+
+    const numInput = dialog.querySelector<HTMLInputElement>('[data-testid="plugin-opt-input-query-runner-timeout_sec"]')!;
+    numInput.value = "25";
+    numInput.dispatchEvent(new Event("input"));
+    const secInput = dialog.querySelector<HTMLInputElement>('[data-testid="plugin-opt-input-query-runner-auth_header"]')!;
+    secInput.value = "Bearer top-secret-xyz";
+    secInput.dispatchEvent(new Event("input"));
+
+    dialog.querySelector<HTMLButtonElement>('[data-testid="plugin-options-save-query-runner"]')!.click();
+    await new Promise((r) => setTimeout(r, 25));
+    expect(putOptionsSpy).toHaveBeenCalledWith("query-runner", {
+      values: { timeout_sec: 25 },
+      secrets: { auth_header: "Bearer top-secret-xyz" },
+    });
+    const refreshedSecInput = dialog.querySelector<HTMLInputElement>('[data-testid="plugin-opt-input-query-runner-auth_header"]')!;
+    expect(refreshedSecInput.value).toBe("");
+    expect(dialog.textContent).not.toContain("Bearer top-secret-xyz");
+    expect(dialog.querySelector('[data-testid="plugin-secret-status-query-runner-auth_header"]')?.textContent).toContain("Stored");
+
+    // 4. Switch to Developer Guide tab and back
+    dialog.querySelector<HTMLButtonElement>('[data-testid="plugins-tab-guide"]')!.click();
+    expect(dialog.querySelector('[data-testid="plugins-guide-content"]')?.textContent).toContain("mynote ext install");
+    assertDomClean(root);
+    dialog.querySelector<HTMLButtonElement>('[data-testid="plugins-tab-installed"]')!.click();
+
+    // 5. Two-step uninstall with `--purge-config`
+    dialog.querySelector<HTMLButtonElement>('[data-testid="plugin-uninstall-trigger-query-runner"]')!.click();
+    const purgeChk = dialog.querySelector<HTMLInputElement>('[data-testid="plugin-uninstall-purge-query-runner"]')!;
+    purgeChk.checked = true;
+    purgeChk.dispatchEvent(new Event("change"));
+    dialog.querySelector<HTMLButtonElement>('[data-testid="plugin-uninstall-confirm-query-runner"]')!.click();
+    await new Promise((r) => setTimeout(r, 25));
+    expect(uninstallSpy).toHaveBeenCalledWith("query-runner", { purge_config: true });
+    expect(dialog.querySelector('[data-testid="plugin-item-query-runner"]')).toBeNull();
+    assertDomClean(root);
+
+    // 6. Switch to zh-CN: verify Chinese localized title/description, 3-step SVG/WAAPI storyboard, and 1-click Try Scenario
+    setLocale("zh-CN");
+    expect(dialog.textContent).toContain("JSON 规范化与结构检视");
+    expect(dialog.textContent).toContain("工作流动态演示");
+    expect(dialog.textContent).toContain("典型使用场景与一键体验");
+
+    const storyboard = dialog.querySelector<HTMLElement>('[data-testid="plugin-storyboard-json-inspect"]')!;
+    expect(storyboard).not.toBeNull();
+    expect(storyboard.dataset.stage).toBe("0");
+    dialog.querySelector<HTMLButtonElement>('[data-testid="storyboard-step-json-inspect-2"]')!.click();
+    expect(storyboard.dataset.stage).toBe("2");
+    expect(storyboard.dataset.playing).toBe("false");
+    assertDomClean(root);
+
+    // Verify all 10 official plugins exist in catalog with zh-CN descriptions, scenarios, and 3-stage storyboards
+    for (const id of [
+      "calc",
+      "json-inspect",
+      "dev-toolkit",
+      "agent-board",
+      "clip-inbox",
+      "dead-drop",
+      "html-capsule",
+      "micro-handoff",
+      "oplog-timeline",
+      "query-runner",
+    ]) {
+      const meta = getOfficialPluginMeta(id);
+      expect(meta, `missing catalog entry for ${id}`).not.toBeNull();
+      expect(meta!.description["zh-CN"].length).toBeGreaterThan(20);
+      expect(meta!.scenarios.length).toBeGreaterThanOrEqual(1);
+      expect(meta!.storyboard.stages.length).toBe(3);
+    }
+
+    // Click "插入并试跑" on scenario 0 -> closes modal and inserts sample block
+    dialog.querySelector<HTMLButtonElement>('[data-testid="plugin-try-scenario-json-inspect-0"]')!.click();
+    await new Promise((r) => setTimeout(r, 25));
+    expect(dialog.open || dialog.hasAttribute("open")).toBe(false);
+    setLocale("en");
 
     app.destroy();
     root.remove();

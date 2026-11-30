@@ -1277,6 +1277,7 @@ async fn sync_cloud_clips_cli(store: &mut LocalStore, client: &RelayClient) -> R
     let cursor = store.get_clip_cursor();
     let (mut remote, _quota): (Vec<RemoteClipItem>, _) =
         client.clip_list_all_since(cursor.as_deref()).await?;
+    client.flush_hints_to_store(store);
     if remote.is_empty() {
         return Ok(0);
     }
