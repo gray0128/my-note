@@ -1035,6 +1035,9 @@ def audit_engine(
         # Evil gutter via block overflow menu (`···`) + click-to-copy check
         t1_card.locator(".cm-content").click()
         page.click(f'[data-testid="more-btn-{t1_blk_id}"]')
+        t1_submenu_btn = t1_card.locator(f'[data-testid="plugins-submenu-btn-{t1_blk_id}"]')
+        t1_submenu_btn.wait_for(state="visible", timeout=5000)
+        t1_submenu_btn.click()
         t1_gutter_action = t1_card.locator('[data-testid="plugin-action-evil-gutter-inspector-run"]')
         t1_gutter_action.wait_for(state="visible", timeout=5000)
         t1_gutter_action.click()
@@ -1102,6 +1105,9 @@ def audit_engine(
         # 2a. Run `calc` `eval-gutter` in dedicated 'self' Web Worker via block menu
         t2_cm.click()
         page.click(f'[data-testid="more-btn-{t2_blk_id}"]')
+        t2_submenu_btn = t2_card.locator(f'[data-testid="plugins-submenu-btn-{t2_blk_id}"]')
+        t2_submenu_btn.wait_for(state="visible", timeout=5000)
+        t2_submenu_btn.click()
         t2_gutter_action = t2_card.locator('[data-testid="plugin-action-calc-inspector-eval-gutter"]')
         t2_gutter_action.wait_for(state="visible", timeout=5000)
         t2_gutter_action.click()
