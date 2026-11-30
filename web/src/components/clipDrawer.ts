@@ -126,6 +126,7 @@ export class ClipDrawerController {
   private errorMessage: string | null = null;
   private activePreviewUrl: string | null = null;
   private previewReqSeq = 0;
+  private preferredDrawerWidth = CLIP_DRAWER_DEFAULT_WIDTH;
   private drawerWidth = CLIP_DRAWER_DEFAULT_WIDTH;
   private drawerStyleSheet: CSSStyleSheet | null = null;
   private activeDrag: {
@@ -133,6 +134,7 @@ export class ClipDrawerController {
     startX: number;
     startWidth: number;
     isRtl: boolean;
+    moved: boolean;
   } | null = null;
   private deviceNames: Map<string, string>;
   private deviceNamesFetchedAtMs = 0;
@@ -188,7 +190,10 @@ export class ClipDrawerController {
     });
 
     this.buildDom();
-    this.applyDrawerWidth(readPersistedDrawerWidth() ?? CLIP_DRAWER_DEFAULT_WIDTH);
+    const persistedWidth = readPersistedDrawerWidth();
+    this.preferredDrawerWidth =
+      persistedWidth !== null ? this.clampIntrinsicWidth(persistedWidth) : CLIP_DRAWER_DEFAULT_WIDTH;
+    this.applyDrawerWidth(this.preferredDrawerWidth);
     if (typeof window !== "undefined") {
       window.addEventListener("resize", this.onWindowResize);
     }
@@ -229,6 +234,7 @@ export class ClipDrawerController {
   }
 
   close(): void {
+    this.finishPointerResize(true);
     this.closeImagePreview();
     if (!this.openState) return;
     this.openState = false;
@@ -419,7 +425,7 @@ export class ClipDrawerController {
   }
 
   private readonly onWindowResize = (): void => {
-    this.applyDrawerWidth(this.drawerWidth);
+    this.applyDrawerWidth(this.preferredDrawerWidth);
   };
 
   private readonly onWindowPointerMove = (ev: PointerEvent): void => {
@@ -439,6 +445,10 @@ export class ClipDrawerController {
       );
     }
     return CLIP_DRAWER_MAX_WIDTH;
+  }
+
+  private clampIntrinsicWidth(widthPx: number): number {
+    return Math.max(CLIP_DRAWER_MIN_WIDTH, Math.min(CLIP_DRAWER_MAX_WIDTH, Math.round(widthPx)));
   }
 
   private clampDrawerWidth(widthPx: number): number {
@@ -515,6 +525,7 @@ export class ClipDrawerController {
       startX: ev.clientX,
       startWidth: this.drawerWidth,
       isRtl: this.isRtlLayout(),
+      moved: false,
     };
     this.element.classList.add("is-resizing");
     this.resizerBtnEl.classList.add("is-resizing");
@@ -536,7 +547,12 @@ export class ClipDrawerController {
     const pointerId = typeof ev.pointerId === "number" ? ev.pointerId : 0;
     if (drag.pointerId !== 0 && pointerId !== 0 && pointerId !== drag.pointerId) return;
     const delta = drag.isRtl ? ev.clientX - drag.startX : drag.startX - ev.clientX;
-    this.applyDrawerWidth(drag.startWidth + delta);
+    if (delta !== 0) {
+      drag.moved = true;
+    }
+    if (drag.moved) {
+      this.preferredDrawerWidth = this.applyDrawerWidth(drag.startWidth + delta);
+    }
   }
 
   private handleResizePointerEnd(ev: PointerEvent): void {
@@ -546,7 +562,12 @@ export class ClipDrawerController {
     if (drag.pointerId !== 0 && pointerId !== 0 && pointerId !== drag.pointerId) return;
     if (typeof ev.clientX === "number" && Number.isFinite(ev.clientX) && ev.type === "pointerup") {
       const delta = drag.isRtl ? ev.clientX - drag.startX : drag.startX - ev.clientX;
-      this.applyDrawerWidth(drag.startWidth + delta);
+      if (delta !== 0) {
+        drag.moved = true;
+      }
+      if (drag.moved) {
+        this.preferredDrawerWidth = this.applyDrawerWidth(drag.startWidth + delta);
+      }
     }
     this.finishPointerResize(true);
   }
@@ -567,8 +588,8 @@ export class ClipDrawerController {
     } catch {
       // ignore if capture was not active
     }
-    if (persist) {
-      this.persistDrawerWidth(this.drawerWidth);
+    if (persist && drag.moved) {
+      this.persistDrawerWidth(this.preferredDrawerWidth);
     }
   }
 
@@ -673,17 +694,20 @@ export class ClipDrawerController {
         const next = this.applyDrawerWidth(
           this.drawerWidth + (widen ? CLIP_DRAWER_KEY_STEP : -CLIP_DRAWER_KEY_STEP),
         );
+        this.preferredDrawerWidth = next;
         this.persistDrawerWidth(next);
       } else if (ev.key === "Home") {
         ev.preventDefault();
-        const next = this.applyDrawerWidth(CLIP_DRAWER_DEFAULT_WIDTH);
-        this.persistDrawerWidth(next);
+        this.preferredDrawerWidth = CLIP_DRAWER_DEFAULT_WIDTH;
+        this.applyDrawerWidth(this.preferredDrawerWidth);
+        this.persistDrawerWidth(this.preferredDrawerWidth);
       }
     });
     this.resizerBtnEl.addEventListener("dblclick", (ev) => {
       ev.preventDefault();
-      const next = this.applyDrawerWidth(CLIP_DRAWER_DEFAULT_WIDTH);
-      this.persistDrawerWidth(next);
+      this.preferredDrawerWidth = CLIP_DRAWER_DEFAULT_WIDTH;
+      this.applyDrawerWidth(this.preferredDrawerWidth);
+      this.persistDrawerWidth(this.preferredDrawerWidth);
     });
 
     const hdr = document.createElement("div");

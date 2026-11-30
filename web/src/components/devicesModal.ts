@@ -101,8 +101,11 @@ export interface DevicesModalOptions {
   readonly getSyncStatus: () => SyncStatusDto | null;
   readonly getPlatform?: () => string | undefined;
   readonly onSyncNow: () => Promise<void>;
-  readonly onSpaceJoined?: () => Promise<void>;
-  readonly onDevicesUpdated?: (devices: readonly Pick<DeviceInfoDto, "device_id" | "device_name">[]) => void;
+  readonly onSpaceJoined?: (syncUrl?: string) => Promise<void>;
+  readonly onDevicesUpdated?: (
+    devices: readonly Pick<DeviceInfoDto, "device_id" | "device_name">[],
+    syncUrl?: string | null,
+  ) => void;
   readonly showToast: (msg: string, isError?: boolean) => void;
 }
 
@@ -417,7 +420,7 @@ export class DevicesModalController {
       this.modeState = "ready";
       this.errorDetails = null;
       this.errorMessage = null;
-      this.opts.onDevicesUpdated?.(res.devices);
+      this.opts.onDevicesUpdated?.(res.devices, res.sync_url);
     } catch (e) {
       if (seq !== this.loadSeq) return;
       this.data = null;
@@ -1889,7 +1892,7 @@ export class DevicesModalController {
           ? res.recovery_words.trim()
           : null;
       this.opts.showToast(t("devices.toastSpaceCreated", { id: res.space_id }));
-      await this.opts.onSpaceJoined?.();
+      await this.opts.onSpaceJoined?.(res.sync_url);
       await this.refresh();
     } catch (e) {
       this.inlineError = e instanceof Error ? e.message : String(e);
@@ -1915,7 +1918,7 @@ export class DevicesModalController {
       });
       this.clearSensitiveOnboardingInputs();
       this.opts.showToast(t("devices.toastSpaceJoined", { id: res.space_id }));
-      await this.opts.onSpaceJoined?.();
+      await this.opts.onSpaceJoined?.(res.sync_url);
       await this.refresh();
     } catch (e) {
       this.inlineError = e instanceof Error ? e.message : String(e);
@@ -1952,7 +1955,7 @@ export class DevicesModalController {
       this.clearSensitiveOnboardingInputs();
       this.createdSpaceLocator = res.space_locator;
       this.opts.showToast(t("devices.toastSpaceRecovered", { id: res.space_id }));
-      await this.opts.onSpaceJoined?.();
+      await this.opts.onSpaceJoined?.(res.sync_url);
       await this.refresh();
     } catch (e) {
       this.onboardRecoveryWords = "";

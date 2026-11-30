@@ -94,6 +94,7 @@ export class MyNoteApp {
   private buffers: BufferDto[] = [];
   private activeBufferId: string | null = null;
   private syncStatus: SyncStatusDto | null = null;
+  private syncUrl: string | null = null;
   private vaultHeader: VaultHeaderDto | null = null;
   private recoveryPkB64: string | null = null;
   private vaultSession: WasmVaultSession | null = null;
@@ -749,10 +750,26 @@ export class MyNoteApp {
       onError: (err) => this.handleErr(err),
       onCountChange: (count) => this.updateClipCount(count),
       onOpenChange: (open) => this.syncClipBtnState(open),
-      canFetchDevices: () => {
-        const state: string = this.syncStatus?.sync_state ?? "";
-        if (this.syncStatus?.upgrade_required) return false;
-        return !["unconfigured", "local_only", "device_revoked", "upgrade_required"].includes(state);
+      canFetchDevices: (): boolean => {
+        if (!this.syncStatus || this.syncUrl === null || this.syncStatus.upgrade_required) {
+          return false;
+        }
+        const state: SyncStateLabel = this.syncStatus.sync_state;
+        switch (state) {
+          case "unconfigured":
+          case "device_revoked":
+          case "upgrade_required":
+            return false;
+          case "synced":
+          case "syncing":
+          case "pending_offline":
+          case "conflict_present":
+            return true;
+          default: {
+            const _exhaustive: never = state;
+            return _exhaustive;
+          }
+        }
       },
     });
 
@@ -945,8 +962,13 @@ export class MyNoteApp {
       getSyncStatus: () => this.syncStatus,
       getPlatform: () => this.getEffectivePlatform(),
       onSyncNow: () => this.triggerSyncNow(),
-      onSpaceJoined: () => this.reloadAfterSpaceOnboarding(),
-      onDevicesUpdated: (devices) => this.clipDrawer.updateDeviceNames(devices),
+      onSpaceJoined: (syncUrl) => this.reloadAfterSpaceOnboarding(syncUrl),
+      onDevicesUpdated: (devices, syncUrl) => {
+        if (syncUrl !== undefined) {
+          this.syncUrl = typeof syncUrl === "string" && syncUrl.trim().length > 0 ? syncUrl.trim() : null;
+        }
+        this.clipDrawer.updateDeviceNames(devices);
+      },
       showToast: (msg, isError) => this.showToast(msg, isError),
     });
 
@@ -1262,6 +1284,10 @@ export class MyNoteApp {
   }
 
   private hydrateBootSyncStatus(boot: BootstrapResponse): SyncStatusDto {
+    this.syncUrl =
+      typeof boot.sync_url === "string" && boot.sync_url.trim().length > 0
+        ? boot.sync_url.trim()
+        : null;
     const platform =
       (typeof boot.platform === "string" && boot.platform.trim() ? boot.platform : undefined) ??
       (typeof boot.sync_status.platform === "string" && boot.sync_status.platform.trim()
@@ -1305,12 +1331,20 @@ export class MyNoteApp {
     }
   }
 
-  private async reloadAfterSpaceOnboarding(): Promise<void> {
+  private async reloadAfterSpaceOnboarding(joinedSyncUrl?: string): Promise<void> {
     this.lockVaultNow({ skipFlush: true, silent: true });
     const boot = await this.api.bootstrap();
     this.setBuffers(boot.buffers);
     this.activeBufferId = boot.initial_buffer_id ?? this.buffers[0]?.id ?? null;
     this.syncStatus = this.hydrateBootSyncStatus(boot);
+    if (
+      this.syncUrl === null &&
+      boot.sync_url === undefined &&
+      typeof joinedSyncUrl === "string" &&
+      joinedSyncUrl.trim().length > 0
+    ) {
+      this.syncUrl = joinedSyncUrl.trim();
+    }
     this.vaultHeader = boot.vault_header ?? null;
     this.recoveryPkB64 = boot.recovery_pk_b64 ?? null;
     this.knownBufferBlockCounts.clear();

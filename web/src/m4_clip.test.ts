@@ -11,7 +11,7 @@ import {
 } from "./components/clipDrawer";
 import { formatDeviceName } from "./i18n";
 import { MobilePwaApp } from "./pwa/pwaApp";
-import type { LocalApiClient } from "./api";
+import { LocalApiError, type LocalApiClient } from "./api";
 import type {
   BlockDto,
   BootstrapResponse,
@@ -392,6 +392,7 @@ function makeDesktopClipMockApi(initialClips: ClipItemDto[] = []) {
         trash_count: 0,
         device_id: "dev_mac0000000001",
         last_hlc: null,
+        sync_url: "https://sync.example.com",
       };
     },
     async listBlocks(bufferId) {
@@ -1885,16 +1886,123 @@ describe("M4a-4: Desktop Clipboard UI, Mobile PWA Clipboard/IDB v2/ShareTarget, 
       window.dispatchEvent(new Event("resize"));
       expect(standalone.getDrawerWidth()).toBe(Math.floor(900 * CLIP_DRAWER_MAX_VIEWPORT_RATIO));
 
+      // Shrink-then-expand roundtrip preserves preferredDrawerWidth (680px on 1440px -> 390px on 600px -> 680px on 1440px)
+      Object.defineProperty(window, "innerWidth", {
+        value: 1440,
+        configurable: true,
+        writable: true,
+      });
+      window.dispatchEvent(new Event("resize"));
+      resizer.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true }));
+      expect(standalone.getDrawerWidth()).toBe(CLIP_DRAWER_DEFAULT_WIDTH);
+      resizer.dispatchEvent(
+        new PointerEvent("pointerdown", { bubbles: true, button: 0, clientX: 900, pointerId: 6 }),
+      );
+      window.dispatchEvent(
+        new PointerEvent("pointermove", { bubbles: true, clientX: 620, pointerId: 6 }),
+      );
+      window.dispatchEvent(
+        new PointerEvent("pointerup", { bubbles: true, clientX: 620, pointerId: 6 }),
+      );
+      expect(standalone.getDrawerWidth()).toBe(680);
+      expect(localStorage.getItem(CLIP_DRAWER_WIDTH_STORAGE_KEY)).toBe("680");
+
+      Object.defineProperty(window, "innerWidth", {
+        value: 600,
+        configurable: true,
+        writable: true,
+      });
+      window.dispatchEvent(new Event("resize"));
+      expect(standalone.getDrawerWidth()).toBe(390);
+      expect(standalone.element.dataset.drawerWidth).toBe("390");
+      expect(localStorage.getItem(CLIP_DRAWER_WIDTH_STORAGE_KEY)).toBe("680");
+
+      Object.defineProperty(window, "innerWidth", {
+        value: 1440,
+        configurable: true,
+        writable: true,
+      });
+      window.dispatchEvent(new Event("resize"));
+      expect(standalone.getDrawerWidth()).toBe(680);
+      expect(standalone.element.dataset.drawerWidth).toBe("680");
+
+      // Booting while narrow (600px) clamps rendered width to 390px without clobbering persisted 680px,
+      // restores 680px on expand, and anchors keyboard step deltas at current clamped drawerWidth
+      Object.defineProperty(window, "innerWidth", {
+        value: 600,
+        configurable: true,
+        writable: true,
+      });
+      const narrowBoot = new ClipDrawerController(api, {
+        getActiveBufferId: () => null,
+        onBlockPromoted: () => {},
+        onFeedback: () => {},
+        onError: () => {},
+      });
+      expect(narrowBoot.getDrawerWidth()).toBe(390);
+      expect(localStorage.getItem(CLIP_DRAWER_WIDTH_STORAGE_KEY)).toBe("680");
+
+      Object.defineProperty(window, "innerWidth", {
+        value: 1440,
+        configurable: true,
+        writable: true,
+      });
+      window.dispatchEvent(new Event("resize"));
+      expect(narrowBoot.getDrawerWidth()).toBe(680);
+
+      Object.defineProperty(window, "innerWidth", {
+        value: 600,
+        configurable: true,
+        writable: true,
+      });
+      window.dispatchEvent(new Event("resize"));
+      expect(narrowBoot.getDrawerWidth()).toBe(390);
+      const narrowResizer = narrowBoot.element.querySelector<HTMLButtonElement>(
+        '[data-testid="clip-drawer-resizer"]',
+      )!;
+      narrowResizer.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true }),
+      );
+      expect(narrowBoot.getDrawerWidth()).toBe(366);
+      expect(localStorage.getItem(CLIP_DRAWER_WIDTH_STORAGE_KEY)).toBe("366");
+      narrowBoot.destroy();
+
       // Double-click resets width to default 400
       Object.defineProperty(window, "innerWidth", {
         value: 1400,
         configurable: true,
         writable: true,
       });
+      window.dispatchEvent(new Event("resize"));
       resizer.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true }));
       expect(standalone.getDrawerWidth()).toBe(CLIP_DRAWER_DEFAULT_WIDTH);
       expect(standalone.element.dataset.drawerWidth).toBe("400");
       expect(localStorage.getItem(CLIP_DRAWER_WIDTH_STORAGE_KEY)).toBe("400");
+
+      // Closing mid-drag cleans up .is-resizing, persists dragged width, and detaches window pointer listeners
+      resizer.dispatchEvent(
+        new PointerEvent("pointerdown", { bubbles: true, button: 0, clientX: 900, pointerId: 7 }),
+      );
+      window.dispatchEvent(
+        new PointerEvent("pointermove", { bubbles: true, clientX: 740, pointerId: 7 }),
+      );
+      expect(standalone.getDrawerWidth()).toBe(560);
+      expect(standalone.element.classList.contains("is-resizing")).toBe(true);
+      expect(resizer.classList.contains("is-resizing")).toBe(true);
+
+      standalone.close();
+      expect(standalone.element.classList.contains("is-resizing")).toBe(false);
+      expect(resizer.classList.contains("is-resizing")).toBe(false);
+      expect(localStorage.getItem(CLIP_DRAWER_WIDTH_STORAGE_KEY)).toBe("560");
+
+      window.dispatchEvent(
+        new PointerEvent("pointermove", { bubbles: true, clientX: 500, pointerId: 7 }),
+      );
+      expect(standalone.getDrawerWidth()).toBe(560);
+
+      await standalone.open();
+      resizer.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, cancelable: true }));
+      expect(standalone.getDrawerWidth()).toBe(CLIP_DRAWER_DEFAULT_WIDTH);
 
       // Keyboard ArrowLeft (+24), ArrowRight (-24), and Home (reset to 400)
       resizer.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true, cancelable: true }));
@@ -2178,6 +2286,71 @@ describe("M4a-4: Desktop Clipboard UI, Mobile PWA Clipboard/IDB v2/ShareTarget, 
       Array.from(root.querySelectorAll("[style]")).filter((el) => !el.closest(".cm-editor")).length,
     ).toBe(0);
     app.destroy();
+
+    // Unpaired / --no-cloud-sync desktop with >= 1 local block has sync_state="pending_offline" & sync_url=null:
+    // opening ClipDrawer in MyNoteApp MUST NOT call GET /v1/local/devices (avoids HTTP 503 SYNC_OFFLINE spam)
+    localStorage.removeItem(CLIP_DEVICE_NAMES_STORAGE_KEY);
+    let unpairedDevicesCalls = 0;
+    let unpairedSyncUrl: string | null = null;
+    const unpairedBase = makeDesktopClipMockApi(initialClips);
+    const unpairedApi: LocalApiClient = {
+      ...unpairedBase.api,
+      async bootstrap() {
+        const boot = await unpairedBase.api.bootstrap();
+        return {
+          ...boot,
+          sync_url: unpairedSyncUrl,
+          sync_status: {
+            ...boot.sync_status,
+            sync_state: "pending_offline",
+            epoch: null,
+            last_seq: 0,
+            pending_ops: 1,
+          },
+        };
+      },
+      async listDevices() {
+        unpairedDevicesCalls++;
+        if (unpairedSyncUrl === null) {
+          throw new LocalApiError(503, {
+            code: "SYNC_OFFLINE",
+            message: "sync relay is not configured on this device",
+          });
+        }
+        return {
+          current_device_id: "xvynjks39zwvpd8x",
+          space_id: "sp_test119",
+          space_locator: null,
+          sync_url: unpairedSyncUrl,
+          sync_state: "pending_offline",
+          unclaimed_fresh: false,
+          devices: [...devicesList],
+          space_quota: null,
+        };
+      },
+    };
+    const unpairedApp = new MyNoteApp(root, unpairedApi);
+    await unpairedApp.start();
+    root.querySelector<HTMLButtonElement>('[data-testid="clip-inbox-btn"]')!.click();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(unpairedDevicesCalls).toBe(0);
+    expect(
+      root.querySelector<HTMLElement>(
+        '[data-testid="clip-item-device-01CLIPDEV00000000000000001"]',
+      )!.textContent,
+    ).toBe(formatDeviceName("xvynjks39zwvpd8x"));
+
+    // Once paired (sync_url populated via device refresh), syncUrl updates and ClipDrawer resolves device names
+    unpairedSyncUrl = "https://sync.example.com";
+    unpairedApp.openDevicesModal();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(unpairedDevicesCalls).toBe(1);
+    expect(
+      root.querySelector<HTMLElement>(
+        '[data-testid="clip-item-device-01CLIPDEV00000000000000001"]',
+      )!.textContent,
+    ).toBe("MacMini Studio");
+    unpairedApp.destroy();
 
     // Unpaired / local-only / 426 gate skips listDevices, and offline failure never triggers onError
     localStorage.removeItem(CLIP_DEVICE_NAMES_STORAGE_KEY);
