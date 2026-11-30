@@ -443,6 +443,10 @@ def push_ephemeral_via_cli(encoded_envelope: bytes, environ: dict[str, str] | No
     env_map = dict(os.environ if environ is None else environ)
     mynote_bin = validate_mynote_bin(env_map.get("MYNOTE_BIN", ""))
 
+    run_kwargs: dict[str, Any] = {}
+    if os.name == "nt":
+        run_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
     try:
         completed = subprocess.run(
             [mynote_bin, "clip", "push", "--ephemeral", "--stdin", "--json"],
@@ -451,6 +455,7 @@ def push_ephemeral_via_cli(encoded_envelope: bytes, environ: dict[str, str] | No
             env=env_map,
             shell=False,
             timeout=CLI_SUBPROCESS_TIMEOUT_SEC,
+            **run_kwargs,
         )
     except subprocess.TimeoutExpired as exc:
         raise HandoffError(

@@ -499,15 +499,13 @@ def run_mynote_json(
     if os.name == "nt":
         run_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
+    stdin_bytes = stdin_text.encode("utf-8") if stdin_text is not None else None
     try:
         completed = subprocess.run(
             [bin_path, *sub_args],
-            input=stdin_text,
-            stdin=None if stdin_text is not None else subprocess.DEVNULL,
+            input=stdin_bytes,
+            stdin=None if stdin_bytes is not None else subprocess.DEVNULL,
             capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
             env=dict(environ),
             shell=False,
             timeout=SUBPROCESS_TIMEOUT_SEC,
@@ -516,9 +514,10 @@ def run_mynote_json(
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise BoardError(f"MYNOTE_BIN {' '.join(sub_args[:2])} invocation failed: {exc}") from exc
 
-    stdout_text = (completed.stdout or "").strip()
+    stdout_text = (completed.stdout or b"").decode("utf-8", errors="replace").strip()
     if not stdout_text:
-        stderr_tail = strip_controls(completed.stderr or "", max_chars=200)
+        stderr_raw = (completed.stderr or b"").decode("utf-8", errors="replace")
+        stderr_tail = strip_controls(stderr_raw, max_chars=200)
         raise BoardError(
             f"MYNOTE_BIN {' '.join(sub_args[:2])} returned empty stdout "
             f"(exit={completed.returncode}, stderr={stderr_tail})"
