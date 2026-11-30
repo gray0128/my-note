@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import plistlib
+import re
 import shutil
 import subprocess
 import sys
@@ -21,6 +22,137 @@ from pathlib import Path
 OBJECT_REPLACEMENT_CHAR = "\ufffc"
 SCRIPTABLE_ACTION_ID = "dk.simonbs.Scriptable.ParameterizedRunScriptIntent"
 SCRIPT_NAME = "mynote-clip-push"
+
+# Complete, exact singular type names across all 44 Apple locales from
+# `/System/Library/PrivateFrameworks/ContentKit.framework/Versions/A/Resources/Localizable.loctable`
+# for `Image (singular)`, `Photo media (singular)`, `Photo (singular)`, and `Photos app media (singular)`.
+CONTENTKIT_IMAGE_SINGULAR_TYPES: tuple[str, ...] = (
+    "Afbeelding",
+    "Bild",
+    "Bilde",
+    "Bildemedia",
+    "Bildmedier",
+    "Billede",
+    "Contenido de foto",
+    "Contenido de la app Fotos",
+    "Contenido fotográfico",
+    "Contenu multimédia de l’app Photos",
+    "Contenu multimédia de l’app\xa0Photos",
+    "Contenu photographique",
+    "Conteúdo de foto",
+    "Conteúdo do app Fotos",
+    "Conteúdo multimédia da aplicação Fotografias",
+    "Contingut de l’app Fotos",
+    "Contingut fotogràfic",
+    "Conținut foto",
+    "Conținut multimedia aplicația Poze",
+    "Elemento multimediale dell’app Foto",
+    "Fichier multimédia photo",
+    "Fotka",
+    "Foto",
+    "Fotografia",
+    "Fotografická média",
+    "Fotografické médiá",
+    "Fotografija",
+    "Fotografska predstavnostna vsebina",
+    "Fotografski medij",
+    "Fotomedia",
+    "Fotomedie",
+    "Fotomedien",
+    "Fotoğraf",
+    "Fotoğraf Ortamı",
+    "Fotoğraflar Uygulaması Ortamı",
+    "Fotó",
+    "Fotók appban lévő médiaelem",
+    "Fotómédia",
+    "Gambar",
+    "Görüntü",
+    "Hình ảnh",
+    "Image",
+    "Imagem",
+    "Imagen",
+    "Imagine",
+    "Imatge",
+    "Imej",
+    "Immagine",
+    "Kuva",
+    "Kuvamedia",
+    "Kuvat-apin media",
+    "Kép",
+    "Media App Foto",
+    "Media Foto",
+    "Media foto",
+    "Media fra Bilder-app",
+    "Media uit Foto's-app",
+    "Medie i appen Fotos",
+    "Medien der App „Fotos“",
+    "Medier från appen Bilder",
+    "Mediji aplikacije Foto",
+    "Mediálny súbor apky Fotky",
+    "Multimedia (zdjęcie)",
+    "Multimedia aplikacji Zdjęcia",
+    "Média aplikace Fotky",
+    "Obrazek",
+    "Obrázek",
+    "Obrázok",
+    "Photo",
+    "Photo Media",
+    "Photos App Media",
+    "Phương tiện ảnh",
+    "Phương tiện ứng dụng Ảnh",
+    "Poză",
+    "Predstavnostna vsebina aplikacije Fotografije",
+    "Slika",
+    "Suporte fotográfico",
+    "Zdjęcie",
+    "Εικόνα",
+    "Πολυμέσα Φωτογραφιών",
+    "Πολυμέσα εφαρμογής «Φωτογραφίες»",
+    "Φωτογραφία",
+    "Зображення",
+    "Изображение",
+    "Медиафайл приложения «Фото»",
+    "Медиафайл фото",
+    "Медіафайл програми «Фотографії»",
+    "Медіафайл фото",
+    "Фото",
+    "מדיה של היישום ״תמונות״",
+    "מדיית תמונה",
+    "תמונה",
+    "صورة",
+    "وسائط الصور",
+    "وسائط تطبيق الصور",
+    "इमेज",
+    "तस्वीर",
+    "तस्वीर ऐप मीडिया",
+    "तस्वीर मीडिया",
+    "ภาพ",
+    "รูปภาพ",
+    "สื่อรูปภาพ",
+    "สื่อในแอปรูปภาพ",
+    "Ảnh",
+    "「相片」App媒體",
+    "写真",
+    "写真アプリメディア",
+    "写真メディア",
+    "图像",
+    "影像",
+    "照片",
+    "照片App媒体",
+    "照片App媒體",
+    "照片媒体",
+    "照片媒體",
+    "画像",
+    "相片",
+    "相片媒體",
+    "사진",
+    "사진 미디어",
+    "사진 앱 미디어",
+    "이미지",
+)
+
+item_alt = "|".join(re.escape(x) for x in sorted(CONTENTKIT_IMAGE_SINGULAR_TYPES, key=len, reverse=True))
+CONTENTKIT_IMAGE_TYPE_PATTERN = rf"^(?:{item_alt})(?:\r?\n(?:{item_alt}))*$"
 
 
 def new_uuid() -> str:
@@ -47,15 +179,11 @@ def shortcut_input_attachment() -> dict:
     }
 
 
-def text_token_from_action_output(output_name: str, output_uuid: str) -> dict:
+def text_token_from_attachment(attachment: dict) -> dict:
     return {
         "Value": {
             "attachmentsByRange": {
-                "{0, 1}": {
-                    "OutputName": output_name,
-                    "OutputUUID": output_uuid,
-                    "Type": "ActionOutput",
-                }
+                "{0, 1}": dict(attachment["Value"]),
             },
             "string": OBJECT_REPLACEMENT_CHAR,
         },
@@ -63,8 +191,13 @@ def text_token_from_action_output(output_name: str, output_uuid: str) -> dict:
     }
 
 
+def text_token_from_action_output(output_name: str, output_uuid: str) -> dict:
+    return text_token_from_attachment(action_output_attachment(output_name, output_uuid))
+
+
 def build_send_actions(source_attachment: dict) -> list[dict]:
-    uuid_detect_img = new_uuid()
+    uuid_item_type = new_uuid()
+    uuid_match_img = new_uuid()
     uuid_group = new_uuid()
     uuid_resize = new_uuid()
     uuid_convert = new_uuid()
@@ -74,15 +207,25 @@ def build_send_actions(source_attachment: dict) -> list[dict]:
     uuid_notify = new_uuid()
 
     return [
-        # 1. Locale-independent image detection (returns empty list for Text/URL, non-empty for Image/Photo)
+        # 1. Inspect native WFContentItem type directly without Content Graph coercion or URL fetch
         {
-            "WFWorkflowActionIdentifier": "is.workflow.actions.detect.images",
+            "WFWorkflowActionIdentifier": "is.workflow.actions.getitemtype",
             "WFWorkflowActionParameters": {
-                "UUID": uuid_detect_img,
+                "UUID": uuid_item_type,
                 "WFInput": source_attachment,
             },
         },
-        # 2. If Detected Images "Has Any Value" (WFCondition = 100)
+        # 2. Match localized ContentKit singular image/photo types across all 44 Apple locales
+        {
+            "WFWorkflowActionIdentifier": "is.workflow.actions.text.match",
+            "WFWorkflowActionParameters": {
+                "UUID": uuid_match_img,
+                "WFMatchTextCaseSensitive": False,
+                "WFMatchTextPattern": CONTENTKIT_IMAGE_TYPE_PATTERN,
+                "text": text_token_from_action_output("Type", uuid_item_type),
+            },
+        },
+        # 3. If Matches "Has Any Value" (WFCondition = 100)
         {
             "WFWorkflowActionIdentifier": "is.workflow.actions.conditional",
             "WFWorkflowActionParameters": {
@@ -91,21 +234,21 @@ def build_send_actions(source_attachment: dict) -> list[dict]:
                 "WFControlFlowMode": 0,
                 "WFInput": {
                     "Type": "Variable",
-                    "Variable": action_output_attachment("Images", uuid_detect_img),
+                    "Variable": action_output_attachment("Matches", uuid_match_img),
                 },
             },
         },
-        # 2a. Resize Image: Longest Edge <= 1920 px
+        # 3a. Resize Image: Longest Edge <= 1920 px
         {
             "WFWorkflowActionIdentifier": "is.workflow.actions.image.resize",
             "WFWorkflowActionParameters": {
                 "UUID": uuid_resize,
-                "WFImage": action_output_attachment("Images", uuid_detect_img),
+                "WFImage": source_attachment,
                 "WFImageResizeKey": "Longest Edge",
                 "WFImageResizeLength": "1920",
             },
         },
-        # 2b. Convert Image: JPEG (80%, strip location/EXIF metadata, converts HEIC -> JPEG)
+        # 3b. Convert Image: JPEG (80%, strip location/EXIF metadata, converts HEIC -> JPEG)
         {
             "WFWorkflowActionIdentifier": "is.workflow.actions.image.convert",
             "WFWorkflowActionParameters": {
@@ -116,7 +259,7 @@ def build_send_actions(source_attachment: dict) -> list[dict]:
                 "WFInput": action_output_attachment("Resized Image", uuid_resize),
             },
         },
-        # 2c. Scriptable: Run `mynote-clip-push` silently with Converted Image
+        # 3c. Scriptable: Run `mynote-clip-push` silently with Converted Image
         {
             "WFWorkflowActionIdentifier": SCRIPTABLE_ACTION_ID,
             "WFWorkflowActionParameters": {
@@ -127,7 +270,7 @@ def build_send_actions(source_attachment: dict) -> list[dict]:
                 "runInApp": False,
             },
         },
-        # 3. Otherwise (Text / URL)
+        # 4. Otherwise (Text / Rich Text / URL / non-image)
         {
             "WFWorkflowActionIdentifier": "is.workflow.actions.conditional",
             "WFWorkflowActionParameters": {
@@ -135,18 +278,18 @@ def build_send_actions(source_attachment: dict) -> list[dict]:
                 "WFControlFlowMode": 1,
             },
         },
-        # 3a. Scriptable: Run `mynote-clip-push` silently with raw text/URL input
+        # 4a. Scriptable: Wrap input in WFTextTokenString so Rich Text / URLs pass as UTF-8 text instead of .rtf files
         {
             "WFWorkflowActionIdentifier": SCRIPTABLE_ACTION_ID,
             "WFWorkflowActionParameters": {
                 "ShowWhenRun": False,
                 "UUID": uuid_run_txt,
                 "fileName": SCRIPT_NAME,
-                "parameter": source_attachment,
+                "parameter": text_token_from_attachment(source_attachment),
                 "runInApp": False,
             },
         },
-        # 4. End If
+        # 5. End If
         {
             "WFWorkflowActionIdentifier": "is.workflow.actions.conditional",
             "WFWorkflowActionParameters": {
@@ -155,7 +298,7 @@ def build_send_actions(source_attachment: dict) -> list[dict]:
                 "WFControlFlowMode": 2,
             },
         },
-        # 5. Show quiet banner notification with Scriptable output summary
+        # 6. Show quiet banner notification with Scriptable output summary
         {
             "WFWorkflowActionIdentifier": "is.workflow.actions.notification",
             "WFWorkflowActionParameters": {
@@ -264,13 +407,18 @@ def main() -> int:
         "--out-dir",
         type=Path,
         default=Path(__file__).resolve().parent / "dist",
-        help="Output directory for signed .shortcut files (default: deploy/ios-shortcuts/dist)",
+        help="Output directory for generated files (default: deploy/ios-shortcuts/dist)",
     )
     parser.add_argument(
         "--mode",
         choices=["anyone", "people-who-know-me"],
         default="anyone",
         help="Apple signing mode passed to `shortcuts sign` (default: anyone)",
+    )
+    parser.add_argument(
+        "--unsigned-only",
+        action="store_true",
+        help="Write unsigned binary .plist files (`unsigned-<name>.plist`) without calling `/usr/bin/shortcuts sign`",
     )
     args = parser.parse_args()
 
@@ -281,6 +429,16 @@ def main() -> int:
         ("发送到 MyNote.shortcut", build_share_sheet_shortcut()),
         ("推送剪贴板到 MyNote.shortcut", build_clipboard_button_shortcut()),
     ]
+
+    if args.unsigned_only:
+        for filename, payload in targets:
+            unsigned_out = out_dir / f"unsigned-{Path(filename).stem}.plist"
+            with unsigned_out.open("wb") as fh:
+                plistlib.dump(payload, fh, fmt=plistlib.FMT_BINARY, sort_keys=True)
+            unsigned_out.chmod(0o644)
+            size = unsigned_out.stat().st_size
+            print(f"Unsigned: {unsigned_out} ({size} bytes)")
+        return 0
 
     with tempfile.TemporaryDirectory(prefix="mynote-shortcuts-") as tmp:
         tmp_dir = Path(tmp)

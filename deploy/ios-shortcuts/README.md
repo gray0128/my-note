@@ -49,24 +49,28 @@ AirDrop both `.shortcut` files to your iPhone (or double-click on Mac to sync vi
 
 ### Manual Setup Reference
 
-#### A. Share Sheet (Text + Pre-Compressed Image — Zero "Allow Paste" Prompt)
+> **Important**: Do **not** use **Get Images from Input** (`从输入获取图像`) or **Get Details of Images** to detect images. Apple's Content Graph converts plain text and rich text into a US Letter PDF page and renders it as a JPEG image, which makes an image check match every text input. Inspect the item's native type first with **Get Type** (`获取类型`) and **Match Text** (`匹配文本`).
 
-1. Open Apple **Shortcuts** → **New Shortcut** → enable **Show in Share Sheet** (accept **Text**, **URLs**, **Images**).
-2. Add an **If** check for Image inputs:
-   - **Resize Image**: Longest Edge `1920` px (keeps screenshots crisp and shrinks 48MP photos).
-   - **Convert Image**: Format `JPEG` (Quality `80%`) or `PNG` (also converts HEIC to a Linux/Wayland-compatible bitmap, typically `200 KiB – 1.5 MiB`).
-   - **Run Script** (`Scriptable` → `mynote-clip-push`) with **Parameter** = Converted Image (disable *Show When Run*).
-3. **Otherwise** (Text / URL):
-   - **Run Script** (`Scriptable` → `mynote-clip-push`) with **Parameter** = Shortcut Input (disable *Show When Run*).
-4. Optionally add **Show Notification** displaying the Script Output.
+#### A. Share Sheet (Text and Pre-Compressed Images, Zero "Allow Paste" Prompt)
 
-### B. Action Button / Control Center (Quick Send Current Clipboard)
+1. Open Apple **Shortcuts**, create a new shortcut, and enable **Show in Share Sheet** for **Text**, **Rich Text**, **URLs**, **Images**, **Photo Media**, and **Files**.
+2. Add **Get Type** (`获取类型`) on **Shortcut Input**.
+3. Add **Match Text** (`匹配文本`) on **Type** with **Case Sensitive** disabled and pattern `^(?:Image|Photo Media|Photo|Photos App Media|图像|照片媒体|照片|照片App媒体|影像|相片媒體|相片|「相片」App媒體|照片媒體|照片App媒體|画像|写真メディア|写真|写真アプリメディア)(?:\r?\n(?:Image|Photo Media|Photo|Photos App Media|图像|照片媒体|照片|照片App媒体|影像|相片媒體|相片|「相片」App媒體|照片媒體|照片App媒體|画像|写真メディア|写真|写真アプリメディア))*$` (or generate the full 44-locale Shortcut via [`build-shortcuts.py`](./build-shortcuts.py)).
+4. Add **If** **Matches** *has any value*:
+   - **Resize Image** on **Shortcut Input**: Longest Edge `1920` px.
+   - **Convert Image** on **Resized Image**: Format `JPEG`, Quality `80%`, disable **Preserve Metadata**.
+   - **Run Script** (`Scriptable`, script `mynote-clip-push`) with **Parameter** set to **Converted Image** and **Show When Run** disabled.
+5. In **Otherwise** (Text, Rich Text, or URL):
+   - **Run Script** (`Scriptable`, script `mynote-clip-push`) with **Parameter** set to **Shortcut Input** as text (`WFTextTokenString`, so Rich Text and URLs pass as UTF-8 text instead of temporary `.rtf` files) and **Show When Run** disabled.
+6. Optionally add **Show Notification** displaying **If Result**.
 
-1. Create a Shortcut:
-   - **Get Clipboard**
-   - If image → **Resize Image** (`≤ 1920 px`) → **Convert Image** (`JPEG 80%`) → **Run Script** (`mynote-clip-push`, Parameter = Converted Image).
-   - Otherwise → **Run Script** (`mynote-clip-push`, Parameter = Clipboard).
-2. Bind the Shortcut to **Action Button**, **Control Center**, or **Back Tap**.
+#### B. Action Button or Control Center (Send Current Clipboard)
+
+1. Create a shortcut that starts with **Get Clipboard**.
+2. Run **Get Type** (`获取类型`) on **Clipboard**, then **Match Text** (`匹配文本`) with the image type pattern above.
+3. Add **If** **Matches** *has any value*: run **Resize Image** (`1920` px) on **Clipboard**, **Convert Image** (`JPEG`, `80%`, metadata off), and **Run Script** (`mynote-clip-push`, **Parameter** set to **Converted Image**).
+4. In **Otherwise**: run **Run Script** (`mynote-clip-push`, **Parameter** set to **Clipboard** as text).
+5. Bind the shortcut to **Action Button**, **Control Center**, or **Back Tap**.
 
 ## Revoking or Rotating Keys
 

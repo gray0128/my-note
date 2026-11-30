@@ -142,6 +142,7 @@ jobs:
           install -m 644 deploy/systemd/mynote-daemon.service "$STAGE/deploy/systemd/mynote-daemon.service"
           install -m 644 deploy/hyprland/mynote.conf "$STAGE/deploy/hyprland/mynote.conf"
           install -m 644 deploy/ios-shortcuts/mynote-clip-push.js "$STAGE/deploy/ios-shortcuts/mynote-clip-push.js"
+          install -m 755 deploy/ios-shortcuts/build-shortcuts.py "$STAGE/deploy/ios-shortcuts/build-shortcuts.py"
           install -m 644 deploy/ios-shortcuts/README.md "$STAGE/deploy/ios-shortcuts/README.md"
           install -m 644 plugins/README.md "$STAGE/plugins/README.md"
           for plugin_id in calc json-inspect dev-toolkit agent-board dead-drop oplog-timeline clip-inbox micro-handoff html-capsule query-runner; do
