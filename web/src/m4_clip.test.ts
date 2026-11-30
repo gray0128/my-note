@@ -1590,4 +1590,175 @@ describe("M4a-4: Desktop Clipboard UI, Mobile PWA Clipboard/IDB v2/ShareTarget, 
       pwaRoot.remove();
     }
   });
+
+  it("11. Real Scriptable iOS runtime simulation: runs even when module.exports exists, handles interactive setup, and streams image file paths from args.shortcutParameter", async () => {
+    const fsMod = (await import(/* @vite-ignore */ "node:" + "fs")) as {
+      readFileSync(p: string, enc?: string): string;
+    };
+    const pathMod = (await import(/* @vite-ignore */ "node:" + "path")) as {
+      resolve(p: string): string;
+    };
+    const vmMod = (await import(/* @vite-ignore */ "node:" + "vm")) as {
+      runInNewContext(code: string, sandbox: Record<string, unknown>): unknown;
+    };
+
+    const scriptSource = fsMod.readFileSync(pathMod.resolve("../deploy/ios-shortcuts/mynote-clip-push.js"), "utf8");
+    const clipKeyB64 = btoa(String.fromCharCode(...Array.from(new Uint8Array(32).fill(0x5a))));
+    const credsJson = JSON.stringify({
+      sync_url: "https://note.example.com",
+      device_id: "dev_iphone_sc_01",
+      device_token: "mnt_test_clip_write_token",
+      clip_kid: "01JCK000000000000000000099",
+      clip_key_b64: clipKeyB64,
+    });
+
+    const keychainStore = new Map<string, string>();
+    const alertsShown: string[] = [];
+    const requestsSent: Array<{ url: string; method: string; body: unknown }> = [];
+    let shortcutOutput: string | null = null;
+    let scriptCompletedCount = 0;
+
+    // Run 1: Inside Scriptable App (config.runsInApp = true, module.exports present!), empty Keychain -> interactive setup ONLY
+    await new Promise<void>((resolveDone) => {
+      class MockAlert {
+        title = "";
+        message = "";
+        private fieldVal = credsJson;
+        addTextField(_ph: string, _val: string) {}
+        addAction(_t: string) {}
+        addDestructiveAction(_t: string) {}
+        addCancelAction(_t: string) {}
+        textFieldValue(_i: number) {
+          return this.fieldVal;
+        }
+        async presentAlert() {
+          alertsShown.push(this.title);
+          return 1; // "使用输入框内容保存"
+        }
+      }
+      class MockRequest {
+        url: string;
+        method = "GET";
+        headers: Record<string, string> = {};
+        body: unknown = null;
+        constructor(url: string) {
+          this.url = url;
+        }
+        async loadJSON() {
+          requestsSent.push({ url: this.url, method: this.method, body: this.body });
+          return { ok: true };
+        }
+      }
+      const sandbox: Record<string, unknown> = {
+        module: { filename: "/iCloud/Scriptable/mynote-clip-push.js", exports: {} },
+        config: { runsInApp: true },
+        args: { shortcutParameter: null, fileURLs: [], images: [], plainTexts: [], urls: [] },
+        Alert: MockAlert,
+        Request: MockRequest,
+        Pasteboard: { pasteString: () => "", copyString: () => {} },
+        Keychain: {
+          contains: (k: string) => keychainStore.has(k),
+          get: (k: string) => keychainStore.get(k)!,
+          set: (k: string, v: string) => keychainStore.set(k, v),
+          remove: (k: string) => keychainStore.delete(k),
+        },
+        Script: {
+          setShortcutOutput: (v: string) => {
+            shortcutOutput = v;
+          },
+          complete: () => {
+            scriptCompletedCount += 1;
+            resolveDone();
+          },
+        },
+        console,
+        Uint8Array,
+        Int8Array,
+        Uint32Array,
+        ArrayBuffer,
+        DataView,
+        TextEncoder,
+        TextDecoder,
+      };
+      sandbox.globalThis = sandbox;
+      vmMod.runInNewContext(scriptSource, sandbox);
+    });
+
+    expect(alertsShown).toEqual(["my-note 剪贴板配对", "配对成功"]);
+    expect(keychainStore.has("mynote.clip.credentials.v1")).toBe(true);
+    expect(requestsSent.length).toBe(0); // Setup MUST NOT upload clipboard text!
+    expect(scriptCompletedCount).toBe(1);
+
+    // Run 2: Invoked headless from iOS Shortcuts (`runsInApp = false`) with `args.shortcutParameter` = converted PNG file path
+    alertsShown.length = 0;
+    shortcutOutput = null;
+    await new Promise<void>((resolveDone) => {
+      class MockRequest {
+        url: string;
+        method = "GET";
+        headers: Record<string, string> = {};
+        body: unknown = null;
+        constructor(url: string) {
+          this.url = url;
+        }
+        async loadJSON() {
+          requestsSent.push({ url: this.url, method: this.method, body: this.body });
+          return { ok: true };
+        }
+      }
+      const tmpImgPath = "/private/var/mobile/Containers/Data/PluginKitPlugin/Converted.png";
+      const sandbox: Record<string, unknown> = {
+        module: { filename: "/iCloud/Scriptable/mynote-clip-push.js", exports: {} },
+        config: { runsInApp: false },
+        args: { shortcutParameter: tmpImgPath, fileURLs: [], images: [], plainTexts: [], urls: [] },
+        Request: MockRequest,
+        FileManager: {
+          local: () => ({
+            fileExists: (p: string) => p === tmpImgPath,
+            read: () => ({ getBytes: () => Array.from(SAMPLE_PNG_BYTES) }),
+          }),
+        },
+        Data: {
+          fromFile: (p: string) => (p === tmpImgPath ? { getBytes: () => Array.from(SAMPLE_PNG_BYTES) } : null),
+          fromBytes: (arr: number[]) => new Uint8Array(arr),
+        },
+        Image: {
+          fromFile: () => ({ size: { width: 1, height: 1 } }),
+        },
+        UUID: {
+          string: () => globalThis.crypto.randomUUID(),
+        },
+        Keychain: {
+          contains: (k: string) => keychainStore.has(k),
+          get: (k: string) => keychainStore.get(k)!,
+          set: (k: string, v: string) => keychainStore.set(k, v),
+        },
+        Script: {
+          setShortcutOutput: (v: string) => {
+            shortcutOutput = v;
+          },
+          complete: () => {
+            scriptCompletedCount += 1;
+            resolveDone();
+          },
+        },
+        console,
+        Uint8Array,
+        Int8Array,
+        Uint32Array,
+        ArrayBuffer,
+        DataView,
+        TextEncoder,
+        TextDecoder,
+      };
+      sandbox.globalThis = sandbox;
+      vmMod.runInNewContext(scriptSource, sandbox);
+    });
+
+    expect(alertsShown).toEqual([]); // Zero interactive alerts in headless Shortcut mode
+    expect(requestsSent.length).toBe(1);
+    expect(requestsSent[0].method).toBe("PUT");
+    expect(requestsSent[0].url).toBe("https://note.example.com/v1/clip/blob");
+    expect(shortcutOutput).toMatch(/^已发送 image\/png \(/);
+  });
 });

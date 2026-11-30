@@ -1099,11 +1099,12 @@
 
   if (typeof module === "object" && module && module.exports) {
     module.exports = api;
-    return;
   }
   root.MyNoteClipPush = api;
 
   // ---------- Scriptable iOS Runtime Entrypoint (Keychain + Binary Stream Upload) ----------
+  // Note: Scriptable injects `module.exports` into every script for `importModule()`,
+  // so we must NOT return early before checking `isScriptable` below.
 
   const isScriptable =
     typeof Keychain !== "undefined" &&
@@ -1111,6 +1112,9 @@
     typeof Script !== "undefined";
 
   if (!isScriptable) return;
+
+  const isRunsInApp = () =>
+    typeof config !== "undefined" && Boolean(config && config.runsInApp === true);
 
   function loadKeychainCreds() {
     if (!Keychain.contains(KEYCHAIN_KEY)) return null;
@@ -1129,19 +1133,35 @@
     Keychain.set(KEYCHAIN_KEY, JSON.stringify(creds));
   }
 
+  async function showAppAlert(title, message) {
+    if (!isRunsInApp() || typeof Alert === "undefined") return;
+    const a = new Alert();
+    a.title = title;
+    a.message = message;
+    a.addAction("好");
+    await a.presentAlert();
+  }
+
   async function importCredentialsInteractive() {
     const alert = new Alert();
-    alert.title = "my-note Clipboard Setup";
+    alert.title = "my-note 剪贴板配对";
     alert.message =
-      "Paste a 'mynote-pair:v1:...' pairing code from:\nmynote device add --name iPhoneShortcuts --scope clip-write\n\nOr paste credentials JSON.";
-    alert.addTextField("mynote-pair:v1:... or JSON", "");
-    alert.addAction("Save to Keychain");
-    alert.addCancelAction("Cancel");
+      "在桌面终端执行：\nmynote device add --name iPhoneShortcuts --scope clip-write\n\n复制 mynote-pair:v1:... 后直接点「从剪贴板读取并保存」，或粘贴在下方输入框：";
+    alert.addTextField("mynote-pair:v1:... 或凭证 JSON", "");
+    alert.addAction("从剪贴板读取并保存");
+    alert.addAction("使用输入框内容保存");
+    alert.addCancelAction("取消");
     const choice = await alert.presentAlert();
     if (choice === -1) return null;
-    const raw = (alert.textFieldValue(0) || "").trim();
-    if (!raw) throw new Error("Empty setup input");
 
+    let raw = (alert.textFieldValue(0) || "").trim();
+    if ((choice === 0 || !raw) && typeof Pasteboard !== "undefined") {
+      const clipText = (Pasteboard.pasteString() || "").trim();
+      if (clipText) raw = clipText;
+    }
+    if (!raw) throw new Error("未检测到配对码（剪贴板与输入框均为空）");
+
+    let creds;
     if (raw.startsWith("mynote-pair:v1:")) {
       const code = parsePairingCode(raw);
       const req = new Request(code.sync_url + "/v1/devices/pair-claim");
@@ -1155,26 +1175,38 @@
       if (res.scope !== "clip-write" && res.scope !== "read+clip") {
         throw new Error("Refused unsupported Shortcuts scope: " + String(res.scope));
       }
-      const creds = decryptPairingTicket(code.pair_id, code.k_pair_b64u, base64ToBytes(res.ciphertext_b64));
+      creds = decryptPairingTicket(code.pair_id, code.k_pair_b64u, base64ToBytes(res.ciphertext_b64));
       if (!creds.device_token || !creds.clip_kid || !creds.clip_key_b64) {
         throw new Error("Pairing ticket missing device_token or ClipKey");
       }
-      saveKeychainCreds(creds);
-      return creds;
+    } else {
+      const parsed = JSON.parse(raw);
+      if (!parsed.sync_url || !parsed.device_id || !parsed.device_token || !parsed.clip_kid || !parsed.clip_key_b64) {
+        throw new Error("JSON must include sync_url, device_id, device_token, clip_kid, clip_key_b64");
+      }
+      creds = {
+        sync_url: String(parsed.sync_url).replace(/\/+$/, ""),
+        device_id: String(parsed.device_id),
+        device_token: String(parsed.device_token),
+        clip_kid: String(parsed.clip_kid),
+        clip_key_b64: String(parsed.clip_key_b64),
+      };
     }
 
-    const parsed = JSON.parse(raw);
-    if (!parsed.sync_url || !parsed.device_id || !parsed.device_token || !parsed.clip_kid || !parsed.clip_key_b64) {
-      throw new Error("JSON must include sync_url, device_id, device_token, clip_kid, clip_key_b64");
-    }
-    const creds = {
-      sync_url: String(parsed.sync_url).replace(/\/+$/, ""),
-      device_id: String(parsed.device_id),
-      device_token: String(parsed.device_token),
-      clip_kid: String(parsed.clip_kid),
-      clip_key_b64: String(parsed.clip_key_b64),
-    };
     saveKeychainCreds(creds);
+    if (typeof Pasteboard !== "undefined") {
+      const currentClip = (Pasteboard.pasteString() || "").trim();
+      if (currentClip.startsWith("mynote-pair:v1:") && typeof Pasteboard.copyString === "function") {
+        Pasteboard.copyString("");
+      }
+    }
+    if (typeof console !== "undefined" && typeof console.log === "function") {
+      console.log("Paired device " + creds.device_id + " -> " + creds.sync_url);
+    }
+    await showAppAlert(
+      "配对成功",
+      "凭证已存入 iOS 钥匙串（" + creds.sync_url + "）。\n现在可直接使用「快捷指令」或共享菜单发送图文到桌面剪贴板。",
+    );
     return creds;
   }
 
@@ -1200,17 +1232,107 @@
     return new Uint8Array(arr);
   }
 
+  function tryReadLocalFileInput(candidate) {
+    if (candidate === null || candidate === undefined || typeof FileManager === "undefined") {
+      return null;
+    }
+    if (typeof candidate === "object" && (typeof candidate.ephemeral === "boolean" || typeof candidate.text === "string" || typeof candidate.getBytes === "function")) {
+      return null;
+    }
+    let str = String(candidate);
+    if (str.startsWith("file://")) {
+      try {
+        str = decodeURIComponent(str.replace(/^file:\/\//i, ""));
+      } catch {
+        str = str.replace(/^file:\/\//i, "");
+      }
+    }
+    if (!str.startsWith("/") || str.includes("\n")) {
+      return null;
+    }
+    const fm = FileManager.local();
+    if (!fm || typeof fm.fileExists !== "function" || !fm.fileExists(str)) {
+      return null;
+    }
+    if (str.toLowerCase().endsWith(".svg")) {
+      argErr("image/svg+xml is blocked; share SVG as plain text");
+    }
+    const rawData =
+      typeof Data !== "undefined" && typeof Data.fromFile === "function"
+        ? Data.fromFile(str)
+        : fm.read(str);
+    if (!rawData) return null;
+    const bytes = dataToUint8Array(rawData);
+    const detected = detectBitmapMimeFromMagic(bytes);
+    if (detected) {
+      let width = null;
+      let height = null;
+      if (typeof Image !== "undefined" && typeof Image.fromFile === "function") {
+        try {
+          const img = Image.fromFile(str);
+          if (img && img.size) {
+            width = Math.round(img.size.width);
+            height = Math.round(img.size.height);
+          }
+        } catch {
+          // Dimension probe is optional; raw bytes remain authoritative.
+        }
+      }
+      return { kind: "image", bytes, mime: detected, width, height };
+    }
+    return { kind: "text", text: rawData.toRawString() || "" };
+  }
+
   async function runScriptable() {
+    const runsInApp = isRunsInApp();
+    const param = typeof args !== "undefined" ? args.shortcutParameter : null;
+    const hasExplicitInput = Boolean(
+      (param !== null && param !== undefined && param !== "") ||
+      (typeof args !== "undefined" &&
+        ((args.fileURLs && args.fileURLs.length > 0) ||
+          (args.images && args.images.length > 0) ||
+          (args.plainTexts && args.plainTexts.length > 0) ||
+          (args.urls && args.urls.length > 0))),
+    );
+
     let creds = loadKeychainCreds();
     if (!creds) {
-      creds = await importCredentialsInteractive();
-      if (!creds) {
+      if (!runsInApp) {
+        throw new Error("尚未配对：请先打开 Scriptable App 点运行 mynote-clip-push 完成钥匙串配对");
+      }
+      await importCredentialsInteractive();
+      Script.complete();
+      return;
+    }
+
+    if (runsInApp && !hasExplicitInput && typeof Alert !== "undefined") {
+      const menu = new Alert();
+      menu.title = "my-note 剪贴板推送";
+      menu.message = "已配对服务端：" + creds.sync_url;
+      menu.addAction("发送当前剪贴板");
+      menu.addAction("重新配对（更新钥匙串）");
+      menu.addDestructiveAction("清除钥匙串凭证");
+      menu.addCancelAction("取消");
+      const action = await menu.presentAlert();
+      if (action === -1) {
+        Script.complete();
+        return;
+      }
+      if (action === 1) {
+        await importCredentialsInteractive();
+        Script.complete();
+        return;
+      }
+      if (action === 2) {
+        if (typeof Keychain.remove === "function") {
+          Keychain.remove(KEYCHAIN_KEY);
+        }
+        await showAppAlert("已清除", "iOS 钥匙串中的 my-note 剪贴板凭证已移除。");
         Script.complete();
         return;
       }
     }
 
-    const param = typeof args !== "undefined" ? args.shortcutParameter : null;
     let ephemeral = false;
     let textInput = null;
     let imageBytes = null;
@@ -1222,21 +1344,22 @@
       ephemeral = param.ephemeral;
     }
 
-    // 1. Check Shortcuts / Share Sheet image or file input
-    if (typeof args !== "undefined" && args.fileURLs && args.fileURLs.length > 0) {
-      const filePath = args.fileURLs[0];
-      if (String(filePath).toLowerCase().endsWith(".svg")) {
-        argErr("image/svg+xml is blocked; share SVG as plain text");
-      }
-      const fm = FileManager.local();
-      const rawData = fm.read(filePath);
-      const bytes = dataToUint8Array(rawData);
-      const detected = detectBitmapMimeFromMagic(bytes);
-      if (detected) {
-        imageBytes = bytes;
-        imageMime = detected;
+    // 1. Check Shortcuts / Share Sheet image or file input (including file path passed via `args.shortcutParameter`)
+    const fileFromUrls =
+      typeof args !== "undefined" && args.fileURLs && args.fileURLs.length > 0
+        ? tryReadLocalFileInput(args.fileURLs[0])
+        : null;
+    const fileFromParam = !fileFromUrls && param !== null && param !== undefined ? tryReadLocalFileInput(param) : null;
+    const localFile = fileFromUrls || fileFromParam;
+
+    if (localFile) {
+      if (localFile.kind === "image") {
+        imageBytes = localFile.bytes;
+        imageMime = localFile.mime;
+        imageWidth = localFile.width;
+        imageHeight = localFile.height;
       } else {
-        textInput = rawData.toRawString();
+        textInput = localFile.text;
       }
     } else if (typeof args !== "undefined" && args.images && args.images.length > 0) {
       const img = args.images[0];
@@ -1279,7 +1402,7 @@
     }
 
     if (!imageBytes && (!textInput || textInput.length === 0)) {
-      throw new Error("Nothing to send (no text or image provided)");
+      throw new Error("没有可发送的内容（未检测到文本或图像）");
     }
 
     const clipKey = base64ToBytes(creds.clip_key_b64);
@@ -1322,18 +1445,28 @@
     if (!resp || resp.ok !== true) {
       throw new Error("Relay rejected clip: " + JSON.stringify(resp));
     }
-    const summary = "Sent " + (imageBytes ? imageMime : "text") + " (" + upload.clipId + ")";
+    const summary = "已发送 " + (imageBytes ? imageMime : "文本") + " (" + upload.clipId + ")";
+    if (typeof console !== "undefined" && typeof console.log === "function") {
+      console.log(summary);
+    }
     if (typeof Script.setShortcutOutput === "function") {
       Script.setShortcutOutput(summary);
+    }
+    if (runsInApp && !hasExplicitInput) {
+      await showAppAlert("发送成功", summary);
     }
     Script.complete();
   }
 
-  runScriptable().catch((err) => {
+  runScriptable().catch(async (err) => {
     const msg = err instanceof Error ? err.message : String(err);
+    if (typeof console !== "undefined" && typeof console.error === "function") {
+      console.error(msg);
+    }
     if (typeof Script.setShortcutOutput === "function") {
       Script.setShortcutOutput("ERROR: " + msg);
     }
+    await showAppAlert("执行失败", msg);
     Script.complete();
   });
 })(typeof globalThis !== "undefined" ? globalThis : this);

@@ -31,9 +31,25 @@ Copy the printed `mynote-pair:v1:...` code (expires in 10 minutes, single-use).
    - Tap **Save to Keychain**. Scriptable claims the single-use ticket, decrypts `ClipKey`, and stores credentials in iOS Keychain.
 4. Clear the pairing code from your iOS clipboard.
 
-## Step 3: Wire iOS Shortcuts
+## Step 3: Install or Wire iOS Shortcuts
 
-### A. Share Sheet (Text + Pre-Compressed Image — Zero "Allow Paste" Prompt)
+### One-Command Signed `.shortcut` Package Builder (macOS)
+
+On macOS, run [`build-shortcuts.py`](./build-shortcuts.py) to compile and sign both `.shortcut` packages via Apple's `/usr/bin/shortcuts sign`:
+
+```bash
+python3 deploy/ios-shortcuts/build-shortcuts.py
+```
+
+This generates two signed files under `deploy/ios-shortcuts/dist/` (gitignored because signed bundles embed your Apple ID certificate chain):
+- `发送到 MyNote.shortcut` (Share Sheet)
+- `推送剪贴板到 MyNote.shortcut` (Action Button / Control Center / Back Tap)
+
+AirDrop both `.shortcut` files to your iPhone (or double-click on Mac to sync via iCloud Shortcuts).
+
+### Manual Setup Reference
+
+#### A. Share Sheet (Text + Pre-Compressed Image — Zero "Allow Paste" Prompt)
 
 1. Open Apple **Shortcuts** → **New Shortcut** → enable **Show in Share Sheet** (accept **Text**, **URLs**, **Images**).
 2. Add an **If** check for Image inputs:
