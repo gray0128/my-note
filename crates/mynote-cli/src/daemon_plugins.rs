@@ -875,4 +875,73 @@ mod tests {
         daemon.shutdown();
         let _ = fs::remove_dir_all(&dir);
     }
+
+    #[tokio::test]
+    async fn restart_daemon_under_concurrent_subprocess_spawns_releases_daemon_lock_immediately() {
+        use crate::clipboard::InMemoryClipboard;
+        use crate::daemon::start_daemon_with_clipboard;
+        use std::process::{Command, Stdio};
+        use std::sync::atomic::AtomicBool;
+        use std::sync::Arc;
+
+        let seq = NEXT_ID.fetch_add(1, Ordering::SeqCst);
+        let dir = std::env::temp_dir().join(format!("mn-dp-lockrace-{}-{seq}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let data_dir = dir.join("data");
+        let probe_exe = std::env::current_exe().expect("resolve current test binary");
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let mut spawners = Vec::new();
+        for _ in 0..4 {
+            let stop_flag = stop.clone();
+            let exe = probe_exe.clone();
+            spawners.push(std::thread::spawn(move || {
+                while !stop_flag.load(Ordering::Relaxed) {
+                    let mut cmd = Command::new(&exe);
+                    cmd.arg("--help")
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null());
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::process::CommandExt;
+                        cmd.process_group(0);
+                    }
+                    if let Ok(mut child) = cmd.spawn() {
+                        let _ = child.wait();
+                    }
+                }
+            }));
+        }
+
+        let mut restart_err = None;
+        for round in 0..25 {
+            match start_daemon_with_clipboard(
+                DaemonConfig {
+                    data_dir: data_dir.clone(),
+                    port: 0,
+                    enable_cloud_sync: false,
+                },
+                Arc::new(InMemoryClipboard::new()),
+            )
+            .await
+            {
+                Ok(daemon) => daemon.shutdown(),
+                Err(err) => {
+                    restart_err = Some((round, err));
+                    break;
+                }
+            }
+        }
+
+        stop.store(true, Ordering::Relaxed);
+        for handle in spawners {
+            let _ = handle.join();
+        }
+        let _ = fs::remove_dir_all(&dir);
+
+        if let Some((round, err)) = restart_err {
+            panic!("daemon restart failed on round {round}: {err:?}");
+        }
+    }
 }

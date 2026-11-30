@@ -2416,7 +2416,7 @@ async fn d12_clip_inbox_default_noop_batch_triage_and_opt_in_auto_promote() {
             .as_array()
             .unwrap()
             .clone();
-        if arr.len() >= 4 {
+        if arr.len() >= 4 && daemon.state.plugin_host.reactor_stats("clip-inbox").invocations >= 5 {
             promoted_blocks = arr;
             break;
         }
