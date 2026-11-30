@@ -272,7 +272,7 @@ async fn parse_relay_json_with_hints(
     }
     let val: serde_json::Value = match serde_json::from_str(&text) {
         Ok(v) => v,
-        Err(e) if status.as_u16() == 426 => {
+        Err(_) if status.as_u16() == 426 => {
             if let Some(slot) = hints_slot {
                 merge_version_hints(
                     slot,
