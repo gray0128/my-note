@@ -451,6 +451,8 @@ const EN_MESSAGES = {
 
   // M4 Cross-Device Clipboard (Desktop & Mobile PWA)
   "clip.title": "Clipboard",
+  "clip.resizeHandle": "Resize clipboard panel",
+  "clip.resizeHandleTitle": "Drag or press Left/Right arrow keys to resize clipboard width (double-click to reset)",
   "clip.count": "{count}",
   "clip.empty": "No clipboard items yet. Send text or a bitmap image above.",
   "clip.placeholder": "Type or paste text / bitmap image to send…",
@@ -1222,6 +1224,8 @@ const ZH_CN_MESSAGES: Record<MessageKey, string> = {
 
   // M4 Cross-Device Clipboard (Desktop & Mobile PWA)
   "clip.title": "剪贴板",
+  "clip.resizeHandle": "调节剪贴板面板宽度",
+  "clip.resizeHandleTitle": "拖动或按左右方向键调节剪贴板宽度（双击恢复默认宽度）",
   "clip.count": "{count} 条",
   "clip.empty": "暂无剪贴板条目。在上方输入文本或选择位图图片发送。",
   "clip.placeholder": "输入或粘贴文本 / 位图图片以跨端发送…",

@@ -21,7 +21,19 @@ import type {
   ClipPruneInput,
   ClipScope,
   CloudClipQuotaDto,
+  DeviceInfoDto,
 } from "../types";
+
+export const CLIP_DRAWER_WIDTH_STORAGE_KEY = "mynote.clipDrawerWidth";
+export const CLIP_DRAWER_DEFAULT_WIDTH = 400;
+export const CLIP_DRAWER_MIN_WIDTH = 360;
+export const CLIP_DRAWER_MAX_WIDTH = 860;
+export const CLIP_DRAWER_MAX_VIEWPORT_RATIO = 0.65;
+export const CLIP_DEVICE_NAMES_STORAGE_KEY = "mynote.clipDeviceNames";
+
+const CLIP_DRAWER_KEY_STEP = 24;
+const DEVICE_NAMES_TTL_MS = 300_000;
+const DEVICE_NAMES_MISSING_RETRY_MS = 30_000;
 
 export interface ClipDrawerCallbacks {
   getActiveBufferId: () => string | null;
@@ -30,6 +42,42 @@ export interface ClipDrawerCallbacks {
   onError: (err: unknown) => void;
   onCountChange?: (count: number) => void;
   onOpenChange?: (open: boolean) => void;
+  canFetchDevices?: () => boolean;
+}
+
+function isPlainRecord(val: unknown): val is Record<string, unknown> {
+  return typeof val === "object" && val !== null && !Array.isArray(val);
+}
+
+function readPersistedDrawerWidth(): number | null {
+  try {
+    const raw = localStorage.getItem(CLIP_DRAWER_WIDTH_STORAGE_KEY);
+    if (raw === null || raw.trim() === "") return null;
+    const parsed = Number(raw);
+    return Number.isFinite(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function readPersistedDeviceNames(): Map<string, string> {
+  const out = new Map<string, string>();
+  try {
+    const raw = localStorage.getItem(CLIP_DEVICE_NAMES_STORAGE_KEY);
+    if (!raw) return out;
+    const parsed: unknown = JSON.parse(raw);
+    if (!isPlainRecord(parsed)) return out;
+    for (const [id, name] of Object.entries(parsed)) {
+      const trimmedId = id.trim();
+      const trimmedName = typeof name === "string" ? name.trim() : "";
+      if (trimmedId && trimmedName) {
+        out.set(trimmedId, trimmedName);
+      }
+    }
+  } catch {
+    // ignore malformed or unavailable localStorage
+  }
+  return out;
 }
 
 export interface ClipWsChangeFrame {
@@ -78,7 +126,22 @@ export class ClipDrawerController {
   private errorMessage: string | null = null;
   private activePreviewUrl: string | null = null;
   private previewReqSeq = 0;
+  private preferredDrawerWidth = CLIP_DRAWER_DEFAULT_WIDTH;
+  private drawerWidth = CLIP_DRAWER_DEFAULT_WIDTH;
+  private drawerStyleSheet: CSSStyleSheet | null = null;
+  private activeDrag: {
+    pointerId: number;
+    startX: number;
+    startWidth: number;
+    isRtl: boolean;
+    moved: boolean;
+  } | null = null;
+  private deviceNames: Map<string, string>;
+  private deviceNamesFetchedAtMs = 0;
+  private lastDeviceFetchAttemptMs = 0;
+  private deviceNamesInFlight: Promise<void> | null = null;
 
+  private resizerBtnEl!: HTMLButtonElement;
   private titleEl!: HTMLSpanElement;
   private countPillEl!: HTMLSpanElement;
   private closeBtnEl!: HTMLButtonElement;
@@ -113,6 +176,8 @@ export class ClipDrawerController {
   private previewBodyEl!: HTMLElement;
 
   constructor(private api: LocalApiClient, private cb: ClipDrawerCallbacks) {
+    this.deviceNames = readPersistedDeviceNames();
+
     this.element = document.createElement("aside");
     this.element.className = "drawer clip-drawer hidden";
     this.element.dataset.testid = "clip-drawer";
@@ -125,6 +190,30 @@ export class ClipDrawerController {
     });
 
     this.buildDom();
+    const persistedWidth = readPersistedDrawerWidth();
+    this.preferredDrawerWidth =
+      persistedWidth !== null ? this.clampIntrinsicWidth(persistedWidth) : CLIP_DRAWER_DEFAULT_WIDTH;
+    this.applyDrawerWidth(this.preferredDrawerWidth);
+    if (typeof window !== "undefined") {
+      window.addEventListener("resize", this.onWindowResize);
+    }
+  }
+
+  getDrawerWidth(): number {
+    return this.drawerWidth;
+  }
+
+  updateDeviceNames(devices: readonly Pick<DeviceInfoDto, "device_id" | "device_name">[]): void {
+    const changed = this.mergeDeviceNames(devices);
+    const now = Date.now();
+    this.deviceNamesFetchedAtMs = now;
+    this.lastDeviceFetchAttemptMs = now;
+    if (changed) {
+      this.persistDeviceNames();
+      if (this.openState) {
+        this.renderList();
+      }
+    }
   }
 
   isOpen(): boolean {
@@ -140,10 +229,12 @@ export class ClipDrawerController {
     this.openState = true;
     this.element.classList.remove("hidden");
     this.cb.onOpenChange?.(true);
+    void this.ensureDeviceNames();
     await this.refresh();
   }
 
   close(): void {
+    this.finishPointerResize(true);
     this.closeImagePreview();
     if (!this.openState) return;
     this.openState = false;
@@ -157,6 +248,25 @@ export class ClipDrawerController {
   }
 
   destroy(): void {
+    this.finishPointerResize(false);
+    if (typeof window !== "undefined") {
+      window.removeEventListener("resize", this.onWindowResize);
+    }
+    if (
+      this.drawerStyleSheet &&
+      typeof document !== "undefined" &&
+      "adoptedStyleSheets" in document &&
+      document.adoptedStyleSheets
+    ) {
+      try {
+        document.adoptedStyleSheets = Array.from(document.adoptedStyleSheets).filter(
+          (sheet) => sheet !== this.drawerStyleSheet,
+        );
+      } catch {
+        // ignore non-writable adoptedStyleSheets shims
+      }
+      this.drawerStyleSheet = null;
+    }
     if (this.searchTimer !== null) {
       window.clearTimeout(this.searchTimer);
       this.searchTimer = null;
@@ -217,6 +327,7 @@ export class ClipDrawerController {
       this.renderStorageBar();
       if (this.openState) {
         this.renderList();
+        void this.ensureDeviceNames();
       }
     } catch (e) {
       if (!opts.silent) {
@@ -272,10 +383,15 @@ export class ClipDrawerController {
     this.renderStorageBar();
     if (this.openState) {
       this.renderList();
+      if (frame.upserted.length > 0) {
+        void this.ensureDeviceNames();
+      }
     }
   }
 
   refreshLocale(): void {
+    this.resizerBtnEl.setAttribute("aria-label", t("clip.resizeHandle"));
+    this.resizerBtnEl.title = t("clip.resizeHandleTitle");
     this.titleEl.textContent = t("clip.title");
     this.closeBtnEl.setAttribute("aria-label", t("topbar.close"));
     this.closeBtnEl.title = t("topbar.close");
@@ -308,7 +424,292 @@ export class ClipDrawerController {
     this.previewBodyEl.replaceChildren();
   }
 
+  private readonly onWindowResize = (): void => {
+    this.applyDrawerWidth(this.preferredDrawerWidth);
+  };
+
+  private readonly onWindowPointerMove = (ev: PointerEvent): void => {
+    this.handleResizePointerMove(ev);
+  };
+
+  private readonly onWindowPointerEnd = (ev: PointerEvent): void => {
+    this.handleResizePointerEnd(ev);
+  };
+
+  private computeMaxWidth(): number {
+    const vw = typeof window !== "undefined" ? window.innerWidth : 0;
+    if (Number.isFinite(vw) && vw > 0) {
+      return Math.max(
+        CLIP_DRAWER_MIN_WIDTH,
+        Math.min(CLIP_DRAWER_MAX_WIDTH, Math.floor(vw * CLIP_DRAWER_MAX_VIEWPORT_RATIO)),
+      );
+    }
+    return CLIP_DRAWER_MAX_WIDTH;
+  }
+
+  private clampIntrinsicWidth(widthPx: number): number {
+    return Math.max(CLIP_DRAWER_MIN_WIDTH, Math.min(CLIP_DRAWER_MAX_WIDTH, Math.round(widthPx)));
+  }
+
+  private clampDrawerWidth(widthPx: number): number {
+    return Math.max(CLIP_DRAWER_MIN_WIDTH, Math.min(this.computeMaxWidth(), Math.round(widthPx)));
+  }
+
+  private ensureDrawerStyleSheet(): CSSStyleSheet | null {
+    if (this.drawerStyleSheet) return this.drawerStyleSheet;
+    if (
+      typeof CSSStyleSheet !== "function" ||
+      typeof document === "undefined" ||
+      !("adoptedStyleSheets" in document)
+    ) {
+      return null;
+    }
+    try {
+      const sheet = new CSSStyleSheet();
+      if (typeof sheet.replaceSync !== "function") return null;
+      const current = document.adoptedStyleSheets;
+      if (!current) return null;
+      document.adoptedStyleSheets = [...Array.from(current), sheet];
+      this.drawerStyleSheet = sheet;
+      return sheet;
+    } catch {
+      return null;
+    }
+  }
+
+  private applyDrawerWidth(widthPx: number): number {
+    const clamped = this.clampDrawerWidth(widthPx);
+    this.drawerWidth = clamped;
+    this.element.dataset.drawerWidth = String(clamped);
+    const sheet = this.ensureDrawerStyleSheet();
+    if (sheet) {
+      try {
+        sheet.replaceSync(`.clip-drawer { --clip-drawer-width: ${clamped}px; }`);
+      } catch {
+        // ignore environments where replaceSync fails
+      }
+    }
+    return clamped;
+  }
+
+  private persistDrawerWidth(widthPx: number): void {
+    try {
+      localStorage.setItem(CLIP_DRAWER_WIDTH_STORAGE_KEY, String(widthPx));
+    } catch {
+      // ignore storage failure
+    }
+  }
+
+  private isRtlLayout(): boolean {
+    if (typeof document !== "undefined") {
+      const dir = this.element.closest("[dir]")?.getAttribute("dir") || document.documentElement.dir;
+      if (dir && dir.toLowerCase() === "rtl") return true;
+    }
+    if (typeof window !== "undefined" && typeof window.getComputedStyle === "function") {
+      try {
+        return window.getComputedStyle(this.element).direction === "rtl";
+      } catch {
+        return false;
+      }
+    }
+    return false;
+  }
+
+  private handleResizePointerDown(ev: PointerEvent): void {
+    if (ev.button !== 0) return;
+    ev.preventDefault();
+    this.finishPointerResize(false);
+    const pointerId = typeof ev.pointerId === "number" ? ev.pointerId : 0;
+    this.activeDrag = {
+      pointerId,
+      startX: ev.clientX,
+      startWidth: this.drawerWidth,
+      isRtl: this.isRtlLayout(),
+      moved: false,
+    };
+    this.element.classList.add("is-resizing");
+    this.resizerBtnEl.classList.add("is-resizing");
+    try {
+      this.resizerBtnEl.setPointerCapture?.(pointerId);
+    } catch {
+      // synthetic PointerEvent without active hardware pointer
+    }
+    if (typeof window !== "undefined") {
+      window.addEventListener("pointermove", this.onWindowPointerMove);
+      window.addEventListener("pointerup", this.onWindowPointerEnd);
+      window.addEventListener("pointercancel", this.onWindowPointerEnd);
+    }
+  }
+
+  private handleResizePointerMove(ev: PointerEvent): void {
+    const drag = this.activeDrag;
+    if (!drag) return;
+    const pointerId = typeof ev.pointerId === "number" ? ev.pointerId : 0;
+    if (drag.pointerId !== 0 && pointerId !== 0 && pointerId !== drag.pointerId) return;
+    const delta = drag.isRtl ? ev.clientX - drag.startX : drag.startX - ev.clientX;
+    if (delta !== 0) {
+      drag.moved = true;
+    }
+    if (drag.moved) {
+      this.preferredDrawerWidth = this.applyDrawerWidth(drag.startWidth + delta);
+    }
+  }
+
+  private handleResizePointerEnd(ev: PointerEvent): void {
+    const drag = this.activeDrag;
+    if (!drag) return;
+    const pointerId = typeof ev.pointerId === "number" ? ev.pointerId : 0;
+    if (drag.pointerId !== 0 && pointerId !== 0 && pointerId !== drag.pointerId) return;
+    if (typeof ev.clientX === "number" && Number.isFinite(ev.clientX) && ev.type === "pointerup") {
+      const delta = drag.isRtl ? ev.clientX - drag.startX : drag.startX - ev.clientX;
+      if (delta !== 0) {
+        drag.moved = true;
+      }
+      if (drag.moved) {
+        this.preferredDrawerWidth = this.applyDrawerWidth(drag.startWidth + delta);
+      }
+    }
+    this.finishPointerResize(true);
+  }
+
+  private finishPointerResize(persist: boolean): void {
+    const drag = this.activeDrag;
+    if (!drag) return;
+    this.activeDrag = null;
+    this.element.classList.remove("is-resizing");
+    this.resizerBtnEl.classList.remove("is-resizing");
+    if (typeof window !== "undefined") {
+      window.removeEventListener("pointermove", this.onWindowPointerMove);
+      window.removeEventListener("pointerup", this.onWindowPointerEnd);
+      window.removeEventListener("pointercancel", this.onWindowPointerEnd);
+    }
+    try {
+      this.resizerBtnEl.releasePointerCapture?.(drag.pointerId);
+    } catch {
+      // ignore if capture was not active
+    }
+    if (persist && drag.moved) {
+      this.persistDrawerWidth(this.preferredDrawerWidth);
+    }
+  }
+
+  private resolveDeviceLabel(deviceId: string): string {
+    return this.deviceNames.get(deviceId) || formatDeviceName(deviceId);
+  }
+
+  private mergeDeviceNames(
+    devices: readonly Pick<DeviceInfoDto, "device_id" | "device_name">[],
+  ): boolean {
+    let changed = false;
+    for (const dev of devices) {
+      const id = typeof dev.device_id === "string" ? dev.device_id.trim() : "";
+      if (!id) continue;
+      const name = typeof dev.device_name === "string" ? dev.device_name.trim() : "";
+      if (name) {
+        if (this.deviceNames.get(id) !== name) {
+          this.deviceNames.set(id, name);
+          changed = true;
+        }
+      } else if (this.deviceNames.delete(id)) {
+        changed = true;
+      }
+    }
+    return changed;
+  }
+
+  private persistDeviceNames(): void {
+    try {
+      const obj: Record<string, string> = {};
+      for (const [id, name] of this.deviceNames.entries()) {
+        obj[id] = name;
+      }
+      localStorage.setItem(CLIP_DEVICE_NAMES_STORAGE_KEY, JSON.stringify(obj));
+    } catch {
+      // ignore storage failure
+    }
+  }
+
+  private ensureDeviceNames(): Promise<void> {
+    if (!this.api.listDevices) return Promise.resolve();
+    if (!(this.cb.canFetchDevices?.() ?? true)) return Promise.resolve();
+    if (this.deviceNamesInFlight) return this.deviceNamesInFlight;
+
+    const now = Date.now();
+    if (this.lastDeviceFetchAttemptMs > 0) {
+      const ageMs = now - this.lastDeviceFetchAttemptMs;
+      const hasUnknownDevice = this.items.some(
+        (it) => Boolean(it.device_id) && !this.deviceNames.has(it.device_id),
+      );
+      const ttlMs =
+        this.deviceNamesFetchedAtMs === 0 || hasUnknownDevice
+          ? DEVICE_NAMES_MISSING_RETRY_MS
+          : DEVICE_NAMES_TTL_MS;
+      if (ageMs < ttlMs) {
+        return Promise.resolve();
+      }
+    }
+
+    const listDevicesFn = this.api.listDevices.bind(this.api);
+    const task = (async () => {
+      try {
+        const res = await listDevicesFn();
+        const doneAt = Date.now();
+        this.deviceNamesFetchedAtMs = doneAt;
+        this.lastDeviceFetchAttemptMs = doneAt;
+        const changed = this.mergeDeviceNames(res.devices);
+        if (changed) {
+          this.persistDeviceNames();
+          if (this.openState) {
+            this.renderList();
+          }
+        }
+      } catch {
+        this.lastDeviceFetchAttemptMs = Date.now();
+      } finally {
+        this.deviceNamesInFlight = null;
+      }
+    })();
+
+    this.deviceNamesInFlight = task;
+    return task;
+  }
+
   private buildDom(): void {
+    this.resizerBtnEl = document.createElement("button");
+    this.resizerBtnEl.type = "button";
+    this.resizerBtnEl.className = "clip-drawer-resizer";
+    this.resizerBtnEl.dataset.testid = "clip-drawer-resizer";
+    this.resizerBtnEl.setAttribute("aria-label", t("clip.resizeHandle"));
+    this.resizerBtnEl.title = t("clip.resizeHandleTitle");
+    this.resizerBtnEl.addEventListener("pointerdown", (ev) => this.handleResizePointerDown(ev));
+    this.resizerBtnEl.addEventListener("pointermove", (ev) => this.handleResizePointerMove(ev));
+    this.resizerBtnEl.addEventListener("pointerup", (ev) => this.handleResizePointerEnd(ev));
+    this.resizerBtnEl.addEventListener("pointercancel", (ev) => this.handleResizePointerEnd(ev));
+    this.resizerBtnEl.addEventListener("lostpointercapture", (ev) => this.handleResizePointerEnd(ev));
+    this.resizerBtnEl.addEventListener("keydown", (ev) => {
+      if (ev.key === "ArrowLeft" || ev.key === "ArrowRight") {
+        ev.preventDefault();
+        const isRtl = this.isRtlLayout();
+        const widen = ev.key === "ArrowLeft" ? !isRtl : isRtl;
+        const next = this.applyDrawerWidth(
+          this.drawerWidth + (widen ? CLIP_DRAWER_KEY_STEP : -CLIP_DRAWER_KEY_STEP),
+        );
+        this.preferredDrawerWidth = next;
+        this.persistDrawerWidth(next);
+      } else if (ev.key === "Home") {
+        ev.preventDefault();
+        this.preferredDrawerWidth = CLIP_DRAWER_DEFAULT_WIDTH;
+        this.applyDrawerWidth(this.preferredDrawerWidth);
+        this.persistDrawerWidth(this.preferredDrawerWidth);
+      }
+    });
+    this.resizerBtnEl.addEventListener("dblclick", (ev) => {
+      ev.preventDefault();
+      this.preferredDrawerWidth = CLIP_DRAWER_DEFAULT_WIDTH;
+      this.applyDrawerWidth(this.preferredDrawerWidth);
+      this.persistDrawerWidth(this.preferredDrawerWidth);
+    });
+
     const hdr = document.createElement("div");
     hdr.className = "drawer-header";
 
@@ -549,6 +950,7 @@ export class ClipDrawerController {
     this.listEl.dataset.testid = "clip-list";
 
     this.element.append(
+      this.resizerBtnEl,
       hdr,
       actionsRow,
       watchBar,
@@ -871,12 +1273,34 @@ export class ClipDrawerController {
 
     const origin = document.createElement("span");
     origin.className = "clip-meta-origin";
-    const devLabel = formatDeviceName(item.device_id);
+    const devLabel = this.resolveDeviceLabel(item.device_id);
     const tsLabel = formatHistoryTimestamp(item.created_at_ms);
-    origin.textContent = devLabel && tsLabel ? `${devLabel} · ${tsLabel}` : devLabel || tsLabel;
-    if (item.created_at_ms > 0) {
-      origin.title = new Date(item.created_at_ms).toISOString();
+
+    const deviceEl = document.createElement("span");
+    deviceEl.className = "clip-meta-device";
+    deviceEl.dataset.testid = `clip-item-device-${item.clip_id}`;
+    deviceEl.textContent = devLabel;
+    deviceEl.title = item.device_id;
+    origin.appendChild(deviceEl);
+
+    if (devLabel && tsLabel) {
+      const sepEl = document.createElement("span");
+      sepEl.className = "clip-meta-sep";
+      sepEl.setAttribute("aria-hidden", "true");
+      sepEl.textContent = " · ";
+      origin.appendChild(sepEl);
     }
+
+    const timeEl = document.createElement("time");
+    timeEl.className = "clip-meta-time";
+    timeEl.dataset.testid = `clip-item-time-${item.clip_id}`;
+    timeEl.textContent = tsLabel;
+    if (item.created_at_ms > 0) {
+      const iso = new Date(item.created_at_ms).toISOString();
+      timeEl.dateTime = iso;
+      timeEl.title = iso;
+    }
+    origin.appendChild(timeEl);
 
     metaRow.append(badges, origin);
     card.appendChild(metaRow);
@@ -1091,6 +1515,9 @@ export class ClipDrawerController {
     this.renderHeaderState();
     this.renderStorageBar();
     this.renderList();
+    if (this.openState) {
+      void this.ensureDeviceNames();
+    }
   }
 
   private async handleApply(item: ClipItemDto): Promise<void> {
