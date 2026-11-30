@@ -211,6 +211,7 @@ export interface LocalApiClient {
   deleteBlock(id: string, expectedHeads: string[]): Promise<{ in_trash: boolean; shred_state: string; shred_not_before_ms: number | null }>;
   createBuffer(input: { name: string; after_id?: string }): Promise<BufferDto>;
   renameBuffer(id: string, name: string): Promise<BufferDto>;
+  moveBuffer?(id: string, input: { after_id?: string; before_id?: string }): Promise<BufferDto>;
   deleteBuffer(id: string): Promise<BufferDto>;
   listTrash(): Promise<TrashItemDto[]>;
   getTrashTier2Blob?(id: string): Promise<{ op_id: string; key_id: string; mnb1_b64: string; mnw1_b64: string }>;
@@ -307,6 +308,7 @@ export function createLocalApiClient(): LocalApiClient {
       reqJson(`/v1/local/blocks/${encodeURIComponent(id)}`, { method: "DELETE", body: JSON.stringify({ expected_heads: expectedHeads }) }),
     createBuffer: (input) => reqJson<BufferDto>("/v1/local/buffers", { method: "POST", body: JSON.stringify(input) }),
     renameBuffer: (id, name) => reqJson<BufferDto>(`/v1/local/buffers/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify({ name }) }),
+    moveBuffer: (id, input) => reqJson<BufferDto>(`/v1/local/buffers/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify(input) }),
     deleteBuffer: (id) => reqJson<BufferDto>(`/v1/local/buffers/${encodeURIComponent(id)}`, { method: "DELETE" }),
     listTrash: () => reqJson<TrashItemDto[]>("/v1/local/trash"),
     getTrashTier2Blob: (id) => reqJson(`/v1/local/trash/${encodeURIComponent(id)}/tier2-blob`),

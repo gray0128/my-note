@@ -1,3 +1,4 @@
+import { matchBufferName, splitHighlightSegments } from "../components/bufferMatch";
 import {
   createLocaleSwitch,
   createThemeMenu,
@@ -228,6 +229,8 @@ export class MobilePwaApp {
   private themeMenu!: ThemeMenuHandle;
   private localeSwitch!: LocaleSwitchHandle;
   private unsubLocale: (() => void) | null = null;
+  private pwaTabsObserver: IntersectionObserver | null = null;
+  private pwaTabsLastActiveId: string | null = null;
 
   private headerEl!: HTMLElement;
   private roPillEl!: HTMLSpanElement;
@@ -287,6 +290,8 @@ export class MobilePwaApp {
   destroy(): void {
     this.unsubLocale?.();
     this.unsubLocale = null;
+    this.pwaTabsObserver?.disconnect();
+    this.pwaTabsObserver = null;
     this.themeMenu?.destroy();
     this.localeSwitch?.destroy();
     this.syncAbort?.abort();
@@ -1075,7 +1080,134 @@ export class MobilePwaApp {
       el.value = "";
     }
     this.modalBackdropEl.classList.add("hidden");
+    delete this.modalCardEl.dataset.testid;
+    this.modalCardEl.classList.remove("pwa-buffers-picker-modal");
     this.modalCardEl.replaceChildren();
+  }
+
+  private openBuffersPickerModal(): void {
+    this.closeModal();
+    this.modalCardEl.classList.add("pwa-buffers-picker-modal");
+    this.modalCardEl.dataset.testid = "pwa-buffers-picker-modal";
+
+    const blockCounts = new Map<string, number>();
+    for (const blk of this.blocks) {
+      blockCounts.set(blk.buffer_id, (blockCounts.get(blk.buffer_id) ?? 0) + 1);
+    }
+
+    const header = document.createElement("div");
+    header.className = "pwa-picker-header";
+    const titleWrap = document.createElement("div");
+    titleWrap.className = "pwa-picker-title-wrap";
+    const title = document.createElement("h3");
+    title.className = "onboard-title pwa-picker-title";
+    title.textContent = t("pwa.pickBufferModalTitle");
+    const totalEl = document.createElement("span");
+    totalEl.className = "pwa-picker-total";
+    totalEl.textContent =
+      this.buffers.length === 1
+        ? t("buffer.totalCountOne")
+        : t("buffer.totalCount", { count: this.buffers.length });
+    titleWrap.append(title, totalEl);
+
+    const closeBtn = document.createElement("button");
+    closeBtn.type = "button";
+    closeBtn.className = "btn btn-ghost btn-sm pwa-picker-close";
+    closeBtn.dataset.testid = "pwa-buffers-picker-close";
+    closeBtn.setAttribute("aria-label", t("topbar.close"));
+    closeBtn.title = t("topbar.close");
+    closeBtn.appendChild(createIcon("x", "xs"));
+    closeBtn.addEventListener("click", () => this.closeModal());
+    header.append(titleWrap, closeBtn);
+
+    const filterInput = document.createElement("input");
+    filterInput.type = "search";
+    filterInput.className = "input";
+    filterInput.placeholder = t("pwa.pickBufferPlaceholder");
+    filterInput.dataset.testid = "pwa-buffers-picker-input";
+
+    const listEl = document.createElement("div");
+    listEl.className = "pwa-picker-list";
+    listEl.setAttribute("role", "listbox");
+
+    const renderPickerList = (): void => {
+      listEl.replaceChildren();
+      const q = filterInput.value.trim();
+      const matched = this.buffers
+        .map((buf) => ({ buf, match: matchBufferName(buf.name, q) }))
+        .filter((x): x is { buf: MobileBufferView; match: NonNullable<typeof x.match> } => x.match !== null);
+      if (q) {
+        matched.sort((a, b) => b.match.score - a.match.score);
+      }
+      if (matched.length === 0) {
+        const empty = document.createElement("div");
+        empty.className = "pwa-picker-empty";
+        empty.textContent = t("pwa.pickBufferEmpty");
+        listEl.appendChild(empty);
+        return;
+      }
+
+      for (const { buf, match } of matched) {
+        const isActive = buf.id === this.activeBufferId;
+        const row = document.createElement("button");
+        row.type = "button";
+        row.className = `pwa-picker-row${isActive ? " is-current" : ""}`;
+        row.setAttribute("role", "option");
+        row.setAttribute("aria-selected", String(isActive));
+        row.dataset.bufferId = buf.id;
+        row.dataset.testid = `pwa-picker-row-${buf.id}`;
+
+        const left = document.createElement("span");
+        left.className = "pwa-picker-row-main";
+        if (isActive) {
+          left.appendChild(createIcon("check", "xs", "pwa-picker-check"));
+        } else {
+          const spacer = document.createElement("span");
+          spacer.className = "pwa-picker-check-spacer";
+          spacer.setAttribute("aria-hidden", "true");
+          left.appendChild(spacer);
+        }
+        const nameEl = document.createElement("span");
+        nameEl.className = "pwa-picker-row-name";
+        for (const seg of splitHighlightSegments(buf.name, match.ranges)) {
+          if (seg.highlighted) {
+            const mark = document.createElement("mark");
+            mark.className = "match-hl";
+            mark.textContent = seg.text;
+            nameEl.appendChild(mark);
+          } else {
+            nameEl.appendChild(document.createTextNode(seg.text));
+          }
+        }
+        left.appendChild(nameEl);
+
+        const cnt = blockCounts.get(buf.id) ?? 0;
+        const countEl = document.createElement("span");
+        countEl.className = "pwa-picker-row-count";
+        countEl.textContent = cnt === 1 ? t("buffer.blockCountOne") : t("buffer.blockCount", { count: cnt });
+
+        row.append(left, countEl);
+        row.addEventListener("click", () => {
+          this.activeBufferId = buf.id;
+          this.closeModal();
+          this.render();
+        });
+        listEl.appendChild(row);
+      }
+    };
+
+    filterInput.addEventListener("input", renderPickerList);
+    filterInput.addEventListener("keydown", (ev) => {
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        this.closeModal();
+      }
+    });
+
+    renderPickerList();
+    this.modalCardEl.append(header, filterInput, listEl);
+    this.modalBackdropEl.classList.remove("hidden");
+    filterInput.focus();
   }
 
   private stopCamera(): void {
@@ -1244,14 +1376,27 @@ export class MobilePwaApp {
       viewSeg.append(notesTabBtn, clipTabBtn);
       this.headerSubEl.appendChild(viewSeg);
 
+      this.pwaTabsObserver?.disconnect();
+      this.pwaTabsObserver = null;
+
       if (this.activeTab === "notes" && this.buffers.length > 0) {
+        const tabsBar = document.createElement("div");
+        tabsBar.className = "pwa-tabs-bar";
+
         const tabs = document.createElement("nav");
         tabs.className = "pwa-tabs";
         tabs.setAttribute("aria-label", t("topbar.buffersNav"));
+        let activeTabBtn: HTMLButtonElement | null = null;
         for (const b of this.buffers) {
+          const isActive = b.id === this.activeBufferId;
           const btn = document.createElement("button");
           btn.type = "button";
-          btn.className = `tab-btn${b.id === this.activeBufferId ? " active" : ""}`;
+          btn.className = `tab-btn${isActive ? " active" : ""}`;
+          btn.title = b.name;
+          if (isActive) {
+            btn.setAttribute("aria-current", "page");
+            activeTabBtn = btn;
+          }
           btn.textContent = b.name;
           btn.addEventListener("click", () => {
             this.activeBufferId = b.id;
@@ -1259,7 +1404,73 @@ export class MobilePwaApp {
           });
           tabs.appendChild(btn);
         }
-        this.headerSubEl.appendChild(tabs);
+
+        const hasScrollTimeline =
+          typeof CSS !== "undefined" &&
+          typeof CSS.supports === "function" &&
+          CSS.supports("animation-timeline", "scroll()");
+
+        if (!hasScrollTimeline) {
+          const syncEdgeFades = (): void => {
+            const maxScroll = Math.max(0, tabs.scrollWidth - tabs.clientWidth);
+            const hasOverflow = maxScroll > 1;
+            tabs.classList.toggle("more-start", hasOverflow && tabs.scrollLeft > 1);
+            tabs.classList.toggle("more-end", hasOverflow && tabs.scrollLeft < maxScroll - 1);
+          };
+          tabs.addEventListener("scroll", syncEdgeFades, { passive: true });
+          const firstChild = tabs.firstElementChild;
+          const lastChild = tabs.lastElementChild;
+          if (typeof IntersectionObserver === "function" && firstChild && lastChild) {
+            this.pwaTabsObserver = new IntersectionObserver(
+              (entries) => {
+                for (const entry of entries) {
+                  if (entry.target === firstChild) {
+                    tabs.classList.toggle("more-start", entry.intersectionRatio < 1);
+                  }
+                  if (entry.target === lastChild) {
+                    tabs.classList.toggle("more-end", entry.intersectionRatio < 1);
+                  }
+                }
+              },
+              { root: tabs, threshold: 1, rootMargin: "1px" },
+            );
+            this.pwaTabsObserver.observe(firstChild);
+            if (lastChild !== firstChild) {
+              this.pwaTabsObserver.observe(lastChild);
+            }
+          }
+          syncEdgeFades();
+        }
+
+        tabsBar.appendChild(tabs);
+
+        if (this.buffers.length > 4) {
+          const pickerBtn = document.createElement("button");
+          pickerBtn.type = "button";
+          pickerBtn.className = "btn btn-sm btn-has-icon pwa-buffers-picker-btn";
+          pickerBtn.dataset.testid = "pwa-buffers-picker-btn";
+          pickerBtn.setAttribute("aria-label", t("pwa.pickBufferAria", { count: this.buffers.length }));
+          pickerBtn.title = t("pwa.pickBufferTitle");
+          const countSpan = document.createElement("span");
+          countSpan.className = "pwa-buffers-picker-count";
+          countSpan.textContent = String(this.buffers.length);
+          pickerBtn.append(createIcon("layers", "xs"), countSpan);
+          pickerBtn.addEventListener("click", () => this.openBuffersPickerModal());
+          tabsBar.appendChild(pickerBtn);
+        }
+
+        this.headerSubEl.appendChild(tabsBar);
+
+        if (activeTabBtn && this.activeBufferId !== this.pwaTabsLastActiveId) {
+          this.pwaTabsLastActiveId = this.activeBufferId;
+          if (typeof activeTabBtn.scrollIntoView === "function") {
+            activeTabBtn.scrollIntoView({
+              block: "nearest",
+              inline: "nearest",
+              container: "nearest",
+            } as ScrollIntoViewOptions);
+          }
+        }
 
         const search = document.createElement("input");
         search.type = "search";
@@ -1309,6 +1520,9 @@ export class MobilePwaApp {
     this.buffers = [];
     this.blocks = [];
     this.activeBufferId = null;
+    this.pwaTabsLastActiveId = null;
+    this.pwaTabsObserver?.disconnect();
+    this.pwaTabsObserver = null;
     this.activeTab = "notes";
     this.clipItemsCipher = [];
     this.decryptedClips.clear();

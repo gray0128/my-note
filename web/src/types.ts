@@ -14,6 +14,7 @@ export interface BufferDto {
   name: string;
   position: string;
   updated_at_ms: number;
+  block_count?: number;
 }
 
 export interface BlockVersionDto {
