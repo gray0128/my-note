@@ -1985,25 +1985,29 @@ async fn d12_dead_drop_send_rate_limit_zero_cred_leak_and_persistent_idempotency
     )
     .await;
 
-    let drop_wait = Instant::now() + Duration::from_secs(8);
-    let mut drops_blocks = Vec::new();
-    while Instant::now() < drop_wait {
-        let ls_out = run_cli_isolated(
-            &data_dir,
-            &plugins_dir,
-            &["ls", "--buf", "drops", "--json"],
-            None,
-            &[],
+    let drop_wait = Instant::now() + Duration::from_secs(15);
+    while daemon.state.plugin_host.reactor_stats("dead-drop").invocations < 2 {
+        assert!(
+            Instant::now() < drop_wait,
+            "timed out waiting for dead-drop reactor on blob clip (stats={:?})",
+            daemon.state.plugin_host.reactor_stats("dead-drop")
         );
-        if ls_out.status.code() == Some(0) {
-            let arr = parse_json_stdout(&ls_out)["data"].as_array().unwrap().clone();
-            if !arr.is_empty() {
-                drops_blocks = arr;
-                break;
-            }
-        }
-        tokio::time::sleep(Duration::from_millis(40)).await;
+        tokio::time::sleep(Duration::from_millis(30)).await;
     }
+    let drop_stats = daemon.state.plugin_host.reactor_stats("dead-drop");
+    assert!(
+        drop_stats.last_error_code.is_none(),
+        "unexpected dead-drop reactor error: {drop_stats:?}"
+    );
+    let ls_out = run_cli_isolated(
+        &data_dir,
+        &plugins_dir,
+        &["ls", "--buf", "drops", "--json"],
+        None,
+        &[],
+    );
+    assert_eq!(ls_out.status.code(), Some(0));
+    let drops_blocks = parse_json_stdout(&ls_out)["data"].as_array().unwrap().clone();
     assert_eq!(
         drops_blocks.len(),
         1,
@@ -2403,26 +2407,35 @@ async fn d12_clip_inbox_default_noop_batch_triage_and_opt_in_auto_promote() {
     )
     .await;
 
-    let promo_wait = Instant::now() + Duration::from_secs(8);
-    let mut promoted_blocks = Vec::new();
-    while Instant::now() < promo_wait {
-        let arr = parse_json_stdout(&run_cli_isolated(
-            &data_dir,
-            &plugins_dir,
-            &["ls", "--buf", "inbox", "--json"],
-            None,
-            &[],
-        ))["data"]
-            .as_array()
-            .unwrap()
-            .clone();
-        if arr.len() >= 4 && daemon.state.plugin_host.reactor_stats("clip-inbox").invocations >= 5 {
-            promoted_blocks = arr;
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(40)).await;
+    let promo_wait = Instant::now() + Duration::from_secs(15);
+    while daemon.state.plugin_host.reactor_stats("clip-inbox").invocations < 5 {
+        assert!(
+            Instant::now() < promo_wait,
+            "timed out waiting for clip-inbox auto_promote reactor (stats={:?})",
+            daemon.state.plugin_host.reactor_stats("clip-inbox")
+        );
+        tokio::time::sleep(Duration::from_millis(30)).await;
     }
-    assert_eq!(promoted_blocks.len(), 4);
+    let inbox_stats = daemon.state.plugin_host.reactor_stats("clip-inbox");
+    assert!(
+        inbox_stats.last_error_code.is_none(),
+        "unexpected clip-inbox reactor error: {inbox_stats:?}"
+    );
+    let promoted_blocks = parse_json_stdout(&run_cli_isolated(
+        &data_dir,
+        &plugins_dir,
+        &["ls", "--buf", "inbox", "--json"],
+        None,
+        &[],
+    ))["data"]
+        .as_array()
+        .unwrap()
+        .clone();
+    assert_eq!(
+        promoted_blocks.len(),
+        4,
+        "expected 4 promoted inbox blocks (stats={inbox_stats:?})"
+    );
     let md_count = promoted_blocks.iter().filter(|b| b["lang"] == "markdown").count();
     assert_eq!(
         md_count, 2,

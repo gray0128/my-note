@@ -346,7 +346,14 @@ class ClipInboxStateStore:
             fd = None
             if os.name != "nt":
                 os.chmod(tmp_path, 0o600)
-            os.replace(tmp_path, self.state_path)
+            for attempt in range(10):
+                try:
+                    os.replace(tmp_path, self.state_path)
+                    break
+                except PermissionError:
+                    if os.name != "nt" or attempt == 9:
+                        raise
+                    time.sleep(0.01 * (attempt + 1))
         except OSError as exc:
             if fd is not None:
                 try:

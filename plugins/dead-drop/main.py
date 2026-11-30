@@ -399,7 +399,14 @@ def _write_state_atomic_unlocked(state_dir: str, state_path: str, state: DeadDro
             _apply_windows_user_only_dacl(tmp_path)
         else:
             os.chmod(tmp_path, 0o600)
-        os.replace(tmp_path, state_path)
+        for attempt in range(10):
+            try:
+                os.replace(tmp_path, state_path)
+                break
+            except PermissionError:
+                if os.name != "nt" or attempt == 9:
+                    raise
+                time.sleep(0.01 * (attempt + 1))
         if os.name == "nt":
             _apply_windows_user_only_dacl(state_path)
         else:
