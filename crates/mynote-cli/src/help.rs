@@ -7,7 +7,7 @@ mynote — Local-first block scratchpad with E2EE sync & formatting
 CAPTURE & BLOCKS:
   add         Create a new block (supports stdin pipe & --format)
   block       Read, update, append, move, resolve, revert, or delete (to trash)
-  buf         List, create, rename, or delete buffers
+  buf         List, create, rename, move, or delete buffers
   trash       List or restore blocks in the recycle bin
   import      Import existing Heynote buffers (∞∞∞ delimiter migration)
 

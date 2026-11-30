@@ -1,4 +1,7 @@
 import { LocalApiError, type LocalApiClient, type Tier2WritePayload } from "./api";
+import { applyMoveTargetOrder, computeMoveTarget, type BufferMoveTarget } from "./components/bufferMatch";
+import { BufferSwitcherController } from "./components/bufferSwitcher";
+import { BufferTabsController } from "./components/bufferTabs";
 import { ClipDrawerController } from "./components/clipDrawer";
 import { DevicesModalController } from "./components/devicesModal";
 import { PluginsModalController } from "./components/pluginsModal";
@@ -122,25 +125,24 @@ export class MyNoteApp {
   private findIndex = 0;
   private lastFindMatchCount = 0;
   private lastTrashCount = 0;
-  private bufferFilterQuery = "";
-  private bufferActiveIndex = 0;
-  private creatingBuffer = false;
+  private bufferTabsOverflowing = false;
   private plugins: PluginSummaryDto[] = [];
   private cmdFilterQuery = "";
   private cmdActiveIndex = 0;
   private pluginHost: DesktopPluginHost;
   private pluginViewModal: PluginViewModalController;
   private vaultFieldSeq = 0;
-  private knownBufferBlockCounts = new Map<string, number>();
   private disconnectWs: (() => void) | null = null;
   private toastTimer: number | null = null;
   private themeMenu!: ThemeMenuHandle;
   private localeSwitch!: LocaleSwitchHandle;
   private unsubLocale: (() => void) | null = null;
 
-  private bufferTabsEl!: HTMLElement;
+  private bufferTabs!: BufferTabsController;
+  private bufferSwitcher!: BufferSwitcherController;
   private switcherBtnEl!: HTMLButtonElement;
   private switcherLabelEl!: HTMLSpanElement;
+  private switcherCountEl!: HTMLSpanElement;
   private newBlkBtnEl!: HTMLButtonElement;
   private newBlkLabelEl!: HTMLSpanElement;
   private findBtnEl!: HTMLButtonElement;
@@ -195,12 +197,6 @@ export class MyNoteApp {
   private historyActionsEl!: HTMLElement;
   private historyListEl!: HTMLElement;
   private historyDiffEl!: HTMLElement;
-  private modalBackdropEl!: HTMLElement;
-  private bufferModalEl!: HTMLElement;
-  private bufferModalCloseBtnEl!: HTMLButtonElement;
-  private bufferFilterInputEl!: HTMLInputElement;
-  private modalListEl!: HTMLElement;
-  private bufferFooterEl!: HTMLElement;
   private dialogBackdropEl!: HTMLElement;
   private dialogModalEl!: HTMLElement;
   private cmdBackdropEl!: HTMLElement;
@@ -245,9 +241,7 @@ export class MyNoteApp {
     void this.clipDrawer.refresh({ silent: true });
     void this.refreshPlugins({ silent: true });
     this.stream.setBlocks(boot.blocks);
-    if (this.activeBufferId) {
-      this.knownBufferBlockCounts.set(this.activeBufferId, boot.blocks.length);
-    }
+    this.syncActiveBufferBlockCount(this.activeBufferId, boot.blocks.length);
 
     this.disconnectWs = this.api.connectWs(
       (frame) => this.handleWsFrame(frame),
@@ -276,6 +270,8 @@ export class MyNoteApp {
     this.unsubLocale = null;
     this.themeMenu?.destroy();
     this.localeSwitch?.destroy();
+    this.bufferTabs?.destroy();
+    this.bufferSwitcher?.destroy();
     this.clipDrawer?.destroy();
     this.devicesModal?.destroy();
     this.pluginsModal?.destroy();
@@ -386,9 +382,16 @@ export class MyNoteApp {
     brandText.textContent = "my-note";
     brand.append(createIcon("brand-mark", "sm"), brandText);
 
-    this.bufferTabsEl = document.createElement("nav");
-    this.bufferTabsEl.className = "buffer-tabs";
-    this.bufferTabsEl.setAttribute("aria-label", t("topbar.buffersNav"));
+    this.bufferTabs = new BufferTabsController({
+      onSelectBuffer: (bufferId) => this.switchBuffer(bufferId),
+      onMoveBuffer: (bufferId, target) => this.moveBuffer(bufferId, target),
+      onRequestRename: (bufferId) => this.bufferSwitcher.open({ renameBufferId: bufferId }),
+      onRequestDelete: (buf) => this.bufferSwitcher.openDeleteDialog(buf),
+      onOverflowChange: (overflowing) => {
+        this.bufferTabsOverflowing = overflowing;
+        this.updateSwitcherCountBadge();
+      },
+    });
 
     this.switcherBtnEl = document.createElement("button");
     this.switcherBtnEl.type = "button";
@@ -397,12 +400,15 @@ export class MyNoteApp {
     this.switcherLabelEl = document.createElement("span");
     this.switcherLabelEl.className = "sr-only";
     this.switcherLabelEl.textContent = t("topbar.buffers");
+    this.switcherCountEl = document.createElement("span");
+    this.switcherCountEl.className = "switcher-count hidden";
+    this.switcherCountEl.dataset.testid = "buffers-count-badge";
     const switcherTokens: readonly ShortcutKeyToken[] = [{ kind: "mod" }, { kind: "char", label: "P" }];
     const switcherKbd = createShortcutHint(switcherTokens, "topbar-kbd-collapsible");
-    this.switcherBtnEl.append(createIcon("layers", "xs"), this.switcherLabelEl, switcherKbd);
+    this.switcherBtnEl.append(createIcon("layers", "xs"), this.switcherLabelEl, this.switcherCountEl, switcherKbd);
     this.switcherBtnEl.title = `${t("topbar.buffers")} (${formatShortcutTitle(switcherTokens)})`;
     this.switcherBtnEl.addEventListener("click", () => this.openBufferModal());
-    left.append(brand, this.createTopbarSep(), this.bufferTabsEl, this.createTopbarSep(), this.switcherBtnEl);
+    left.append(brand, this.createTopbarSep(), this.bufferTabs.element, this.createTopbarSep(), this.switcherBtnEl);
 
     const right = document.createElement("div");
     right.className = "topbar-right";
@@ -743,7 +749,7 @@ export class MyNoteApp {
       onBlockPromoted: (blk) => {
         if (blk.buffer_id === this.activeBufferId) {
           this.stream.upsertBlocks([blk], [], this.activeBufferId);
-          this.knownBufferBlockCounts.set(this.activeBufferId, this.stream.getBlocks().length);
+          this.syncActiveBufferBlockCount(this.activeBufferId, this.stream.getBlocks().length);
         }
       },
       onFeedback: (msg, isError) => this.showToast(msg, isError),
@@ -778,78 +784,16 @@ export class MyNoteApp {
     workspaceMain.append(this.findBarEl, streamEl);
     workspace.append(workspaceMain, this.trashDrawerEl, this.historyDrawerEl, this.clipDrawer.element);
 
-    // Buffer Switcher modal (Quick Switcher ⌘P — single unified Filter / Create command bar)
-    this.modalBackdropEl = document.createElement("div");
-    this.modalBackdropEl.className = "modal-backdrop hidden";
-    this.modalBackdropEl.addEventListener("click", (ev) => {
-      if (ev.target === this.modalBackdropEl) this.closeBufferModal();
+    this.bufferSwitcher = new BufferSwitcherController({
+      getBuffers: () => this.buffers,
+      getActiveBufferId: () => this.activeBufferId,
+      getBlockCount: (buf) => buf.block_count,
+      onSelectBuffer: (bufferId) => this.switchBuffer(bufferId),
+      onCreateBuffer: (name) => this.createBufferByName(name),
+      onRenameBuffer: (bufferId, name) => this.renameBuffer(bufferId, name),
+      onMoveBuffer: (bufferId, target) => this.moveBuffer(bufferId, target),
+      onDeleteBuffer: (buf) => this.deleteBuffer(buf),
     });
-    const modal = document.createElement("div");
-    modal.className = "modal buffer-switcher-modal";
-    modal.setAttribute("role", "dialog");
-    modal.setAttribute("aria-modal", "true");
-    modal.setAttribute("aria-label", t("buffer.modalTitle"));
-    this.bufferModalEl = modal;
-
-    const filterRow = document.createElement("div");
-    filterRow.className = "modal-search-row";
-    const filterWrap = document.createElement("div");
-    filterWrap.className = "find-input-wrap modal-filter-wrap";
-    filterWrap.appendChild(createIcon("search", "xs", "find-input-icon"));
-    this.bufferFilterInputEl = document.createElement("input");
-    this.bufferFilterInputEl.type = "search";
-    this.bufferFilterInputEl.className = "input";
-    this.bufferFilterInputEl.placeholder = t("buffer.filterPlaceholder");
-    this.bufferFilterInputEl.dataset.testid = "buffer-filter-input";
-    this.bufferFilterInputEl.addEventListener("input", () => {
-      this.bufferFilterQuery = this.bufferFilterInputEl.value;
-      this.bufferActiveIndex = 0;
-      this.renderBufferModalList();
-    });
-    this.bufferFilterInputEl.addEventListener("keydown", (ev) => {
-      if (ev.isComposing || ev.keyCode === 229) return;
-      const options = this.getBufferModalOptions();
-      if (ev.key === "ArrowDown") {
-        ev.preventDefault();
-        if (options.length > 0) {
-          this.bufferActiveIndex = (this.bufferActiveIndex + 1) % options.length;
-          this.syncBufferModalHighlight();
-        }
-      } else if (ev.key === "ArrowUp") {
-        ev.preventDefault();
-        if (options.length > 0) {
-          this.bufferActiveIndex = (this.bufferActiveIndex - 1 + options.length) % options.length;
-          this.syncBufferModalHighlight();
-        }
-      } else if (ev.key === "Enter") {
-        ev.preventDefault();
-        const picked = options[this.bufferActiveIndex];
-        if (!picked) return;
-        if (picked.kind === "buffer") {
-          this.closeBufferModal();
-          void this.switchBuffer(picked.buffer.id);
-        } else {
-          void this.createBufferByName(picked.name);
-        }
-      } else if (ev.key === "Escape") {
-        ev.preventDefault();
-        this.closeBufferModal();
-      }
-    });
-    filterWrap.appendChild(this.bufferFilterInputEl);
-    this.bufferModalCloseBtnEl = this.createCloseButton(() => this.closeBufferModal(), "buffer-modal-close");
-    filterRow.append(filterWrap, this.bufferModalCloseBtnEl);
-
-    this.modalListEl = document.createElement("div");
-    this.modalListEl.className = "modal-list";
-    this.modalListEl.setAttribute("role", "listbox");
-
-    this.bufferFooterEl = document.createElement("div");
-    this.bufferFooterEl.className = "modal-hints";
-    this.renderBufferModalHints();
-
-    modal.append(filterRow, this.modalListEl, this.bufferFooterEl);
-    this.modalBackdropEl.appendChild(modal);
 
     // Generic M2 Dialog modal (Vault, Lock/Unlock, Trash Shred Confirmation)
     this.dialogBackdropEl = document.createElement("div");
@@ -987,7 +931,9 @@ export class MyNoteApp {
       topbar,
       this.alertStackEl,
       workspace,
-      this.modalBackdropEl,
+      this.bufferTabs.contextMenuEl,
+      this.bufferSwitcher.backdropEl,
+      this.bufferSwitcher.deleteDialogEl,
       this.dialogBackdropEl,
       this.cmdBackdropEl,
       this.pluginViewModal.backdropEl,
@@ -1011,7 +957,7 @@ export class MyNoteApp {
 
   private applyLocale(): void {
     syncDocumentLocale("app.title");
-    this.bufferTabsEl.setAttribute("aria-label", t("topbar.buffersNav"));
+    this.bufferTabs.refreshLocale();
     this.switcherLabelEl.textContent = t("topbar.buffers");
     this.switcherBtnEl.title = `${t("topbar.buffers")} (${formatShortcutTitle([{ kind: "mod" }, { kind: "char", label: "P" }])})`;
     this.newBlkLabelEl.textContent = t("topbar.newBlock");
@@ -1042,10 +988,7 @@ export class MyNoteApp {
     this.updateCloseButtonLocale(this.trashCloseBtnEl);
     this.updateCloseButtonLocale(this.historyCloseBtnEl);
 
-    this.bufferModalEl.setAttribute("aria-label", t("buffer.modalTitle"));
-    this.updateCloseButtonLocale(this.bufferModalCloseBtnEl);
-    this.bufferFilterInputEl.placeholder = t("buffer.filterPlaceholder");
-    this.renderBufferModalHints();
+    this.bufferSwitcher.refreshLocale();
 
     this.themeMenu.refreshLocale();
     this.localeSwitch.refreshLocale();
@@ -1072,9 +1015,6 @@ export class MyNoteApp {
     } else {
       this.historyTitleEl.textContent = t("history.title");
     }
-    if (!this.modalBackdropEl.classList.contains("hidden")) {
-      this.renderBufferModalList();
-    }
     this.cmdModalEl.setAttribute("aria-label", t("cmd.modalTitle"));
     this.updateCloseButtonLocale(this.cmdCloseBtnEl);
     this.cmdInputEl.placeholder = t("cmd.filterPlaceholder");
@@ -1100,6 +1040,7 @@ export class MyNoteApp {
   private onVisibilityChange = (): void => {
     if (document.visibilityState === "hidden") {
       // H18 / SEC-03 / SEC-10: Wipe open dialogs, Tier 2 plugin Worker memory, and Tier 2 plugin views on hide.
+      this.bufferTabs.closeContextMenu();
       if (!this.dialogBackdropEl.classList.contains("hidden")) {
         this.closeDialog();
       }
@@ -1123,6 +1064,7 @@ export class MyNoteApp {
   };
 
   private onPageHide = (): void => {
+    this.bufferTabs.closeContextMenu();
     if (!this.dialogBackdropEl.classList.contains("hidden")) {
       this.closeDialog();
     }
@@ -1157,8 +1099,11 @@ export class MyNoteApp {
     const pluginViewOpen = this.pluginViewModal.isOpen();
     const devicesOpen = this.devicesModal.isOpen();
     const pluginsOpen = this.pluginsModal.isOpen();
+    const bufferDeleteOpen = this.bufferSwitcher.isDeleteDialogOpen();
+    const bufferModalOpen = this.bufferSwitcher.isOpen();
     const modalOpen =
-      !this.modalBackdropEl.classList.contains("hidden") ||
+      bufferModalOpen ||
+      bufferDeleteOpen ||
       !this.dialogBackdropEl.classList.contains("hidden") ||
       cmdOpen ||
       pluginViewOpen ||
@@ -1167,6 +1112,14 @@ export class MyNoteApp {
       shortcutsOpen;
     if (!mod) {
       if (ev.key === "Escape") {
+        if (this.bufferTabs.isContextMenuOpen()) {
+          this.bufferTabs.closeContextMenu(true);
+          return;
+        }
+        if (bufferDeleteOpen) {
+          this.bufferSwitcher.closeDeleteDialog("cancel");
+          return;
+        }
         if (this.clipDrawer.isPreviewOpen()) {
           this.clipDrawer.closeImagePreview();
           return;
@@ -1347,10 +1300,7 @@ export class MyNoteApp {
     }
     this.vaultHeader = boot.vault_header ?? null;
     this.recoveryPkB64 = boot.recovery_pk_b64 ?? null;
-    this.knownBufferBlockCounts.clear();
-    if (this.activeBufferId) {
-      this.knownBufferBlockCounts.set(this.activeBufferId, boot.blocks.length);
-    }
+    this.syncActiveBufferBlockCount(this.activeBufferId, boot.blocks.length);
     this.alerts.delete("DEVICE_REVOKED");
     this.updateAlertsFromStatus(this.syncStatus);
     this.renderBuffers();
@@ -1365,7 +1315,7 @@ export class MyNoteApp {
   private setBuffers(list: readonly BufferDto[]): void {
     const byId = new Map<string, BufferDto>();
     for (const b of list) {
-      byId.set(b.id, b);
+      byId.set(b.id, { ...b });
     }
     this.buffers = [...byId.values()].sort((a, b) =>
       a.position < b.position ? -1 : a.position > b.position ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0,
@@ -1379,23 +1329,37 @@ export class MyNoteApp {
       if (!del.has(b.id)) byId.set(b.id, b);
     }
     for (const u of upserted) {
-      if (!del.has(u.id)) byId.set(u.id, u);
+      if (del.has(u.id)) continue;
+      const prev = byId.get(u.id);
+      const merged =
+        u.block_count === undefined && prev?.block_count !== undefined
+          ? { ...u, block_count: prev.block_count }
+          : { ...u };
+      byId.set(u.id, merged);
     }
     this.buffers = [...byId.values()].sort((a, b) =>
       a.position < b.position ? -1 : a.position > b.position ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0,
     );
   }
 
-  private renderBuffers(): void {
-    this.bufferTabsEl.replaceChildren();
-    for (const buf of this.buffers) {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = `buf-tab${buf.id === this.activeBufferId ? " active" : ""}`;
-      btn.textContent = buf.name;
-      btn.addEventListener("click", () => void this.switchBuffer(buf.id));
-      this.bufferTabsEl.appendChild(btn);
+  private syncActiveBufferBlockCount(bufferId: string | null, count: number): void {
+    if (!bufferId) return;
+    const target = this.buffers.find((b) => b.id === bufferId);
+    if (target) {
+      target.block_count = count;
     }
+  }
+
+  private updateSwitcherCountBadge(): void {
+    const show = this.buffers.length >= 6 || this.bufferTabsOverflowing;
+    this.switcherCountEl.textContent = show ? String(this.buffers.length) : "";
+    this.switcherCountEl.classList.toggle("hidden", !show);
+  }
+
+  private renderBuffers(): void {
+    this.bufferTabs.render(this.buffers, this.activeBufferId);
+    this.updateSwitcherCountBadge();
+    this.bufferSwitcher.render();
   }
 
   private renderVaultBtn(): void {
@@ -1892,13 +1856,11 @@ export class MyNoteApp {
             .map((b) => b.id),
           this.activeBufferId,
         );
-        this.knownBufferBlockCounts.set(this.activeBufferId, this.stream.getBlocks().length);
+        this.syncActiveBufferBlockCount(this.activeBufferId, this.stream.getBlocks().length);
       } else {
         this.activeBufferId = boot.initial_buffer_id ?? boot.buffers[0]?.id ?? null;
         this.stream.setBlocks(boot.blocks);
-        if (this.activeBufferId) {
-          this.knownBufferBlockCounts.set(this.activeBufferId, boot.blocks.length);
-        }
+        this.syncActiveBufferBlockCount(this.activeBufferId, boot.blocks.length);
       }
       this.decryptVisibleLockedBlocks();
       this.renderBuffers();
@@ -1912,9 +1874,7 @@ export class MyNoteApp {
   private handleWsFrame(frame: LocalWsFrame): void {
     if (frame.type === "blocks_changed") {
       this.stream.upsertBlocks(frame.upserted, frame.deleted_ids, this.activeBufferId);
-      if (this.activeBufferId) {
-        this.knownBufferBlockCounts.set(this.activeBufferId, this.stream.getBlocks().length);
-      }
+      this.syncActiveBufferBlockCount(this.activeBufferId, this.stream.getBlocks().length);
       if (this.isVaultUnlocked()) {
         this.decryptVisibleLockedBlocks();
       }
@@ -1938,9 +1898,6 @@ export class MyNoteApp {
         }
       }
       this.renderBuffers();
-      if (!this.modalBackdropEl.classList.contains("hidden")) {
-        this.renderBufferModalList();
-      }
     } else if (frame.type === "trash_changed") {
       this.updateTrashCount(frame.count);
       if (frame.pending_confirm_count > 0) {
@@ -2058,7 +2015,7 @@ export class MyNoteApp {
       this.closeHistoryDrawer();
       this.renderBuffers();
       this.stream.setBlocks(blocks);
-      this.knownBufferBlockCounts.set(bufferId, blocks.length);
+      this.syncActiveBufferBlockCount(bufferId, blocks.length);
       if (this.isVaultUnlocked()) {
         this.decryptVisibleLockedBlocks();
       }
@@ -2078,7 +2035,7 @@ export class MyNoteApp {
         fast_sync: true,
       });
       this.stream.upsertBlocks([created], [], this.activeBufferId);
-      this.knownBufferBlockCounts.set(this.activeBufferId, this.stream.getBlocks().length);
+      this.syncActiveBufferBlockCount(this.activeBufferId, this.stream.getBlocks().length);
       this.stream.focusBlock(created.id, 0);
     } catch (e) {
       this.handleErr(e);
@@ -2454,9 +2411,7 @@ export class MyNoteApp {
         this.closeHistoryDrawer();
       }
       this.stream.upsertBlocks([], [cur.id], this.activeBufferId);
-      if (this.activeBufferId) {
-        this.knownBufferBlockCounts.set(this.activeBufferId, this.stream.getBlocks().length);
-      }
+      this.syncActiveBufferBlockCount(this.activeBufferId, this.stream.getBlocks().length);
       this.showToast(t("block.toastMovedToTrash"));
       await this.refreshTrash();
     } catch (e) {
@@ -4072,34 +4027,12 @@ export class MyNoteApp {
         document.visibilityState !== "hidden" &&
         this.stream.getVaultLockEpoch() === lockEpoch;
       this.stream.applyAuthoritativeBlock(restored, this.activeBufferId, keepUnlocked ? restoredPlain : undefined);
-      if (this.activeBufferId) {
-        this.knownBufferBlockCounts.set(this.activeBufferId, this.stream.getBlocks().length);
-      }
+      this.syncActiveBufferBlockCount(this.activeBufferId, this.stream.getBlocks().length);
       await this.refreshTrash();
       this.showToast(t("trash.toastRestored"));
     } catch (e) {
       this.handleErr(e);
     }
-  }
-
-  private getFilteredBuffers(): BufferDto[] {
-    const q = this.bufferFilterQuery.trim().toLowerCase();
-    if (!q) return this.buffers;
-    return this.buffers.filter((b) => b.name.toLowerCase().includes(q));
-  }
-
-  private getBufferModalOptions(): Array<
-    { readonly kind: "buffer"; readonly buffer: BufferDto } | { readonly kind: "create"; readonly name: string }
-  > {
-    const filtered = this.getFilteredBuffers();
-    const out: Array<
-      { readonly kind: "buffer"; readonly buffer: BufferDto } | { readonly kind: "create"; readonly name: string }
-    > = filtered.map((buffer) => ({ kind: "buffer", buffer }));
-    const trimmed = this.bufferFilterQuery.trim();
-    if (trimmed && !this.buffers.some((b) => b.name.toLowerCase() === trimmed.toLowerCase())) {
-      out.push({ kind: "create", name: trimmed });
-    }
-    return out;
   }
 
   private openShortcutsModal(): void {
@@ -4199,178 +4132,103 @@ export class MyNoteApp {
     this.shortcutsModalEl.append(hdr, groupsEl, footer);
   }
 
-  private renderBufferModalHints(): void {
-    this.bufferFooterEl.replaceChildren();
-    const mkHint = (tokens: readonly ShortcutKeyToken[], labelText: string): HTMLSpanElement => {
-      const span = document.createElement("span");
-      span.className = "modal-hint-item";
-      const kbdGroup = createShortcutHint(tokens);
-      const lbl = document.createElement("span");
-      lbl.textContent = labelText;
-      span.append(kbdGroup, lbl);
-      return span;
-    };
-    this.bufferFooterEl.append(
-      mkHint([{ kind: "up" }, { kind: "down" }], t("buffer.hintNavigate")),
-      mkHint([{ kind: "enter" }], t("buffer.hintOpen")),
-      mkHint([{ kind: "esc" }], t("buffer.hintClose")),
-    );
-  }
-
-  private renderBufferModalList(): void {
-    this.modalListEl.replaceChildren();
-    const options = this.getBufferModalOptions();
-    if (options.length === 0) {
-      const empty = document.createElement("div");
-      empty.className = "modal-empty";
-      empty.textContent = t("buffer.emptyFilter");
-      this.modalListEl.appendChild(empty);
-      return;
-    }
-    if (this.bufferActiveIndex >= options.length) {
-      this.bufferActiveIndex = 0;
-    }
-    options.forEach((opt, idx) => {
-      const isHighlighted = idx === this.bufferActiveIndex;
-      if (opt.kind === "create") {
-        const row = document.createElement("div");
-        row.className = `modal-row modal-row-create${isHighlighted ? " is-highlighted" : ""}`;
-        row.setAttribute("role", "option");
-        row.setAttribute("aria-selected", String(isHighlighted));
-        row.dataset.testid = "buffer-create-inline-row";
-
-        const leftGroup = document.createElement("span");
-        leftGroup.className = "modal-row-main";
-        leftGroup.appendChild(createIcon("plus", "xs", "modal-row-create-icon"));
-        const name = document.createElement("span");
-        name.className = "modal-row-name";
-        name.textContent = t("buffer.createInline", { name: opt.name });
-        leftGroup.appendChild(name);
-        row.appendChild(leftGroup);
-
-        row.addEventListener("mouseenter", () => {
-          if (this.bufferActiveIndex !== idx) {
-            this.bufferActiveIndex = idx;
-            this.syncBufferModalHighlight();
-          }
-        });
-        row.addEventListener("click", () => {
-          void this.createBufferByName(opt.name);
-        });
-        this.modalListEl.appendChild(row);
-        return;
-      }
-
-      const buf = opt.buffer;
-      const isCurrent = buf.id === this.activeBufferId;
-      const row = document.createElement("div");
-      row.className = `modal-row${isCurrent ? " is-current" : ""}${isHighlighted ? " is-highlighted" : ""}`;
-      row.setAttribute("role", "option");
-      row.setAttribute("aria-selected", String(isHighlighted));
-
-      const leftGroup = document.createElement("span");
-      leftGroup.className = "modal-row-main";
-      if (isCurrent) {
-        leftGroup.appendChild(createIcon("check", "xs", "modal-row-check"));
-      } else {
-        const spacer = document.createElement("span");
-        spacer.className = "modal-row-check-spacer";
-        spacer.setAttribute("aria-hidden", "true");
-        leftGroup.appendChild(spacer);
-      }
-      const name = document.createElement("span");
-      name.className = "modal-row-name";
-      name.textContent = buf.name;
-      leftGroup.appendChild(name);
-
-      const right = document.createElement("div");
-      right.className = "modal-row-actions";
-      const allCountsKnown = options.every(
-        (item) => item.kind !== "buffer" || this.knownBufferBlockCounts.has(item.buffer.id),
-      );
-      const knownCount = allCountsKnown ? this.knownBufferBlockCounts.get(buf.id) : undefined;
-      if (knownCount !== undefined) {
-        const countEl = document.createElement("span");
-        countEl.className = "modal-row-count";
-        countEl.textContent =
-          knownCount === 1 ? t("buffer.blockCountOne") : t("buffer.blockCount", { count: knownCount });
-        right.appendChild(countEl);
-      }
-
-      const renBtn = document.createElement("button");
-      renBtn.type = "button";
-      renBtn.className = "btn btn-ghost btn-icon btn-icon-only modal-row-rename";
-      renBtn.title = t("buffer.rename");
-      const renSr = document.createElement("span");
-      renSr.className = "sr-only";
-      renSr.textContent = t("buffer.rename");
-      renBtn.append(createIcon("pencil", "xs"), renSr);
-      renBtn.addEventListener("click", (ev) => {
-        ev.stopPropagation();
-        const nextName = window.prompt(t("buffer.renamePrompt"), buf.name);
-        if (nextName && nextName.trim()) {
-          void this.api.renameBuffer(buf.id, nextName.trim()).then((updated) => {
-            this.upsertBuffers([updated]);
-            this.renderBuffers();
-            this.renderBufferModalList();
-          });
-        }
-      });
-      right.appendChild(renBtn);
-      row.append(leftGroup, right);
-      row.addEventListener("mouseenter", () => {
-        if (this.bufferActiveIndex !== idx) {
-          this.bufferActiveIndex = idx;
-          this.syncBufferModalHighlight();
-        }
-      });
-      row.addEventListener("click", () => {
-        this.closeBufferModal();
-        void this.switchBuffer(buf.id);
-      });
-      this.modalListEl.appendChild(row);
-    });
-  }
-
-  private syncBufferModalHighlight(): void {
-    const rows = Array.from(this.modalListEl.querySelectorAll<HTMLElement>(".modal-row"));
-    rows.forEach((row, i) => {
-      const active = i === this.bufferActiveIndex;
-      row.classList.toggle("is-highlighted", active);
-      row.setAttribute("aria-selected", String(active));
-      if (active) row.scrollIntoView?.({ block: "nearest" });
-    });
-  }
-
-  private openBufferModal(): void {
-    this.bufferFilterQuery = "";
-    this.bufferFilterInputEl.value = "";
-    const curIdx = this.buffers.findIndex((b) => b.id === this.activeBufferId);
-    this.bufferActiveIndex = curIdx >= 0 ? curIdx : 0;
-    this.renderBufferModalList();
-    this.modalBackdropEl.classList.remove("hidden");
-    this.bufferFilterInputEl.focus();
+  private openBufferModal(opts?: { readonly renameBufferId?: string }): void {
+    this.bufferTabs.closeContextMenu();
+    this.bufferSwitcher.open(opts);
   }
 
   private closeBufferModal(): void {
-    this.modalBackdropEl.classList.add("hidden");
+    this.bufferSwitcher.close();
+  }
+
+  private cycleBuffer(delta: -1 | 1): void {
+    if (this.buffers.length <= 1) return;
+    const curIdx = this.buffers.findIndex((b) => b.id === this.activeBufferId);
+    const startIdx = curIdx >= 0 ? curIdx : 0;
+    const nextBuf = this.buffers[(startIdx + delta + this.buffers.length) % this.buffers.length];
+    if (nextBuf) {
+      void this.switchBuffer(nextBuf.id);
+    }
   }
 
   private async createBufferByName(rawName: string): Promise<void> {
     const name = rawName.trim();
-    if (!name || this.creatingBuffer) return;
-    this.creatingBuffer = true;
+    if (!name) return;
     try {
       const created = await this.api.createBuffer({ name });
       this.upsertBuffers([created]);
-      this.bufferFilterQuery = "";
-      this.bufferFilterInputEl.value = "";
       this.closeBufferModal();
       await this.switchBuffer(created.id);
     } catch (e) {
       this.handleErr(e);
-    } finally {
-      this.creatingBuffer = false;
+    }
+  }
+
+  private async renameBuffer(bufferId: string, rawName: string): Promise<void> {
+    const name = rawName.trim();
+    if (!name) return;
+    try {
+      const updated = await this.api.renameBuffer(bufferId, name);
+      this.upsertBuffers([updated]);
+      this.renderBuffers();
+      this.showToast(t("buffer.toastRenamed", { name: updated.name }));
+    } catch (e) {
+      this.handleErr(e);
+      throw e;
+    }
+  }
+
+  private async moveBuffer(bufferId: string, target: BufferMoveTarget): Promise<void> {
+    if (!this.api.moveBuffer) return;
+    const prevBuffers = [...this.buffers];
+    this.buffers = applyMoveTargetOrder(this.buffers, bufferId, target);
+    this.renderBuffers();
+    try {
+      const updated = await this.api.moveBuffer(bufferId, target);
+      this.upsertBuffers([updated]);
+      this.renderBuffers();
+    } catch (e) {
+      this.buffers = prevBuffers;
+      this.renderBuffers();
+      this.handleErr(e);
+    }
+  }
+
+  private async deleteBuffer(buf: BufferDto): Promise<void> {
+    if (this.buffers.length <= 1) {
+      this.showToast(t("buffer.deleteLastDisabled"), true);
+      return;
+    }
+    const prevIdx = this.buffers.findIndex((b) => b.id === buf.id);
+    try {
+      await this.api.deleteBuffer(buf.id);
+      this.upsertBuffers([], [buf.id]);
+      if (this.activeBufferId === buf.id) {
+        const fallbackIdx = prevIdx >= 0 ? Math.min(prevIdx, this.buffers.length - 1) : 0;
+        const fallback = this.buffers[fallbackIdx]?.id ?? null;
+        if (fallback) {
+          await this.switchBuffer(fallback);
+        } else {
+          this.activeBufferId = null;
+          this.stream.setBlocks([]);
+        }
+      }
+      this.renderBuffers();
+      this.showToast(t("buffer.toastDeleted", { name: buf.name }));
+      if (this.trashOpen) {
+        await this.refreshTrash();
+      } else {
+        void this.api.listTrash().then(
+          (items) => {
+            this.trashItems = items;
+            this.updateTrashCount(items.length);
+          },
+          () => undefined,
+        );
+      }
+    } catch (e) {
+      this.handleErr(e);
+      throw e;
     }
   }
 
@@ -4715,6 +4573,9 @@ export class MyNoteApp {
 
     const pluginItems = [...matchedPluginItems, ...mismatchedPluginItems];
 
+    const activeBufIdx = this.buffers.findIndex((b) => b.id === this.activeBufferId);
+    const activeBuf = activeBufIdx >= 0 ? this.buffers[activeBufIdx] ?? null : null;
+
     const builtInCandidates: Array<{
       readonly id: string;
       readonly icon: IconName;
@@ -4756,6 +4617,64 @@ export class MyNoteApp {
         title: t("shortcuts.itemSwitchBuffer"),
         shortcut: SHORTCUT_SWITCH_BUFFER,
         run: () => this.openBufferModal(),
+      },
+      {
+        id: "prev-buffer",
+        icon: "chevron-left",
+        title: t("cmd.prevBuffer"),
+        disabledReason: this.buffers.length <= 1 ? t("buffer.singleBufferDisabled") : undefined,
+        run: () => this.cycleBuffer(-1),
+      },
+      {
+        id: "next-buffer",
+        icon: "chevron-right",
+        title: t("cmd.nextBuffer"),
+        disabledReason: this.buffers.length <= 1 ? t("buffer.singleBufferDisabled") : undefined,
+        run: () => this.cycleBuffer(1),
+      },
+      {
+        id: "rename-buffer",
+        icon: "pencil",
+        title: t("cmd.renameBuffer"),
+        disabledReason: !activeBuf ? t("buffer.noActiveBuffer") : undefined,
+        run: () => {
+          if (activeBuf) this.openBufferModal({ renameBufferId: activeBuf.id });
+        },
+      },
+      {
+        id: "move-buffer-left",
+        icon: "chevron-left",
+        title: t("cmd.moveBufferLeft"),
+        disabledReason:
+          !activeBuf || this.buffers.length <= 1 || activeBufIdx <= 0 ? t("buffer.cannotMoveLeft") : undefined,
+        run: () => {
+          if (!activeBuf || activeBufIdx <= 0) return;
+          const target = computeMoveTarget(this.buffers, activeBuf.id, activeBufIdx - 1);
+          if (target) return this.moveBuffer(activeBuf.id, target);
+        },
+      },
+      {
+        id: "move-buffer-right",
+        icon: "chevron-right",
+        title: t("cmd.moveBufferRight"),
+        disabledReason:
+          !activeBuf || this.buffers.length <= 1 || activeBufIdx >= this.buffers.length - 1
+            ? t("buffer.cannotMoveRight")
+            : undefined,
+        run: () => {
+          if (!activeBuf || activeBufIdx >= this.buffers.length - 1) return;
+          const target = computeMoveTarget(this.buffers, activeBuf.id, activeBufIdx + 1);
+          if (target) return this.moveBuffer(activeBuf.id, target);
+        },
+      },
+      {
+        id: "delete-buffer",
+        icon: "trash",
+        title: t("cmd.deleteBuffer"),
+        disabledReason: !activeBuf || this.buffers.length <= 1 ? t("buffer.deleteLastDisabled") : undefined,
+        run: () => {
+          if (activeBuf) this.bufferSwitcher.openDeleteDialog(activeBuf);
+        },
       },
       {
         id: "find",
@@ -5006,7 +4925,7 @@ export class MyNoteApp {
         fast_sync: true,
       });
       this.stream.upsertBlocks([created], [], this.activeBufferId);
-      this.knownBufferBlockCounts.set(this.activeBufferId, this.stream.getBlocks().length);
+      this.syncActiveBufferBlockCount(this.activeBufferId, this.stream.getBlocks().length);
       this.stream.focusBlock(created.id);
       this.stream.scrollBlockIntoView(created.id);
       this.showToast(t("plugins.toastSampleInserted", { title: pickLocalized(scenario.title) }));
@@ -5220,7 +5139,7 @@ export class MyNoteApp {
             this.stream.setUnlockedPlaintext(created.id, result.content);
           }
           this.stream.upsertBlocks([created], [], this.activeBufferId);
-          this.knownBufferBlockCounts.set(this.activeBufferId, this.stream.getBlocks().length);
+          this.syncActiveBufferBlockCount(this.activeBufferId, this.stream.getBlocks().length);
         }
         this.showToast(t("plugin.toastInserted", { plugin: plugin.name }));
         return;
@@ -5266,9 +5185,7 @@ export class MyNoteApp {
       case "insert_block":
         if (updatedBlock && updatedBlock.buffer_id === this.activeBufferId) {
           this.stream.upsertBlocks([updatedBlock], [], this.activeBufferId);
-          if (this.activeBufferId) {
-            this.knownBufferBlockCounts.set(this.activeBufferId, this.stream.getBlocks().length);
-          }
+          this.syncActiveBufferBlockCount(this.activeBufferId, this.stream.getBlocks().length);
         }
         this.showToast(t("plugin.toastInserted", { plugin: plugin.name }));
         return;

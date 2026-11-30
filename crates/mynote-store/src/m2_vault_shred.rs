@@ -1224,18 +1224,18 @@ impl LocalStore {
     ) -> Result<WriteReceipt, CoreError> {
         let blk_id = BlockId::parse(block_id_str)?;
         self.check_bootstrap_gate(EntityType::Block, &blk_id.to_string(), OpType::Update)?;
-        let state: Option<String> = self
+        let row: Option<(String, String)> = self
             .conn
             .query_row(
-                "SELECT state FROM blocks WHERE id = ?1",
+                "SELECT state, buffer_id FROM blocks WHERE id = ?1",
                 [blk_id.to_string()],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()
             .map_err(|e| CoreError::new(ErrorCode::IntegrityError, e.to_string(), "query trash block"))?;
-        match state.as_deref() {
-            Some("TRASHED") => {}
-            Some("SHREDDED") => {
+        let orig_buf_id = match row.as_ref().map(|(s, b)| (s.as_str(), b.as_str())) {
+            Some(("TRASHED", buf_s)) => BufferId::parse(buf_s)?,
+            Some(("SHREDDED", _)) => {
                 return Err(CoreError::new(
                     ErrorCode::KeyShredded,
                     format!("block '{block_id_str}' has already been shredded"),
@@ -1249,7 +1249,7 @@ impl LocalStore {
                     "Run 'mynote trash ls'",
                 ));
             }
-        }
+        };
         let op_id = OpId::parse(t2.op_id)?;
         let key_id = KeyId::parse(t2.key_id)?;
         validate_mnb1_header(key_id, t2.mnb1)?;
@@ -1261,32 +1261,8 @@ impl LocalStore {
                 "Cannot restore a shredded block",
             ));
         }
-
-        let parents = self.current_entity_leaves(EntityType::Block, &blk_id.to_string())?;
-        let now = now_ms();
-        let hlc = self.hlc_clock.tick(now);
-        let smk_kid = self.current_smk_kid;
-        let smk = self.current_smk()?.clone();
-        let keyring_gen = self.current_keyring()?.keyring_gen;
-
-        let new_mnr1 = if let Some(mnw1) = t2.mnw1 {
+        if let Some(mnw1) = t2.mnw1 {
             validate_mnw1_header(mnw1)?;
-            let krec = KeyRecordV1 {
-                v: 1,
-                key_id,
-                block_id: blk_id.0,
-                tier: 2,
-                created_hlc: hlc.canonical_string(),
-                created_by: self.device_id.clone(),
-                bdek: mnw1.to_vec(),
-            };
-            Some(encrypt_mnr1(
-                smk_kid,
-                &smk,
-                keyring_gen,
-                &krec,
-                rand_bytes::<24>()?,
-            )?)
         } else {
             let rec = self.unwrap_key_record_full(key_id)?;
             if rec.tier != 2 || rec.block_id != blk_id.0 {
@@ -1296,31 +1272,35 @@ impl LocalStore {
                     "Re-encrypt with a valid Tier 2 key for this block",
                 ));
             }
-            None
-        };
-
-        let inner = InnerOpV1 {
-            v: 1,
-            entity_type: EntityType::Block,
-            entity_id: blk_id.to_string(),
-            op_type: OpType::Update,
-            parent_op_ids: parents.clone(),
-            hlc: hlc.clone(),
-            actor: actor.to_string(),
-            body: OpBodyV1::BlockContent {
-                buffer_id: None,
-                position: None,
-                lang: None,
-                public_hint: None,
-                tier: 2,
-                key_id,
-                mnb1: t2.mnb1.to_vec(),
-            },
-        };
-        let mns1 = encrypt_mns1(smk_kid, &smk, op_id, &self.device_id, &inner, rand_bytes::<24>()?)?;
+        }
 
         let mat = self.with_savepoint("restore_trash_tier2", |this| {
-            if let Some(mnr1) = new_mnr1 {
+            let rehomed_buf_id = this.ensure_parent_buffer_active_for_restore(orig_buf_id, actor)?;
+
+            let parents = this.current_entity_leaves(EntityType::Block, &blk_id.to_string())?;
+            let now = now_ms();
+            let hlc = this.hlc_clock.tick(now);
+            let smk_kid = this.current_smk_kid;
+            let smk = this.current_smk()?.clone();
+            let keyring_gen = this.current_keyring()?.keyring_gen;
+
+            if let Some(mnw1) = t2.mnw1 {
+                let krec = KeyRecordV1 {
+                    v: 1,
+                    key_id,
+                    block_id: blk_id.0,
+                    tier: 2,
+                    created_hlc: hlc.canonical_string(),
+                    created_by: this.device_id.clone(),
+                    bdek: mnw1.to_vec(),
+                };
+                let mnr1 = encrypt_mnr1(
+                    smk_kid,
+                    &smk,
+                    keyring_gen,
+                    &krec,
+                    rand_bytes::<24>()?,
+                )?;
                 this.conn
                     .execute(
                         "INSERT INTO block_keys (key_id, block_id, tier, wrap_gen, key_record, created_hlc, created_at_ms, server_acked)
@@ -1341,6 +1321,26 @@ impl LocalStore {
                 // Only cancel shred marks on the restored key (never resurrect prior LOCK/purge_history old Tier 1 keys!)
                 this.cancel_local_shred_marks_for_keys(&[key_id])?;
             }
+
+            let inner = InnerOpV1 {
+                v: 1,
+                entity_type: EntityType::Block,
+                entity_id: blk_id.to_string(),
+                op_type: OpType::Update,
+                parent_op_ids: parents.clone(),
+                hlc: hlc.clone(),
+                actor: actor.to_string(),
+                body: OpBodyV1::BlockContent {
+                    buffer_id: rehomed_buf_id,
+                    position: None,
+                    lang: None,
+                    public_hint: None,
+                    tier: 2,
+                    key_id,
+                    mnb1: t2.mnb1.to_vec(),
+                },
+            };
+            let mns1 = encrypt_mns1(smk_kid, &smk, op_id, &this.device_id, &inner, rand_bytes::<24>()?)?;
             this.insert_sync_op(
                 op_id,
                 None,

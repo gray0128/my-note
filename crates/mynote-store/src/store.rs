@@ -179,6 +179,15 @@ pub struct BufferDto {
     pub name: String,
     pub position: String,
     pub updated_at_ms: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub block_count: Option<usize>,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct BufferPatch<'a> {
+    pub name: Option<&'a str>,
+    pub after_id: Option<&'a str>,
+    pub before_id: Option<&'a str>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -1804,22 +1813,44 @@ impl LocalStore {
         Ok((new_id, true))
     }
 
+    fn active_block_count_for_buffer(&self, buffer_id: BufferId) -> Result<usize, CoreError> {
+        let count: i64 = self
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM blocks WHERE buffer_id = ?1 AND state = 'ACTIVE'",
+                [buffer_id.to_string()],
+                |r| r.get(0),
+            )
+            .map_err(|e| {
+                CoreError::new(
+                    ErrorCode::IntegrityError,
+                    e.to_string(),
+                    "count active blocks in buffer",
+                )
+            })?;
+        Ok(count.max(0) as usize)
+    }
+
     pub fn list_buffers(&self) -> Result<Vec<BufferDto>, CoreError> {
         let mut stmt = self
             .conn
             .prepare(
-                "SELECT id, name, position, updated_at_ms FROM buffers
-                 WHERE state = 'ACTIVE'
-                 ORDER BY position COLLATE BINARY ASC, id ASC",
+                "SELECT b.id, b.name, b.position, b.updated_at_ms,
+                        (SELECT COUNT(*) FROM blocks blk WHERE blk.buffer_id = b.id AND blk.state = 'ACTIVE')
+                 FROM buffers b
+                 WHERE b.state = 'ACTIVE'
+                 ORDER BY b.position COLLATE BINARY ASC, b.id ASC",
             )
             .map_err(|e| CoreError::new(ErrorCode::IntegrityError, e.to_string(), "list buffers"))?;
         let rows = stmt
             .query_map([], |r| {
+                let count: i64 = r.get(4)?;
                 Ok(BufferDto {
                     id: r.get(0)?,
                     name: r.get(1)?,
                     position: r.get(2)?,
                     updated_at_ms: r.get(3)?,
+                    block_count: Some(count.max(0) as usize),
                 })
             })
             .map_err(|e| CoreError::new(ErrorCode::IntegrityError, e.to_string(), "map buffers"))?;
@@ -1828,6 +1859,135 @@ impl LocalStore {
             out.push(r.map_err(|e| CoreError::new(ErrorCode::IntegrityError, e.to_string(), "read buffer"))?);
         }
         Ok(out)
+    }
+
+    fn compute_buffer_position(
+        &self,
+        moving_id: BufferId,
+        after_selector: Option<&str>,
+        before_selector: Option<&str>,
+    ) -> Result<String, CoreError> {
+        let after_id = match after_selector {
+            Some(raw) => {
+                if raw.trim().is_empty() {
+                    return Err(CoreError::new(
+                        ErrorCode::InvalidArgument,
+                        "after buffer selector cannot be empty",
+                        "Provide a non-empty buffer name or ULID for --after / after_id",
+                    ));
+                }
+                Some(self.resolve_buffer_id(raw)?)
+            }
+            None => None,
+        };
+        let before_id = match before_selector {
+            Some(raw) => {
+                if raw.trim().is_empty() {
+                    return Err(CoreError::new(
+                        ErrorCode::InvalidArgument,
+                        "before buffer selector cannot be empty",
+                        "Provide a non-empty buffer name or ULID for --before / before_id",
+                    ));
+                }
+                Some(self.resolve_buffer_id(raw)?)
+            }
+            None => None,
+        };
+        if after_id == Some(moving_id) || before_id == Some(moving_id) {
+            return Err(CoreError::new(
+                ErrorCode::InvalidArgument,
+                "cannot position a buffer relative to itself",
+                "Choose a different neighbor buffer for --after / --before",
+            ));
+        }
+
+        let moving_str = moving_id.to_string();
+        let rows: Vec<(String, String)> = {
+            let mut stmt = self
+                .conn
+                .prepare(
+                    "SELECT id, position FROM buffers
+                     WHERE state = 'ACTIVE' AND id != ?1
+                     ORDER BY position COLLATE BINARY ASC, id ASC",
+                )
+                .map_err(|e| {
+                    CoreError::new(ErrorCode::IntegrityError, e.to_string(), "query buffer positions")
+                })?;
+            let mapped = stmt
+                .query_map([&moving_str], |r| Ok((r.get(0)?, r.get(1)?)))
+                .map_err(|e| {
+                    CoreError::new(ErrorCode::IntegrityError, e.to_string(), "map buffer positions")
+                })?;
+            let mut out = Vec::new();
+            for r in mapped {
+                out.push(r.map_err(|e| {
+                    CoreError::new(ErrorCode::IntegrityError, e.to_string(), "read buffer position")
+                })?);
+            }
+            out
+        };
+
+        let find_idx = |target: BufferId, label: &str| -> Result<usize, CoreError> {
+            let s = target.to_string();
+            rows.iter().position(|(id, _)| id == &s).ok_or_else(|| {
+                CoreError::new(
+                    ErrorCode::NotFound,
+                    format!("buffer '{s}' not found"),
+                    format!("Check {label} buffer ID"),
+                )
+            })
+        };
+
+        let (prev, next_idx) = match (after_id, before_id) {
+            (Some(aid), None) => {
+                let idx = find_idx(aid, "--after")?;
+                (
+                    Some(rows[idx].1.as_str()),
+                    (idx + 1 < rows.len()).then_some(idx + 1),
+                )
+            }
+            (None, Some(bid)) => {
+                let idx = find_idx(bid, "--before")?;
+                (idx.checked_sub(1).map(|i| rows[i].1.as_str()), Some(idx))
+            }
+            (Some(aid), Some(bid)) => {
+                let idx_a = find_idx(aid, "--after")?;
+                let idx_b = find_idx(bid, "--before")?;
+                if idx_a >= idx_b {
+                    return Err(CoreError::new(
+                        ErrorCode::InvalidArgument,
+                        "invalid buffer bounds: --after buffer must precede --before buffer",
+                        "Pass an --after buffer ordered strictly before --before",
+                    ));
+                }
+                (Some(rows[idx_a].1.as_str()), Some(idx_b))
+            }
+            (None, None) => {
+                return Err(CoreError::new(
+                    ErrorCode::InvalidArgument,
+                    "at least one of --after or --before is required",
+                    "Specify --after <buf> and/or --before <buf>",
+                ));
+            }
+        };
+
+        let next = match (prev, next_idx) {
+            (Some(p), Some(n_idx)) => {
+                let n = rows[n_idx].1.as_str();
+                if p == n {
+                    rows[n_idx + 1..]
+                        .iter()
+                        .find(|(_, cand)| cand.as_str() > p)
+                        .map(|(_, cand)| cand.as_str())
+                } else {
+                    Some(n)
+                }
+            }
+            (_, Some(n_idx)) => Some(rows[n_idx].1.as_str()),
+            (_, None) => None,
+        };
+
+        fractional_index::between(prev, next, rand_bytes::<4>()?)
     }
 
     pub fn create_buffer(
@@ -1936,17 +2096,39 @@ impl LocalStore {
             name: mat.name,
             position: mat.position,
             updated_at_ms: mat.updated_at_ms,
+            block_count: Some(0),
         })
     }
 
-    pub fn rename_buffer(
+    pub fn update_buffer(
         &mut self,
         selector: &str,
-        new_name: &str,
+        patch: BufferPatch<'_>,
         actor: &str,
     ) -> Result<BufferDto, CoreError> {
+        if patch.name.is_none() && patch.after_id.is_none() && patch.before_id.is_none() {
+            return Err(CoreError::new(
+                ErrorCode::InvalidArgument,
+                "at least one of name, after_id, or before_id is required",
+                "Provide a new name and/or target position (--after / --before)",
+            ));
+        }
+        if let Some(raw_name) = patch.name {
+            if raw_name.trim().is_empty() {
+                return Err(CoreError::new(
+                    ErrorCode::InvalidArgument,
+                    "buffer name cannot be empty",
+                    "Provide a non-empty buffer name",
+                ));
+            }
+        }
         let buf_id = self.resolve_buffer_id(selector)?;
         self.check_bootstrap_gate(EntityType::Buffer, &buf_id.to_string(), OpType::Update)?;
+        let new_pos = if patch.after_id.is_some() || patch.before_id.is_some() {
+            Some(self.compute_buffer_position(buf_id, patch.after_id, patch.before_id)?)
+        } else {
+            None
+        };
         let key_str: String = self
             .conn
             .query_row(
@@ -1956,23 +2138,49 @@ impl LocalStore {
             )
             .map_err(|e| CoreError::new(ErrorCode::NotFound, e.to_string(), "Buffer not found"))?;
         let key_id = KeyId::parse(&key_str)?;
-        let bdek = self.unwrap_tier1_bdek(key_id)?;
+        let mat = self.with_savepoint("update_buffer", |this| {
+            this.emit_buffer_update_op(buf_id, key_id, patch.name, new_pos, actor)
+        })?;
+        self.refresh_mirror()?;
+        let block_count = self.active_block_count_for_buffer(buf_id)?;
+        Ok(BufferDto {
+            id: mat.id.to_string(),
+            name: mat.name,
+            position: mat.position,
+            updated_at_ms: mat.updated_at_ms,
+            block_count: Some(block_count),
+        })
+    }
 
+    fn emit_buffer_update_op(
+        &mut self,
+        buf_id: BufferId,
+        key_id: KeyId,
+        new_name: Option<&str>,
+        position: Option<String>,
+        actor: &str,
+    ) -> Result<MaterializedBuffer, CoreError> {
+        let bdek_opt = match new_name {
+            Some(_) => Some(self.unwrap_tier1_bdek(key_id)?),
+            None => None,
+        };
         let now = now_ms();
         let op_id = OpId::from_ulid(self.ulid_gen.next(now, rand_bytes::<10>()?));
         let hlc = self.hlc_clock.tick(now);
         let smk_kid = self.current_smk_kid;
         let smk = self.current_smk()?.clone();
         let parents = self.current_entity_leaves(EntityType::Buffer, &buf_id.to_string())?;
-
-        let name_mnb1 = encrypt_mnb1(
-            buf_id.as_bytes(),
-            op_id,
-            key_id,
-            &bdek,
-            new_name,
-            rand_bytes::<24>()?,
-        )?;
+        let name_mnb1 = match (new_name, bdek_opt) {
+            (Some(name), Some(bdek)) => Some(encrypt_mnb1(
+                buf_id.as_bytes(),
+                op_id,
+                key_id,
+                &bdek,
+                name,
+                rand_bytes::<24>()?,
+            )?),
+            _ => None,
+        };
         let inner = InnerOpV1 {
             v: 1,
             entity_type: EntityType::Buffer,
@@ -1983,8 +2191,8 @@ impl LocalStore {
             actor: actor.to_string(),
             body: OpBodyV1::BufferMeta {
                 key_id,
-                name_mnb1: Some(name_mnb1),
-                position: None,
+                name_mnb1,
+                position,
             },
         };
         let mns1 = encrypt_mns1(smk_kid, &smk, op_id, &self.device_id, &inner, rand_bytes::<24>()?)?;
@@ -2002,84 +2210,182 @@ impl LocalStore {
             &mns1,
             now as i64,
         )?;
-        let mat = self.rematerialize_buffer(buf_id)?;
-        self.refresh_mirror()?;
-        Ok(BufferDto {
-            id: mat.id.to_string(),
-            name: mat.name,
-            position: mat.position,
-            updated_at_ms: mat.updated_at_ms,
-        })
+        self.rematerialize_buffer(buf_id)
+    }
+
+    pub fn rename_buffer(
+        &mut self,
+        selector: &str,
+        new_name: &str,
+        actor: &str,
+    ) -> Result<BufferDto, CoreError> {
+        self.update_buffer(
+            selector,
+            BufferPatch {
+                name: Some(new_name),
+                after_id: None,
+                before_id: None,
+            },
+            actor,
+        )
+    }
+
+    pub fn move_buffer(
+        &mut self,
+        selector: &str,
+        after_id: Option<&str>,
+        before_id: Option<&str>,
+        actor: &str,
+    ) -> Result<BufferDto, CoreError> {
+        if after_id.is_none() && before_id.is_none() {
+            return Err(CoreError::new(
+                ErrorCode::InvalidArgument,
+                "at least one of --after or --before is required",
+                "Specify --after <buf> and/or --before <buf>",
+            ));
+        }
+        self.update_buffer(
+            selector,
+            BufferPatch {
+                name: None,
+                after_id,
+                before_id,
+            },
+            actor,
+        )
     }
 
     pub fn delete_buffer(&mut self, selector: &str, actor: &str) -> Result<BufferDto, CoreError> {
         let buf_id = self.resolve_buffer_id(selector)?;
+        let active_count: i64 = self
+            .conn
+            .query_row("SELECT COUNT(*) FROM buffers WHERE state = 'ACTIVE'", [], |r| {
+                r.get(0)
+            })
+            .map_err(|e| CoreError::new(ErrorCode::IntegrityError, e.to_string(), "count active buffers"))?;
+        if active_count <= 1 {
+            return Err(CoreError::new(
+                ErrorCode::InvalidArgument,
+                "cannot delete the last active buffer",
+                "Create another buffer before deleting this one",
+            ));
+        }
         self.check_bootstrap_gate(EntityType::Buffer, &buf_id.to_string(), OpType::Delete)?;
-        // Also soft-delete all active blocks inside the buffer (`docs/sync-protocol.md` §2.2)
-        let child_ids: Vec<String> = {
-            let mut stmt = self
-                .conn
-                .prepare("SELECT id FROM blocks WHERE buffer_id = ?1 AND state = 'ACTIVE'")
-                .map_err(|e| {
-                    CoreError::new(ErrorCode::IntegrityError, e.to_string(), "query child blocks")
-                })?;
-            let rows: Vec<String> = stmt
-                .query_map([buf_id.to_string()], |r| r.get(0))
-                .map_err(|e| CoreError::new(ErrorCode::IntegrityError, e.to_string(), "map child blocks"))?
-                .filter_map(Result::ok)
-                .collect();
-            rows
-        };
-        for cid in child_ids {
-            let _ = self.delete_block(&cid, None, actor);
-        }
 
-        let now = now_ms();
-        let op_id = OpId::from_ulid(self.ulid_gen.next(now, rand_bytes::<10>()?));
-        let hlc = self.hlc_clock.tick(now);
-        let smk_kid = self.current_smk_kid;
-        let smk = self.current_smk()?.clone();
-        let parents = self.current_entity_leaves(EntityType::Buffer, &buf_id.to_string())?;
-        let inner = InnerOpV1 {
-            v: 1,
-            entity_type: EntityType::Buffer,
-            entity_id: buf_id.to_string(),
-            op_type: OpType::Delete,
-            parent_op_ids: parents.clone(),
-            hlc: hlc.clone(),
-            actor: actor.to_string(),
-            body: OpBodyV1::Tombstone {
-                deleted_at_ms: now as i64,
-            },
-        };
-        let mns1 = encrypt_mns1(smk_kid, &smk, op_id, &self.device_id, &inner, rand_bytes::<24>()?)?;
-        self.insert_sync_op(
-            op_id,
-            None,
-            EntityType::Buffer,
-            &buf_id.to_string(),
-            &parents,
-            OpType::Delete,
-            &hlc,
-            actor,
-            None,
-            smk_kid,
-            &mns1,
-            now as i64,
-        )?;
-        let mat = self.rematerialize_buffer(buf_id)?;
-        if self.key_self_check()?.0 {
-            let buf_keys = self.collect_entity_unshredded_key_ids(EntityType::Buffer, &buf_id.to_string())?;
-            let _ =
-                self.queue_local_shred_marks(&buf_keys, mynote_core::vault::T_GRACE_DEFAULT_MS, now as i64);
-        }
+        let mat = self.with_savepoint("delete_buffer", |this| {
+            let child_ids: Vec<String> = {
+                let mut stmt = this
+                    .conn
+                    .prepare("SELECT id FROM blocks WHERE buffer_id = ?1 AND state = 'ACTIVE'")
+                    .map_err(|e| {
+                        CoreError::new(ErrorCode::IntegrityError, e.to_string(), "query child blocks")
+                    })?;
+                let rows: Vec<String> = stmt
+                    .query_map([buf_id.to_string()], |r| r.get(0))
+                    .map_err(|e| {
+                        CoreError::new(ErrorCode::IntegrityError, e.to_string(), "map child blocks")
+                    })?
+                    .filter_map(Result::ok)
+                    .collect();
+                rows
+            };
+            for cid in child_ids {
+                this.delete_block(&cid, None, actor)?;
+            }
+
+            let now = now_ms();
+            let op_id = OpId::from_ulid(this.ulid_gen.next(now, rand_bytes::<10>()?));
+            let hlc = this.hlc_clock.tick(now);
+            let smk_kid = this.current_smk_kid;
+            let smk = this.current_smk()?.clone();
+            let parents = this.current_entity_leaves(EntityType::Buffer, &buf_id.to_string())?;
+            let inner = InnerOpV1 {
+                v: 1,
+                entity_type: EntityType::Buffer,
+                entity_id: buf_id.to_string(),
+                op_type: OpType::Delete,
+                parent_op_ids: parents.clone(),
+                hlc: hlc.clone(),
+                actor: actor.to_string(),
+                body: OpBodyV1::Tombstone {
+                    deleted_at_ms: now as i64,
+                },
+            };
+            let mns1 = encrypt_mns1(smk_kid, &smk, op_id, &this.device_id, &inner, rand_bytes::<24>()?)?;
+            this.insert_sync_op(
+                op_id,
+                None,
+                EntityType::Buffer,
+                &buf_id.to_string(),
+                &parents,
+                OpType::Delete,
+                &hlc,
+                actor,
+                None,
+                smk_kid,
+                &mns1,
+                now as i64,
+            )?;
+            let mat = this.rematerialize_buffer(buf_id)?;
+            if this.key_self_check()?.0 {
+                let buf_keys =
+                    this.collect_entity_unshredded_key_ids(EntityType::Buffer, &buf_id.to_string())?;
+                let _ = this.queue_local_shred_marks(
+                    &buf_keys,
+                    mynote_core::vault::T_GRACE_DEFAULT_MS,
+                    now as i64,
+                );
+            }
+            Ok(mat)
+        })?;
         self.refresh_mirror()?;
         Ok(BufferDto {
             id: mat.id.to_string(),
             name: mat.name,
             position: mat.position,
             updated_at_ms: mat.updated_at_ms,
+            block_count: Some(0),
         })
+    }
+
+    pub(super) fn ensure_parent_buffer_active_for_restore(
+        &mut self,
+        buf_id: BufferId,
+        actor: &str,
+    ) -> Result<Option<BufferId>, CoreError> {
+        let row: Option<(String, String)> = self
+            .conn
+            .query_row(
+                "SELECT state, key_id FROM buffers WHERE id = ?1",
+                [buf_id.to_string()],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(|e| CoreError::new(ErrorCode::IntegrityError, e.to_string(), "query parent buffer"))?;
+
+        if let Some((state, key_str)) = row {
+            if state == "ACTIVE" {
+                return Ok(None);
+            }
+            if state == "TRASHED" {
+                let buf_key_id = KeyId::parse(&key_str)?;
+                if !self.is_key_executed(&buf_key_id) {
+                    self.check_bootstrap_gate(EntityType::Buffer, &buf_id.to_string(), OpType::Update)?;
+                    self.cancel_local_shred_marks_for_keys(&[buf_key_id])?;
+                    self.emit_buffer_update_op(buf_id, buf_key_id, None, None, actor)?;
+                    return Ok(None);
+                }
+            }
+        }
+
+        let active_buffers = self.list_buffers()?;
+        let fallback_id = if let Some(first) = active_buffers.first() {
+            BufferId::parse(&first.id)?
+        } else {
+            let created = self.create_buffer("scratch", None, actor)?;
+            BufferId::parse(&created.id)?
+        };
+        Ok(Some(fallback_id))
     }
 
     fn current_entity_leaves(
@@ -3109,18 +3415,18 @@ impl LocalStore {
     pub fn restore_trash(&mut self, block_id_str: &str, actor: &str) -> Result<WriteReceipt, CoreError> {
         let blk_id = BlockId::parse(block_id_str)?;
         self.check_bootstrap_gate(EntityType::Block, &blk_id.to_string(), OpType::Update)?;
-        let state: Option<String> = self
+        let row: Option<(String, String)> = self
             .conn
             .query_row(
-                "SELECT state FROM blocks WHERE id = ?1",
+                "SELECT state, buffer_id FROM blocks WHERE id = ?1",
                 [blk_id.to_string()],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()
             .map_err(|e| CoreError::new(ErrorCode::IntegrityError, e.to_string(), "query trash block"))?;
-        match state.as_deref() {
-            Some("TRASHED") => {}
-            Some("SHREDDED") => {
+        let orig_buf_id = match row.as_ref().map(|(s, b)| (s.as_str(), b.as_str())) {
+            Some(("TRASHED", buf_s)) => BufferId::parse(buf_s)?,
+            Some(("SHREDDED", _)) => {
                 return Err(CoreError::new(
                     ErrorCode::KeyShredded,
                     format!("block '{block_id_str}' has already been shredded"),
@@ -3134,7 +3440,7 @@ impl LocalStore {
                     "Run 'mynote trash ls' to inspect blocks in the recycle bin",
                 ));
             }
-        }
+        };
 
         // Recover pre-deletion content from the latest non-tombstone op in sync_ops
         let decoded = self.load_entity_decoded_ops(EntityType::Block, &blk_id.to_string())?;
@@ -3183,6 +3489,8 @@ impl LocalStore {
         let restored_pt = decrypt_mnb1(blk_id.as_bytes(), last_content_op.op_id, key_id, &bdek, mnb1)?;
 
         let receipt = self.with_savepoint("restore_trash", |this| {
+            let rehomed_buf_id = this.ensure_parent_buffer_active_for_restore(orig_buf_id, actor)?;
+
             // Cancel active shred marks ONLY for the restored content key_id (M3: never cancel
             // intentionally retired keys from earlier LOCK / purge_block_history!).
             this.cancel_local_shred_marks_for_keys(&[key_id])?;
@@ -3211,7 +3519,7 @@ impl LocalStore {
                 hlc: hlc.clone(),
                 actor: actor.to_string(),
                 body: OpBodyV1::BlockContent {
-                    buffer_id: None,
+                    buffer_id: rehomed_buf_id,
                     position: None,
                     lang: None,
                     public_hint: None,
@@ -9094,6 +9402,655 @@ mod tests {
         assert_eq!(reopened.sync_state_label_for("0.6.0"), "device_revoked");
         drop(reopened);
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn buffer_reorder_updates_order_and_block_count_and_validates_bounds() {
+        let dir = temp_dir("buf_reorder_bounds");
+        let mut store = LocalStore::open(&dir).unwrap();
+
+        let alpha = store.create_buffer("alpha", None, "human").unwrap();
+        let beta = store.create_buffer("beta", None, "human").unwrap();
+        let gamma = store.create_buffer("gamma", None, "human").unwrap();
+        assert_eq!(alpha.block_count, Some(0));
+        assert_eq!(beta.block_count, Some(0));
+        assert_eq!(gamma.block_count, Some(0));
+
+        // Add blocks: 2 in alpha (then delete 1 -> 1 active), 3 in beta, 0 in scratch/gamma.
+        let a1 = store
+            .add_block(&alpha.id, "a1", Some("text"), None, "human", None)
+            .unwrap();
+        let _a2 = store
+            .add_block(&alpha.id, "a2", Some("text"), None, "human", None)
+            .unwrap();
+        store
+            .delete_block(&a1.block_id, Some(&a1.head_op_ids), "human")
+            .unwrap();
+        for i in 0..3 {
+            store
+                .add_block(&beta.id, &format!("b{i}"), Some("text"), None, "human", None)
+                .unwrap();
+        }
+
+        let summary = |s: &LocalStore| -> Vec<(String, Option<usize>)> {
+            s.list_buffers()
+                .unwrap()
+                .into_iter()
+                .map(|b| (b.name, b.block_count))
+                .collect()
+        };
+        assert_eq!(
+            summary(&store),
+            vec![
+                ("scratch".into(), Some(0)),
+                ("alpha".into(), Some(1)),
+                ("beta".into(), Some(3)),
+                ("gamma".into(), Some(0)),
+            ]
+        );
+
+        // Move first to last (`--after`).
+        let moved_last = store
+            .move_buffer("scratch", Some(&gamma.id), None, "human")
+            .unwrap();
+        assert_eq!(moved_last.block_count, Some(0));
+        assert_eq!(
+            summary(&store),
+            vec![
+                ("alpha".into(), Some(1)),
+                ("beta".into(), Some(3)),
+                ("gamma".into(), Some(0)),
+                ("scratch".into(), Some(0)),
+            ]
+        );
+
+        // Move last back to first (`--before`).
+        let moved_first = store
+            .move_buffer("scratch", None, Some("alpha"), "human")
+            .unwrap();
+        assert_eq!(moved_first.block_count, Some(0));
+        assert_eq!(
+            summary(&store),
+            vec![
+                ("scratch".into(), Some(0)),
+                ("alpha".into(), Some(1)),
+                ("beta".into(), Some(3)),
+                ("gamma".into(), Some(0)),
+            ]
+        );
+
+        // Middle swap using BOTH `after_id` and `before_id`.
+        let moved_mid = store
+            .move_buffer(&gamma.id, Some("scratch"), Some("alpha"), "human")
+            .unwrap();
+        assert_eq!(moved_mid.block_count, Some(0));
+        assert_eq!(
+            summary(&store),
+            vec![
+                ("scratch".into(), Some(0)),
+                ("gamma".into(), Some(0)),
+                ("alpha".into(), Some(1)),
+                ("beta".into(), Some(3)),
+            ]
+        );
+
+        // Combined rename + move in one `update_buffer` call preserves accurate active block count.
+        let renamed_moved = store
+            .update_buffer(
+                &beta.id,
+                BufferPatch {
+                    name: Some("beta-renamed"),
+                    after_id: Some("scratch"),
+                    before_id: Some("gamma"),
+                },
+                "human",
+            )
+            .unwrap();
+        assert_eq!(renamed_moved.name, "beta-renamed");
+        assert_eq!(renamed_moved.block_count, Some(3));
+        assert_eq!(
+            summary(&store),
+            vec![
+                ("scratch".into(), Some(0)),
+                ("beta-renamed".into(), Some(3)),
+                ("gamma".into(), Some(0)),
+                ("alpha".into(), Some(1)),
+            ]
+        );
+
+        // Rename-only keeps position unchanged and populates block_count.
+        let renamed_only = store.rename_buffer(&alpha.id, "alpha-v2", "human").unwrap();
+        assert_eq!(renamed_only.name, "alpha-v2");
+        assert_eq!(renamed_only.block_count, Some(1));
+        assert_eq!(
+            summary(&store),
+            vec![
+                ("scratch".into(), Some(0)),
+                ("beta-renamed".into(), Some(3)),
+                ("gamma".into(), Some(0)),
+                ("alpha-v2".into(), Some(1)),
+            ]
+        );
+
+        // Validation errors: empty patch, empty name/selector, self-positioning, reversed/equal bounds, unknown neighbor.
+        assert_eq!(
+            store
+                .update_buffer(&beta.id, BufferPatch::default(), "human")
+                .unwrap_err()
+                .code(),
+            ErrorCode::InvalidArgument
+        );
+        assert_eq!(
+            store
+                .move_buffer(&beta.id, None, None, "human")
+                .unwrap_err()
+                .code(),
+            ErrorCode::InvalidArgument
+        );
+        assert_eq!(
+            store
+                .update_buffer(
+                    &beta.id,
+                    BufferPatch {
+                        name: Some("   "),
+                        after_id: None,
+                        before_id: None,
+                    },
+                    "human",
+                )
+                .unwrap_err()
+                .code(),
+            ErrorCode::InvalidArgument
+        );
+        assert_eq!(
+            store
+                .move_buffer(&beta.id, Some("   "), None, "human")
+                .unwrap_err()
+                .code(),
+            ErrorCode::InvalidArgument
+        );
+        assert_eq!(
+            store
+                .move_buffer(&beta.id, None, Some(""), "human")
+                .unwrap_err()
+                .code(),
+            ErrorCode::InvalidArgument
+        );
+        assert_eq!(
+            store
+                .move_buffer(&beta.id, Some(&beta.id), None, "human")
+                .unwrap_err()
+                .code(),
+            ErrorCode::InvalidArgument
+        );
+        assert_eq!(
+            store
+                .move_buffer(&beta.id, None, Some("beta-renamed"), "human")
+                .unwrap_err()
+                .code(),
+            ErrorCode::InvalidArgument
+        );
+        assert_eq!(
+            store
+                .move_buffer(&beta.id, Some("alpha-v2"), Some("gamma"), "human")
+                .unwrap_err()
+                .code(),
+            ErrorCode::InvalidArgument
+        );
+        assert_eq!(
+            store
+                .move_buffer(&beta.id, Some("gamma"), Some("gamma"), "human")
+                .unwrap_err()
+                .code(),
+            ErrorCode::InvalidArgument
+        );
+        assert_eq!(
+            store
+                .move_buffer(&beta.id, Some("does-not-exist"), None, "human")
+                .unwrap_err()
+                .code(),
+            ErrorCode::NotFound
+        );
+
+        // Tied-position safeguard: if two buffers ever share an identical position string, moving
+        // another buffer between them scans forward for a strictly greater upper bound instead of failing.
+        store
+            .conn
+            .execute(
+                "UPDATE buffers SET position = 'V1111' WHERE id IN (?1, ?2)",
+                params![&beta.id, &gamma.id],
+            )
+            .unwrap();
+        let tied_move = store
+            .move_buffer("scratch", Some(&beta.id), Some(&gamma.id), "human")
+            .unwrap();
+        assert!(tied_move.position.as_str() > "V1111");
+
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn buffer_reorder_then_delete_and_multi_device_mobile_convergence() {
+        use mynote_core::snapshot::{decode_mnp1, pack_state_snapshot, MobileReadState};
+        use mynote_core::sync::RemoteEnvelopeRow;
+
+        let dir_a = temp_dir("buf_sync_a");
+        let dir_b = temp_dir("buf_sync_b");
+        let mut store_a = LocalStore::open(&dir_a).unwrap();
+
+        let alpha = store_a.create_buffer("alpha", None, "human").unwrap();
+        let beta = store_a.create_buffer("beta", None, "human").unwrap();
+        let gamma = store_a.create_buffer("gamma", None, "human").unwrap();
+        let b_blk = store_a
+            .add_block(&gamma.id, "inside gamma", Some("text"), None, "human", None)
+            .unwrap();
+
+        // Mark initial ops as synced at seq 1..=N so we can take an early MNP1 snapshot before reorder & delete.
+        let epoch = JournalEpoch::from_random_bytes([0x5A; 16]);
+        let snap_pre = store_a.export_engine_snapshot().unwrap();
+        let mut initial_ops: Vec<_> = snap_pre.ops.values().cloned().collect();
+        initial_ops.sort_by_key(|o| o.op_id);
+        let acked_initial: Vec<mynote_core::sync::AckedOp> = initial_ops
+            .iter()
+            .enumerate()
+            .map(|(i, o)| mynote_core::sync::AckedOp {
+                op_id: o.op_id,
+                seq: (i + 1) as i64,
+            })
+            .collect();
+        let cut_seq = acked_initial.len() as i64;
+        store_a
+            .apply_store_mutations(&[
+                StoreMutation::SetSyncMeta {
+                    bootstrap_completed: true,
+                    journal_epoch: Some(epoch),
+                    last_seq: cut_seq,
+                    reconciling_epoch: None,
+                    hlc: snap_pre.hlc.clone(),
+                },
+                StoreMutation::MarkOpsSynced {
+                    epoch,
+                    acked: acked_initial,
+                },
+            ])
+            .unwrap();
+
+        let snap_at_cut = store_a.export_engine_snapshot().unwrap();
+        let early_snap_id =
+            mynote_core::ids::SnapshotId::from_ulid(Ulid::from_parts(1_795_900_000_000, [0x71; 10]));
+        let smk_kid = store_a.current_smk_kid;
+        let smk = store_a.current_smk().unwrap().clone();
+        let (_, mnp1_bytes) = pack_state_snapshot(
+            &snap_at_cut,
+            early_snap_id,
+            cut_seq,
+            smk_kid,
+            &smk,
+            1_795_900_000_000,
+            [0x11; 24],
+            [0x22; 24],
+        )
+        .unwrap();
+
+        // Now reorder `gamma` before `alpha`, then delete `gamma`, then reorder `beta` before `scratch`.
+        let moved_gamma = store_a
+            .move_buffer(&gamma.id, None, Some(&alpha.id), "human")
+            .unwrap();
+        assert_eq!(moved_gamma.block_count, Some(1));
+
+        // Verify the reorder op was emitted as DAG `UPDATE` (NEVER `SET_META`) with parent links.
+        let (last_op_type, last_parents): (String, String) = store_a
+            .conn
+            .query_row(
+                "SELECT op_type, parent_op_ids FROM sync_ops
+                 WHERE entity_type = 'buffer' AND entity_id = ?1
+                 ORDER BY hlc DESC, op_id DESC LIMIT 1",
+                [&gamma.id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(last_op_type, "UPDATE");
+        let parsed_parents: Vec<String> = serde_json::from_str(&last_parents).unwrap();
+        assert!(!parsed_parents.is_empty());
+
+        // Delete `gamma` AFTER reordering it -> must cleanly transition to TRASHED!
+        let del_gamma = store_a.delete_buffer(&gamma.id, "human").unwrap();
+        assert_eq!(del_gamma.block_count, Some(0));
+        let gamma_state: String = store_a
+            .conn
+            .query_row("SELECT state FROM buffers WHERE id = ?1", [&gamma.id], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(gamma_state, "TRASHED");
+        assert!(store_a.list_buffers().unwrap().iter().all(|b| b.id != gamma.id));
+
+        // Reorder `beta` to the very front.
+        store_a
+            .move_buffer(&beta.id, None, Some("scratch"), "human")
+            .unwrap();
+        let expected_order_names: Vec<String> = store_a
+            .list_buffers()
+            .unwrap()
+            .into_iter()
+            .map(|b| b.name)
+            .collect();
+        assert_eq!(expected_order_names, vec!["beta", "scratch", "alpha"]);
+
+        // Replicate all ops + keys from store_a onto a second desktop LocalStore (`store_b`) sharing the same SMK!
+        let snap_final_a = store_a.export_engine_snapshot().unwrap();
+        let smk_json = std::fs::read(dir_a.join("smk_keyring.local.json")).unwrap();
+        let mut store_b = LocalStore::open(&dir_b).unwrap();
+        std::fs::write(dir_b.join("smk_keyring.local.json"), smk_json).unwrap();
+        store_b.reload_smks_from_disk().unwrap();
+        // Clear store_b's default local scratch buffer by applying into a fresh synced engine snapshot + LocalStore mutations.
+        let mut b_muts: Vec<StoreMutation> = snap_final_a
+            .keys
+            .records
+            .values()
+            .cloned()
+            .map(StoreMutation::UpsertBlockKey)
+            .collect();
+        let mut all_a_ops: Vec<_> = snap_final_a.ops.values().cloned().collect();
+        all_a_ops.sort_by_key(|o| o.op_id);
+        for op in &all_a_ops {
+            b_muts.push(StoreMutation::AppendOp(op.clone()));
+        }
+        store_b.apply_store_mutations(&b_muts).unwrap();
+        let a_ids: BTreeSet<String> = [alpha.id.clone(), beta.id.clone(), gamma.id.clone()]
+            .into_iter()
+            .chain(store_a.list_buffers().unwrap().into_iter().map(|b| b.id))
+            .collect();
+        let b_replicated_active: Vec<String> = store_b
+            .list_buffers()
+            .unwrap()
+            .into_iter()
+            .filter(|b| a_ids.contains(&b.id))
+            .map(|b| b.name)
+            .collect();
+        assert_eq!(b_replicated_active, vec!["beta", "scratch", "alpha"]);
+        let b_gamma_state: String = store_b
+            .conn
+            .query_row("SELECT state FROM buffers WHERE id = ?1", [&gamma.id], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(b_gamma_state, "TRASHED");
+
+        // Now verify MobileReadState (`MNP1` early snapshot + tail ops after cut_seq) converges identically!
+        let mut mobile = MobileReadState::new();
+        let (hdr, body) = decode_mnp1(&store_a.smks, &mnp1_bytes).unwrap();
+        assert!(mobile.install_snapshot(hdr, body));
+        mobile.merge_key_table(&snap_final_a.keys, &store_a.smks);
+
+        let mut tail_ops: Vec<_> = snap_final_a
+            .ops
+            .values()
+            .filter(|o| o.server_seq.is_none())
+            .cloned()
+            .collect();
+        tail_ops.sort_by_key(|o| o.op_id);
+        for (idx, op) in tail_ops.iter().enumerate() {
+            let row = RemoteEnvelopeRow {
+                seq: cut_seq + (idx as i64) + 1,
+                op_id: op.op_id,
+                key_id: op.key_id,
+                device_id: op.device_id.clone(),
+                created_at: op.created_at_ms,
+                envelope: op.envelope.clone(),
+            };
+            mobile.apply_tail_envelope(&row, &store_a.smks).unwrap();
+        }
+
+        let mut mobile_active: Vec<_> = mobile
+            .buffers
+            .keys()
+            .filter_map(|id| mobile.materialize_buffer(*id, &store_a.smks))
+            .filter(|m| m.state == BlockState::Active)
+            .collect();
+        mobile_active.sort_by(|a, b| (a.position.as_bytes(), a.id).cmp(&(b.position.as_bytes(), b.id)));
+        let mobile_names: Vec<String> = mobile_active.into_iter().map(|m| m.name).collect();
+        assert_eq!(mobile_names, vec!["beta", "scratch", "alpha"]);
+
+        let mobile_gamma = mobile
+            .materialize_buffer(BufferId::parse(&gamma.id).unwrap(), &store_a.smks)
+            .unwrap();
+        assert_eq!(mobile_gamma.state, BlockState::Trashed);
+
+        // Revive gamma via `restore_trash` on `b_blk`, stream the resulting tail ops to `MobileReadState`,
+        // and confirm mobile also sees `gamma` revive as ACTIVE with its original name & reordered position!
+        store_a.restore_trash(&b_blk.block_id, "human").unwrap();
+        let snap_revived = store_a.export_engine_snapshot().unwrap();
+        let mut revive_ops: Vec<_> = snap_revived
+            .ops
+            .values()
+            .filter(|o| !snap_final_a.ops.contains_key(&o.op_id))
+            .cloned()
+            .collect();
+        revive_ops.sort_by_key(|o| o.op_id);
+        let base_seq = mobile.last_seq;
+        for (idx, op) in revive_ops.iter().enumerate() {
+            let row = RemoteEnvelopeRow {
+                seq: base_seq + (idx as i64) + 1,
+                op_id: op.op_id,
+                key_id: op.key_id,
+                device_id: op.device_id.clone(),
+                created_at: op.created_at_ms,
+                envelope: op.envelope.clone(),
+            };
+            mobile.apply_tail_envelope(&row, &store_a.smks).unwrap();
+        }
+        let mobile_gamma_revived = mobile
+            .materialize_buffer(BufferId::parse(&gamma.id).unwrap(), &store_a.smks)
+            .unwrap();
+        assert_eq!(mobile_gamma_revived.state, BlockState::Active);
+        assert_eq!(mobile_gamma_revived.name, "gamma");
+        assert_eq!(mobile_gamma_revived.position, moved_gamma.position);
+
+        drop(store_a);
+        drop(store_b);
+        let _ = std::fs::remove_dir_all(&dir_a);
+        let _ = std::fs::remove_dir_all(&dir_b);
+    }
+
+    #[test]
+    fn delete_buffer_refuses_last_active_and_trash_restore_revives_parent_buffer_tier1_and_tier2() {
+        use mynote_core::ids::VkekKid;
+        use mynote_core::vault::{create_vault_header, unlock_vault_with_passphrase};
+
+        let dir = temp_dir("buf_safe_del_restore");
+        let mut store = LocalStore::open(&dir).unwrap();
+
+        // 1. Deleting the sole remaining active buffer ("scratch") is refused.
+        let scratch = store.list_buffers().unwrap().into_iter().next().unwrap();
+        let err = store.delete_buffer(&scratch.id, "human").unwrap_err();
+        assert_eq!(err.code(), ErrorCode::InvalidArgument);
+        assert_eq!(store.list_buffers().unwrap().len(), 1);
+
+        // 2. Setup Vault header + create "notes" buffer containing 1 Tier 1 block and 1 Tier 2 locked block.
+        let rpk = store.recovery_pk().unwrap();
+        let vkek_kid = VkekKid::from_ulid(Ulid::from_parts(1_795_910_000_000, [0x21; 10]));
+        let hdr = create_vault_header(
+            b"vault-pass-125",
+            &rpk,
+            vkek_kid,
+            &[0x31; 32],
+            [0x12; 16],
+            [0x34; 24],
+            [0x45; 32],
+            [0x56; 24],
+            1_795_910_000_000,
+        )
+        .unwrap();
+        store
+            .put_vault_header(1, &rmp_serde::to_vec_named(&hdr).unwrap())
+            .unwrap();
+        let unlocked = unlock_vault_with_passphrase(b"vault-pass-125", &hdr).unwrap();
+
+        let notes = store.create_buffer("notes", None, "human").unwrap();
+        let orig_notes_pos = notes.position.clone();
+        let t1 = store
+            .add_block(
+                &notes.id,
+                "plain note in notes",
+                Some("text"),
+                None,
+                "human",
+                None,
+            )
+            .unwrap();
+        let t2_blk_id = BlockId::from_ulid(Ulid::from_parts(1_795_910_001_000, [0xA1; 10]));
+        let t2_op1 = OpId::from_ulid(Ulid::from_parts(1_795_910_001_001, [0xA2; 10]));
+        let t2_kid = KeyId::from_ulid(Ulid::from_parts(1_795_910_001_002, [0xA3; 10]));
+        let t2_bdek = Zeroizing::new([0x7A; 32]);
+        let t2_mnb1 = encrypt_mnb1(
+            t2_blk_id.as_bytes(),
+            t2_op1,
+            t2_kid,
+            &t2_bdek,
+            "locked secret in notes",
+            [0x8B; 24],
+        )
+        .unwrap();
+        let t2_mnw1 = unlocked
+            .wrap_bdek(t2_kid, t2_blk_id, &t2_bdek, [0x9C; 24])
+            .unwrap();
+        store
+            .add_tier2_block(
+                &t2_blk_id.to_string(),
+                Tier2OpInput {
+                    op_id: &t2_op1.to_string(),
+                    key_id: &t2_kid.to_string(),
+                    mnb1: &t2_mnb1,
+                    mnw1: Some(&t2_mnw1),
+                },
+                &notes.id,
+                "text",
+                None,
+                Some("secret hint"),
+                "human",
+            )
+            .unwrap();
+
+        let notes_before = store
+            .list_buffers()
+            .unwrap()
+            .into_iter()
+            .find(|b| b.id == notes.id)
+            .unwrap();
+        assert_eq!(notes_before.block_count, Some(2));
+
+        // 3. Delete "notes" -> both blocks and buffer move to TRASHED, buffer key gets pending shred mark.
+        let deleted = store.delete_buffer(&notes.id, "human").unwrap();
+        assert_eq!(deleted.block_count, Some(0));
+        let notes_key_id: String = store
+            .conn
+            .query_row("SELECT key_id FROM buffers WHERE id = ?1", [&notes.id], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        let active_buf_marks_before: i64 = store
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM shred_marks WHERE key_id = ?1 AND state IN ('pending_confirm', 'scheduled')",
+                [&notes_key_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(active_buf_marks_before, 1);
+
+        // Now "scratch" is again the last active buffer -> deletion refused.
+        assert_eq!(
+            store.delete_buffer(&scratch.id, "human").unwrap_err().code(),
+            ErrorCode::InvalidArgument
+        );
+
+        // 4. Restore Tier 1 block -> automatically revives "notes" with original name & position and cancels shred mark!
+        let restored_t1 = store.restore_trash(&t1.block_id, "human").unwrap();
+        assert_eq!(restored_t1.buffer_id, notes.id);
+        let revived_notes = store
+            .list_buffers()
+            .unwrap()
+            .into_iter()
+            .find(|b| b.id == notes.id)
+            .expect("notes buffer must be revived to ACTIVE");
+        assert_eq!(revived_notes.name, "notes");
+        assert_eq!(revived_notes.position, orig_notes_pos);
+        assert_eq!(revived_notes.block_count, Some(1));
+        let active_buf_marks_after: i64 = store
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM shred_marks WHERE key_id = ?1 AND state IN ('pending_confirm', 'scheduled')",
+                [&notes_key_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(active_buf_marks_after, 0);
+
+        // 5. Delete "notes" again, then restore Tier 2 locked block -> also revives "notes"!
+        store.delete_buffer(&notes.id, "human").unwrap();
+        assert!(store.list_buffers().unwrap().iter().all(|b| b.id != notes.id));
+        let t2_op2 = OpId::from_ulid(Ulid::from_parts(1_795_910_002_000, [0xA4; 10]));
+        let t2_mnb1_2 = encrypt_mnb1(
+            t2_blk_id.as_bytes(),
+            t2_op2,
+            t2_kid,
+            &t2_bdek,
+            "locked secret in notes",
+            [0x8D; 24],
+        )
+        .unwrap();
+        let restored_t2 = store
+            .restore_trash_tier2(
+                &t2_blk_id.to_string(),
+                Tier2OpInput {
+                    op_id: &t2_op2.to_string(),
+                    key_id: &t2_kid.to_string(),
+                    mnb1: &t2_mnb1_2,
+                    mnw1: None,
+                },
+                "human",
+            )
+            .unwrap();
+        assert_eq!(restored_t2.buffer_id, notes.id);
+        let revived_notes_2 = store
+            .list_buffers()
+            .unwrap()
+            .into_iter()
+            .find(|b| b.id == notes.id)
+            .expect("notes buffer must be revived by restore_trash_tier2");
+        assert_eq!(revived_notes_2.name, "notes");
+        assert_eq!(revived_notes_2.position, orig_notes_pos);
+        assert_eq!(revived_notes_2.block_count, Some(1));
+        assert!(store.get_block(&t2_blk_id.to_string()).unwrap().is_locked);
+
+        // 6. Shred ONLY "notes" buffer key (leaving t1 block trashed & unshredded) -> restoring t1 rehomes into "scratch"!
+        store.delete_buffer(&notes.id, "human").unwrap();
+        let notes_kid = KeyId::parse(&notes_key_id).unwrap();
+        store
+            .apply_store_mutations(&[StoreMutation::ExecuteShred { key_id: notes_kid }])
+            .unwrap();
+        let notes_shred_state: String = store
+            .conn
+            .query_row("SELECT state FROM buffers WHERE id = ?1", [&notes.id], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(notes_shred_state, "SHREDDED");
+
+        let rehomed = store.restore_trash(&t1.block_id, "human").unwrap();
+        assert_eq!(rehomed.buffer_id, scratch.id);
+        let scratch_after = store
+            .list_buffers()
+            .unwrap()
+            .into_iter()
+            .find(|b| b.id == scratch.id)
+            .unwrap();
+        assert_eq!(scratch_after.block_count, Some(1));
+
+        drop(store);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

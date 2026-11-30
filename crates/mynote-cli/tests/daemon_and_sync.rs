@@ -2462,3 +2462,451 @@ timeout_ms = 3000
     daemon.shutdown();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn daemon_buffer_reorder_delete_and_trash_restore_revival_rest_ipc_and_ws() {
+    let dir = temp_dir("daemon_buf_125");
+    let daemon = start_daemon(DaemonConfig {
+        data_dir: dir.clone(),
+        port: 0,
+        enable_cloud_sync: false,
+    })
+    .await
+    .expect("start daemon");
+    let port = daemon.port;
+    let base_ip = format!("http://127.0.0.1:{port}");
+    let base_localhost = format!("http://localhost:{port}");
+    let http = raw_http_client();
+
+    // Authenticate session cookie via LocalIpc one-time ticket.
+    let dir_uds = dir.clone();
+    let ticket_resp = tokio::task::spawn_blocking(move || {
+        try_send_ipc(&dir_uds, &LocalIpcRequest::OpenTicket, Duration::from_secs(3))
+    })
+    .await
+    .unwrap()
+    .unwrap()
+    .expect("daemon IPC reachable");
+    let ticket_path = ticket_resp
+        .url
+        .expect("ticket url")
+        .strip_prefix(&base_localhost)
+        .unwrap()
+        .to_string();
+    let ex_res = http
+        .get(format!("{base_ip}{ticket_path}"))
+        .header(HOST, format!("localhost:{port}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ex_res.status(), StatusCode::SEE_OTHER);
+    let cookie = ex_res
+        .headers()
+        .get("set-cookie")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string();
+
+    // Connect `/v1/local/ws` to observe live `buffers_changed`, `blocks_changed`, and `trash_changed` frames.
+    let mut ws_req = format!("ws://127.0.0.1:{port}/v1/local/ws")
+        .into_client_request()
+        .unwrap();
+    ws_req
+        .headers_mut()
+        .insert(HOST, HeaderValue::from_str(&format!("localhost:{port}")).unwrap());
+    ws_req
+        .headers_mut()
+        .insert(ORIGIN, HeaderValue::from_str(&base_localhost).unwrap());
+    ws_req
+        .headers_mut()
+        .insert(COOKIE, HeaderValue::from_str(&cookie).unwrap());
+    let (mut ws, _) = tokio_tungstenite::connect_async(ws_req).await.unwrap();
+
+    async fn read_ws_until(
+        ws: &mut tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
+        predicate: impl Fn(&[Value]) -> bool,
+    ) -> Vec<Value> {
+        let mut frames = Vec::new();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while !predicate(&frames) {
+            let msg = tokio::time::timeout_at(deadline, ws.next())
+                .await
+                .expect("ws frame timeout")
+                .expect("ws stream open")
+                .expect("ws frame ok");
+            if let Message::Text(txt) = msg {
+                if let Ok(v) = serde_json::from_str::<Value>(&txt) {
+                    frames.push(v);
+                }
+            }
+        }
+        frames
+    }
+
+    // 1. Inspect initial bootstrap buffer + create `alpha` and `beta` + add block to `alpha`.
+    let init_bufs: Value = http
+        .get(format!("{base_ip}/v1/local/buffers"))
+        .header(HOST, format!("localhost:{port}"))
+        .header(COOKIE, &cookie)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let scratch_id = init_bufs["data"][0]["id"].as_str().unwrap().to_string();
+    assert_eq!(init_bufs["data"][0]["block_count"], 0);
+
+    let alpha_res: Value = http
+        .post(format!("{base_ip}/v1/local/buffers"))
+        .header(HOST, format!("localhost:{port}"))
+        .header(ORIGIN, &base_localhost)
+        .header(COOKIE, &cookie)
+        .json(&json!({ "name": "alpha" }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let alpha_id = alpha_res["data"]["id"].as_str().unwrap().to_string();
+    let _ = read_ws_until(&mut ws, |fs| fs.iter().any(|f| f["type"] == "buffers_changed")).await;
+
+    let beta_res: Value = http
+        .post(format!("{base_ip}/v1/local/buffers"))
+        .header(HOST, format!("localhost:{port}"))
+        .header(ORIGIN, &base_localhost)
+        .header(COOKIE, &cookie)
+        .json(&json!({ "name": "beta" }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let beta_id = beta_res["data"]["id"].as_str().unwrap().to_string();
+    let _ = read_ws_until(&mut ws, |fs| fs.iter().any(|f| f["type"] == "buffers_changed")).await;
+
+    let blk_res: Value = http
+        .post(format!("{base_ip}/v1/local/blocks"))
+        .header(HOST, format!("localhost:{port}"))
+        .header(ORIGIN, &base_localhost)
+        .header(COOKIE, &cookie)
+        .json(&json!({ "buffer_id": alpha_id, "lang": "text", "content": "note in alpha" }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let blk_id = blk_res["data"]["id"].as_str().unwrap().to_string();
+    let _ = read_ws_until(&mut ws, |fs| fs.iter().any(|f| f["type"] == "blocks_changed")).await;
+
+    // 2. PATCH `/v1/local/buffers/:id` validation & reorder/rename combinations.
+    let empty_patch = http
+        .patch(format!("{base_ip}/v1/local/buffers/{beta_id}"))
+        .header(HOST, format!("localhost:{port}"))
+        .header(ORIGIN, &base_localhost)
+        .header(COOKIE, &cookie)
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(empty_patch.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        empty_patch.json::<Value>().await.unwrap()["error"]["code"],
+        "INVALID_ARGUMENT"
+    );
+
+    // Move `beta` before `scratch` via `{ before_id }`.
+    let patch_before = http
+        .patch(format!("{base_ip}/v1/local/buffers/{beta_id}"))
+        .header(HOST, format!("localhost:{port}"))
+        .header(ORIGIN, &base_localhost)
+        .header(COOKIE, &cookie)
+        .json(&json!({ "before_id": scratch_id }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(patch_before.status(), StatusCode::OK);
+    let _ = read_ws_until(&mut ws, |fs| {
+        fs.iter().any(|f| {
+            f["type"] == "buffers_changed"
+                && f["upserted"]
+                    .as_array()
+                    .and_then(|a| a.first())
+                    .is_some_and(|b| b["id"] == beta_id)
+        })
+    })
+    .await;
+
+    // Move `beta` after `alpha` via `{ after_id }`.
+    let patch_after = http
+        .patch(format!("{base_ip}/v1/local/buffers/{beta_id}"))
+        .header(HOST, format!("localhost:{port}"))
+        .header(ORIGIN, &base_localhost)
+        .header(COOKIE, &cookie)
+        .json(&json!({ "after_id": alpha_id }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(patch_after.status(), StatusCode::OK);
+    let _ = read_ws_until(&mut ws, |fs| {
+        fs.iter().any(|f| {
+            f["type"] == "buffers_changed"
+                && f["upserted"]
+                    .as_array()
+                    .and_then(|a| a.last())
+                    .is_some_and(|b| b["id"] == beta_id)
+        })
+    })
+    .await;
+
+    // Combined `{ name, before_id }` on `alpha` -> returns `block_count == 1`.
+    let patch_combo = http
+        .patch(format!("{base_ip}/v1/local/buffers/{alpha_id}"))
+        .header(HOST, format!("localhost:{port}"))
+        .header(ORIGIN, &base_localhost)
+        .header(COOKIE, &cookie)
+        .json(&json!({ "name": "alpha-v2", "before_id": scratch_id }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(patch_combo.status(), StatusCode::OK);
+    let combo_j: Value = patch_combo.json().await.unwrap();
+    assert_eq!(combo_j["data"]["name"], "alpha-v2");
+    assert_eq!(combo_j["data"]["block_count"], 1);
+    let _ = read_ws_until(&mut ws, |fs| {
+        fs.iter().any(|f| {
+            f["type"] == "buffers_changed"
+                && f["upserted"]
+                    .as_array()
+                    .and_then(|a| a.first())
+                    .is_some_and(|b| b["name"] == "alpha-v2" && b["block_count"] == 1)
+        })
+    })
+    .await;
+
+    // 3. Live CLI `mynote buf move` routes through running Daemon LocalIpc (`ApplyRequest::MoveBuffer`) and broadcasts WS!
+    let dir_cli = dir.clone();
+    let beta_for_cli = beta_id.clone();
+    let alpha_for_cli = alpha_id.clone();
+    let cli_out = tokio::task::spawn_blocking(move || {
+        Command::new(bin())
+            .arg("--data-dir")
+            .arg(&dir_cli)
+            .args(["buf", "move", &beta_for_cli, "--before", &alpha_for_cli, "--json"])
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    })
+    .await
+    .unwrap();
+    assert_eq!(cli_out.status.code(), Some(0));
+    let cli_j: Value = serde_json::from_slice(&cli_out.stdout).unwrap();
+    assert_eq!(cli_j["ok"], true);
+    assert_eq!(cli_j["data"]["id"], beta_id);
+    let _ = read_ws_until(&mut ws, |fs| {
+        fs.iter().any(|f| {
+            f["type"] == "buffers_changed"
+                && f["upserted"]
+                    .as_array()
+                    .and_then(|a| a.first())
+                    .is_some_and(|b| b["id"] == beta_id)
+        })
+    })
+    .await;
+
+    // 4. DELETE non-last buffer broadcasts `buffers_changed` + `trash_changed`; deleting last buffer returns 400!
+    let del_alpha = http
+        .delete(format!("{base_ip}/v1/local/buffers/{alpha_id}"))
+        .header(HOST, format!("localhost:{port}"))
+        .header(ORIGIN, &base_localhost)
+        .header(COOKIE, &cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(del_alpha.status(), StatusCode::OK);
+    let del_alpha_j: Value = del_alpha.json().await.unwrap();
+    assert_eq!(del_alpha_j["data"]["block_count"], 0);
+    let del_frames = read_ws_until(&mut ws, |fs| {
+        let saw_buf = fs.iter().any(|f| {
+            f["type"] == "buffers_changed"
+                && f["deleted_ids"]
+                    .as_array()
+                    .is_some_and(|d| d.iter().any(|x| x == &alpha_id))
+        });
+        let saw_trash = fs
+            .iter()
+            .any(|f| f["type"] == "trash_changed" && f["count"].as_u64().unwrap_or(0) >= 1);
+        saw_buf && saw_trash
+    })
+    .await;
+    assert!(!del_frames.is_empty());
+
+    let del_beta = http
+        .delete(format!("{base_ip}/v1/local/buffers/{beta_id}"))
+        .header(HOST, format!("localhost:{port}"))
+        .header(ORIGIN, &base_localhost)
+        .header(COOKIE, &cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(del_beta.status(), StatusCode::OK);
+    let _ = read_ws_until(&mut ws, |fs| {
+        fs.iter().any(|f| {
+            f["type"] == "buffers_changed"
+                && f["deleted_ids"]
+                    .as_array()
+                    .is_some_and(|d| d.iter().any(|x| x == &beta_id))
+        })
+    })
+    .await;
+
+    // Now only `scratch` remains -> DELETE returns 400 INVALID_ARGUMENT!
+    let del_last = http
+        .delete(format!("{base_ip}/v1/local/buffers/{scratch_id}"))
+        .header(HOST, format!("localhost:{port}"))
+        .header(ORIGIN, &base_localhost)
+        .header(COOKIE, &cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(del_last.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        del_last.json::<Value>().await.unwrap()["error"]["code"],
+        "INVALID_ARGUMENT"
+    );
+
+    // 5. Restoring trashed block via REST revives `alpha-v2` and broadcasts `buffers_changed` BEFORE `blocks_changed`!
+    let restore_rest = http
+        .post(format!("{base_ip}/v1/local/trash/{blk_id}/restore"))
+        .header(HOST, format!("localhost:{port}"))
+        .header(ORIGIN, &base_localhost)
+        .header(COOKIE, &cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(restore_rest.status(), StatusCode::OK);
+    let restore_rest_j: Value = restore_rest.json().await.unwrap();
+    assert_eq!(restore_rest_j["data"]["buffer_id"], alpha_id);
+
+    let rest_frames = read_ws_until(&mut ws, |fs| {
+        let saw_buf = fs.iter().any(|f| {
+            f["type"] == "buffers_changed"
+                && f["upserted"]
+                    .as_array()
+                    .is_some_and(|a| a.iter().any(|b| b["id"] == alpha_id && b["name"] == "alpha-v2"))
+        });
+        let saw_blk = fs.iter().any(|f| {
+            f["type"] == "blocks_changed"
+                && f["upserted"]
+                    .as_array()
+                    .is_some_and(|a| a.iter().any(|b| b["id"] == blk_id))
+        });
+        saw_buf && saw_blk
+    })
+    .await;
+    let buf_idx = rest_frames
+        .iter()
+        .position(|f| {
+            f["type"] == "buffers_changed"
+                && f["upserted"]
+                    .as_array()
+                    .is_some_and(|a| a.iter().any(|b| b["id"] == alpha_id))
+        })
+        .unwrap();
+    let blk_idx = rest_frames
+        .iter()
+        .position(|f| {
+            f["type"] == "blocks_changed"
+                && f["upserted"]
+                    .as_array()
+                    .is_some_and(|a| a.iter().any(|b| b["id"] == blk_id))
+        })
+        .unwrap();
+    assert!(
+        buf_idx < blk_idx,
+        "buffers_changed ({buf_idx}) must precede blocks_changed ({blk_idx}) when restore revives buffer"
+    );
+
+    // 6. Delete `alpha-v2` again, then restore via live CLI LocalIpc (`ApplyRequest::RestoreTrash`) -> also broadcasts `buffers_changed` before `blocks_changed`!
+    let del_again = http
+        .delete(format!("{base_ip}/v1/local/buffers/{alpha_id}"))
+        .header(HOST, format!("localhost:{port}"))
+        .header(ORIGIN, &base_localhost)
+        .header(COOKIE, &cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(del_again.status(), StatusCode::OK);
+    let _ = read_ws_until(&mut ws, |fs| {
+        fs.iter().any(|f| {
+            f["type"] == "buffers_changed"
+                && f["deleted_ids"]
+                    .as_array()
+                    .is_some_and(|d| d.iter().any(|x| x == &alpha_id))
+        })
+    })
+    .await;
+
+    let dir_cli2 = dir.clone();
+    let blk_for_cli = blk_id.clone();
+    let ipc_restore_out = tokio::task::spawn_blocking(move || {
+        Command::new(bin())
+            .arg("--data-dir")
+            .arg(&dir_cli2)
+            .args(["trash", "restore", &blk_for_cli, "--json"])
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    })
+    .await
+    .unwrap();
+    assert_eq!(ipc_restore_out.status.code(), Some(0));
+    let ipc_frames = read_ws_until(&mut ws, |fs| {
+        let saw_buf = fs.iter().any(|f| {
+            f["type"] == "buffers_changed"
+                && f["upserted"]
+                    .as_array()
+                    .is_some_and(|a| a.iter().any(|b| b["id"] == alpha_id))
+        });
+        let saw_blk = fs.iter().any(|f| {
+            f["type"] == "blocks_changed"
+                && f["upserted"]
+                    .as_array()
+                    .is_some_and(|a| a.iter().any(|b| b["id"] == blk_id))
+        });
+        saw_buf && saw_blk
+    })
+    .await;
+    let ipc_buf_idx = ipc_frames
+        .iter()
+        .position(|f| {
+            f["type"] == "buffers_changed"
+                && f["upserted"]
+                    .as_array()
+                    .is_some_and(|a| a.iter().any(|b| b["id"] == alpha_id))
+        })
+        .unwrap();
+    let ipc_blk_idx = ipc_frames
+        .iter()
+        .position(|f| {
+            f["type"] == "blocks_changed"
+                && f["upserted"]
+                    .as_array()
+                    .is_some_and(|a| a.iter().any(|b| b["id"] == blk_id))
+        })
+        .unwrap();
+    assert!(
+        ipc_buf_idx < ipc_blk_idx,
+        "LocalIpc RestoreTrash must broadcast buffers_changed ({ipc_buf_idx}) before blocks_changed ({ipc_blk_idx})"
+    );
+
+    daemon.shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
+}

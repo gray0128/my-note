@@ -68,7 +68,7 @@ pub enum Commands {
         action: BlockCommand,
     },
 
-    /// List, create, rename, or delete buffers
+    /// List, create, rename, move, or delete buffers
     Buf {
         #[command(subcommand)]
         action: BufCommand,
@@ -404,6 +404,20 @@ pub enum BufCommand {
 
         /// New display name
         new_name: String,
+    },
+
+    /// Reorder a buffer relative to another buffer
+    Move {
+        /// Buffer name or ULID
+        buf: String,
+
+        /// Place after this buffer name or ULID
+        #[arg(long, value_name = "BUF")]
+        after: Option<String>,
+
+        /// Place before this buffer name or ULID
+        #[arg(long, value_name = "BUF")]
+        before: Option<String>,
     },
 
     /// Soft-delete a buffer and its active blocks into trash

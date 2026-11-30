@@ -2238,6 +2238,40 @@ fn handle_buf(
                 OutputMode::Human => println!("renamed buffer {} -> {}", updated.id, updated.name),
             }
         }
+        BufCommand::Move { buf, after, before } => {
+            let moved: mynote_store::store::BufferDto = if let Some(resp) = try_daemon_apply(
+                store.data_dir(),
+                ApplyMeta {
+                    actor: actor.to_string(),
+                    idempotency_key: None,
+                    allow_empty: true,
+                    force: false,
+                },
+                ApplyRequest::MoveBuffer {
+                    buf: buf.clone(),
+                    after: after.clone(),
+                    before: before.clone(),
+                },
+                quiet,
+            )? {
+                serde_json::from_value(resp.data.unwrap_or_default()).map_err(|e| {
+                    CoreError::new(ErrorCode::IntegrityError, e.to_string(), "decode buffer dto")
+                })?
+            } else {
+                store.move_buffer(&buf, after.as_deref(), before.as_deref(), actor)?
+            };
+            match mode {
+                OutputMode::Json | OutputMode::Jsonl => {
+                    emit_json(&moved, store_meta(store, started, None));
+                }
+                OutputMode::Human => {
+                    println!(
+                        "moved buffer {} ({}) to pos={}",
+                        moved.name, moved.id, moved.position
+                    );
+                }
+            }
+        }
         BufCommand::Delete { buf } => {
             let deleted: mynote_store::store::BufferDto = if let Some(resp) = try_daemon_apply(
                 store.data_dir(),

@@ -1217,6 +1217,8 @@ html {
   .onboard-card,
   .modal,
   .modal-card,
+  dialog.buffer-delete-dialog[open],
+  .buf-context-menu,
   .theme-popover,
   .block-overflow-popover,
   .block-plugins-submenu,
@@ -1282,5 +1284,14 @@ html {
   .buf-tab:active,
   .tab-btn:active {
     scale: 1 !important;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  @supports (animation-timeline: scroll()) {
+    .buffer-tabs,
+    .pwa-tabs {
+      animation-duration: auto !important;
+    }
   }
 }

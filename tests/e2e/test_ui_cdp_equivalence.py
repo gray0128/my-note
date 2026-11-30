@@ -340,10 +340,101 @@ def verify_desktop_cdp_equivalence(p) -> None:
         alpha_dom = [x["text"] for x in dom_after_burst if x["id"] == burst_target][0]
         assert alpha_dom == "alpha-rev-9", f"Expected latest burst update 'alpha-rev-9', got {alpha_dom!r}"
         assert_geometry_invariants(page, "desktop-post-burst")
+        print(f"[cdp-ui] 5. High-frequency 25-op WS burst + buffer roundtrip === SQLite ({len(expected_ids)} blocks, 0 console.error) PASS")
+
+        # 5. Issue #125: Many notebooks overflow, fuzzy switcher, reorder, inline rename, safe delete dialog & trash-restore revival
+        for i in range(1, 11):
+            run_cli(tmp, ["--json", "buf", "create", f"nb-{i:02d}"])
+        page.wait_for_function("() => document.querySelectorAll('.buf-tab').length === 12", timeout=10000)
+
+        page.set_viewport_size({"width": 900, "height": 700})
+        page.wait_for_selector('[data-testid="buffers-count-badge"]:not(.hidden)', timeout=5000)
+        assert page.locator('[data-testid="buffers-count-badge"]').inner_text().strip() == "12"
+        page.wait_for_selector('[data-testid="buf-tabs-scroll-next"]:not([hidden])', timeout=5000)
+        assert_geometry_invariants(page, "desktop-900-12-buffers")
+
+        page.click('[data-testid="buf-tabs-scroll-next"]')
+        page.wait_for_function(
+            "() => (document.querySelector('.buffer-tabs')?.scrollLeft || 0) > 0",
+            timeout=5000,
+        )
+        page.wait_for_selector('[data-testid="buf-tabs-scroll-prev"]:not([hidden])', timeout=5000)
+        page.set_viewport_size({"width": 1440, "height": 900})
+
+        cli_bufs_12 = json.loads(run_cli(tmp, ["--json", "buf", "ls"]).stdout)["data"]
+        nb10 = [b for b in cli_bufs_12 if b["name"] == "nb-10"][0]
+        nb10_id = nb10["id"]
+        run_cli(tmp, ["--json", "add", "--buf", nb10_id, "keep-me-nb10"])
+
+        # Open Mod+P switcher -> fuzzy match + highlight -> clear -> move up via button & Alt+ArrowUp -> inline rename
+        page.click('[data-testid="buffers-btn"]')
+        page.wait_for_selector('[data-testid="buffer-filter-input"]', timeout=5000)
+        page.fill('[data-testid="buffer-filter-input"]', "n10")
+        page.wait_for_selector('.modal-row mark.match-hl', timeout=5000)
+        page.fill('[data-testid="buffer-filter-input"]', "")
+        page.wait_for_selector(f'[data-testid="buffer-move-up-{nb10_id}"]', timeout=5000)
+
+        with page.expect_response(lambda r: f"/v1/local/buffers/{nb10_id}" in r.url and r.request.method == "PATCH" and r.status == 200):
+            page.click(f'[data-testid="buffer-move-up-{nb10_id}"]')
+        page.wait_for_function(
+            """() => {
+                const names = Array.from(document.querySelectorAll('.buf-tab')).map(el => el.textContent?.trim() || '');
+                return names.indexOf('nb-10') === names.length - 2;
+            }""",
+            timeout=5000,
+        )
+        cli_names_after_move = [b["name"] for b in json.loads(run_cli(tmp, ["--json", "buf", "ls"]).stdout)["data"]]
+        dom_names_after_move = page.evaluate(
+            "() => Array.from(document.querySelectorAll('.buf-tab')).map(el => el.textContent?.trim() || '')"
+        )
+        assert dom_names_after_move == cli_names_after_move, (
+            f"Reordered DOM tabs {dom_names_after_move} != SQLite {cli_names_after_move}"
+        )
+
+        # Inline rename nb-10 -> nb-ten without window.prompt
+        page.click(f'[data-testid="buffer-rename-{nb10_id}"]')
+        rename_input = page.locator('[data-testid="buffer-rename-input"]')
+        rename_input.wait_for(state="visible", timeout=5000)
+        rename_input.fill("nb-ten")
+        with page.expect_response(lambda r: f"/v1/local/buffers/{nb10_id}" in r.url and r.request.method == "PATCH" and r.status == 200):
+            rename_input.press("Enter")
+        page.wait_for_function(
+            "() => Array.from(document.querySelectorAll('.buf-tab')).some(el => el.textContent?.trim() === 'nb-ten')",
+            timeout=5000,
+        )
+
+        # Delete nb-ten via native <dialog> confirmation -> Cancel focused first -> confirm deletes into Trash
+        page.click(f'[data-testid="buffer-delete-{nb10_id}"]')
+        page.wait_for_selector('dialog.buffer-delete-dialog[open]', timeout=5000)
+        cancel_focused = page.evaluate(
+            "() => document.activeElement?.getAttribute('data-testid') === 'buffer-delete-cancel'"
+        )
+        assert cancel_focused, "Destructive buffer delete dialog must autofocus safe Cancel button"
+        with page.expect_response(lambda r: f"/v1/local/buffers/{nb10_id}" in r.url and r.request.method == "DELETE" and r.status == 200):
+            page.click('[data-testid="buffer-delete-confirm"]')
+        page.wait_for_function(
+            "() => !Array.from(document.querySelectorAll('.buf-tab')).some(el => el.textContent?.trim() === 'nb-ten')",
+            timeout=5000,
+        )
+        page.keyboard.press("Escape")
+
+        # Restore the trashed block from nb-ten -> parent buffer automatically revives in SQLite and live UI!
+        page.click('[data-testid="trash-btn"]')
+        restore_btn = page.locator('.trash-item .trash-item-actions button', has_text="Restore").first
+        restore_btn.wait_for(state="visible", timeout=5000)
+        with page.expect_response(lambda r: "/v1/local/trash/" in r.url and r.url.endswith("/restore") and r.status == 200):
+            restore_btn.click()
+        page.wait_for_function(
+            "() => Array.from(document.querySelectorAll('.buf-tab')).some(el => el.textContent?.trim() === 'nb-ten')",
+            timeout=5000,
+        )
+        cli_names_after_revive = [b["name"] for b in json.loads(run_cli(tmp, ["--json", "buf", "ls"]).stdout)["data"]]
+        assert "nb-ten" in cli_names_after_revive, f"Expected revived buffer nb-ten in SQLite: {cli_names_after_revive}"
+        assert_geometry_invariants(page, "desktop-post-125")
 
         assert console_errors == [], f"Unexpected console.error in Desktop Chromium: {console_errors}"
         assert page_errors == [], f"Unexpected pageerror in Desktop Chromium: {page_errors}"
-        print(f"[cdp-ui] 5. High-frequency 25-op WS burst + buffer roundtrip === SQLite ({len(expected_ids)} blocks, 0 console.error) PASS")
+        print("[cdp-ui] 6. Issue #125 many-notebook overflow, fuzzy switcher, reorder, inline rename, delete dialog & trash-restore revival PASS")
         browser.close()
     finally:
         if daemon.poll() is None:
@@ -399,6 +490,10 @@ def verify_mobile_pwa_webkit_geometry(p) -> None:
 
         long_unbroken = "https://example.com/" + ("very_long_segment_" * 8)
         run_cli(tmp_desk, ["--json", "add", f"Mobile overflow stress: {long_unbroken}"])
+        for i in range(1, 6):
+            run_cli(tmp_desk, ["--json", "buf", "create", f"mob-{i:02d}"])
+        run_cli(tmp_desk, ["--json", "add", "--buf", "mob-05", "Synced mobile note in mob-05"])
+        run_cli(tmp_desk, ["--json", "buf", "move", "mob-05", "--before", "mob-01"])
         run_cli(tmp_desk, ["--json", "sync", "push"])
 
         rc, pair_out = run_pty_cmd(tmp_desk, ["device", "add", "--name", "iPhoneCDP", "--scope", "read"], [])
@@ -433,13 +528,28 @@ def verify_mobile_pwa_webkit_geometry(p) -> None:
         page.fill('[data-testid="pwa-pair-input"]', pair_code)
         page.click('[data-testid="pwa-pair-submit"]')
         page.wait_for_function("() => document.body.innerText.includes('Mobile overflow stress:')", timeout=20000)
+
+        # Verify synced reordered buffer tabs + Mobile PWA >4 notebooks picker modal
+        pwa_tab_names = page.evaluate(
+            "() => Array.from(document.querySelectorAll('.pwa-tabs .tab-btn')).map(el => el.textContent?.trim() || '')"
+        )
+        assert pwa_tab_names.index("mob-05") < pwa_tab_names.index("mob-01"), (
+            f"Expected synced reordered mob-05 before mob-01 in PWA tabs, got {pwa_tab_names}"
+        )
+        page.wait_for_selector('[data-testid="pwa-buffers-picker-btn"]', timeout=5000)
+        page.click('[data-testid="pwa-buffers-picker-btn"]')
+        page.wait_for_selector('[data-testid="pwa-buffers-picker-modal"]', timeout=5000)
+        page.fill('[data-testid="pwa-buffers-picker-input"]', "m5")
+        page.locator('[data-testid="pwa-buffers-picker-modal"] .pwa-picker-row', has_text="mob-05").click()
+        page.wait_for_function("() => document.body.innerText.includes('Synced mobile note in mob-05')", timeout=5000)
+
         assert_geometry_invariants(page, "pwa-390-paired-en")
         page.click('[data-testid="pwa-lang-opt-zh-CN"]')
         assert_geometry_invariants(page, "pwa-390-paired-zh")
 
         assert console_errors == [], f"Unexpected console.error in Mobile WebKit PWA: {console_errors}"
         assert page_errors == [], f"Unexpected pageerror in Mobile WebKit PWA: {page_errors}"
-        print("[cdp-ui] 6. Mobile WebKit PWA 390x844 geometry (Onboard & Paired, EN & zh-CN, long URL wrap, 0 console.error) PASS")
+        print("[cdp-ui] 7. Mobile WebKit PWA 390x844 geometry, synced buffer order & many-notebook picker (EN & zh-CN, 0 console.error) PASS")
         browser.close()
     finally:
         wrangler.terminate()

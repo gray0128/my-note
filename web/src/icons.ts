@@ -21,7 +21,9 @@ export type IconName =
   | "moon"
   | "monitor"
   | "chevron-down"
+  | "chevron-left"
   | "chevron-right"
+  | "grip-vertical"
   | "key"
   | "refresh-cw"
   | "check-circle"
@@ -144,7 +146,16 @@ const ICON_DEFS: Readonly<Record<IconName, readonly SvgPrimitive[]>> = {
     { tag: "line", attrs: { x1: "12", y1: "16", x2: "12", y2: "20" } },
   ],
   "chevron-down": [{ tag: "polyline", attrs: { points: "6 9 12 15 18 9" } }],
+  "chevron-left": [{ tag: "polyline", attrs: { points: "15 18 9 12 15 6" } }],
   "chevron-right": [{ tag: "polyline", attrs: { points: "9 6 15 12 9 18" } }],
+  "grip-vertical": [
+    { tag: "circle", attrs: { cx: "9", cy: "6", r: "1" } },
+    { tag: "circle", attrs: { cx: "15", cy: "6", r: "1" } },
+    { tag: "circle", attrs: { cx: "9", cy: "12", r: "1" } },
+    { tag: "circle", attrs: { cx: "15", cy: "12", r: "1" } },
+    { tag: "circle", attrs: { cx: "9", cy: "18", r: "1" } },
+    { tag: "circle", attrs: { cx: "15", cy: "18", r: "1" } },
+  ],
   key: [
     { tag: "circle", attrs: { cx: "7.5", cy: "15.5", r: "4.5" } },
     { tag: "path", attrs: { d: "m11 12 9-9" } },
