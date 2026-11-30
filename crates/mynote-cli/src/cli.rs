@@ -406,6 +406,20 @@ pub enum BufCommand {
         new_name: String,
     },
 
+    /// Reorder a buffer relative to another buffer
+    Move {
+        /// Buffer name or ULID
+        buf: String,
+
+        /// Place after this buffer name or ULID
+        #[arg(long, value_name = "BUF")]
+        after: Option<String>,
+
+        /// Place before this buffer name or ULID
+        #[arg(long, value_name = "BUF")]
+        before: Option<String>,
+    },
+
     /// Soft-delete a buffer and its active blocks into trash
     Delete {
         /// Buffer name or ULID

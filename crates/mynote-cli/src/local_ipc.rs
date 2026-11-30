@@ -349,6 +349,11 @@ pub enum ApplyRequest {
         buf: String,
         new_name: String,
     },
+    MoveBuffer {
+        buf: String,
+        after: Option<String>,
+        before: Option<String>,
+    },
     DeleteBuffer {
         buf: String,
     },

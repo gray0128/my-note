@@ -1799,6 +1799,7 @@ async fn handle_list_buffers(State(state): State<Arc<DaemonState>>) -> Response 
 struct BufferWriteBody {
     name: Option<String>,
     after_id: Option<String>,
+    before_id: Option<String>,
 }
 
 async fn handle_create_buffer(
@@ -1832,14 +1833,15 @@ async fn handle_patch_buffer(
     AxumPath(id): AxumPath<String>,
     Json(body): Json<BufferWriteBody>,
 ) -> Response {
-    let Some(name) = body.name.filter(|s| !s.trim().is_empty()) else {
-        return core_err_to_response(CoreError::new(
-            ErrorCode::InvalidArgument,
-            "new buffer name is required",
-            "Pass non-empty name",
-        ));
-    };
-    let res = state.store.lock().unwrap().rename_buffer(&id, &name, "human");
+    let res = state.store.lock().unwrap().update_buffer(
+        &id,
+        mynote_store::store::BufferPatch {
+            name: body.name.as_deref(),
+            after_id: body.after_id.as_deref(),
+            before_id: body.before_id.as_deref(),
+        },
+        "human",
+    );
     match res {
         Ok(buf) => {
             state.broadcast_buffers_snapshot(Vec::new());
@@ -2667,6 +2669,9 @@ async fn handle_restore_trash(
     };
     match res {
         Ok(blk) => {
+            if !state.known_buffer_ids.lock().unwrap().contains(&blk.buffer_id) {
+                state.broadcast_buffers_snapshot(Vec::new());
+            }
             state.broadcast_block_upserted(&blk.id);
             state.sync_notify.notify_one();
             ok_json(blk)
@@ -3521,6 +3526,7 @@ fn execute_ipc_apply(state: &Arc<DaemonState>, meta: ApplyMeta, req: ApplyReques
     let mut broadcast_block_up: Option<String> = None;
     let mut broadcast_block_del: Option<String> = None;
     let mut broadcast_bufs: Option<Vec<String>> = None;
+    let mut restored_buffer_id: Option<String> = None;
 
     let result: Result<(serde_json::Value, String, usize), CoreError> = {
         let mut store = state.store.lock().unwrap();
@@ -3699,12 +3705,20 @@ fn execute_ipc_apply(state: &Arc<DaemonState>, meta: ApplyMeta, req: ApplyReques
                         .map_err(|e| CoreError::new(ErrorCode::IntegrityError, e.to_string(), "encode buf"))
                 })
             }
+            ApplyRequest::MoveBuffer { buf, after, before } => store
+                .move_buffer(&buf, after.as_deref(), before.as_deref(), &meta.actor)
+                .and_then(|b| {
+                    broadcast_bufs = Some(Vec::new());
+                    serde_json::to_value(b)
+                        .map_err(|e| CoreError::new(ErrorCode::IntegrityError, e.to_string(), "encode buf"))
+                }),
             ApplyRequest::DeleteBuffer { buf } => store.delete_buffer(&buf, &meta.actor).and_then(|b| {
                 broadcast_bufs = Some(vec![b.id.clone()]);
                 serde_json::to_value(b)
                     .map_err(|e| CoreError::new(ErrorCode::IntegrityError, e.to_string(), "encode buf"))
             }),
             ApplyRequest::RestoreTrash { id } => store.restore_trash(&id, &meta.actor).and_then(|r| {
+                restored_buffer_id = Some(r.buffer_id.clone());
                 broadcast_block_up = Some(r.block_id.clone());
                 serde_json::to_value(r)
                     .map_err(|e| CoreError::new(ErrorCode::IntegrityError, e.to_string(), "encode receipt"))
@@ -3785,6 +3799,11 @@ fn execute_ipc_apply(state: &Arc<DaemonState>, meta: ApplyMeta, req: ApplyReques
 
     match result {
         Ok((data, sync_state, pending)) => {
+            if let Some(ref bid) = restored_buffer_id {
+                if !state.known_buffer_ids.lock().unwrap().contains(bid) {
+                    broadcast_bufs = Some(Vec::new());
+                }
+            }
             if let Some(dels) = broadcast_bufs {
                 state.broadcast_buffers_snapshot(dels);
             }

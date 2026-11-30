@@ -1265,3 +1265,120 @@ fn time_travel_cli_history_dry_run_undo_actor_shredded_and_conflict() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn buf_move_block_count_last_delete_protection_and_trash_restore_revival_offline() {
+    let dir = temp_dir("buf_move_cli");
+
+    // 1. Fresh store has single "scratch" buffer with block_count == 0; deleting last buffer exits 2 INVALID_ARGUMENT.
+    let ls0 = run_cli(&dir, &["buf", "ls", "--json"], None);
+    assert_eq!(ls0.status.code(), Some(0));
+    let ls0_j = parse_single_json_stdout(&ls0);
+    let bufs0 = ls0_j["data"].as_array().unwrap();
+    assert_eq!(bufs0.len(), 1);
+    assert_eq!(bufs0[0]["name"], "scratch");
+    assert_eq!(bufs0[0]["block_count"], 0);
+
+    let del_last = run_cli(&dir, &["buf", "delete", "scratch", "--json"], None);
+    assert_eq!(del_last.status.code(), Some(2));
+    assert_eq!(
+        parse_single_json_stdout(&del_last)["error"]["code"],
+        "INVALID_ARGUMENT"
+    );
+
+    // 2. Create alpha and beta, add blocks, check block_count in `buf ls --json`.
+    let alpha_j = parse_single_json_stdout(&run_cli(&dir, &["buf", "create", "alpha", "--json"], None));
+    assert_eq!(alpha_j["data"]["block_count"], 0);
+    let alpha_id = alpha_j["data"]["id"].as_str().unwrap().to_string();
+    let beta_j = parse_single_json_stdout(&run_cli(&dir, &["buf", "create", "beta", "--json"], None));
+    let beta_id = beta_j["data"]["id"].as_str().unwrap().to_string();
+
+    let blk_j = parse_single_json_stdout(&run_cli(
+        &dir,
+        &["add", "block inside alpha", "--buf", &alpha_id, "--json"],
+        None,
+    ));
+    let blk_id = blk_j["data"]["block_id"].as_str().unwrap().to_string();
+
+    // 3. Reorder via `mynote buf move` (`--before` with --json, `--after` with human output).
+    let mv_before = run_cli(
+        &dir,
+        &["buf", "move", &beta_id, "--before", "scratch", "--json"],
+        None,
+    );
+    assert_eq!(mv_before.status.code(), Some(0));
+    let mv_before_j = parse_single_json_stdout(&mv_before);
+    assert_eq!(mv_before_j["data"]["name"], "beta");
+    assert_eq!(mv_before_j["data"]["block_count"], 0);
+
+    let ls1_j = parse_single_json_stdout(&run_cli(&dir, &["buf", "ls", "--json"], None));
+    let names1: Vec<(&str, u64)> = ls1_j["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|b| (b["name"].as_str().unwrap(), b["block_count"].as_u64().unwrap()))
+        .collect();
+    assert_eq!(names1, vec![("beta", 0), ("scratch", 0), ("alpha", 1)]);
+
+    let mv_human = run_cli(&dir, &["buf", "move", "alpha", "--after", "beta"], None);
+    assert_eq!(mv_human.status.code(), Some(0));
+    let mv_human_out = String::from_utf8(mv_human.stdout).unwrap();
+    assert!(
+        mv_human_out.starts_with(&format!("moved buffer alpha ({alpha_id}) to pos=")),
+        "unexpected human output: {mv_human_out}"
+    );
+
+    let ls2_j = parse_single_json_stdout(&run_cli(&dir, &["buf", "ls", "--json"], None));
+    let names2: Vec<&str> = ls2_j["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|b| b["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names2, vec!["beta", "alpha", "scratch"]);
+
+    // 4. Invalid move invocations return exit 2 INVALID_ARGUMENT.
+    for bad_args in [
+        vec!["buf", "move", "alpha", "--json"],
+        vec!["buf", "move", "alpha", "--after", "alpha", "--json"],
+        vec![
+            "buf", "move", "beta", "--after", "scratch", "--before", "alpha", "--json",
+        ],
+    ] {
+        let out = run_cli(&dir, &bad_args, None);
+        assert_eq!(out.status.code(), Some(2), "expected exit 2 for {bad_args:?}");
+        assert_eq!(
+            parse_single_json_stdout(&out)["error"]["code"],
+            "INVALID_ARGUMENT"
+        );
+    }
+
+    // 5. Delete alpha -> succeeds (block_count == 0); restoring its block revives alpha in its exact position!
+    let del_alpha = run_cli(&dir, &["buf", "delete", &alpha_id, "--json"], None);
+    assert_eq!(del_alpha.status.code(), Some(0));
+    assert_eq!(parse_single_json_stdout(&del_alpha)["data"]["block_count"], 0);
+
+    let ls3_j = parse_single_json_stdout(&run_cli(&dir, &["buf", "ls", "--json"], None));
+    let names3: Vec<&str> = ls3_j["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|b| b["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names3, vec!["beta", "scratch"]);
+
+    let restore = run_cli(&dir, &["trash", "restore", &blk_id, "--json"], None);
+    assert_eq!(restore.status.code(), Some(0));
+    assert_eq!(parse_single_json_stdout(&restore)["data"]["buffer_id"], alpha_id);
+
+    let ls4_j = parse_single_json_stdout(&run_cli(&dir, &["buf", "ls", "--json"], None));
+    let names4: Vec<(&str, u64)> = ls4_j["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|b| (b["name"].as_str().unwrap(), b["block_count"].as_u64().unwrap()))
+        .collect();
+    assert_eq!(names4, vec![("beta", 0), ("alpha", 1), ("scratch", 0)]);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
