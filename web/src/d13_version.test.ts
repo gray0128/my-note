@@ -234,8 +234,8 @@ describe("D13: Client Version Negotiation, 426 Hard Gate, Upgrade Command Helper
   });
 
   it("1. SemVer comparison & getPlatformUpgradeCommand match Section 1 & Section 4 of the D13 contract", () => {
-    expect(CLIENT_VERSION).toBe("0.6.3");
-    expect(PWA_CLIENT_VERSION).toBe("0.6.3");
+    expect(CLIENT_VERSION).toBe("0.6.4");
+    expect(PWA_CLIENT_VERSION).toBe("0.6.4");
 
     expect(getPlatformUpgradeCommand("macos")).toBe(
       "curl -fsSL https://raw.githubusercontent.com/gray0128/my-note/main/deploy/install.sh | sh",
@@ -345,7 +345,7 @@ describe("D13: Client Version Negotiation, 426 Hard Gate, Upgrade Command Helper
 
     expect(seenCalls.length).toBe(6);
     for (const c of seenCalls) {
-      expect(c.headers.get("X-MyNote-Client-Version")).toBe("0.6.3");
+      expect(c.headers.get("X-MyNote-Client-Version")).toBe("0.6.4");
       expect(c.redirect).toBe("manual");
     }
   });
@@ -666,7 +666,7 @@ describe("D13: Client Version Negotiation, 426 Hard Gate, Upgrade Command Helper
     vi.spyOn(globalThis, "fetch").mockImplementation(async (_input, init) => {
       fetchCalls += 1;
       const h = new Headers(init?.headers);
-      expect(h.get("X-MyNote-Client-Version")).toBe("0.6.3");
+      expect(h.get("X-MyNote-Client-Version")).toBe("0.6.4");
       return new Response(
         JSON.stringify({
           ok: false,
@@ -815,10 +815,10 @@ describe("D13: Client Version Negotiation, 426 Hard Gate, Upgrade Command Helper
     expect(sentRequests.length).toBe(2);
     expect(sentRequests[0]?.url).toBe("https://sync.example.com/v1/clip");
     expect(sentRequests[0]?.method).toBe("POST");
-    expect(sentRequests[0]?.headers["X-MyNote-Client-Version"]).toBe("0.6.3");
+    expect(sentRequests[0]?.headers["X-MyNote-Client-Version"]).toBe("0.6.4");
 
     expect(sentRequests[1]?.url).toBe("https://sync.example.com/v1/clip/blob");
     expect(sentRequests[1]?.method).toBe("PUT");
-    expect(sentRequests[1]?.headers["X-MyNote-Client-Version"]).toBe("0.6.3");
+    expect(sentRequests[1]?.headers["X-MyNote-Client-Version"]).toBe("0.6.4");
   });
 });
