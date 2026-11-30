@@ -11,6 +11,12 @@ export interface BufferTabsOptions {
   readonly onOverflowChange?: (overflowing: boolean) => void;
 }
 
+type ScrollIntoViewWithContainer = ScrollIntoViewOptions & {
+  container?: "all" | "nearest";
+};
+
+let nextContextMenuInstanceId = 0;
+
 function supportsScrollTimeline(): boolean {
   return (
     typeof CSS !== "undefined" &&
@@ -19,10 +25,6 @@ function supportsScrollTimeline(): boolean {
   );
 }
 
-/**
- * Topbar horizontal notebook tab strip with scrollability fades, overflow chevron controls,
- * mouse-wheel horizontal scrolling, drag-and-drop reordering, and right-click context menu.
- */
 export class BufferTabsController {
   public readonly element: HTMLDivElement;
   public readonly contextMenuEl: HTMLDivElement;
@@ -30,6 +32,7 @@ export class BufferTabsController {
   private readonly prevBtnEl: HTMLButtonElement;
   private readonly navEl: HTMLElement;
   private readonly nextBtnEl: HTMLButtonElement;
+  private readonly ctxInstanceId: string;
 
   private buffers: BufferDto[] = [];
   private lastActiveBufferId: string | null = null;
@@ -43,11 +46,9 @@ export class BufferTabsController {
   private ctxStyleSheet: CSSStyleSheet | null = null;
 
   private resizeObserver: ResizeObserver | null = null;
-  private edgeObserver: IntersectionObserver | null = null;
-  private observedFirstEl: Element | null = null;
-  private observedLastEl: Element | null = null;
 
   constructor(private readonly opts: BufferTabsOptions) {
+    this.ctxInstanceId = `mn-ctx-${++nextContextMenuInstanceId}`;
     this.element = document.createElement("div");
     this.element.className = "buffer-tabs-wrap";
 
@@ -82,6 +83,7 @@ export class BufferTabsController {
     this.contextMenuEl = document.createElement("div");
     this.contextMenuEl.className = "buf-context-menu hidden";
     this.contextMenuEl.dataset.testid = "buf-context-menu";
+    this.contextMenuEl.dataset.ctxId = this.ctxInstanceId;
     this.contextMenuEl.setAttribute("role", "menu");
     this.contextMenuEl.setAttribute("aria-label", t("buffer.contextMenuAria"));
     this.contextMenuEl.addEventListener("keydown", this.onContextMenuKeyDown);
@@ -142,7 +144,6 @@ export class BufferTabsController {
         activeBtn = btn;
       }
 
-      // Keep exact `.buf-tab` textContent === buf.name (no counts/icons/symbols inside tab)
       const label = document.createElement("span");
       label.className = "buf-tab-label";
       label.textContent = buf.name;
@@ -160,8 +161,6 @@ export class BufferTabsController {
       this.bindTabDragEvents(btn, buf);
       this.navEl.appendChild(btn);
     }
-
-    this.rebindEdgeObserver();
 
     if (activeBtn && (activeBufferId !== prevActive || prevActive === null)) {
       this.scrollActiveTabIntoView(activeBtn);
@@ -210,34 +209,26 @@ export class BufferTabsController {
     this.closeContextMenu();
     this.resizeObserver?.disconnect();
     this.resizeObserver = null;
-    this.edgeObserver?.disconnect();
-    this.edgeObserver = null;
-    this.observedFirstEl = null;
-    this.observedLastEl = null;
     this.navEl.removeEventListener("scroll", this.onNavScroll);
     this.navEl.removeEventListener("wheel", this.onNavWheel);
     document.removeEventListener("pointerdown", this.onDocumentPointerDown, true);
     window.removeEventListener("blur", this.onWindowBlur);
     window.removeEventListener("resize", this.onWindowResize);
     if (this.ctxStyleSheet && typeof document !== "undefined" && "adoptedStyleSheets" in document) {
-      try {
-        document.adoptedStyleSheets = Array.from(document.adoptedStyleSheets).filter(
-          (sheet) => sheet !== this.ctxStyleSheet,
-        );
-      } catch {
-        // ignore non-writable adoptedStyleSheets shims
-      }
+      document.adoptedStyleSheets = Array.from(document.adoptedStyleSheets).filter(
+        (sheet) => sheet !== this.ctxStyleSheet,
+      );
       this.ctxStyleSheet = null;
     }
   }
 
   private scrollActiveTabIntoView(tabEl: HTMLButtonElement): void {
     if (typeof tabEl.scrollIntoView !== "function") return;
-    const opts = {
+    const opts: ScrollIntoViewWithContainer = {
       block: "nearest",
       inline: "nearest",
       container: "nearest",
-    } as ScrollIntoViewOptions;
+    };
     tabEl.scrollIntoView(opts);
   }
 
@@ -245,51 +236,11 @@ export class BufferTabsController {
     const step = Math.max(120, Math.round((this.navEl.clientWidth || 240) * 0.65));
     const delta = dir * step;
     if (typeof this.navEl.scrollBy === "function") {
-      try {
-        this.navEl.scrollBy({ left: delta, behavior: "smooth" });
-      } catch {
-        this.navEl.scrollLeft += delta;
-      }
+      this.navEl.scrollBy({ left: delta, behavior: "smooth" });
     } else {
       this.navEl.scrollLeft += delta;
     }
     this.updateScrollIndicators();
-  }
-
-  private rebindEdgeObserver(): void {
-    this.edgeObserver?.disconnect();
-    this.edgeObserver = null;
-    this.observedFirstEl = null;
-    this.observedLastEl = null;
-
-    if (supportsScrollTimeline() || typeof IntersectionObserver !== "function") {
-      return;
-    }
-    const first = this.navEl.firstElementChild;
-    const last = this.navEl.lastElementChild;
-    if (!first || !last) {
-      this.navEl.classList.remove("more-start", "more-end");
-      return;
-    }
-    this.observedFirstEl = first;
-    this.observedLastEl = last;
-    this.edgeObserver = new IntersectionObserver(
-      (entries) => {
-        for (const entry of entries) {
-          if (entry.target === this.observedFirstEl) {
-            this.navEl.classList.toggle("more-start", entry.intersectionRatio < 1);
-          }
-          if (entry.target === this.observedLastEl) {
-            this.navEl.classList.toggle("more-end", entry.intersectionRatio < 1);
-          }
-        }
-      },
-      { root: this.navEl, threshold: 1, rootMargin: "1px" },
-    );
-    this.edgeObserver.observe(first);
-    if (last !== first) {
-      this.edgeObserver.observe(last);
-    }
   }
 
   private computeDropSide(targetBtn: HTMLButtonElement, movingId: string, targetId: string, clientX: number): "before" | "after" {
@@ -338,11 +289,7 @@ export class BufferTabsController {
       btn.classList.add("is-dragging");
       if (ev.dataTransfer) {
         ev.dataTransfer.effectAllowed = "move";
-        try {
-          ev.dataTransfer.setData("text/plain", buf.id);
-        } catch {
-          // ignore synthetic DragEvent without mutable dataTransfer
-        }
+        ev.dataTransfer.setData("text/plain", buf.id);
       }
     });
 
@@ -425,11 +372,9 @@ export class BufferTabsController {
     const y = Math.max(8, Math.min(vh - menuH - 8, Math.round(clientY)));
     const sheet = this.ensureContextStyleSheet();
     if (sheet) {
-      try {
-        sheet.replaceSync(`.buf-context-menu { --ctx-x: ${x}px; --ctx-y: ${y}px; }`);
-      } catch {
-        // ignore environments where replaceSync fails
-      }
+      sheet.replaceSync(
+        `.buf-context-menu[data-ctx-id="${this.ctxInstanceId}"] { --ctx-x: ${x}px; --ctx-y: ${y}px; }`,
+      );
     }
   }
 

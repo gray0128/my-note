@@ -1532,8 +1532,6 @@ body {
   font-weight: 500;
 }
 
-/* ---------- Modals & Buffers ⌘P Quick Switcher ---------- */
-
 .modal-backdrop {
   position: fixed;
   inset: 0;
@@ -1816,7 +1814,6 @@ body {
   gap: 4px;
 }
 
-/* Native <dialog> scroll containment & destructive delete confirmation */
 dialog:modal {
   overscroll-behavior: contain;
 }

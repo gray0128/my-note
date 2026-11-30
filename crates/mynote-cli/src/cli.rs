@@ -68,7 +68,7 @@ pub enum Commands {
         action: BlockCommand,
     },
 
-    /// List, create, rename, or delete buffers
+    /// List, create, rename, move, or delete buffers
     Buf {
         #[command(subcommand)]
         action: BufCommand,

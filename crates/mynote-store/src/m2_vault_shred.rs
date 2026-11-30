@@ -1275,7 +1275,7 @@ impl LocalStore {
         }
 
         let mat = self.with_savepoint("restore_trash_tier2", |this| {
-            let (rehomed_buf_id, _) = this.ensure_parent_buffer_active_for_restore(orig_buf_id, actor)?;
+            let rehomed_buf_id = this.ensure_parent_buffer_active_for_restore(orig_buf_id, actor)?;
 
             let parents = this.current_entity_leaves(EntityType::Block, &blk_id.to_string())?;
             let now = now_ms();

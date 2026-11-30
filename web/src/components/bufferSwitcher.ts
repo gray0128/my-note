@@ -37,10 +37,6 @@ function isPointerOutsideRect(ev: PointerEvent, rect: DOMRect): boolean {
   return ev.clientX < rect.left || ev.clientX > rect.right || ev.clientY < rect.top || ev.clientY > rect.bottom;
 }
 
-/**
- * Desktop `Mod+P` Notebook Quick Switcher + inline rename + drag/button/keyboard reorder
- * + native `<dialog>` destructive confirmation modal.
- */
 export class BufferSwitcherController {
   public readonly backdropEl: HTMLDivElement;
   public readonly deleteDialogEl: HTMLDialogElement;
@@ -69,7 +65,6 @@ export class BufferSwitcherController {
   private deletePointerDownOutside = false;
 
   constructor(private readonly opts: BufferSwitcherOptions) {
-    // 1. Quick Switcher modal shell
     this.backdropEl = document.createElement("div");
     this.backdropEl.className = "modal-backdrop hidden";
     this.backdropEl.addEventListener("click", (ev) => {
@@ -125,7 +120,7 @@ export class BufferSwitcherController {
     this.modalEl.append(filterRow, this.listEl, this.footerEl);
     this.backdropEl.appendChild(this.modalEl);
 
-    // 2. Native <dialog> delete confirmation (no role="dialog" or aria-modal per native modal spec)
+    // Native <dialog> implicitly exposes role="dialog" and aria-modal="true" via showModal() (W3C HTML-AAM)
     this.deleteDialogEl = document.createElement("dialog");
     this.deleteDialogEl.className = "buffer-delete-dialog";
     this.deleteDialogEl.dataset.testid = "buffer-delete-dialog";
@@ -146,7 +141,6 @@ export class BufferSwitcherController {
     this.deleteCancelBtnEl.type = "button";
     this.deleteCancelBtnEl.className = "btn";
     this.deleteCancelBtnEl.autofocus = true;
-    this.deleteCancelBtnEl.setAttribute("autofocus", "");
     this.deleteCancelBtnEl.dataset.testid = "buffer-delete-cancel";
     this.deleteCancelBtnEl.textContent = t("common.cancel");
     this.deleteCancelBtnEl.addEventListener("click", () => this.closeDeleteDialog("cancel"));
@@ -232,11 +226,15 @@ export class BufferSwitcherController {
       this.deleteDialogEl.close(returnValue);
     } else {
       this.deleteDialogEl.removeAttribute("open");
-      this.deleteDialogEl.returnValue = "";
-      this.pendingDeleteBuffer = null;
-      this.deleteConfirmBtnEl.disabled = false;
-      this.deletePointerDownOutside = false;
+      this.resetDeleteDialogState();
     }
+  }
+
+  private resetDeleteDialogState(): void {
+    this.deleteDialogEl.returnValue = "";
+    this.pendingDeleteBuffer = null;
+    this.deleteConfirmBtnEl.disabled = false;
+    this.deletePointerDownOutside = false;
   }
 
   public render(): void {
@@ -288,10 +286,7 @@ export class BufferSwitcherController {
 
   private bindDeleteDialogEvents(): void {
     this.deleteDialogEl.addEventListener("close", () => {
-      this.deleteDialogEl.returnValue = "";
-      this.pendingDeleteBuffer = null;
-      this.deleteConfirmBtnEl.disabled = false;
-      this.deletePointerDownOutside = false;
+      this.resetDeleteDialogState();
     });
 
     if (typeof HTMLDialogElement === "undefined" || !("closedBy" in HTMLDialogElement.prototype)) {
@@ -752,11 +747,7 @@ export class BufferSwitcherController {
       row.classList.add("is-dragging");
       if (ev.dataTransfer) {
         ev.dataTransfer.effectAllowed = "move";
-        try {
-          ev.dataTransfer.setData("text/plain", buf.id);
-        } catch {
-          // ignore synthetic DragEvent without mutable dataTransfer
-        }
+        ev.dataTransfer.setData("text/plain", buf.id);
       }
     });
 

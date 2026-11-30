@@ -229,7 +229,7 @@ export class MobilePwaApp {
   private themeMenu!: ThemeMenuHandle;
   private localeSwitch!: LocaleSwitchHandle;
   private unsubLocale: (() => void) | null = null;
-  private pwaTabsObserver: IntersectionObserver | null = null;
+  private pwaTabsObserver: ResizeObserver | null = null;
   private pwaTabsLastActiveId: string | null = null;
 
   private headerEl!: HTMLElement;
@@ -1418,26 +1418,9 @@ export class MobilePwaApp {
             tabs.classList.toggle("more-end", hasOverflow && tabs.scrollLeft < maxScroll - 1);
           };
           tabs.addEventListener("scroll", syncEdgeFades, { passive: true });
-          const firstChild = tabs.firstElementChild;
-          const lastChild = tabs.lastElementChild;
-          if (typeof IntersectionObserver === "function" && firstChild && lastChild) {
-            this.pwaTabsObserver = new IntersectionObserver(
-              (entries) => {
-                for (const entry of entries) {
-                  if (entry.target === firstChild) {
-                    tabs.classList.toggle("more-start", entry.intersectionRatio < 1);
-                  }
-                  if (entry.target === lastChild) {
-                    tabs.classList.toggle("more-end", entry.intersectionRatio < 1);
-                  }
-                }
-              },
-              { root: tabs, threshold: 1, rootMargin: "1px" },
-            );
-            this.pwaTabsObserver.observe(firstChild);
-            if (lastChild !== firstChild) {
-              this.pwaTabsObserver.observe(lastChild);
-            }
+          if (typeof ResizeObserver === "function") {
+            this.pwaTabsObserver = new ResizeObserver(syncEdgeFades);
+            this.pwaTabsObserver.observe(tabs);
           }
           syncEdgeFades();
         }
@@ -1464,11 +1447,12 @@ export class MobilePwaApp {
         if (activeTabBtn && this.activeBufferId !== this.pwaTabsLastActiveId) {
           this.pwaTabsLastActiveId = this.activeBufferId;
           if (typeof activeTabBtn.scrollIntoView === "function") {
-            activeTabBtn.scrollIntoView({
+            const opts: ScrollIntoViewOptions & { container?: "all" | "nearest" } = {
               block: "nearest",
               inline: "nearest",
               container: "nearest",
-            } as ScrollIntoViewOptions);
+            };
+            activeTabBtn.scrollIntoView(opts);
           }
         }
 

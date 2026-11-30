@@ -132,7 +132,6 @@ export class MyNoteApp {
   private pluginHost: DesktopPluginHost;
   private pluginViewModal: PluginViewModalController;
   private vaultFieldSeq = 0;
-  private knownBufferBlockCounts = new Map<string, number>();
   private disconnectWs: (() => void) | null = null;
   private toastTimer: number | null = null;
   private themeMenu!: ThemeMenuHandle;
@@ -750,7 +749,7 @@ export class MyNoteApp {
       onBlockPromoted: (blk) => {
         if (blk.buffer_id === this.activeBufferId) {
           this.stream.upsertBlocks([blk], [], this.activeBufferId);
-          this.knownBufferBlockCounts.set(this.activeBufferId, this.stream.getBlocks().length);
+          this.syncActiveBufferBlockCount(this.activeBufferId, this.stream.getBlocks().length);
         }
       },
       onFeedback: (msg, isError) => this.showToast(msg, isError),
@@ -785,11 +784,10 @@ export class MyNoteApp {
     workspaceMain.append(this.findBarEl, streamEl);
     workspace.append(workspaceMain, this.trashDrawerEl, this.historyDrawerEl, this.clipDrawer.element);
 
-    // Buffer Switcher modal (Quick Switcher ⌘P + inline rename + drag/keyboard reorder + native <dialog> delete confirm)
     this.bufferSwitcher = new BufferSwitcherController({
       getBuffers: () => this.buffers,
       getActiveBufferId: () => this.activeBufferId,
-      getBlockCount: (buf) => this.getBufferBlockCount(buf),
+      getBlockCount: (buf) => buf.block_count,
       onSelectBuffer: (bufferId) => this.switchBuffer(bufferId),
       onCreateBuffer: (name) => this.createBufferByName(name),
       onRenameBuffer: (bufferId, name) => this.renameBuffer(bufferId, name),
@@ -1289,7 +1287,6 @@ export class MyNoteApp {
   private async reloadAfterSpaceOnboarding(joinedSyncUrl?: string): Promise<void> {
     this.lockVaultNow({ skipFlush: true, silent: true });
     const boot = await this.api.bootstrap();
-    this.knownBufferBlockCounts.clear();
     this.setBuffers(boot.buffers);
     this.activeBufferId = boot.initial_buffer_id ?? this.buffers[0]?.id ?? null;
     this.syncStatus = this.hydrateBootSyncStatus(boot);
@@ -1303,9 +1300,7 @@ export class MyNoteApp {
     }
     this.vaultHeader = boot.vault_header ?? null;
     this.recoveryPkB64 = boot.recovery_pk_b64 ?? null;
-    if (this.activeBufferId) {
-      this.knownBufferBlockCounts.set(this.activeBufferId, boot.blocks.length);
-    }
+    this.syncActiveBufferBlockCount(this.activeBufferId, boot.blocks.length);
     this.alerts.delete("DEVICE_REVOKED");
     this.updateAlertsFromStatus(this.syncStatus);
     this.renderBuffers();
@@ -1320,10 +1315,7 @@ export class MyNoteApp {
   private setBuffers(list: readonly BufferDto[]): void {
     const byId = new Map<string, BufferDto>();
     for (const b of list) {
-      byId.set(b.id, b);
-      if (b.block_count !== undefined) {
-        this.knownBufferBlockCounts.set(b.id, b.block_count);
-      }
+      byId.set(b.id, { ...b });
     }
     this.buffers = [...byId.values()].sort((a, b) =>
       a.position < b.position ? -1 : a.position > b.position ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0,
@@ -1332,9 +1324,6 @@ export class MyNoteApp {
 
   private upsertBuffers(upserted: readonly BufferDto[], deletedIds: readonly string[] = []): void {
     const del = new Set(deletedIds);
-    for (const id of del) {
-      this.knownBufferBlockCounts.delete(id);
-    }
     const byId = new Map<string, BufferDto>();
     for (const b of this.buffers) {
       if (!del.has(b.id)) byId.set(b.id, b);
@@ -1345,11 +1334,8 @@ export class MyNoteApp {
       const merged =
         u.block_count === undefined && prev?.block_count !== undefined
           ? { ...u, block_count: prev.block_count }
-          : u;
+          : { ...u };
       byId.set(u.id, merged);
-      if (merged.block_count !== undefined) {
-        this.knownBufferBlockCounts.set(u.id, merged.block_count);
-      }
     }
     this.buffers = [...byId.values()].sort((a, b) =>
       a.position < b.position ? -1 : a.position > b.position ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0,
@@ -1358,15 +1344,10 @@ export class MyNoteApp {
 
   private syncActiveBufferBlockCount(bufferId: string | null, count: number): void {
     if (!bufferId) return;
-    this.knownBufferBlockCounts.set(bufferId, count);
     const target = this.buffers.find((b) => b.id === bufferId);
     if (target) {
       target.block_count = count;
     }
-  }
-
-  private getBufferBlockCount(buf: BufferDto): number | undefined {
-    return this.knownBufferBlockCounts.get(buf.id) ?? buf.block_count;
   }
 
   private updateSwitcherCountBadge(): void {
@@ -1875,13 +1856,11 @@ export class MyNoteApp {
             .map((b) => b.id),
           this.activeBufferId,
         );
-        this.knownBufferBlockCounts.set(this.activeBufferId, this.stream.getBlocks().length);
+        this.syncActiveBufferBlockCount(this.activeBufferId, this.stream.getBlocks().length);
       } else {
         this.activeBufferId = boot.initial_buffer_id ?? boot.buffers[0]?.id ?? null;
         this.stream.setBlocks(boot.blocks);
-        if (this.activeBufferId) {
-          this.knownBufferBlockCounts.set(this.activeBufferId, boot.blocks.length);
-        }
+        this.syncActiveBufferBlockCount(this.activeBufferId, boot.blocks.length);
       }
       this.decryptVisibleLockedBlocks();
       this.renderBuffers();
@@ -1895,9 +1874,7 @@ export class MyNoteApp {
   private handleWsFrame(frame: LocalWsFrame): void {
     if (frame.type === "blocks_changed") {
       this.stream.upsertBlocks(frame.upserted, frame.deleted_ids, this.activeBufferId);
-      if (this.activeBufferId) {
-        this.knownBufferBlockCounts.set(this.activeBufferId, this.stream.getBlocks().length);
-      }
+      this.syncActiveBufferBlockCount(this.activeBufferId, this.stream.getBlocks().length);
       if (this.isVaultUnlocked()) {
         this.decryptVisibleLockedBlocks();
       }
@@ -2038,7 +2015,7 @@ export class MyNoteApp {
       this.closeHistoryDrawer();
       this.renderBuffers();
       this.stream.setBlocks(blocks);
-      this.knownBufferBlockCounts.set(bufferId, blocks.length);
+      this.syncActiveBufferBlockCount(bufferId, blocks.length);
       if (this.isVaultUnlocked()) {
         this.decryptVisibleLockedBlocks();
       }
@@ -2058,7 +2035,7 @@ export class MyNoteApp {
         fast_sync: true,
       });
       this.stream.upsertBlocks([created], [], this.activeBufferId);
-      this.knownBufferBlockCounts.set(this.activeBufferId, this.stream.getBlocks().length);
+      this.syncActiveBufferBlockCount(this.activeBufferId, this.stream.getBlocks().length);
       this.stream.focusBlock(created.id, 0);
     } catch (e) {
       this.handleErr(e);
@@ -2434,9 +2411,7 @@ export class MyNoteApp {
         this.closeHistoryDrawer();
       }
       this.stream.upsertBlocks([], [cur.id], this.activeBufferId);
-      if (this.activeBufferId) {
-        this.knownBufferBlockCounts.set(this.activeBufferId, this.stream.getBlocks().length);
-      }
+      this.syncActiveBufferBlockCount(this.activeBufferId, this.stream.getBlocks().length);
       this.showToast(t("block.toastMovedToTrash"));
       await this.refreshTrash();
     } catch (e) {
@@ -4052,9 +4027,7 @@ export class MyNoteApp {
         document.visibilityState !== "hidden" &&
         this.stream.getVaultLockEpoch() === lockEpoch;
       this.stream.applyAuthoritativeBlock(restored, this.activeBufferId, keepUnlocked ? restoredPlain : undefined);
-      if (this.activeBufferId) {
-        this.knownBufferBlockCounts.set(this.activeBufferId, this.stream.getBlocks().length);
-      }
+      this.syncActiveBufferBlockCount(this.activeBufferId, this.stream.getBlocks().length);
       await this.refreshTrash();
       this.showToast(t("trash.toastRestored"));
     } catch (e) {
@@ -4245,15 +4218,13 @@ export class MyNoteApp {
       if (this.trashOpen) {
         await this.refreshTrash();
       } else {
-        void this.api
-          .listTrash()
-          .then((items) => {
+        void this.api.listTrash().then(
+          (items) => {
             this.trashItems = items;
             this.updateTrashCount(items.length);
-          })
-          .catch(() => {
-            // ignore background trash count refresh error
-          });
+          },
+          () => undefined,
+        );
       }
     } catch (e) {
       this.handleErr(e);
@@ -4954,7 +4925,7 @@ export class MyNoteApp {
         fast_sync: true,
       });
       this.stream.upsertBlocks([created], [], this.activeBufferId);
-      this.knownBufferBlockCounts.set(this.activeBufferId, this.stream.getBlocks().length);
+      this.syncActiveBufferBlockCount(this.activeBufferId, this.stream.getBlocks().length);
       this.stream.focusBlock(created.id);
       this.stream.scrollBlockIntoView(created.id);
       this.showToast(t("plugins.toastSampleInserted", { title: pickLocalized(scenario.title) }));
@@ -5168,7 +5139,7 @@ export class MyNoteApp {
             this.stream.setUnlockedPlaintext(created.id, result.content);
           }
           this.stream.upsertBlocks([created], [], this.activeBufferId);
-          this.knownBufferBlockCounts.set(this.activeBufferId, this.stream.getBlocks().length);
+          this.syncActiveBufferBlockCount(this.activeBufferId, this.stream.getBlocks().length);
         }
         this.showToast(t("plugin.toastInserted", { plugin: plugin.name }));
         return;
@@ -5214,9 +5185,7 @@ export class MyNoteApp {
       case "insert_block":
         if (updatedBlock && updatedBlock.buffer_id === this.activeBufferId) {
           this.stream.upsertBlocks([updatedBlock], [], this.activeBufferId);
-          if (this.activeBufferId) {
-            this.knownBufferBlockCounts.set(this.activeBufferId, this.stream.getBlocks().length);
-          }
+          this.syncActiveBufferBlockCount(this.activeBufferId, this.stream.getBlocks().length);
         }
         this.showToast(t("plugin.toastInserted", { plugin: plugin.name }));
         return;

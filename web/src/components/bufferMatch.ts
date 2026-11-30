@@ -58,30 +58,23 @@ function matchSubsequence(
   const m = lowerQuery.length;
   if (m === 0 || m > n) return null;
 
-  // Fast existence check before DP
+  const firstPass: number[] = [];
   let scanQ = 0;
   for (let i = 0; i < n && scanQ < m; i++) {
-    if (lowerName[i] === lowerQuery[scanQ]) scanQ++;
+    if (lowerName[i] === lowerQuery[scanQ]) {
+      firstPass.push(i);
+      scanQ++;
+    }
   }
   if (scanQ < m) return null;
 
-  // For long names/queries fall back to greedy boundary-biased scan to keep work tiny
   if (n > 128 || m > 64) {
-    const picked: number[] = [];
-    let qi = 0;
-    for (let i = 0; i < n && qi < m; i++) {
-      if (lowerName[i] === lowerQuery[qi]) {
-        picked.push(i);
-        qi++;
-      }
-    }
-    const ranges = mergeIndicesToRanges(picked, name.length);
-    const span = picked.length > 0 ? picked[picked.length - 1]! - picked[0]! + 1 : n;
+    const ranges = mergeIndicesToRanges(firstPass, name.length);
+    const span = firstPass.length > 0 ? firstPass[firstPass.length - 1]! - firstPass[0]! + 1 : n;
     const score = Math.max(1, Math.min(299, 150 - Math.min(100, span - m)));
     return { score, ranges };
   }
 
-  // Exact DP maximizing consecutive + word-boundary alignment while minimizing gaps
   const NEG_INF = -1e9;
   const dp: number[][] = Array.from({ length: m }, () => new Array<number>(n).fill(NEG_INF));
   const prevIdx: number[][] = Array.from({ length: m }, () => new Array<number>(n).fill(-1));
@@ -183,7 +176,6 @@ export function matchBufferName(name: string, query: string): BufferMatchResult 
   return matchSubsequence(name, lowerName, lowerQuery);
 }
 
-/** Split text into non-overlapping plain / highlighted segments for CSP-safe DOM rendering. */
 export function splitHighlightSegments(text: string, ranges: readonly BufferMatchRange[]): HighlightSegment[] {
   if (!text) return [];
   if (ranges.length === 0) return [{ text, highlighted: false }];
@@ -238,7 +230,6 @@ export function computeMoveTarget(
   return { after_id: remaining[clamped - 1]!.id };
 }
 
-/** Pure optimistic reorder helper matching server `before_id` / `after_id` semantics. */
 export function applyMoveTargetOrder<T extends Pick<BufferDto, "id">>(
   buffers: readonly T[],
   movingId: string,

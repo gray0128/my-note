@@ -2138,31 +2138,49 @@ impl LocalStore {
             )
             .map_err(|e| CoreError::new(ErrorCode::NotFound, e.to_string(), "Buffer not found"))?;
         let key_id = KeyId::parse(&key_str)?;
-        let bdek_opt = match patch.name {
+        let mat = self.with_savepoint("update_buffer", |this| {
+            this.emit_buffer_update_op(buf_id, key_id, patch.name, new_pos, actor)
+        })?;
+        self.refresh_mirror()?;
+        let block_count = self.active_block_count_for_buffer(buf_id)?;
+        Ok(BufferDto {
+            id: mat.id.to_string(),
+            name: mat.name,
+            position: mat.position,
+            updated_at_ms: mat.updated_at_ms,
+            block_count: Some(block_count),
+        })
+    }
+
+    fn emit_buffer_update_op(
+        &mut self,
+        buf_id: BufferId,
+        key_id: KeyId,
+        new_name: Option<&str>,
+        position: Option<String>,
+        actor: &str,
+    ) -> Result<MaterializedBuffer, CoreError> {
+        let bdek_opt = match new_name {
             Some(_) => Some(self.unwrap_tier1_bdek(key_id)?),
             None => None,
         };
-
         let now = now_ms();
         let op_id = OpId::from_ulid(self.ulid_gen.next(now, rand_bytes::<10>()?));
         let hlc = self.hlc_clock.tick(now);
         let smk_kid = self.current_smk_kid;
         let smk = self.current_smk()?.clone();
         let parents = self.current_entity_leaves(EntityType::Buffer, &buf_id.to_string())?;
-
-        let name_mnb1 = match (patch.name, bdek_opt) {
-            (Some(new_name), Some(bdek)) => Some(encrypt_mnb1(
+        let name_mnb1 = match (new_name, bdek_opt) {
+            (Some(name), Some(bdek)) => Some(encrypt_mnb1(
                 buf_id.as_bytes(),
                 op_id,
                 key_id,
                 &bdek,
-                new_name,
+                name,
                 rand_bytes::<24>()?,
             )?),
             _ => None,
         };
-        // Emit OpType::Update (a DAG op) so subsequent delete_buffer supersedes this op cleanly
-        // and materialize_buffer + MobileReadState remain compatible with zero core/cloud changes.
         let inner = InnerOpV1 {
             v: 1,
             entity_type: EntityType::Buffer,
@@ -2174,36 +2192,25 @@ impl LocalStore {
             body: OpBodyV1::BufferMeta {
                 key_id,
                 name_mnb1,
-                position: new_pos,
+                position,
             },
         };
         let mns1 = encrypt_mns1(smk_kid, &smk, op_id, &self.device_id, &inner, rand_bytes::<24>()?)?;
-        let mat = self.with_savepoint("update_buffer", |this| {
-            this.insert_sync_op(
-                op_id,
-                None,
-                EntityType::Buffer,
-                &buf_id.to_string(),
-                &parents,
-                OpType::Update,
-                &hlc,
-                actor,
-                Some(key_id),
-                smk_kid,
-                &mns1,
-                now as i64,
-            )?;
-            this.rematerialize_buffer(buf_id)
-        })?;
-        self.refresh_mirror()?;
-        let block_count = self.active_block_count_for_buffer(buf_id)?;
-        Ok(BufferDto {
-            id: mat.id.to_string(),
-            name: mat.name,
-            position: mat.position,
-            updated_at_ms: mat.updated_at_ms,
-            block_count: Some(block_count),
-        })
+        self.insert_sync_op(
+            op_id,
+            None,
+            EntityType::Buffer,
+            &buf_id.to_string(),
+            &parents,
+            OpType::Update,
+            &hlc,
+            actor,
+            Some(key_id),
+            smk_kid,
+            &mns1,
+            now as i64,
+        )?;
+        self.rematerialize_buffer(buf_id)
     }
 
     pub fn rename_buffer(
@@ -2266,7 +2273,6 @@ impl LocalStore {
         self.check_bootstrap_gate(EntityType::Buffer, &buf_id.to_string(), OpType::Delete)?;
 
         let mat = self.with_savepoint("delete_buffer", |this| {
-            // Soft-delete all active blocks inside the buffer (`docs/sync-protocol.md` §2.2)
             let child_ids: Vec<String> = {
                 let mut stmt = this
                     .conn
@@ -2346,7 +2352,7 @@ impl LocalStore {
         &mut self,
         buf_id: BufferId,
         actor: &str,
-    ) -> Result<(Option<BufferId>, bool), CoreError> {
+    ) -> Result<Option<BufferId>, CoreError> {
         let row: Option<(String, String)> = self
             .conn
             .query_row(
@@ -2359,51 +2365,15 @@ impl LocalStore {
 
         if let Some((state, key_str)) = row {
             if state == "ACTIVE" {
-                return Ok((None, false));
+                return Ok(None);
             }
             if state == "TRASHED" {
                 let buf_key_id = KeyId::parse(&key_str)?;
                 if !self.is_key_executed(&buf_key_id) {
                     self.check_bootstrap_gate(EntityType::Buffer, &buf_id.to_string(), OpType::Update)?;
                     self.cancel_local_shred_marks_for_keys(&[buf_key_id])?;
-                    let now = now_ms();
-                    let op_id = OpId::from_ulid(self.ulid_gen.next(now, rand_bytes::<10>()?));
-                    let hlc = self.hlc_clock.tick(now);
-                    let smk_kid = self.current_smk_kid;
-                    let smk = self.current_smk()?.clone();
-                    let parents = self.current_entity_leaves(EntityType::Buffer, &buf_id.to_string())?;
-                    let inner = InnerOpV1 {
-                        v: 1,
-                        entity_type: EntityType::Buffer,
-                        entity_id: buf_id.to_string(),
-                        op_type: OpType::Update,
-                        parent_op_ids: parents.clone(),
-                        hlc: hlc.clone(),
-                        actor: actor.to_string(),
-                        body: OpBodyV1::BufferMeta {
-                            key_id: buf_key_id,
-                            name_mnb1: None,
-                            position: None,
-                        },
-                    };
-                    let mns1 =
-                        encrypt_mns1(smk_kid, &smk, op_id, &self.device_id, &inner, rand_bytes::<24>()?)?;
-                    self.insert_sync_op(
-                        op_id,
-                        None,
-                        EntityType::Buffer,
-                        &buf_id.to_string(),
-                        &parents,
-                        OpType::Update,
-                        &hlc,
-                        actor,
-                        Some(buf_key_id),
-                        smk_kid,
-                        &mns1,
-                        now as i64,
-                    )?;
-                    self.rematerialize_buffer(buf_id)?;
-                    return Ok((None, true));
+                    self.emit_buffer_update_op(buf_id, buf_key_id, None, None, actor)?;
+                    return Ok(None);
                 }
             }
         }
@@ -2415,7 +2385,7 @@ impl LocalStore {
             let created = self.create_buffer("scratch", None, actor)?;
             BufferId::parse(&created.id)?
         };
-        Ok((Some(fallback_id), true))
+        Ok(Some(fallback_id))
     }
 
     fn current_entity_leaves(
@@ -3519,7 +3489,7 @@ impl LocalStore {
         let restored_pt = decrypt_mnb1(blk_id.as_bytes(), last_content_op.op_id, key_id, &bdek, mnb1)?;
 
         let receipt = self.with_savepoint("restore_trash", |this| {
-            let (rehomed_buf_id, _) = this.ensure_parent_buffer_active_for_restore(orig_buf_id, actor)?;
+            let rehomed_buf_id = this.ensure_parent_buffer_active_for_restore(orig_buf_id, actor)?;
 
             // Cancel active shred marks ONLY for the restored content key_id (M3: never cancel
             // intentionally retired keys from earlier LOCK / purge_block_history!).
