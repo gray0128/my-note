@@ -855,12 +855,18 @@ pub struct RunningDaemon {
     pub state: Arc<DaemonState>,
     shutdown_tx: watch::Sender<bool>,
     ipc_accept_task: tokio::task::JoinHandle<()>,
-    _lock_file: File,
+    lock_file: File,
     sock_path: PathBuf,
 }
 
 impl RunningDaemon {
     pub fn shutdown(self) {
+        drop(self);
+    }
+}
+
+impl Drop for RunningDaemon {
+    fn drop(&mut self) {
         let _ = self.shutdown_tx.send(true);
         self.ipc_accept_task.abort();
         self.state.plugin_host.shutdown();
@@ -868,6 +874,7 @@ impl RunningDaemon {
         let _ = std::fs::remove_file(&self.sock_path);
         #[cfg(not(unix))]
         let _ = &self.sock_path;
+        let _ = self.lock_file.unlock();
     }
 }
 
@@ -1258,7 +1265,7 @@ pub async fn start_daemon_with_clipboard_and_plugins_dir(
         state,
         shutdown_tx,
         ipc_accept_task,
-        _lock_file: lock_file,
+        lock_file,
         sock_path,
     })
 }

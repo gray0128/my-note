@@ -1,6 +1,6 @@
 # my-note
 
-> 2026-11-28 修订：依据 [第一性原理审查 §9](./review/2026-11-24-first-principles-review.md) 与 [多租户及设备管理专项审查](./review/2026-11-28-controlled-multi-tenant-and-device-review.md) 的决策 D1–D11（含 D1′、D5′/D5″ 去 Tauri 壳并新增零依赖纯 Swift 可选薄壳 `apps/macos/`、S0-3 iPhone Argon2id 定值 `(32768, 2, 1)`、2026-11-27/28 独立图文剪贴板与分层留存 D8/D8′、2026-11-28 Windows 一等桌面平台 D9、`wasmi` 优先双宿主插件体系 D10，以及 M6 受控无账号多租户与设备生命周期管理 D11）更新。
+> 2026-11-30 修订：依据 [第一性原理审查 §9](./review/2026-11-24-first-principles-review.md) 与 [多租户及设备管理专项审查](./review/2026-11-28-controlled-multi-tenant-and-device-review.md) 的决策 D1–D12（含 D1′、D5′/D5″ 去 Tauri 壳并新增零依赖纯 Swift 可选薄壳 `apps/macos/`、S0-3 iPhone Argon2id 定值 `(32768, 2, 1)`、2026-11-27/28 独立图文剪贴板与分层留存 D8/D8′、2026-11-28 Windows 一等桌面平台 D9、`wasmi` 优先双宿主插件体系 D10、M6 受控无账号多租户与设备生命周期管理 D11，以及 2026-11-30 官方 10 插件矩阵与最小宿主支撑 D12）更新。
 
 一款面向开发者的**轻量、简洁、多端可靠同步、支持块级加密、Markdown/Mermaid 渲染与 CLI + Skill（Agent 友好）**的临时笔记 / Scratchpad 软件。
 
@@ -20,7 +20,7 @@
   - `mynote-x86_64-unknown-linux-gnu.tar.gz`（Linux x86_64 / Omarchy）
   - `mynote-aarch64-unknown-linux-gnu.tar.gz`（Linux ARM64）
   - `mynote-x86_64-pc-windows-msvc.zip`（Windows 10/11 x86_64 CLI + Daemon + 内嵌 Web UI，详见 [`deploy/windows/README.md`](./deploy/windows/README.md)）
-  - 每个桌面压缩包均内含剥离后的单体 `mynote` / `mynote.exe`（已内嵌桌面 Web UI）、`skill/SKILL.md` 与对应平台的 `deploy/` 托管模板（Unix 含 `launchd`/`systemd`/`hyprland`/`ios-shortcuts`，Windows 含 `windows`/`ios-shortcuts`）。
+  - 每个桌面压缩包均内含剥离后的单体 `mynote` / `mynote.exe`（已内嵌桌面 Web UI）、`skill/SKILL.md`、纯净运行时的 `plugins/` 官方插件参考目录（含全部 10 个官方插件的 `plugin.toml` 与 `.wasm`/`.py`，默认不自动启用）与对应平台的 `deploy/` 托管模板（Unix 含 `launchd`/`systemd`/`hyprland`/`ios-shortcuts`，Windows 含 `windows`/`ios-shortcuts`）。
 - **源码构建回退**：`./scripts/build-wasm.sh && pnpm --dir web install --frozen-lockfile && pnpm --dir web build && cargo build --release --locked --bin mynote`（macOS 可选构建原生薄壳：`./apps/macos/build.sh`）
 - **全新设备启用顺序（先配对/接入，再拉起守护）**：
   1. **首台桌面接入云端**：自托管主空间执行 `mynote device bootstrap --url <你的-worker-url>`，受邀独立空间执行 `mynote space create <mynote-invite:v1:...>`（妥善离线抄录首次输出的 24 词恢复包及受邀空间的非机密 `mynote-space:v1:...` 定位串）；**第二台或第三台桌面配对**：在已接入桌面运行 `mynote device add --name <设备名> --scope read-write`（或通过桌面 UI「设备与同步」生成本地 SVG 二维码/配对码），目标桌面运行 `mynote device claim` 或直接在全新桌面 UI 引导页完成认领（纯离线试用可执行 `mynote buf ls` 初始化本地库）
@@ -38,26 +38,26 @@
   - **极端离线归档恢复**：若从 R2 导出归档目录，执行 `mynote restore --from-archive <local-dir> [--space-id <sp_...>]`（单受邀空间归档目录缺少扁平 `keys/latest.mnks` 时自动识别 `keys/latest/<space_id>.mnks` 与 `ops/<space_id>/`）。
   - **设备生命周期与移除收敛**：桌面 UI「设备与同步」支持设备改名、配对/密钥刷新（`read+clip` 与 `clip-write` 自动同步最新 `ClipKey`）与吊销，服务端强制 `INV-MT-NO-SELF-LOCKOUT`（硬拒吊销最后一台活跃 `read-write` 桌面，`409 LAST_ADMIN_DEVICE_REFUSED`）；被移除桌面保留 100% 本地 SQLite 与镜像并立即熔断后台轮询，被移除手机只读 PWA 在线收到明确 `DEVICE_REVOKED` 自动清空全部 7 张 IndexedDB 表。
 
-### 插件快速开始与安全边界（M5，D10）
+### 插件快速开始与安全边界（M5 D10 / D12）
 
-- **本地安装与自动发现**：将插件放入 `~/.config/mynote/plugins/<id>/plugin.toml`（遵循 `$XDG_CONFIG_HOME`；Windows 为 `%LOCALAPPDATA%\mynote\plugins\<id>\plugin.toml`，调试可用 `MYNOTE_PLUGINS_DIR` 覆盖）。既有 `formatters.toml` 外部格式化器配置保持 100% 向后兼容并存（匹配优先级：内置 Layer 1 → `wasm` `transform` → `exec` `transform` → `formatters.toml`）。
-- **双宿主运行时与常用入口**：
-  - **`runtime = "wasm"`**（仓内提供 [`plugins/calc/`](./plugins/calc/) 与 [`plugins/json-inspect/`](./plugins/json-inspect/) 两个 `< 50 KiB` `[已测]` 参考插件）：遵循 Core WASM 零导入 3-Export ABI（加载期强制校验 `module.imports().is_empty()`）；Tier 1 与 CLI 在进程内跑 `wasmi`（受 `fuel_limit` 与 `16 MiB` `StoreLimits` 约束），桌面解锁态 Tier 2 在浏览器独立 `'self'` Web Worker 中执行（常驻 Daemon 零 Tier 2 明文、零 `VKEK`）。
-  - **`runtime = "exec"`**：面向需要本地工具链或网络的 Tier 1 辅助脚本，支持单次 `mode = "oneshot"` 与长驻 NDJSON `mode = "worker"`（闲置超 `idle_ttl_ms` 自动回收，超时连同整棵进程组 / Windows Job Object 一并强杀），入口支持 `[entry] launcher = "python" | "node" | "pwsh" | "native"` 或按系统分流 `unix` / `windows` 可执行文件（硬拒 `.bat` / `.cmd` / `cmd.exe`）。
-  - **CLI 与桌面调起**：运行 `mynote ext ls [--json]` 查看已装插件与诊断，运行 `mynote ext run <id> [--action <id>] [--block <id> | --stdin]` 执行插件，运行 `mynote watch [--buf <id>] [--clip] --jsonl` 订阅实时脱敏事件流；桌面 UI 通过 `Cmd/Ctrl+K` 命令面板或块菜单 `···` 调起并渲染 6 种声明式安全视图。
+- **本地安装与自动发现**：从发布包或仓库 `plugins/<id>` 按需复制到 `~/.config/mynote/plugins/<id>/`（遵循 `$XDG_CONFIG_HOME`；Windows 为 `%LOCALAPPDATA%\mynote\plugins\<id>\`，调试可用 `MYNOTE_PLUGINS_DIR` 覆盖）。既有 `formatters.toml` 外部格式化器配置保持 100% 向后兼容并存（匹配优先级：内置 Layer 1 → `wasm` `transform` → `exec` `transform` → `formatters.toml`）。
+- **双宿主运行时与 10 个官方插件（详见 [`plugins/README.md`](./plugins/README.md) 与 [`docs/official-plugins-spec.md`](./docs/official-plugins-spec.md)）**：
+  - **`runtime = "wasm"`**（仓内提供 [`calc`](./plugins/calc/) `39,906 B`、[`json-inspect`](./plugins/json-inspect/) `30,755 B` 与 [`dev-toolkit`](./plugins/dev-toolkit/) `47,725 B` 三个 `< 50 KiB` `[已测]` 零导入插件）：遵循 Core WASM 零导入 3-Export ABI（加载期强制校验 `module.imports().is_empty()`）；Tier 1 与 CLI 在进程内跑 `wasmi`（受 `fuel_limit` 与 `16 MiB` `StoreLimits` 约束），桌面解锁态 Tier 2 在浏览器独立 `'self'` Web Worker 中执行（常驻 Daemon 零 Tier 2 明文、零 `VKEK`）。
+  - **`runtime = "exec"`**（仓内提供 `agent-board`、`dead-drop`、`oplog-timeline`、`clip-inbox`、`micro-handoff`、`html-capsule`、`query-runner` 七个纯 Python 3.10+ 标准库跨平台插件）：面向需要本地工具链或网络的 Tier 1 辅助脚本，支持单次 `mode = "oneshot"` 与长驻 NDJSON `mode = "worker"`（闲置超 `idle_ttl_ms` 自动回收，超时连同整棵进程组 / Windows Job Object 一并强杀），子进程自动注入精确 `MYNOTE_BIN` 与只读 `MYNOTE_DEVICE_ID`，入口支持 `[entry] launcher = "python" | "node" | "pwsh" | "native"` 或按系统分流 `unix` / `windows` 可执行文件（硬拒 `.bat` / `.cmd` / `cmd.exe`）。
+  - **CLI、持久化配置与桌面调起**：运行 `mynote ext ls [--json]` 查看已装插件与诊断，运行 `mynote ext config <id> [--set <k=v>...] [--set-secret <key>] [--unset <key>...]` 管理插件配置（非敏感项写 `0600` `plugin_options.json`，`secret` 项存 OS 凭据库且零明文回显），运行 `mynote ext run <id> [--action <id>] [--block <id> | --stdin]` 执行插件（受控插块指向未建命名 Buffer 时按需原子创建），运行 `mynote watch [--buf <id>] [--clip] --jsonl` 订阅实时脱敏事件流；桌面 UI 通过 `Cmd/Ctrl+K` 命令面板或块菜单 `···` 调起并渲染 6 种声明式安全视图。
 - **诚实安全边界（T5，详见 [`docs/threat-model.md` §10.2](./docs/threat-model.md)）**：
   - **Level 1 `exec` 插件不是操作系统代码沙盒**：`exec` 子进程运行在当前用户同一 OS UID 下，具备该用户的常规文件与网络访问能力。**请仅安装自己编写、经人工审阅或完全信任的本地 `exec` 插件**。
   - **构造性硬防线**：Daemon 与 CLI 对 `is_locked == true` 的保险库加密块一律硬拒执行 `exec` 插件（HTTP `423 BLOCK_LOCKED` / 退出码 `5`，`0` 次子进程启动 `[保证]`）；插件严禁直连 SQLite，所有写块与插块统一经单写入方校验 `ExecScope` 并强制记录 `actor = "plugin:<id>"`（支持历史抽屉或 `mynote block revert --undo-actor` 一键回滚）；`reactor` 默认忽略 `"plugin:*"` 事件防回环并施加 `30 次/分钟` 滚动限流；严禁经云同步自动分发可执行插件代码。
 
 ## 状态
 
-**M1（替换 Heynote + iCloud）、M2（手机只读 PWA + Tier 2 Vault + 受控加密碎纸）、M3（Markdown 双模 / `SEC-06` + 懒加载 `Pele` 纯 SVG 与跨端 `Copy PNG` + 块级历史时间旅行 + Layer 2 外部格式化熔断）、M4（D8 / D8′ 独立图文跨端剪贴板同步：云端 `1,000 条 / 30 天 / 5 GiB` 硬护栏 + 桌面无限归档与 Eager Prefetch + M4b 后台自动镜像 opt-in）、macOS 可选纯 Swift `WKWebView` 原生薄壳（[`apps/macos/`](./apps/macos/README.md)，`D5″`）、M5 全阶段（Phase 0 `S-Plugin-1` + `S-Win-1`、Phase 1 Windows 一等桌面平台基座 `M5-W1..W3` [`D9`] 与 Phase 2 `wasmi` 优先跨平台双宿主插件体系 `M5-P1..P4` [`D10`]），以及 M6 全阶段（受控无账号多租户边缘自路由与惰性 DO、桌面设备生命周期与防自锁、无死锁首次空间引导与 24 词 Ed25519 自救，`M6-1..4` [`D11`]）已全部落地（当前版本 `v0.5.0`）**；`evals/golden/` CLI `G01–G11` 冻结快照门禁、macOS `MyNote.app` 隔离 `WKWebView` 自检（`140 KiB` zip、`5–8 ms` 唤出 `[已测]`）、Windows `SEC-WIN-PIPE`（`4/4`）与 `SEC-WIN-CLIP`（`3/3`）及 Release ZIP / PowerShell 后台托管端到端自检门禁、`INV-PLUGIN-ZERO-IMPORT` / `INV-PLUGIN-RESOURCE-BOUND` 双宿主插件门禁、`INV-MT-ISOLATION` / `INV-MT-NO-SELF-LOCKOUT` / `INV-MT-IDLE-ALARM` / `SEC-MT-01..04` 多租户与设备安全门禁，以及全部 9 套真机 PTY / `wrangler dev` / Playwright（Chromium + WebKit）安全与功能 E2E 审计（含 `SEC-10` 声明式视图防 XSS、Tier 2 Worker 零明文落盘、`exec` 锁定块 `423`/退出码 `5` 零子进程生成、`reactor` 防回环限流，以及 `SEC-MT-04` 邀请建空间→全擦除→挑战防重放→24 词无损恢复、`UnclaimedFresh` `VACUUM INTO` 热切换与被移除桌面/PWA 差异化收敛）已在 `ubuntu-latest`、`macos-latest` 与 `windows-latest` 三平台 CI 自动化绿灯 `[已测]`；Cloudflare Sync Relay（`cloud-cf/src/` `1,222/1,250` LOC TS `[已测]`，M5 `0 LOC` 改动 `[保证]`）、PWA WASM（`304,572 B` gzip -9 < `350 KiB` `[已测]`，`web/src/wasm/pkg-pwa/` 相对 `v0.3.3` 保持 `0 B` diff `[已测]`）与 R2 `mynote-archive` 由 CI-only 最小权限 Scoped Token 部署。`ADR-01`、`ADR-05`、`ADR-06`、`ADR-07`、`ADR-08`、`ADR-10`、`ADR-12`、`ADR-13` 已升级为 **Accepted**，`ADR-11`、`ADR-14`（待生产环境配置 `SPACE_MASTER_SECRET` 完成线上灰度核验）与其余长期观测 ADR 诚实保持 **Proposed**。开发与 Agent 协作红线见 [`AGENTS.md`](./AGENTS.md)。路线图与全量指标见 [`docs/architecture-proposal.md`](./docs/architecture-proposal.md) 与 [review §9.11](./review/2026-11-24-first-principles-review.md)。
+**M1（替换 Heynote + iCloud）、M2（手机只读 PWA + Tier 2 Vault + 受控加密碎纸）、M3（Markdown 双模 / `SEC-06` + 懒加载 `Pele` 纯 SVG 与跨端 `Copy PNG` + 块级历史时间旅行 + Layer 2 外部格式化熔断）、M4（D8 / D8′ 独立图文跨端剪贴板同步：云端 `1,000 条 / 30 天 / 5 GiB` 硬护栏 + 桌面无限归档与 Eager Prefetch + M4b 后台自动镜像 opt-in）、macOS 可选纯 Swift `WKWebView` 原生薄壳（[`apps/macos/`](./apps/macos/README.md)，`D5″`）、M5 全阶段（Phase 0 `S-Plugin-1` + `S-Win-1`、Phase 1 Windows 一等桌面平台基座 `M5-W1..W3` [`D9`] 与 Phase 2 `wasmi` 优先跨平台双宿主插件体系 `M5-P1..P4` [`D10`]）、M6 全阶段（受控无账号多租户边缘自路由与惰性 DO、桌面设备生命周期与防自锁、无死锁首次空间引导与 24 词 Ed25519 自救，`M6-1..4` [`D11`]），以及 D12 官方 10 插件矩阵与最小宿主支撑（`calc` / `json-inspect` / `dev-toolkit` 三个 `< 50 KiB` 零导入 WASM 插件 + `agent-board` / `dead-drop` / `oplog-timeline` / `clip-inbox` / `micro-handoff` / `html-capsule` / `query-runner` 七个跨平台标准库插件 + `ext config` OS 凭据隔离与按需命名 Buffer 创建）已全部落地（当前版本 `v0.6.0`）**；`evals/golden/` CLI `G01–G11` 冻结快照门禁、macOS `MyNote.app` 隔离 `WKWebView` 自检（`140 KiB` zip、`5–8 ms` 唤出 `[已测]`）、Windows `SEC-WIN-PIPE`（`4/4`）与 `SEC-WIN-CLIP`（`3/3`）及 Release ZIP / PowerShell 后台托管端到端自检门禁、`INV-PLUGIN-ZERO-IMPORT` / `INV-PLUGIN-RESOURCE-BOUND` 双宿主插件门禁、`INV-MT-ISOLATION` / `INV-MT-NO-SELF-LOCKOUT` / `INV-MT-IDLE-ALARM` / `SEC-MT-01..04` 多租户与设备安全门禁，以及真机 PTY / `wrangler dev` / Playwright（Chromium + WebKit）安全与功能 E2E 审计（含 `SEC-10` 声明式视图防 XSS、`calc` / `json-inspect` / `dev-toolkit` Tier 2 Worker 零明文落盘、`html-capsule` `file://` WebCrypto 解密与 `<iframe sandbox="">` 零网络沙盒、`exec` 锁定块 `423`/退出码 `5` 零子进程生成、官方 `reactor` 防回环限流与防 RCE，以及 `SEC-MT-04` 邀请建空间→全擦除→挑战防重放→24 词无损恢复、`UnclaimedFresh` `VACUUM INTO` 热切换与被移除桌面/PWA 差异化收敛）已在 `ubuntu-latest`、`macos-latest` 与 `windows-latest` 三平台 CI 自动化绿灯 `[已测]`；Cloudflare Sync Relay（`cloud-cf/src/` `1,222/1,250` LOC TS `[已测]`，M5 与 D12 `0 LOC` 改动 `[保证]`）、PWA WASM（`304,504 B` gzip -9 < `350 KiB` `[已测]`，`web/src/wasm/pkg-pwa/` 相对 `v0.3.3` 保持 `0 B` diff `[保证]`）与 R2 `mynote-archive` 由 CI-only 最小权限 Scoped Token 部署。`ADR-01`、`ADR-05`、`ADR-06`、`ADR-07`、`ADR-08`、`ADR-10`、`ADR-12`、`ADR-13` 已升级为 **Accepted**，`ADR-11`、`ADR-14`（待生产环境配置 `SPACE_MASTER_SECRET` 完成线上灰度核验）与其余长期观测 ADR 诚实保持 **Proposed**。开发与 Agent 协作红线见 [`AGENTS.md`](./AGENTS.md)。路线图与全量指标见 [`docs/architecture-proposal.md`](./docs/architecture-proposal.md) 与 [review §9.11–§9.12](./review/2026-11-24-first-principles-review.md)。
 
 ## 背景
 
 源自长期使用 [Heynote](https://heynote.com/) + iCloud 同步过程中多次遭遇「内容被无故清空」的痛点，目标是在保留 Heynote「多语言分块、随手即记、即时格式化」核心体验的基础上，重构底层数据模型、同步协议、安全边界与 Agent 交互能力，覆盖 **macOS**、**Omarchy（Arch + Hyprland）**、**Windows（M5 升为一等桌面平台，D9）** 三台桌面，以及**手机只读访问与独立图文剪贴板同步**（iOS / Android PWA + iOS Shortcuts）。
 
-## 已拍板的决策（D1–D11，摘要）
+## 已拍板的决策（D1–D12，摘要）
 
 | # | 决策 | 要点 |
 | --- | --- | --- |
@@ -72,6 +72,7 @@
 | D9 | Windows 升为一等桌面平台（M5，2026-11-28 拍板） | 与 macOS、Omarchy 并列：跨平台 `LocalIpc`（Unix `0600` UDS / Windows 用户 SID SDDL Named Pipe，防抢注与禁 SMB）、Credential Manager / DPAPI 与 NTFS 用户专属 ACL、`CONIN$` 无回显口令、Win32 原生剪贴板监听与隐私过滤、加固外部子进程（`SYSTEMROOT` 白名单 + `CREATE_NO_WINDOW` + Job Object + `PYTHONUTF8=1` + 禁 `.bat`/`.cmd`）、`windows-latest` CI 与 Release 预编译包（`ADR-12`） |
 | D10 | 路线 B `wasmi` 优先双宿主插件体系（M5，2026-11-28 拍板） | 纯计算 `transform` / `inspector` 插件统一为 Core WASM 零导入 3-Export ABI（`module.imports().is_empty()`），同一 `.wasm` 在 Tier 1 跑 Rust `wasmi`、在桌面解锁态 Tier 2 跑独立 `'self'` Web Worker（守住 Daemon 零 Tier 2 明文与现有 CSP）；外部工具链 / 网络类 Tier 1 插件走 Level 1 `exec`（`oneshot`/`worker` 双模式，禁 Tier 2）；前端仅开放 6 种声明式 `PluginResult` 安全原语（严禁主 DOM/JS 注入与云同步分发插件）；全程 `cloud-cf` `0 LOC` 改动、手机 PWA WASM `0 B` 增量（`ADR-13`） |
 | D11 | 受控无账号多租户与设备生命周期管理（M6，2026-11-28 拍板，排在 M5 之后） | 零 KV/D1，每个受邀空间映射独立 `SyncJournalDO`（`primary` 保持兼容）；单一 `SPACE_MASTER_SECRET` 派生边缘自路由 MAC 与离线邀请码（`cloud-cf/scripts/issue-invite.ts`），未激活 DO 零写库零 Alarm；R2 类别前置隔离（受邀默认 `12` 设备、`ops=256 MiB`、`clip=512 MiB / 500 条 / 14 天`，共享桶 `clip/blobs/` 维持 31 天规则）+ `INV-MT-IDLE-ALARM`；24 词派生 Ed25519 公钥 + DO 纯内存挑战 Map 支持全设备丢失自救；桌面 UI 设备管理（`confirm_nonce` + 本地 SVG 二维码）+ `INV-MT-NO-SELF-LOCKOUT` 防删最后桌面 + `UnclaimedFresh` 首次启动 `VACUUM INTO` 热切换；被移除桌面保留本地库并停 60s 轮询，被移除手机 PWA 自动清空 IndexedDB；M6 预算 `cloud-cf/src/ <= 1,250` 行、手机 PWA WASM `0 B` 增量（`ADR-14`） |
+| D12 | 官方 10 插件矩阵与最小宿主支撑（2026-11-30 拍板） | 保持 `schema_version = 1` 与零云端侵入（`cloud-cf/src/` `0 LOC`、`pkg-pwa` `0 B`、`evals/` `0` 改动）：补齐 `MYNOTE_BIN`/`MYNOTE_DEVICE_ID` 注入、受控插件插块按需新建命名 Buffer、以及 `plugin_options.json` + OS 凭据库 `secret` 隔离；交付 3 个 `< 50 KiB` 零导入 WASM 插件（`calc`、`json-inspect`、`dev-toolkit`）与 7 个 Python 3.10+ 标准库插件（`agent-board`、`dead-drop`、`oplog-timeline`、`clip-inbox`、`micro-handoff`、`html-capsule`、`query-runner`），随三平台 Release 纯净分发且默认零预激活 |
 
 ## 架构基线
 
@@ -95,6 +96,7 @@
 - [安全架构与威胁模型规范 (`docs/threat-model.md`)](./docs/threat-model.md) — 敌手模型与诚实承诺（T1–T10）、删除优先与时间上界、代码管不到的副本、只读令牌、手机 PWA 信任边界、剪贴板、Windows / 双宿主插件与受控多租户安全边界
 - [Cloudflare 技术栈云端架构专项评估 (`docs/cloudflare-cloud-architecture.md`)](./docs/cloudflare-cloud-architecture.md) — Workers Paid 配额、单空间单 DO / R2 类别前置实现、alarm 碎纸、归档生命周期、支出告警（M5 云端 `0 LOC` 改动，M6 受控多租户 `<= 1,250` 行）
 - [质量门禁与评测框架 (`docs/eval-framework.md`)](./docs/eval-framework.md)（配 [`evals/`](./evals/)） — Plane A 确定性门禁（S0 → M6）；Plane B 与自动爬山资产已归档至 [`evals/archive/`](./evals/archive/)
+- [官方插件矩阵与宿主支撑规范 (`docs/official-plugins-spec.md`)](./docs/official-plugins-spec.md) — D12 最小宿主支撑增量、10 个官方参考插件精确契约、纯净 Release 打包与双内核 E2E 门禁
 
 ### 独立调研报告（[`research/`](./research/README.md)，严禁直接实施）
 

@@ -1,0 +1,54 @@
+schema_version = 1
+id = "agent-board"
+name = "Cross-Device Agent Handoff Board"
+version = "0.1.0"
+description = "Cross-device E2EE agent shared task board with optimistic-lock handoffs, Mermaid flow inspection, and target_buffer-isolated reactor alerts."
+slots = ["command", "inspector", "reactor"]
+runtime = "exec"
+mode = "worker"
+entry = { launcher = "python", script = "main.py" }
+timeout_ms = 5000
+scopes = ["block:read", "block:write", "block:insert"]
+
+[[options]]
+key = "target_buffer"
+kind = "string"
+label = "Target Handoff Buffer"
+description = "Non-empty dedicated buffer name for the agent board; on-board-saved ignores all other buffers"
+default = "handoff"
+
+[[options]]
+key = "default_owner"
+kind = "string"
+label = "Default Task Owner"
+description = "Fallback owner identifier used by claim-task when --arg owner=... is omitted"
+default = ""
+
+[[contributes.commands]]
+id = "init-board"
+title = "Initialize Agent Handoff Board"
+languages = ["json", "markdown", "text"]
+
+[[contributes.commands]]
+id = "claim-task"
+title = "Claim Task on Agent Board"
+languages = ["json"]
+
+[[contributes.commands]]
+id = "handoff-task"
+title = "Handoff Task to Peer Agent"
+languages = ["json"]
+
+[[contributes.inspectors]]
+id = "inspect-board"
+title = "Render Agent Board Mermaid Flow"
+languages = ["json"]
+
+[[contributes.inspectors]]
+id = "inspect-board-kv"
+title = "Inspect Agent Board Summary"
+languages = ["json"]
+
+[[contributes.reactors]]
+id = "on-board-saved"
+events = ["block.saved"]

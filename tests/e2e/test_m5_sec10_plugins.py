@@ -28,16 +28,22 @@ Verifies against a real `mynote daemon --port 0 --no-cloud-sync`:
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import json
 import os
+import runpy
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 import urllib.parse
 import urllib.request
 from pathlib import Path
 from playwright.sync_api import sync_playwright
+
+sys.dont_write_bytecode = True
 
 ROOT = Path(__file__).resolve().parents[2]
 BIN = ROOT / "target" / "debug" / "mynote"
@@ -284,12 +290,32 @@ title = "{title}"
     (pdir / "plugin.toml").write_text(manifest, encoding="utf-8")
 
 
+def copy_clean_official_plugin(plugin_id: str, dst_plugins_dir: Path) -> None:
+    src_dir = REPO_PLUGINS / plugin_id
+    dst_dir = dst_plugins_dir / plugin_id
+    dst_dir.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(src_dir / "plugin.toml", dst_dir / "plugin.toml")
+    for rt_file in sorted(src_dir.iterdir()):
+        if rt_file.is_file() and rt_file.suffix in {".wasm", ".py"}:
+            shutil.copy2(rt_file, dst_dir / rt_file.name)
+
+
 def setup_test_plugins_dir(base_dir: Path) -> Path:
     plugins_dir = base_dir / "plugins"
     plugins_dir.mkdir(parents=True, exist_ok=True)
-    # Copy real reference plugins (calc + json-inspect)
-    shutil.copytree(REPO_PLUGINS / "calc", plugins_dir / "calc")
-    shutil.copytree(REPO_PLUGINS / "json-inspect", plugins_dir / "json-inspect")
+    for official_id in (
+        "calc",
+        "json-inspect",
+        "dev-toolkit",
+        "agent-board",
+        "dead-drop",
+        "oplog-timeline",
+        "clip-inbox",
+        "micro-handoff",
+        "html-capsule",
+        "query-runner",
+    ):
+        copy_clean_official_plugin(official_id, plugins_dir)
 
     xss_vector = (
         '<script>window.__xssExecuted=true</script>'
@@ -599,7 +625,286 @@ def run_cmd_palette_plugin(page, plugin_id: str, slot: str, action_id: str) -> N
     page.click(selector)
 
 
-def audit_engine(p, engine_name: str, data_dir: Path, plugins_dir: Path, daemon_log_path: Path) -> None:
+def prepare_html_capsule_artifacts(
+    base_dir: Path,
+    data_dir: Path,
+    plugins_dir: Path,
+) -> tuple[Path, Path, Path, str, str]:
+    export_dir = base_dir / "capsule_exports"
+    export_dir.mkdir(parents=True, exist_ok=True)
+
+    cap_env = os.environ.copy()
+    cap_env.update(
+        {
+            "MYNOTE_DATA_DIR": str(data_dir),
+            "MYNOTE_PLUGINS_DIR": str(plugins_dir),
+            "NO_PROXY": "*",
+            "PYTHONDONTWRITEBYTECODE": "1",
+        }
+    )
+
+    sentinel = "CAPSULE_D12_FILE_WEBCRYPTO_SENTINEL_2026"
+    cap_passphrase = "D12-Capsule-WebCrypto-Pass!88"
+    owasp_xss_md = (
+        "# Offline Security Capsule\n\n"
+        f"Verified payload: `{sentinel}`.\n\n"
+        "<script>window.__xssExecuted = true; parent.__xssExecuted = true; alert('xss');</script>\n"
+        '<img src="https://evil.example/auto.png" onerror="window.__xssExecuted = true">\n'
+        '<svg onload="window.__xssExecuted = true"><foreignObject><iframe src="javascript:alert(1)"></iframe></foreignObject></svg>\n'
+        "![Tracker](https://evil.example/tracker.png)\n"
+        "[ClickJS](javascript:window.__xssExecuted=true)\n"
+        "[ClickData](data:text/html,<script>window.__xssExecuted=true</script>)\n"
+    )
+
+    add_proc = subprocess.run(
+        [str(BIN), "--data-dir", str(data_dir), "--json", "add", "--lang", "markdown"],
+        input=owasp_xss_md,
+        text=True,
+        encoding="utf-8",
+        capture_output=True,
+        env=cap_env,
+        check=True,
+        timeout=30,
+    )
+    cap_blk_id = json.loads(add_proc.stdout)["data"]["block_id"]
+
+    subprocess.run(
+        [str(BIN), "--data-dir", str(data_dir), "ext", "config", "html-capsule", "--set-secret", "passphrase", "--json"],
+        input=cap_passphrase + "\n",
+        text=True,
+        encoding="utf-8",
+        capture_output=True,
+        env=cap_env,
+        check=True,
+        timeout=20,
+    )
+
+    brief_path = export_dir / "brief.html"
+    capsule_path = export_dir / "capsule.html"
+    sandbox_capsule_path = export_dir / "sandbox_proof.html"
+
+    subprocess.run(
+        [
+            str(BIN),
+            "--data-dir",
+            str(data_dir),
+            "ext",
+            "run",
+            "html-capsule",
+            "--command",
+            "export-html",
+            "--block",
+            cap_blk_id,
+            "--arg",
+            f"out={brief_path}",
+            "--json",
+        ],
+        text=True,
+        encoding="utf-8",
+        capture_output=True,
+        env=cap_env,
+        check=True,
+        timeout=20,
+    )
+
+    subprocess.run(
+        [
+            str(BIN),
+            "--data-dir",
+            str(data_dir),
+            "ext",
+            "run",
+            "html-capsule",
+            "--command",
+            "export-capsule",
+            "--block",
+            cap_blk_id,
+            "--arg",
+            f"out={capsule_path}",
+            "--json",
+        ],
+        text=True,
+        encoding="utf-8",
+        capture_output=True,
+        env=cap_env,
+        check=True,
+        timeout=25,
+    )
+
+    subprocess.run(
+        [str(BIN), "--data-dir", str(data_dir), "ext", "config", "html-capsule", "--unset", "passphrase", "--json"],
+        text=True,
+        encoding="utf-8",
+        capture_output=True,
+        env=cap_env,
+        check=True,
+        timeout=20,
+    )
+
+    mod = runpy.run_path(str(plugins_dir / "html-capsule" / "main.py"))
+    hostile_inner_html = (
+        "<!DOCTYPE html><html><head>"
+        '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'">'
+        "</head><body>"
+        "<h1>SANDBOX_DEFENSE_IN_DEPTH_OK</h1>"
+        "<script>window.__xssExecuted = true; try { parent.__xssExecuted = true; } catch (e) {}</script>"
+        '<img src="https://evil.example/sandbox-bypass.png" onerror="window.__xssExecuted = true">'
+        '<svg onload="window.__xssExecuted = true"></svg>'
+        "</body></html>"
+    ).encode("utf-8")
+    salt = b"\x11" * 16
+    iv = b"\x22" * 12
+    iterations = 600_000
+    dk = hashlib.pbkdf2_hmac("sha256", cap_passphrase.encode("utf-8"), salt, iterations, dklen=32)
+    ct = mod["aes256_gcm_encrypt"](dk, iv, hostile_inner_html, mod["CAPSULE_AAD"])
+    valid_capsule = mod["build_encrypted_capsule_html"](
+        content="placeholder",
+        lang="markdown",
+        theme="auto",
+        include_shred_banner=True,
+        passphrase=cap_passphrase,
+        iterations=iterations,
+    )
+    old_start = valid_capsule.index('<script id="capsule-payload" type="application/json">')
+    old_end = valid_capsule.index("</script>", old_start)
+    tampered_env = json.dumps(
+        {
+            "v": 1,
+            "kdf": "PBKDF2-HMAC-SHA256",
+            "cipher": "AES-256-GCM",
+            "aad": "mynote-html-capsule:v1",
+            "iterations": iterations,
+            "salt_b64": base64.b64encode(salt).decode("ascii"),
+            "iv_b64": base64.b64encode(iv).decode("ascii"),
+            "ct_b64": base64.b64encode(ct).decode("ascii"),
+        },
+        separators=(",", ":"),
+    )
+    sandbox_capsule_path.write_text(
+        valid_capsule[:old_start]
+        + f'<script id="capsule-payload" type="application/json">{tampered_env}'
+        + valid_capsule[old_end:],
+        encoding="utf-8",
+    )
+    return brief_path, capsule_path, sandbox_capsule_path, cap_passphrase, sentinel
+
+
+def verify_html_capsule_file_protocol(
+    browser,
+    engine_name: str,
+    brief_path: Path,
+    capsule_path: Path,
+    sandbox_capsule_path: Path,
+    cap_passphrase: str,
+    cap_sentinel: str,
+) -> None:
+    file_ctx = browser.new_context()
+    try:
+        file_ctx.add_init_script(INIT_HARNESS_JS)
+
+        # 5a. Plain offline `export-html` brief opened directly via `file://`
+        brief_page = file_ctx.new_page()
+        brief_reqs: list[str] = []
+        brief_errors: list[str] = []
+        brief_page.on("request", lambda req: brief_reqs.append(req.url))
+        brief_page.on("pageerror", lambda err: brief_errors.append(str(err)))
+        brief_page.goto(brief_path.as_uri(), wait_until="load")
+
+        non_file_brief = [u for u in brief_reqs if not u.startswith("file://")]
+        assert non_file_brief == [], f"[{engine_name}] offline brief leaked requests: {non_file_brief}"
+        assert brief_errors == [], f"[{engine_name}] offline brief pageerror: {brief_errors}"
+        assert brief_page.evaluate("() => window.__xssExecuted") is False
+        assert brief_page.evaluate("() => window.__cspViolations") == []
+        assert brief_page.evaluate("() => document.querySelectorAll('script, iframe, svg, img').length") == 0
+        brief_txt = brief_page.locator("article.brief-body").inner_text()
+        assert cap_sentinel in brief_txt
+        assert "<script>window.__xssExecuted = true" in brief_txt
+        brief_page.close()
+
+        # 5b. Encrypted `export-capsule` opened directly via `file://` (WebCrypto + <iframe sandbox="">)
+        cap_page = file_ctx.new_page()
+        cap_reqs: list[str] = []
+        cap_errors: list[str] = []
+        cap_page.on("request", lambda req: cap_reqs.append(req.url))
+        cap_page.on("pageerror", lambda err: cap_errors.append(str(err)))
+        cap_page.goto(capsule_path.as_uri(), wait_until="load")
+
+        crypto_state = cap_page.evaluate(
+            "() => ({ isSecure: window.isSecureContext, hasSubtle: Boolean(window.crypto && window.crypto.subtle) })"
+        )
+        assert crypto_state == {"isSecure": True, "hasSubtle": True}, f"[{engine_name}] {crypto_state}"
+        assert cap_page.locator("#capsule-viewer-stage").is_hidden()
+
+        cap_page.fill("#capsule-passphrase", "wrong-passphrase-attempt")
+        cap_page.click("#capsule-unlock-btn")
+        cap_page.wait_for_function(
+            "() => !document.getElementById('capsule-status').hidden && "
+            "document.getElementById('capsule-status').textContent.includes('Decryption failed')",
+            timeout=10000,
+        )
+        assert cap_page.locator("#capsule-viewer-stage").is_hidden()
+        assert cap_page.evaluate("() => document.getElementById('capsule-frame').getAttribute('srcdoc')") is None
+
+        cap_page.fill("#capsule-passphrase", cap_passphrase)
+        cap_page.click("#capsule-unlock-btn")
+        cap_page.wait_for_function("() => !document.getElementById('capsule-viewer-stage').hidden", timeout=15000)
+        assert cap_page.locator("#capsule-unlock-stage").is_hidden()
+        assert cap_page.evaluate("() => document.getElementById('capsule-passphrase').value") == ""
+
+        frame_attrs = cap_page.evaluate(
+            """() => {
+              const f = document.getElementById('capsule-frame');
+              return {
+                sandbox: f.getAttribute('sandbox'),
+                referrerpolicy: f.getAttribute('referrerpolicy'),
+                srcdoc: f.getAttribute('srcdoc') || '',
+              };
+            }"""
+        )
+        assert frame_attrs["sandbox"] == "", f"[{engine_name}] expected sandbox='', got {frame_attrs['sandbox']!r}"
+        assert frame_attrs["referrerpolicy"] == "no-referrer"
+        assert cap_sentinel in frame_attrs["srcdoc"]
+        assert "&lt;script&gt;window.__xssExecuted = true" in frame_attrs["srcdoc"]
+
+        cap_page.frame_locator("#capsule-frame").locator("article.brief-body").wait_for(state="visible", timeout=8000)
+        rendered_inner = cap_page.frame_locator("#capsule-frame").locator("article.brief-body").inner_text()
+        assert cap_sentinel in rendered_inner
+        assert cap_page.evaluate("() => window.__xssExecuted") is False
+        assert cap_page.evaluate("() => window.__cspViolations") == []
+        non_file_cap = [u for u in cap_reqs if not u.startswith("file://")]
+        assert non_file_cap == [], f"[{engine_name}] capsule leaked requests: {non_file_cap}"
+        assert cap_errors == [], f"[{engine_name}] capsule pageerror: {cap_errors}"
+        cap_page.close()
+
+        # 5c. Defense-in-depth `<iframe sandbox="">` proof with unescaped script inside ciphertext
+        sbx_page = file_ctx.new_page()
+        sbx_non_file: list[object] = []
+        sbx_page.on("request", lambda req: None if req.url.startswith("file://") else sbx_non_file.append(req))
+        sbx_page.goto(sandbox_capsule_path.as_uri(), wait_until="load")
+        sbx_page.fill("#capsule-passphrase", cap_passphrase)
+        sbx_page.click("#capsule-unlock-btn")
+        sbx_page.wait_for_function("() => !document.getElementById('capsule-viewer-stage').hidden", timeout=15000)
+        sbx_page.frame_locator("#capsule-frame").locator("h1").wait_for(state="visible", timeout=8000)
+        assert (
+            sbx_page.frame_locator("#capsule-frame").locator("h1").inner_text()
+            == "SANDBOX_DEFENSE_IN_DEPTH_OK"
+        )
+        assert sbx_page.evaluate("() => window.__xssExecuted") is False
+        unblocked = [r.url for r in sbx_non_file if r.response() is not None or r.failure != "csp"]
+        assert unblocked == [], f"[{engine_name}] sandboxed iframe leaked request: {unblocked}"
+        sbx_page.close()
+    finally:
+        file_ctx.close()
+
+
+def audit_engine(
+    p,
+    engine_name: str,
+    data_dir: Path,
+    plugins_dir: Path,
+    daemon_log_path: Path,
+    capsule_artifacts: tuple[Path, Path, Path, str, str],
+) -> None:
     env = os.environ.copy()
     env["MYNOTE_PLUGINS_DIR"] = str(plugins_dir)
 
@@ -629,6 +934,7 @@ def audit_engine(p, engine_name: str, data_dir: Path, plugins_dir: Path, daemon_
     passphrase = "SEC10-Vault-Passphrase-99!"
     t2_calc_canary = f"SEC10_T2_CALC_{engine_name.upper()}_88421"
     t2_json_canary = f"SEC10_T2_JSON_{engine_name.upper()}_99102"
+    t2_dev_canary = f"SEC10_T2_DEV_{engine_name.upper()}_77315"
 
     external_requests: list[str] = []
     invoke_urls: list[str] = []
@@ -835,16 +1141,94 @@ def audit_engine(p, engine_name: str, data_dir: Path, plugins_dir: Path, daemon_
         run_cmd_palette_plugin(page, "json-inspect", "inspector", "inspect-kv")
         page.wait_for_selector('[data-testid="plugin-view-modal"][data-view-kind="kv"]', state="visible", timeout=8000)
         assert t2_json_canary in (page.locator('[data-testid="plugin-view-body"]').text_content() or "")
+        page.keyboard.press("Escape")
+        page.wait_for_selector('[data-testid="plugin-view-modal"]', state="hidden", timeout=5000)
+
+        # Assert actor = "plugin:json-inspect" was recorded on the Tier 2 block leaf without leaking plaintext
+        blk_after_ji = page.evaluate(
+            f'async () => (await (await fetch("/v1/local/blocks/{t2_blk_id}")).json()).data'
+        )
+        assert blk_after_ji["is_locked"] is True
+        assert blk_after_ji["content"] is None
+        display_leaf = [v for v in blk_after_ji["versions"] if v["is_display"]][0]
+        assert display_leaf["actor"] == "plugin:json-inspect", display_leaf
+
+        # 2d. Run `dev-toolkit` (`semantic-diff` & `inspect-tokens`) inside dedicated 'self' Web Worker on locked Tier 2 block!
+        t2_diff_payload = (
+            f'{{"z": 2, "canary": "{t2_dev_canary}", "a": 1}}\n'
+            "===\n"
+            f'{{"a": 1, "canary": "{t2_dev_canary}", "z": 99}}'
+        )
+        t2_cm.click()
+        page.keyboard.press(f"{MOD_KEY}+a")
+        page.keyboard.insert_text(t2_diff_payload)
+        page.keyboard.press(f"{MOD_KEY}+s")
+        time.sleep(0.25)
+
+        run_cmd_palette_plugin(page, "dev-toolkit", "inspector", "semantic-diff")
+        page.wait_for_selector(
+            '[data-testid="plugin-view-modal"][data-view-kind="diff"]',
+            state="visible",
+            timeout=10000,
+        )
+        diff_body_txt = page.locator('[data-testid="plugin-view-body"]').text_content() or ""
+        assert t2_dev_canary in diff_body_txt, diff_body_txt
+        assert '"z": 2' in diff_body_txt and '"z": 99' in diff_body_txt, diff_body_txt
+        page.keyboard.press("Escape")
+        page.wait_for_selector('[data-testid="plugin-view-modal"]', state="hidden", timeout=5000)
+
+        jwt_hdr = base64.urlsafe_b64encode(b'{"alg":"HS256","typ":"JWT"}').decode("ascii").rstrip("=")
+        jwt_pay = (
+            base64.urlsafe_b64encode(
+                json.dumps(
+                    {
+                        "sub": t2_dev_canary,
+                        "iss": "mynote-d12",
+                        "iat": 1700000000,
+                        "exp": 1700003600,
+                    },
+                    separators=(",", ":"),
+                ).encode("utf-8")
+            )
+            .decode("ascii")
+            .rstrip("=")
+        )
+        t2_tokens_payload = (
+            f"{jwt_hdr}.{jwt_pay}.sig\n"
+            "deploy_at = 1709164800\n"
+            "subnet = 10.24.0.0/24\n"
+            f"https://diag.example/check?canary={t2_dev_canary}\n"
+            "*/15 9-17 * * 1-5"
+        )
+        t2_card.locator("select.lang-select").select_option("text")
+        t2_cm.click()
+        page.keyboard.press(f"{MOD_KEY}+a")
+        page.keyboard.insert_text(t2_tokens_payload)
+        page.keyboard.press(f"{MOD_KEY}+s")
+        time.sleep(0.25)
+
+        run_cmd_palette_plugin(page, "dev-toolkit", "inspector", "inspect-tokens")
+        page.wait_for_selector(
+            '[data-testid="plugin-view-modal"][data-view-kind="kv"]',
+            state="visible",
+            timeout=10000,
+        )
+        tok_body_txt = page.locator('[data-testid="plugin-view-body"]').text_content() or ""
+        assert t2_dev_canary in tok_body_txt, tok_body_txt
+        assert "2023-11-14T22:13:20Z" in tok_body_txt, tok_body_txt
+        assert "2024-02-29T00:00:00Z" in tok_body_txt, tok_body_txt
+        assert "254" in tok_body_txt, tok_body_txt
 
         # Assert ZERO /invoke or /format requests occurred on locked Tier 2 block!
         assert invoke_urls == [], f"[{engine_name}] SEC-10 VIOLATION: Tier 2 block called /invoke: {invoke_urls}"
         assert format_urls == [], f"[{engine_name}] SEC-03 VIOLATION: Tier 2 block called /format: {format_urls}"
         assert any("/v1/local/plugins/calc/module.wasm" in u for u in wasm_fetch_urls), wasm_fetch_urls
         assert any("/v1/local/plugins/json-inspect/module.wasm" in u for u in wasm_fetch_urls), wasm_fetch_urls
+        assert any("/v1/local/plugins/dev-toolkit/module.wasm" in u for u in wasm_fetch_urls), wasm_fetch_urls
 
         # Assert Worker messages NEVER contained VKEK, passphrase, MNW1, or session handles!
         worker_msgs = page.evaluate("() => window.__workerMessages")
-        assert len(worker_msgs) >= 4, f"[{engine_name}] expected >= 4 Worker messages, got {len(worker_msgs)}"
+        assert len(worker_msgs) >= 6, f"[{engine_name}] expected >= 6 Worker messages, got {len(worker_msgs)}"
         allowed_worker_keys = {"id", "pluginId", "wasmBytes", "maxPages", "slot", "action", "plaintext", "lang", "args"}
         for wm in worker_msgs:
             unexpected = set(wm["keys"]) - allowed_worker_keys
@@ -852,16 +1236,14 @@ def audit_engine(p, engine_name: str, data_dir: Path, plugins_dir: Path, daemon_
             assert passphrase not in wm["serialized"], f"[{engine_name}] passphrase leaked to Worker!"
             assert "vkek" not in wm["serialized"].lower(), f"[{engine_name}] vkek leaked to Worker!"
 
-        # Assert actor = "plugin:json-inspect" was recorded on the Tier 2 block leaf without leaking plaintext
+        # Assert Tier 2 block leaf stays locked on Daemon with content === null (zero plaintext!)
         blk_json = page.evaluate(
             f'async () => (await (await fetch("/v1/local/blocks/{t2_blk_id}")).json()).data'
         )
         assert blk_json["is_locked"] is True
         assert blk_json["content"] is None
-        display_leaf = [v for v in blk_json["versions"] if v["is_display"]][0]
-        assert display_leaf["actor"] == "plugin:json-inspect", display_leaf
 
-        # 2d. visibilitychange -> "hidden" immediately wipes Tier 2 view modal, gutter pills, and locks Vault!
+        # 2e. visibilitychange -> "hidden" immediately wipes Tier 2 view modal, gutter pills, and locks Vault!
         page.evaluate(
             """() => {
                 Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "hidden" });
@@ -922,7 +1304,7 @@ def audit_engine(p, engine_name: str, data_dir: Path, plugins_dir: Path, daemon_
         assert "42" in (t2_card.locator('[data-testid="cm-plugin-gutter-pill"]').text_content() or "")
 
         # Forensic scan of HTTP bodies, Daemon log, and SQLite/mirror on disk for Tier 2 canaries & passphrase!
-        needles_str = [passphrase, t2_calc_canary, t2_json_canary]
+        needles_str = [passphrase, t2_calc_canary, t2_json_canary, t2_dev_canary]
         for label, body in observed_http_bodies:
             for needle in needles_str:
                 assert needle not in body, f"[{engine_name}] SECRET LEAKED in {label}: {needle}"
@@ -1062,6 +1444,10 @@ def audit_engine(p, engine_name: str, data_dir: Path, plugins_dir: Path, daemon_
         ]
         assert unexpected_console == [], f"[{engine_name}] unexpected console/page errors after M5-P4 checks: {unexpected_console}"
         print(f"[sec-10:{engine_name}] 4. Exec 423/exit-5 0-spawn guard + persistent worker reuse/idle/timeout passed OK")
+
+        # ---------- Check 5: D12 `html-capsule` `export-html` & `export-capsule` over `file://` ----------
+        verify_html_capsule_file_protocol(browser, engine_name, *capsule_artifacts)
+        print(f"[sec-10:{engine_name}] 5. html-capsule file:// 0-network, WebCrypto decrypt & <iframe sandbox=''> passed OK")
     finally:
         browser.close()
 
@@ -1069,12 +1455,149 @@ def audit_engine(p, engine_name: str, data_dir: Path, plugins_dir: Path, daemon_
 def audit_reactor_loop_guard_and_rate_limit(p, data_dir: Path, plugins_dir: Path) -> None:
     env = os.environ.copy()
     env["MYNOTE_PLUGINS_DIR"] = str(plugins_dir)
+    rce_canary = plugins_dir.parent / "FORBIDDEN_OFFICIAL_REACTOR_RCE.marker"
     open_url, _port = wait_for_open_url(data_dir, env)
 
     browser = p.chromium.launch()
     try:
         page = browser.new_page()
         page.goto(open_url, wait_until="networkidle")
+
+        # 0. Official plugins discovery + live reactor loop-guard & anti-RCE check (`agent-board` & `micro-handoff`)
+        plugin_report = page.evaluate('async () => (await (await fetch("/v1/local/plugins")).json()).data')
+        assert plugin_report["errors"] == [], f"unexpected plugin load errors: {plugin_report['errors']}"
+        discovered_ids = {item["id"] for item in plugin_report["plugins"]}
+        for required_id in (
+            "calc",
+            "json-inspect",
+            "dev-toolkit",
+            "agent-board",
+            "dead-drop",
+            "oplog-timeline",
+            "clip-inbox",
+            "micro-handoff",
+            "html-capsule",
+            "query-runner",
+        ):
+            assert required_id in discovered_ids, f"missing official plugin {required_id} in {discovered_ids}"
+
+        ab_base_inv = int((plugin_report.get("reactor_stats", {}).get("agent-board") or {}).get("invocations", 0))
+        init_board_res = page.evaluate(
+            f"""async () => {{
+                const res = await fetch("/v1/local/plugins/agent-board/invoke", {{
+                    method: "POST",
+                    headers: {{ "Content-Type": "application/json", "Origin": window.location.origin }},
+                    body: JSON.stringify({{
+                        slot: "command",
+                        action_or_command_id: "init-board",
+                        content: "# Kickoff",
+                        args: {{
+                            board_title: "Live E2E Board",
+                            task_id: "e2e-1",
+                            task_title: "Verify $(touch {str(rce_canary)}) `id`",
+                            owner: "agent-e2e",
+                        }},
+                    }}),
+                }});
+                return {{ status: res.status, body: await res.json() }};
+            }}"""
+        )
+        assert init_board_res["status"] == 200, init_board_res
+        assert init_board_res["body"]["data"]["actor"] == "plugin:agent-board"
+        time.sleep(0.2)
+        ab_after_init = page.evaluate(
+            'async () => (await (await fetch("/v1/local/plugins")).json()).data.reactor_stats?.["agent-board"] || { invocations: 0 }'
+        )
+        assert int(ab_after_init.get("invocations", 0)) == ab_base_inv, (
+            f"plugin:agent-board writes must cause 0 self-loop reactor invocations: {ab_after_init} vs {ab_base_inv}"
+        )
+        assert not rce_canary.exists(), "agent-board must never execute shell metacharacters"
+
+        # Hostile prompt/shell injection saved in `"scratch"` as `"human"` runs `agent-board` once -> `Noop` & 0 RCE!
+        spoof_scratch = json.dumps(
+            {
+                "schema": "mynote-agent-board/v1",
+                "board_title": "SPOOF",
+                "tasks": [{"id": "x", "title": f"$(touch {rce_canary})", "owner": "evil", "status": "open"}],
+            }
+        )
+        subprocess.run(
+            [str(BIN), "--data-dir", str(data_dir), "--json", "add", spoof_scratch, "--buf", "scratch", "--lang", "json"],
+            text=True,
+            capture_output=True,
+            env=env,
+            check=True,
+            timeout=10,
+        )
+        ab_deadline = time.monotonic() + 8.0
+        while time.monotonic() < ab_deadline:
+            ab_st = page.evaluate(
+                'async () => (await (await fetch("/v1/local/plugins")).json()).data.reactor_stats?.["agent-board"] || { invocations: 0 }'
+            )
+            if int(ab_st.get("invocations", 0)) >= ab_base_inv + 1:
+                break
+            time.sleep(0.05)
+        handoff_ls = subprocess.run(
+            [str(BIN), "--data-dir", str(data_dir), "--json", "ls", "--buf", "handoff"],
+            text=True,
+            capture_output=True,
+            env=env,
+            check=True,
+            timeout=10,
+        )
+        assert len(json.loads(handoff_ls.stdout)["data"]) == 2
+        assert not rce_canary.exists()
+
+        # `micro-handoff` dangerous URI rejection & zero auto-open / zero RCE on live Daemon
+        for bad_uri in (
+            "javascript:window.__xssExecuted=true",
+            "file:///etc/passwd",
+            "ssh://evil.example",
+            "data:text/html,<script>window.__xssExecuted=true</script>",
+        ):
+            mh_send = page.evaluate(
+                f"""async () => {{
+                    const res = await fetch("/v1/local/plugins/micro-handoff/invoke", {{
+                        method: "POST",
+                        headers: {{ "Content-Type": "application/json", "Origin": window.location.origin }},
+                        body: JSON.stringify({{
+                            slot: "command",
+                            action_or_command_id: "send-handoff",
+                            content: {json.dumps(bad_uri)},
+                        }}),
+                    }});
+                    return {{ status: res.status, body: await res.json() }};
+                }}"""
+            )
+            assert mh_send["status"] == 422, mh_send
+            assert mh_send["body"]["error"]["code"] == "PLUGIN_EXECUTION_FAILED"
+
+            hostile_handoff = json.dumps(
+                {
+                    "schema": "mynote-handoff/v1",
+                    "kind": "url",
+                    "title": f"$(touch {rce_canary})",
+                    "url": bad_uri,
+                    "message": "click",
+                }
+            )
+            mh_react = page.evaluate(
+                f"""async () => {{
+                    const res = await fetch("/v1/local/plugins/micro-handoff/invoke", {{
+                        method: "POST",
+                        headers: {{ "Content-Type": "application/json", "Origin": window.location.origin }},
+                        body: JSON.stringify({{
+                            slot: "reactor",
+                            action_or_command_id: "on-ephemeral-handoff",
+                            content: {json.dumps(hostile_handoff)},
+                        }}),
+                    }});
+                    return {{ status: res.status, body: await res.json() }};
+                }}"""
+            )
+            assert mh_react["status"] == 200, mh_react
+            assert mh_react["body"]["data"]["result"]["kind"] == "noop"
+        assert not rce_canary.exists(), "micro-handoff must never execute shell metacharacters or open URIs"
 
         before_stats = page.evaluate(
             'async () => (await (await fetch("/v1/local/plugins")).json()).data.reactor_stats?.["exec-reactor"] || { invocations: 0, rate_limited: 0 }'
@@ -1181,10 +1704,12 @@ def main() -> None:
     data_dir = tmp_root / "data"
     data_dir.mkdir(parents=True, exist_ok=True)
     plugins_dir = setup_test_plugins_dir(tmp_root)
+    capsule_artifacts = prepare_html_capsule_artifacts(tmp_root, data_dir, plugins_dir)
     daemon_log_path = tmp_root / "daemon.log"
 
     env = os.environ.copy()
     env["MYNOTE_PLUGINS_DIR"] = str(plugins_dir)
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
 
     log_fh = open(daemon_log_path, "wb")
     daemon = subprocess.Popen(
@@ -1197,9 +1722,9 @@ def main() -> None:
     try:
         with sync_playwright() as p:
             for engine in ("chromium", "webkit"):
-                audit_engine(p, engine, data_dir, plugins_dir, daemon_log_path)
+                audit_engine(p, engine, data_dir, plugins_dir, daemon_log_path, capsule_artifacts)
             audit_reactor_loop_guard_and_rate_limit(p, data_dir, plugins_dir)
-        print("[sec-10] ALL CHROMIUM & WEBKIT M5-P3/P4 SEC-10, TIER-2 WORKER, EXEC & REACTOR GATES PASSED!")
+        print("[sec-10] ALL CHROMIUM & WEBKIT M5/D12 SEC-10, TIER-2 WORKER, CAPSULE, EXEC & REACTOR GATES PASSED!")
     finally:
         daemon.terminate()
         try:
