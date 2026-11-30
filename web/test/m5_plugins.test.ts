@@ -1159,4 +1159,220 @@ describe("M5-P3 WASM Worker Sandbox, Section-5 Clamping, Safe Renderers & Cmd+K 
       root.remove();
     }
   });
+
+  it("deduplicates cross-slot plugin actions, groups by plugin with scroll/footer layout, and handles narrow fallback & safe-triangle hover", async () => {
+    setLocale("zh-CN");
+    const root = document.createElement("div");
+    document.body.appendChild(root);
+
+    const blkText: BlockDto = {
+      id: "blk_dev",
+      buffer_id: "buf_1",
+      position: "a0",
+      lang: "text",
+      is_locked: false,
+      has_unlocked_concurrent_version: false,
+      public_hint: null,
+      head_op_ids: ["op_dev_1"],
+      display_op_id: "op_dev_1",
+      has_conflict: false,
+      content: "hello",
+      versions: [
+        {
+          op_id: "op_dev_1",
+          hlc: "1-0-dev",
+          device_id: "dev_test",
+          actor: "human",
+          is_display: true,
+          is_locked: false,
+          key_id: "key_dev_1",
+          content: "hello",
+        },
+      ],
+      updated_at_ms: 1700000000000,
+    };
+
+    const plugins: PluginSummaryDto[] = [
+      {
+        id: "dev-toolkit",
+        name: "Developer Diagnostics & Codec Toolkit",
+        version: "0.1.0",
+        runtime: "wasm",
+        tier2_capable: true,
+        slots: ["transform", "command", "inspector"],
+        contributes: {
+          transforms: [
+            { id: "base64-encode", title: "Base64 Encode", languages: ["text", "json"] },
+            { id: "url-encode", title: "URL Percent-Encode", languages: ["text"] },
+          ],
+          commands: [
+            { id: "base64-encode", title: "Base64 Encode", languages: ["text", "json"] },
+            { id: "url-encode", title: "URL Percent-Encode", languages: ["text"] },
+            { id: "semantic-diff", title: "Semantic Diff", languages: ["text", "json"] },
+            { id: "inspect-tokens", title: "Inspect Tokens", languages: ["text", "json"] },
+          ],
+          inspectors: [
+            { id: "semantic-diff", title: "Semantic Diff", languages: ["text", "json"] },
+            { id: "inspect-tokens", title: "Inspect Tokens", languages: ["text", "json"] },
+            { id: "inline-hints", title: "Inline Hints", languages: ["text", "json"] },
+          ],
+        },
+        options: [],
+        status: "valid",
+      },
+      {
+        id: "html-capsule",
+        name: "Offline HTML Brief & Encrypted Capsule",
+        version: "0.1.0",
+        runtime: "exec",
+        tier2_capable: false,
+        slots: ["command"],
+        contributes: {
+          commands: [
+            { id: "export-html", title: "Export Self-Contained Offline HTML", languages: ["text", "markdown"] },
+          ],
+        },
+        options: [],
+        status: "valid",
+      },
+    ];
+
+    const api: LocalApiClient = {
+      async bootstrap(): Promise<BootstrapResponse> {
+        return {
+          buffers: [{ id: "buf_1", name: "scratch", position: "a0", updated_at_ms: 1 }],
+          initial_buffer_id: "buf_1",
+          blocks: [blkText],
+          sync_status: {
+            sync_state: "unconfigured",
+            epoch: null,
+            last_seq: 0,
+            pending_ops: 0,
+            blocked_ops: 0,
+            clock_skew_ms: 0,
+            key_self_check: { ok: true, last_run_ms: 1, blocks_missing_key: 0 },
+            trash: { count: 0, pending_confirm_count: 0, next_shred_ms: null },
+            recovery_drill_due: false,
+            last_recovery_drill_ms: null,
+            last_local_backup_ms: null,
+          },
+          vault_header: null,
+          trash_count: 0,
+          device_id: "dev_test",
+          last_hlc: null,
+        };
+      },
+      async listBlocks() { return [blkText]; },
+      async createBlock() { return blkText; },
+      async patchBlock() { return blkText; },
+      async resolveBlock() { return blkText; },
+      async deleteBlock() { return { in_trash: true, shred_state: "scheduled", shred_not_before_ms: 1 }; },
+      async createBuffer(input) { return { id: "buf_2", name: input.name, position: "a1", updated_at_ms: 2 }; },
+      async renameBuffer(id, name) { return { id, name, position: "a0", updated_at_ms: 2 }; },
+      async deleteBuffer(id) { return { id, name: "scratch", position: "a0", updated_at_ms: 2 }; },
+      async listTrash() { return []; },
+      async restoreTrash() { return blkText; },
+      async formatSnippet(input) { return { formatted: input.content }; },
+      async syncNow() { return (await this.bootstrap()).sync_status; },
+      async listPlugins() { return { plugins_dir: "/tmp/plugins", plugins, errors: [] }; },
+      async getPluginOptions(id) {
+        return { plugin_id: id, schema: [], values: {}, effective_values: {}, configured_secrets: [] };
+      },
+      connectWs() { return () => {}; },
+    };
+
+    const app = new MyNoteApp(root, api);
+    await app.start();
+    await app.refreshPlugins();
+
+    try {
+      const moreBtn = root.querySelector<HTMLButtonElement>('[data-testid="more-btn-blk_dev"]')!;
+      moreBtn.click();
+
+      const card = root.querySelector<HTMLElement>('[data-block-id="blk_dev"]')!;
+      const trigger = card.querySelector<HTMLButtonElement>('[data-testid="plugins-submenu-btn-blk_dev"]')!;
+      const submenu = card.querySelector<HTMLElement>('[data-testid="plugins-submenu-blk_dev"]')!;
+
+      // 5 unique actions from dev-toolkit (4 duplicates across transform/command/inspector collapsed) + 1 from html-capsule = 6
+      expect(trigger.querySelector(".menu-item-meta")?.textContent).toBe("6");
+
+      const scrollWrap = submenu.querySelector<HTMLElement>(".block-plugins-submenu-scroll")!;
+      const footerWrap = submenu.querySelector<HTMLElement>(".block-plugins-submenu-footer")!;
+      expect(scrollWrap).not.toBeNull();
+      expect(footerWrap).not.toBeNull();
+      expect(footerWrap.querySelector('[data-testid="manage-plugins-blk_dev"]')).not.toBeNull();
+
+      // Grouped by plugin with section headers instead of per-row repeated plugin names
+      const groups = Array.from(scrollWrap.querySelectorAll<HTMLElement>('.menu-group[role="group"]'));
+      expect(groups).toHaveLength(2);
+      expect(groups[0]?.dataset.pluginId).toBe("dev-toolkit");
+      expect(groups[0]?.querySelector(".menu-group-label")?.textContent).toBe("研发排障与编解码工作台");
+      expect(groups[1]?.dataset.pluginId).toBe("html-capsule");
+      expect(groups[1]?.querySelector(".menu-group-label")?.textContent).toBe("离线单文件简报与加密密囊");
+
+      const devButtons = Array.from(groups[0]!.querySelectorAll<HTMLButtonElement>(".plugin-menu-item"));
+      expect(devButtons.map((b) => b.dataset.testid)).toEqual([
+        "plugin-action-dev-toolkit-transform-base64-encode",
+        "plugin-action-dev-toolkit-transform-url-encode",
+        "plugin-action-dev-toolkit-inspector-semantic-diff",
+        "plugin-action-dev-toolkit-inspector-inspect-tokens",
+        "plugin-action-dev-toolkit-inspector-inline-hints",
+      ]);
+      // Action rows no longer carry redundant `.menu-item-meta` plugin names
+      expect(scrollWrap.querySelectorAll(".plugin-menu-item .menu-item-meta")).toHaveLength(0);
+
+      // Narrow viewport where neither left nor right side fits falls back to `data-side="below"`
+      const origW = window.innerWidth;
+      const origH = window.innerHeight;
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: 480 });
+      Object.defineProperty(window, "innerHeight", { configurable: true, value: 700 });
+      const anchorEl = trigger.closest(".menu-submenu-anchor") as HTMLElement;
+      const anchorSpy = vi.spyOn(anchorEl, "getBoundingClientRect").mockReturnValue({
+        x: 160, y: 100, left: 160, right: 320, top: 100, bottom: 132, width: 160, height: 32,
+        toJSON: () => ({}),
+      } as DOMRect);
+      const subSpy = vi.spyOn(submenu, "getBoundingClientRect").mockReturnValue({
+        x: 324, y: 96, left: 324, right: 644, top: 96, bottom: 456, width: 320, height: 360,
+        toJSON: () => ({}),
+      } as DOMRect);
+
+      trigger.click();
+      expect(submenu.classList.contains("is-open")).toBe(true);
+      expect(submenu.dataset.side).toBe("below");
+      assertDomClean(root);
+
+      // Safe-triangle check: diagonal move toward right submenu defers close; vertical move closes immediately
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: 1200 });
+      anchorSpy.mockReturnValue({
+        x: 40, y: 80, left: 40, right: 200, top: 80, bottom: 112, width: 160, height: 32,
+        toJSON: () => ({}),
+      } as DOMRect);
+      subSpy.mockReturnValue({
+        x: 204, y: 76, left: 204, right: 524, top: 76, bottom: 436, width: 320, height: 360,
+        toJSON: () => ({}),
+      } as DOMRect);
+      anchorEl.dispatchEvent(new Event("pointerenter"));
+      expect(submenu.dataset.side).toBe("end");
+
+      anchorEl.dispatchEvent(new MouseEvent("pointermove", { clientX: 150, clientY: 96, bubbles: true }));
+      // Browser fires `pointerleave` with destination coords just before sibling `pointerover`
+      anchorEl.dispatchEvent(new MouseEvent("pointerleave", { clientX: 175, clientY: 130, bubbles: false }));
+      const historyBtn = card.querySelector<HTMLButtonElement>('[data-testid="history-btn-blk_dev"]')!;
+      // Moving diagonally down-right toward submenu keeps it open briefly
+      historyBtn.dispatchEvent(new MouseEvent("pointerover", { clientX: 175, clientY: 130, bubbles: true }));
+      expect(submenu.classList.contains("is-open")).toBe(true);
+      // Moving straight down (not toward submenu) closes immediately
+      historyBtn.dispatchEvent(new MouseEvent("pointerover", { clientX: 145, clientY: 135, bubbles: true }));
+      expect(submenu.classList.contains("is-open")).toBe(false);
+
+      anchorSpy.mockRestore();
+      subSpy.mockRestore();
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: origW });
+      Object.defineProperty(window, "innerHeight", { configurable: true, value: origH });
+    } finally {
+      setLocale("en");
+      app.destroy();
+      root.remove();
+    }
+  });
 });

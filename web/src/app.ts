@@ -4517,45 +4517,30 @@ export class MyNoteApp {
       }
 
       const displayPluginName = resolvePluginDisplayName(plugin);
-      for (const tr of plugin.contributes.transforms ?? []) {
-        if (!MyNoteApp.matchesPluginLangs(tr.languages, block.lang)) continue;
-        out.push({
-          key: `${plugin.id}:transform:${tr.id}`,
-          pluginId: plugin.id,
-          pluginName: displayPluginName,
-          slot: "transform",
-          actionId: tr.id,
-          title: resolvePluginActionTitle(plugin.id, "transform", tr.id, tr.title),
-          tier2Capable,
-          disabledReason,
-        });
-      }
-      for (const cmd of plugin.contributes.commands ?? []) {
-        if (!MyNoteApp.matchesPluginLangs(cmd.languages, block.lang)) continue;
-        out.push({
-          key: `${plugin.id}:command:${cmd.id}`,
-          pluginId: plugin.id,
-          pluginName: displayPluginName,
-          slot: "command",
-          actionId: cmd.id,
-          title: resolvePluginActionTitle(plugin.id, "command", cmd.id, cmd.title),
-          tier2Capable,
-          disabledReason,
-        });
-      }
-      for (const ins of plugin.contributes.inspectors ?? []) {
-        if (!MyNoteApp.matchesPluginLangs(ins.languages, block.lang)) continue;
-        out.push({
-          key: `${plugin.id}:inspector:${ins.id}`,
-          pluginId: plugin.id,
-          pluginName: displayPluginName,
-          slot: "inspector",
-          actionId: ins.id,
-          title: resolvePluginActionTitle(plugin.id, "inspector", ins.id, ins.title),
-          tier2Capable,
-          disabledReason,
-        });
-      }
+      const seenActionIds = new Set<string>();
+      const pushSlot = (
+        slot: PluginSlot,
+        entries: ReadonlyArray<{ readonly id: string; readonly title: string; readonly languages?: readonly string[] }> | undefined,
+      ): void => {
+        for (const entry of entries ?? []) {
+          if (!MyNoteApp.matchesPluginLangs(entry.languages, block.lang)) continue;
+          if (seenActionIds.has(entry.id)) continue;
+          seenActionIds.add(entry.id);
+          out.push({
+            key: `${plugin.id}:${slot}:${entry.id}`,
+            pluginId: plugin.id,
+            pluginName: displayPluginName,
+            slot,
+            actionId: entry.id,
+            title: resolvePluginActionTitle(plugin.id, slot, entry.id, entry.title),
+            tier2Capable,
+            disabledReason,
+          });
+        }
+      };
+      pushSlot("transform", plugin.contributes.transforms);
+      pushSlot("inspector", plugin.contributes.inspectors);
+      pushSlot("command", plugin.contributes.commands);
     }
     return out;
   }
