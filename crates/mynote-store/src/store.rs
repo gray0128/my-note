@@ -10053,4 +10053,113 @@ mod tests {
         drop(store);
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn confirm_pending_collects_deleted_buffer_and_retired_active_block_keys() {
+        use mynote_core::ids::MarkId;
+        use mynote_core::model::ShredMarkRow;
+        use mynote_core::vault::T_GRACE_DEFAULT_MS;
+
+        let dir = temp_dir("confirm_pending_all_entities");
+        let mut store = LocalStore::open(&dir).unwrap();
+
+        // 1. Deleted notebook/buffer whose key is pending_confirm (server_acked=1)
+        let extra_buf = store.create_buffer("ephemeral-nb", None, "human").unwrap();
+        let buf_key_str: String = store
+            .conn
+            .query_row(
+                "SELECT key_id FROM buffers WHERE id = ?1",
+                [&extra_buf.id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let buf_kid = KeyId::parse(&buf_key_str).unwrap();
+        store.delete_buffer(&extra_buf.id, "human").unwrap();
+
+        // 2. Deleted block whose key is pending_confirm (server_acked=1)
+        let trashed_blk = store
+            .add_block("scratch", "deleted block", Some("text"), None, "human", None)
+            .unwrap();
+        let trashed_blk_kid = store
+            .collect_entity_unshredded_key_ids(EntityType::Block, &trashed_blk.block_id)
+            .unwrap()[0];
+        let _ = store
+            .delete_block(&trashed_blk.block_id, Some(&trashed_blk.head_op_ids), "human")
+            .unwrap();
+
+        // 3. ACTIVE block whose historical key was retired via purge_block_history into pending_confirm,
+        //    plus a stale pending_confirm mark on its current LIVE key (must be excluded by INV-KEY-LIVENESS!)
+        let active_blk = store
+            .add_block("scratch", "v1 plaintext", Some("text"), None, "human", None)
+            .unwrap();
+        let (_, retired_keys) = store
+            .purge_block_history(
+                &active_blk.block_id,
+                Some(&active_blk.head_op_ids),
+                None,
+                T_GRACE_DEFAULT_MS,
+                "human",
+            )
+            .unwrap();
+        assert_eq!(retired_keys.len(), 1);
+        let retired_active_kid = retired_keys[0];
+        let live_active_kid = store
+            .collect_entity_unshredded_key_ids(EntityType::Block, &active_blk.block_id)
+            .unwrap()
+            .into_iter()
+            .find(|k| *k != retired_active_kid)
+            .expect("active block must have a live current key");
+
+        // Mark all four keys as server-acked pending_confirm
+        let now = 1_796_086_800_000_i64;
+        for (idx, kid) in [buf_kid, trashed_blk_kid, retired_active_kid, live_active_kid]
+            .into_iter()
+            .enumerate()
+        {
+            store
+                .apply_store_mutations(&[StoreMutation::UpsertShredMark(ShredMarkRow {
+                    mark_id: MarkId::from_ulid(Ulid::from_parts((now + idx as i64) as u64, [0xC0 + idx as u8; 10])),
+                    key_id: kid,
+                    seen_seq: 1,
+                    requested_by: store.device_id().clone(),
+                    requested_at_ms: now + idx as i64,
+                    grace_ms: T_GRACE_DEFAULT_MS,
+                    not_before_ms: None,
+                    state: ShredMarkState::PendingConfirm,
+                    confirmed_at_ms: None,
+                    cancelled_by: None,
+                    executed_at_ms: None,
+                })])
+                .unwrap();
+        }
+
+        // Unscoped confirm_pending (block_ids = None) must collect trashed block + deleted buffer + retired active key,
+        // while strictly excluding the live key on the ACTIVE block (INV-KEY-LIVENESS).
+        let (eligible_blocks, keys, earliest_nb) = store
+            .collect_trash_action_keys("confirm_pending", None)
+            .unwrap();
+        let expected_keys: std::collections::BTreeSet<KeyId> =
+            [buf_kid, trashed_blk_kid, retired_active_kid].into_iter().collect();
+        let actual_keys: std::collections::BTreeSet<KeyId> = keys.into_iter().collect();
+        assert_eq!(actual_keys, expected_keys);
+        assert_eq!(eligible_blocks, vec![trashed_blk.block_id.clone()]);
+        assert_eq!(earliest_nb, None);
+
+        // sync_status.trash.pending_confirm_count must match eligible confirm_pending keys 1-to-1 (3, excluding live key)
+        let st = store.sync_status().unwrap();
+        assert_eq!(st.trash.pending_confirm_count, 3);
+
+        // expedite must still exclude pending_confirm marks and active blocks
+        let (_, exp_keys, _) = store.collect_trash_action_keys("expedite", None).unwrap();
+        assert!(exp_keys.is_empty());
+
+        // Scoped confirm_pending with explicit block_ids still respects the caller's block scope
+        let (_, scoped_keys, _) = store
+            .collect_trash_action_keys("confirm_pending", Some(std::slice::from_ref(&trashed_blk.block_id)))
+            .unwrap();
+        assert_eq!(scoped_keys, vec![trashed_blk_kid]);
+
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

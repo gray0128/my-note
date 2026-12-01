@@ -2910,3 +2910,209 @@ async fn daemon_buffer_reorder_delete_and_trash_restore_revival_rest_ipc_and_ws(
     daemon.shutdown();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn daemon_confirm_pending_clears_buffer_and_retired_active_keys_end_to_end() {
+    use axum::extract::State as AxState;
+    use mynote_core::ids::{MarkId, Ulid};
+    use mynote_core::model::{ShredMarkRow, ShredMarkState};
+    use mynote_core::sync::StoreMutation;
+    use mynote_core::vault::T_GRACE_DEFAULT_MS;
+    use mynote_store::DeviceCredentials;
+
+    let confirmed_log: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    async fn mock_confirm(
+        AxState(log): AxState<Arc<Mutex<Vec<String>>>>,
+        axum::Json(body): axum::Json<Value>,
+    ) -> axum::Json<Value> {
+        let mut results = Vec::new();
+        let nb = 1_796_700_000_000_i64;
+        if let Some(arr) = body["key_ids"].as_array() {
+            let mut g = log.lock().unwrap();
+            for item in arr {
+                if let Some(kid) = item.as_str() {
+                    g.push(kid.to_string());
+                    results.push(json!({
+                        "key_id": kid,
+                        "state": "scheduled",
+                        "not_before_ms": nb
+                    }));
+                }
+            }
+        }
+        axum::Json(json!({ "ok": true, "results": results }))
+    }
+
+    let relay_app = Router::new()
+        .route("/v1/keys/confirm", post(mock_confirm))
+        .with_state(confirmed_log.clone());
+    let relay_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let relay_url = format!("http://{}", relay_listener.local_addr().unwrap());
+    let relay_server = tokio::spawn(async move {
+        let _ = axum::serve(relay_listener, relay_app).await;
+    });
+
+    let dir = temp_dir("daemon_confirm_pending_non_trash");
+    let daemon = start_daemon(DaemonConfig {
+        data_dir: dir.clone(),
+        port: 0,
+        enable_cloud_sync: false,
+    })
+    .await
+    .unwrap();
+    let port = daemon.port;
+    let base_ip = format!("http://127.0.0.1:{port}");
+    let base_localhost = format!("http://localhost:{port}");
+
+    let (buf_kid, retired_active_kid) = {
+        let mut store = daemon.state.store.lock().unwrap();
+        store
+            .save_credentials(&DeviceCredentials {
+                sync_url: relay_url.clone(),
+                device_token: "test-rw-token".to_string(),
+                scope: "read-write".to_string(),
+            })
+            .unwrap();
+
+        let keys_before: std::collections::BTreeSet<_> =
+            store.key_table_state().unwrap().records.keys().copied().collect();
+        let nb = store.create_buffer("to-delete", None, "human").unwrap();
+        let buf_kid = *store
+            .key_table_state()
+            .unwrap()
+            .records
+            .keys()
+            .find(|k| !keys_before.contains(k))
+            .expect("buffer creation must allocate a fresh BDEK");
+        store.delete_buffer(&nb.id, "human").unwrap();
+
+        let active = store
+            .add_block("scratch", "active with retired history", Some("text"), None, "human", None)
+            .unwrap();
+        let (_, retired) = store
+            .purge_block_history(
+                &active.block_id,
+                Some(&active.head_op_ids),
+                None,
+                T_GRACE_DEFAULT_MS,
+                "human",
+            )
+            .unwrap();
+        let retired_active_kid = retired[0];
+
+        let now = 1_796_086_900_000_i64;
+        let dev_id = store.device_id().clone();
+        for (idx, kid) in [buf_kid, retired_active_kid].into_iter().enumerate() {
+            store
+                .apply_store_mutations(&[StoreMutation::UpsertShredMark(ShredMarkRow {
+                    mark_id: MarkId::from_ulid(Ulid::from_parts((now + idx as i64) as u64, [0xD0 + idx as u8; 10])),
+                    key_id: kid,
+                    seen_seq: 1,
+                    requested_by: dev_id.clone(),
+                    requested_at_ms: now + idx as i64,
+                    grace_ms: T_GRACE_DEFAULT_MS,
+                    not_before_ms: None,
+                    state: ShredMarkState::PendingConfirm,
+                    confirmed_at_ms: None,
+                    cancelled_by: None,
+                    executed_at_ms: None,
+                })])
+                .unwrap();
+        }
+        (buf_kid, retired_active_kid)
+    };
+
+    let http = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    let dd = dir.clone();
+    let ticket = tokio::task::spawn_blocking(move || {
+        try_send_ipc(&dd, &LocalIpcRequest::OpenTicket, Duration::from_secs(3))
+    })
+    .await
+    .unwrap()
+    .unwrap()
+    .unwrap();
+    let path = ticket.url.unwrap().strip_prefix(&base_localhost).unwrap().to_string();
+    let auth_res = http
+        .get(format!("{base_ip}{path}"))
+        .header(HOST, format!("localhost:{port}"))
+        .send()
+        .await
+        .unwrap();
+    let cookie = auth_res
+        .headers()
+        .get("set-cookie")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string();
+
+    // 1. Before confirm: 0 trashed blocks, 2 pending_confirm keys (buffer + active block retired key)
+    let st_before: Value = http
+        .get(format!("{base_ip}/v1/local/sync/status"))
+        .header(HOST, format!("localhost:{port}"))
+        .header(COOKIE, &cookie)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(st_before["data"]["trash"]["count"], 0);
+    assert_eq!(st_before["data"]["trash"]["pending_confirm_count"], 2);
+
+    // 2. Prepare unscoped confirm_pending -> must report key_count=2, block_count=0
+    let prep_res = http
+        .post(format!("{base_ip}/v1/local/trash/actions/prepare"))
+        .header(HOST, format!("localhost:{port}"))
+        .header(ORIGIN, &base_localhost)
+        .header(COOKIE, &cookie)
+        .json(&json!({ "action": "confirm_pending" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(prep_res.status(), StatusCode::OK);
+    let prep_json: Value = prep_res.json().await.unwrap();
+    assert_eq!(prep_json["data"]["summary"]["block_count"], 0);
+    assert_eq!(prep_json["data"]["summary"]["key_count"], 2);
+    let nonce = prep_json["data"]["confirm_nonce"].as_str().unwrap().to_string();
+
+    // 3. Commit -> must re-validate without dropping non-trash keys, confirm both on relay, and clear pending_confirm_count to 0
+    let commit_res = http
+        .post(format!("{base_ip}/v1/local/trash/actions/commit"))
+        .header(HOST, format!("localhost:{port}"))
+        .header(ORIGIN, &base_localhost)
+        .header(COOKIE, &cookie)
+        .json(&json!({ "confirm_nonce": nonce }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(commit_res.status(), StatusCode::OK);
+
+    let sent_keys: std::collections::BTreeSet<String> =
+        confirmed_log.lock().unwrap().iter().cloned().collect();
+    let expected_keys: std::collections::BTreeSet<String> =
+        [buf_kid.to_string(), retired_active_kid.to_string()].into_iter().collect();
+    assert_eq!(sent_keys, expected_keys);
+
+    let st_after: Value = http
+        .get(format!("{base_ip}/v1/local/sync/status"))
+        .header(HOST, format!("localhost:{port}"))
+        .header(COOKIE, &cookie)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(st_after["data"]["trash"]["pending_confirm_count"], 0);
+
+    relay_server.abort();
+    daemon.shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
+}

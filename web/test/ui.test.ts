@@ -1914,4 +1914,117 @@ describe("M1 Embedded Desktop Web UI (Candidate A CM6)", () => {
 
     app.destroy();
   });
+
+  it("SHRED_PENDING_CONFIRM banner and Trash drawer confirm non-trash pending keys (deleted buffer / retired active key) and clear alert", async () => {
+    const { api, pushWs } = makeMockApi();
+    let pendingConfirmCount = 2;
+    const prepareCalls: Array<{ action: string; block_ids?: string[]; grace_ms?: number }> = [];
+    const commitCalls: string[] = [];
+
+    api.bootstrap = async () => ({
+      buffers: [
+        {
+          id: "01BUF000000000000000000001",
+          name: "scratch",
+          position: "a0",
+          updated_at_ms: 1700000000000,
+        },
+      ],
+      initial_buffer_id: "01BUF000000000000000000001",
+      blocks: [],
+      sync_status: {
+        sync_state: "synced",
+        epoch: "ep-1",
+        last_seq: 10,
+        pending_ops: 0,
+        blocked_ops: 0,
+        clock_skew_ms: 0,
+        key_self_check: { ok: true, last_run_ms: 1700000000000, blocks_missing_key: 0 },
+        trash: { count: 0, pending_confirm_count: pendingConfirmCount, next_shred_ms: null },
+        recovery_drill_due: false,
+        last_recovery_drill_ms: null,
+        last_local_backup_ms: null,
+      },
+      vault_header: null,
+      trash_count: 0,
+      device_id: "dev_mac0000000001",
+      last_hlc: null,
+    });
+    api.listTrash = async () => [];
+    api.getSyncStatus = async () => ({
+      sync_state: "synced",
+      epoch: "ep-1",
+      last_seq: 10,
+      pending_ops: 0,
+      blocked_ops: 0,
+      clock_skew_ms: 0,
+      key_self_check: { ok: true, last_run_ms: 1700000000000, blocks_missing_key: 0 },
+      trash: { count: 0, pending_confirm_count: pendingConfirmCount, next_shred_ms: null },
+      recovery_drill_due: false,
+      last_recovery_drill_ms: null,
+      last_local_backup_ms: null,
+    });
+    api.prepareTrashAction = async (input) => {
+      prepareCalls.push(input);
+      return {
+        confirm_nonce: "nonce_all_pending",
+        expires_in_ms: 60_000,
+        summary: {
+          action: input.action,
+          block_count: 0,
+          key_count: pendingConfirmCount,
+          grace_ms: 604_800_000,
+          earliest_not_before_ms: null,
+        },
+      };
+    };
+    api.commitTrashAction = async (input) => {
+      commitCalls.push(input.confirm_nonce);
+      pendingConfirmCount = 0;
+      return { action: "confirm_pending", results: [] };
+    };
+
+    const app = new MyNoteApp(root, api);
+    await app.start();
+
+    // 1. Top banner must expose a direct confirm button even when 0 trashed blocks exist
+    const banner = root.querySelector<HTMLElement>('.alert-banner[data-code="SHRED_PENDING_CONFIRM"]');
+    expect(banner).not.toBeNull();
+    const bannerConfirmBtn = banner!.querySelector<HTMLButtonElement>('[data-testid="alert-confirm-pending-shred-btn"]');
+    expect(bannerConfirmBtn).not.toBeNull();
+
+    // 2. Opening Trash drawer must ALSO expose the confirm pending button even though trash list is empty
+    root.querySelector<HTMLButtonElement>('[data-testid="trash-btn"]')!.click();
+    await new Promise((r) => setTimeout(r, 30));
+    const drawerConfirmBtn = root.querySelector<HTMLButtonElement>('[data-testid="trash-confirm-pending-btn"]');
+    expect(drawerConfirmBtn).not.toBeNull();
+
+    // 3. Clicking confirm button calls unscoped confirm_pending (block_ids undefined) and omits misleading "Target blocks: 0"
+    bannerConfirmBtn!.click();
+    await new Promise((r) => setTimeout(r, 30));
+    expect(prepareCalls).toEqual([{ action: "confirm_pending", block_ids: undefined, grace_ms: undefined }]);
+    const summaryText = root.querySelector<HTMLElement>(".confirm-summary")?.textContent ?? "";
+    expect(summaryText).toContain("2");
+    expect(summaryText).not.toContain("Target blocks: 0");
+    expect(summaryText).not.toContain("目标块数：0");
+
+    // 4. Confirming commits the nonce, clears the banner, and removes the Trash drawer confirm button
+    root.querySelector<HTMLButtonElement>('[data-testid="trash-confirm-commit-btn"]')!.click();
+    await new Promise((r) => setTimeout(r, 40));
+    expect(commitCalls).toEqual(["nonce_all_pending"]);
+    expect(root.querySelector('.alert-banner[data-code="SHRED_PENDING_CONFIRM"]')).toBeNull();
+    expect(root.querySelector('[data-testid="trash-confirm-pending-btn"]')).toBeNull();
+
+    // 5. Live WS trash_changed frame updates both banner and open Trash drawer button
+    pushWs({ type: "trash_changed", count: 0, pending_confirm_count: 3, next_shred_ms: null });
+    await new Promise((r) => setTimeout(r, 30));
+    expect(root.querySelector('[data-testid="alert-confirm-pending-shred-btn"]')?.textContent).toContain("3");
+    expect(root.querySelector('[data-testid="trash-confirm-pending-btn"]')?.textContent).toContain("3");
+    pushWs({ type: "trash_changed", count: 0, pending_confirm_count: 0, next_shred_ms: null });
+    await new Promise((r) => setTimeout(r, 30));
+    expect(root.querySelector('.alert-banner[data-code="SHRED_PENDING_CONFIRM"]')).toBeNull();
+    expect(root.querySelector('[data-testid="trash-confirm-pending-btn"]')).toBeNull();
+
+    app.destroy();
+  });
 });
