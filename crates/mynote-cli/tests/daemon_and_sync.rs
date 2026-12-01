@@ -2987,7 +2987,14 @@ async fn daemon_confirm_pending_clears_buffer_and_retired_active_keys_end_to_end
         store.delete_buffer(&nb.id, "human").unwrap();
 
         let active = store
-            .add_block("scratch", "active with retired history", Some("text"), None, "human", None)
+            .add_block(
+                "scratch",
+                "active with retired history",
+                Some("text"),
+                None,
+                "human",
+                None,
+            )
             .unwrap();
         let (_, retired) = store
             .purge_block_history(
@@ -3005,7 +3012,10 @@ async fn daemon_confirm_pending_clears_buffer_and_retired_active_keys_end_to_end
         for (idx, kid) in [buf_kid, retired_active_kid].into_iter().enumerate() {
             store
                 .apply_store_mutations(&[StoreMutation::UpsertShredMark(ShredMarkRow {
-                    mark_id: MarkId::from_ulid(Ulid::from_parts((now + idx as i64) as u64, [0xD0 + idx as u8; 10])),
+                    mark_id: MarkId::from_ulid(Ulid::from_parts(
+                        (now + idx as i64) as u64,
+                        [0xD0 + idx as u8; 10],
+                    )),
                     key_id: kid,
                     seen_seq: 1,
                     requested_by: dev_id.clone(),
@@ -3034,7 +3044,12 @@ async fn daemon_confirm_pending_clears_buffer_and_retired_active_keys_end_to_end
     .unwrap()
     .unwrap()
     .unwrap();
-    let path = ticket.url.unwrap().strip_prefix(&base_localhost).unwrap().to_string();
+    let path = ticket
+        .url
+        .unwrap()
+        .strip_prefix(&base_localhost)
+        .unwrap()
+        .to_string();
     let auth_res = http
         .get(format!("{base_ip}{path}"))
         .header(HOST, format!("localhost:{port}"))
@@ -3052,7 +3067,6 @@ async fn daemon_confirm_pending_clears_buffer_and_retired_active_keys_end_to_end
         .unwrap()
         .to_string();
 
-    // 1. Before confirm: 0 trashed blocks, 2 pending_confirm keys (buffer + active block retired key)
     let st_before: Value = http
         .get(format!("{base_ip}/v1/local/sync/status"))
         .header(HOST, format!("localhost:{port}"))
@@ -3066,7 +3080,6 @@ async fn daemon_confirm_pending_clears_buffer_and_retired_active_keys_end_to_end
     assert_eq!(st_before["data"]["trash"]["count"], 0);
     assert_eq!(st_before["data"]["trash"]["pending_confirm_count"], 2);
 
-    // 2. Prepare unscoped confirm_pending -> must report key_count=2, block_count=0
     let prep_res = http
         .post(format!("{base_ip}/v1/local/trash/actions/prepare"))
         .header(HOST, format!("localhost:{port}"))
@@ -3082,7 +3095,6 @@ async fn daemon_confirm_pending_clears_buffer_and_retired_active_keys_end_to_end
     assert_eq!(prep_json["data"]["summary"]["key_count"], 2);
     let nonce = prep_json["data"]["confirm_nonce"].as_str().unwrap().to_string();
 
-    // 3. Commit -> must re-validate without dropping non-trash keys, confirm both on relay, and clear pending_confirm_count to 0
     let commit_res = http
         .post(format!("{base_ip}/v1/local/trash/actions/commit"))
         .header(HOST, format!("localhost:{port}"))
@@ -3097,7 +3109,9 @@ async fn daemon_confirm_pending_clears_buffer_and_retired_active_keys_end_to_end
     let sent_keys: std::collections::BTreeSet<String> =
         confirmed_log.lock().unwrap().iter().cloned().collect();
     let expected_keys: std::collections::BTreeSet<String> =
-        [buf_kid.to_string(), retired_active_kid.to_string()].into_iter().collect();
+        [buf_kid.to_string(), retired_active_kid.to_string()]
+            .into_iter()
+            .collect();
     assert_eq!(sent_keys, expected_keys);
 
     let st_after: Value = http

@@ -371,7 +371,7 @@ const EN_MESSAGES = {
   "alert.recoveryDrillDue":
     "RECOVERY_DRILL_DUE: Keyring rotated — run 'mynote recovery drill' to verify your 24-word bundle.",
   "alert.shredPendingConfirm":
-    "SHRED_PENDING_CONFIRM: Batch/high-volume shred marks require explicit desktop UI confirmation before countdown starts.",
+    "Pending shred confirmation ({count}): 24h safety limit reached — confirm to start the 7-day grace countdown.",
   "alert.needsVaultRekey":
     "NEEDS_VAULT_REKEY: Offline Vault edit(s) referenced a key pending shred — unlock Vault to re-encrypt under a fresh key automatically.",
   "alert.clipSecretBlocked":
@@ -1191,7 +1191,8 @@ const ZH_CN_MESSAGES: Record<MessageKey, string> = {
   "alert.deviceRevoked": "DEVICE_REVOKED：当前桌面已从云端中继移除。本地笔记与剪贴板归档均完整保留，后台云轮询已自动熔断暂停。",
   "alert.clockSkew": "CLOCK_SKEW：检测到远端时钟偏差（{details}），所有版本均已安全保留。",
   "alert.recoveryDrillDue": "RECOVERY_DRILL_DUE：密钥环已轮换 — 请运行 'mynote recovery drill' 演练 24 词恢复包。",
-  "alert.shredPendingConfirm": "SHRED_PENDING_CONFIRM：大批量碎纸标记需在桌面端显式确认后才开始倒计时。",
+  "alert.shredPendingConfirm":
+    "待确认碎纸（{count} 项）：24 小时内碎纸数已达保护阈值，确认后才会开始 7 天宽限期倒计时。",
   "alert.needsVaultRekey":
     "NEEDS_VAULT_REKEY：离线保险库修改引用了待碎纸密钥 — 请解锁保险库以自动换钥重加密。",
   "alert.clipSecretBlocked":

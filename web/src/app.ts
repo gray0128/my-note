@@ -109,6 +109,7 @@ export class MyNoteApp {
   private alerts = new Map<string, AlertFrame>();
   private trashItems: TrashItemDto[] = [];
   private trashOpen = false;
+  private pendingConfirmCount = 0;
   private historyOpen = false;
   private historyBlockId: string | null = null;
   private historyBlockLocked = false;
@@ -1600,6 +1601,25 @@ export class MyNoteApp {
     this.trashBtnEl.classList.toggle("has-items", count > 0);
   }
 
+  private syncPendingConfirmCount(count: number): boolean {
+    const normalized = Math.max(0, count);
+    const changed = normalized !== this.pendingConfirmCount;
+    this.pendingConfirmCount = normalized;
+    if (this.syncStatus) {
+      this.syncStatus.trash.pending_confirm_count = normalized;
+    }
+    if (normalized > 0) {
+      this.alerts.set("SHRED_PENDING_CONFIRM", {
+        type: "alert",
+        code: "SHRED_PENDING_CONFIRM",
+        details: { pending_confirm_count: normalized },
+      });
+    } else {
+      this.alerts.delete("SHRED_PENDING_CONFIRM");
+    }
+    return changed;
+  }
+
   private updateAlertsFromStatus(status: SyncStatusDto): void {
     if (!status.key_self_check.ok) {
       this.alerts.set("KEY_MISSING", { type: "alert", code: "KEY_MISSING", details: { missing: status.key_self_check.blocks_missing_key } });
@@ -1616,15 +1636,7 @@ export class MyNoteApp {
     } else {
       this.alerts.delete("RECOVERY_DRILL_DUE");
     }
-    if (status.trash.pending_confirm_count > 0) {
-      this.alerts.set("SHRED_PENDING_CONFIRM", {
-        type: "alert",
-        code: "SHRED_PENDING_CONFIRM",
-        details: { pending_confirm_count: status.trash.pending_confirm_count },
-      });
-    } else {
-      this.alerts.delete("SHRED_PENDING_CONFIRM");
-    }
+    const pendingChanged = this.syncPendingConfirmCount(status.trash.pending_confirm_count);
     if (status.blocked_ops > 0) {
       this.alerts.set("NEEDS_VAULT_REKEY", {
         type: "alert",
@@ -1658,6 +1670,9 @@ export class MyNoteApp {
       this.alerts.delete("CLIENT_UPGRADE_REQUIRED");
     }
     this.renderAlerts();
+    if (this.trashOpen && pendingChanged) {
+      this.renderTrash();
+    }
   }
 
   private renderAlerts(): void {
@@ -1710,6 +1725,12 @@ export class MyNoteApp {
       div.dataset.severity = isErr ? "error" : "warn";
       const text = document.createElement("span");
       text.className = "alert-banner-msg";
+      const pendingConfirmCount =
+        alert.code === "SHRED_PENDING_CONFIRM"
+          ? typeof alert.details.pending_confirm_count === "number"
+            ? alert.details.pending_confirm_count
+            : this.pendingConfirmCount
+          : 0;
       let msgText: string;
       if (alert.code === "KEY_MISSING") {
         msgText = t("alert.keyMissing");
@@ -1731,7 +1752,7 @@ export class MyNoteApp {
       } else if (alert.code === "RECOVERY_DRILL_DUE") {
         msgText = t("alert.recoveryDrillDue");
       } else if (alert.code === "SHRED_PENDING_CONFIRM") {
-        msgText = t("alert.shredPendingConfirm");
+        msgText = t("alert.shredPendingConfirm", { count: pendingConfirmCount });
       } else if (alert.code === "NEEDS_VAULT_REKEY") {
         msgText = t("alert.needsVaultRekey");
       } else if (alert.code === "CLIP_SECRET_BLOCKED") {
@@ -1754,15 +1775,30 @@ export class MyNoteApp {
       div.appendChild(text);
 
       if (alert.code === "SHRED_PENDING_CONFIRM") {
-        const btn = document.createElement("button");
-        btn.type = "button";
-        btn.className = "btn btn-amber btn-icon";
-        btn.textContent = t("alert.reviewTrash");
-        btn.addEventListener("click", () => {
+        const actions = document.createElement("div");
+        actions.className = "alert-banner-actions";
+        if (this.api.prepareTrashAction) {
+          const confirmBtn = document.createElement("button");
+          confirmBtn.type = "button";
+          confirmBtn.className = "btn btn-amber btn-icon";
+          confirmBtn.dataset.testid = "alert-confirm-pending-shred-btn";
+          confirmBtn.textContent = t("trash.confirmPending", { count: pendingConfirmCount });
+          confirmBtn.addEventListener("click", () => {
+            void this.openTrashConfirmModal("confirm_pending", undefined, undefined);
+          });
+          actions.appendChild(confirmBtn);
+        }
+        const reviewBtn = document.createElement("button");
+        reviewBtn.type = "button";
+        reviewBtn.className = "btn btn-icon";
+        reviewBtn.dataset.testid = "alert-review-trash-btn";
+        reviewBtn.textContent = t("alert.reviewTrash");
+        reviewBtn.addEventListener("click", () => {
           if (!this.trashOpen) void this.toggleTrash();
           else void this.refreshTrash();
         });
-        div.appendChild(btn);
+        actions.appendChild(reviewBtn);
+        div.appendChild(actions);
       } else if (alert.code === "NEEDS_VAULT_REKEY") {
         const btn = document.createElement("button");
         btn.type = "button";
@@ -1900,15 +1936,11 @@ export class MyNoteApp {
       this.renderBuffers();
     } else if (frame.type === "trash_changed") {
       this.updateTrashCount(frame.count);
-      if (frame.pending_confirm_count > 0) {
-        this.alerts.set("SHRED_PENDING_CONFIRM", {
-          type: "alert",
-          code: "SHRED_PENDING_CONFIRM",
-          details: { pending_confirm_count: frame.pending_confirm_count },
-        });
-      } else {
-        this.alerts.delete("SHRED_PENDING_CONFIRM");
+      if (this.syncStatus) {
+        this.syncStatus.trash.count = frame.count;
+        this.syncStatus.trash.next_shred_ms = frame.next_shred_ms;
       }
+      this.syncPendingConfirmCount(frame.pending_confirm_count);
       this.renderAlerts();
       if (this.trashOpen) void this.refreshTrash();
     } else if (frame.type === "sync_status") {
@@ -1979,6 +2011,17 @@ export class MyNoteApp {
         if (typeof frame.details.latest_version === "string") {
           this.syncStatus.latest_client_version = frame.details.latest_version;
         }
+      }
+      if (
+        frame.code === "SHRED_PENDING_CONFIRM" &&
+        typeof frame.details.pending_confirm_count === "number"
+      ) {
+        const changed = this.syncPendingConfirmCount(frame.details.pending_confirm_count);
+        this.renderAlerts();
+        if (this.trashOpen && changed) {
+          this.renderTrash();
+        }
+        return;
       }
       this.alerts.set(frame.code, frame);
       this.renderAlerts();
@@ -3738,14 +3781,14 @@ export class MyNoteApp {
   private renderTrash(): void {
     this.trashHeaderActionsEl.replaceChildren();
     this.trashActionsEl.replaceChildren();
-    const pendingConfirm = this.trashItems.filter((tItem) => tItem.shred_state === "pending_confirm");
-    if (pendingConfirm.length > 0 && this.api.prepareTrashAction) {
+    if (this.pendingConfirmCount > 0 && this.api.prepareTrashAction) {
       const confirmBtn = document.createElement("button");
       confirmBtn.type = "button";
       confirmBtn.className = "btn btn-amber btn-icon";
-      confirmBtn.textContent = t("trash.confirmPending", { count: pendingConfirm.length });
+      confirmBtn.dataset.testid = "trash-confirm-pending-btn";
+      confirmBtn.textContent = t("trash.confirmPending", { count: this.pendingConfirmCount });
       confirmBtn.addEventListener("click", () =>
-        void this.openTrashConfirmModal("confirm_pending", pendingConfirm.map((x) => x.id), undefined),
+        void this.openTrashConfirmModal("confirm_pending", undefined, undefined),
       );
       this.trashActionsEl.appendChild(confirmBtn);
     }
@@ -3884,20 +3927,25 @@ export class MyNoteApp {
 
     const body = document.createElement("div");
     body.className = "dialog-form";
-    const graceHours = Math.round(prep.summary.grace_ms / 3_600_000);
     const details = document.createElement("div");
     details.className = "confirm-summary";
-    details.textContent = [
-      t("shred.summaryAction", { action: prep.summary.action }),
-      t("shred.summaryBlocks", { count: prep.summary.block_count }),
-      t("shred.summaryKeys", { count: prep.summary.key_count }),
-      t("shred.summaryGrace", { hours: graceHours }),
-      prep.summary.earliest_not_before_ms
-        ? t("shred.summaryEarliest", { iso: new Date(prep.summary.earliest_not_before_ms).toISOString() })
-        : "",
-    ]
-      .filter(Boolean)
-      .join("\n");
+    const renderSummary = (p: TrashActionPrepareResponse): void => {
+      const graceHours = Math.round(p.summary.grace_ms / 3_600_000);
+      details.textContent = [
+        t("shred.summaryAction", { action: p.summary.action }),
+        action !== "confirm_pending" || p.summary.block_count > 0
+          ? t("shred.summaryBlocks", { count: p.summary.block_count })
+          : "",
+        t("shred.summaryKeys", { count: p.summary.key_count }),
+        t("shred.summaryGrace", { hours: graceHours }),
+        p.summary.earliest_not_before_ms
+          ? t("shred.summaryEarliest", { iso: new Date(p.summary.earliest_not_before_ms).toISOString() })
+          : "",
+      ]
+        .filter(Boolean)
+        .join("\n");
+    };
+    renderSummary(prep);
     const warn = document.createElement("p");
     warn.className = "dialog-note";
     warn.textContent = t("shred.warn");
@@ -3958,18 +4006,27 @@ export class MyNoteApp {
             }
             this.showToast(t("trash.toastPurgeScheduled"));
           } else {
-            await this.refreshTrash();
             if (this.api.getSyncStatus) {
               this.syncStatus = await this.api.getSyncStatus();
               this.updateAlertsFromStatus(this.syncStatus);
             }
+            await this.refreshTrash();
             this.showToast(t("trash.toastActionConfirmed", { action }));
           }
         } catch (e) {
           this.handleErr(e);
-          // Re-prepare a fresh single-use confirm_nonce so retry does not fail on consumed nonce.
           try {
             prep = await this.api.prepareTrashAction!({ action, block_ids: blockIds, grace_ms: graceMs });
+            if (action !== "purge_history" && prep.summary.key_count === 0) {
+              this.closeDialog();
+              if (this.api.getSyncStatus) {
+                this.syncStatus = await this.api.getSyncStatus();
+                this.updateAlertsFromStatus(this.syncStatus);
+              }
+              await this.refreshTrash();
+              return;
+            }
+            renderSummary(prep);
             confirmBtn.disabled = false;
           } catch {
             this.closeDialog();

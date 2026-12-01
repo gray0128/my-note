@@ -1987,19 +1987,16 @@ describe("M1 Embedded Desktop Web UI (Candidate A CM6)", () => {
     const app = new MyNoteApp(root, api);
     await app.start();
 
-    // 1. Top banner must expose a direct confirm button even when 0 trashed blocks exist
     const banner = root.querySelector<HTMLElement>('.alert-banner[data-code="SHRED_PENDING_CONFIRM"]');
     expect(banner).not.toBeNull();
     const bannerConfirmBtn = banner!.querySelector<HTMLButtonElement>('[data-testid="alert-confirm-pending-shred-btn"]');
     expect(bannerConfirmBtn).not.toBeNull();
 
-    // 2. Opening Trash drawer must ALSO expose the confirm pending button even though trash list is empty
     root.querySelector<HTMLButtonElement>('[data-testid="trash-btn"]')!.click();
     await new Promise((r) => setTimeout(r, 30));
     const drawerConfirmBtn = root.querySelector<HTMLButtonElement>('[data-testid="trash-confirm-pending-btn"]');
     expect(drawerConfirmBtn).not.toBeNull();
 
-    // 3. Clicking confirm button calls unscoped confirm_pending (block_ids undefined) and omits misleading "Target blocks: 0"
     bannerConfirmBtn!.click();
     await new Promise((r) => setTimeout(r, 30));
     expect(prepareCalls).toEqual([{ action: "confirm_pending", block_ids: undefined, grace_ms: undefined }]);
@@ -2008,14 +2005,12 @@ describe("M1 Embedded Desktop Web UI (Candidate A CM6)", () => {
     expect(summaryText).not.toContain("Target blocks: 0");
     expect(summaryText).not.toContain("目标块数：0");
 
-    // 4. Confirming commits the nonce, clears the banner, and removes the Trash drawer confirm button
     root.querySelector<HTMLButtonElement>('[data-testid="trash-confirm-commit-btn"]')!.click();
     await new Promise((r) => setTimeout(r, 40));
     expect(commitCalls).toEqual(["nonce_all_pending"]);
     expect(root.querySelector('.alert-banner[data-code="SHRED_PENDING_CONFIRM"]')).toBeNull();
     expect(root.querySelector('[data-testid="trash-confirm-pending-btn"]')).toBeNull();
 
-    // 5. Live WS trash_changed frame updates both banner and open Trash drawer button
     pushWs({ type: "trash_changed", count: 0, pending_confirm_count: 3, next_shred_ms: null });
     await new Promise((r) => setTimeout(r, 30));
     expect(root.querySelector('[data-testid="alert-confirm-pending-shred-btn"]')?.textContent).toContain("3");

@@ -63,7 +63,7 @@ const TRASH_CONFIRM_TTL: Duration = Duration::from_secs(60);
 #[derive(Clone, Debug)]
 pub struct PendingTrashAction {
     pub action: String,
-    pub block_ids: Vec<String>,
+    pub block_ids: Option<Vec<String>>,
     pub key_ids: Vec<KeyId>,
     pub grace_ms: i64,
     pub seen_seq: i64,
@@ -2361,14 +2361,13 @@ async fn handle_purge_block_history(
             "Call POST /v1/local/trash/actions/prepare and confirm inside the desktop UI",
         ));
     };
-    if pending.action != "purge_history" || !pending.block_ids.iter().any(|b| b == &id) {
+    if pending.action != "purge_history" || pending.block_ids.as_deref() != Some(std::slice::from_ref(&id)) {
         return core_err_to_response(CoreError::new(
             ErrorCode::UiConfirmationRequired,
             "confirmation nonce does not match purge_history for this block",
             "Re-open the confirmation modal in the desktop UI",
         ));
     }
-    // Always enforce the grace_ms locked in at prepare time (H16: never allow commit override).
     let grace_ms = pending.grace_ms;
     let res = (|| -> Result<serde_json::Value, CoreError> {
         let t2_decoded = match &body.tier2 {
@@ -2735,13 +2734,13 @@ async fn handle_trash_actions_prepare(
             .map(|r| (r, seen_seq))
     };
     match collected {
-        Ok(((blocks, key_ids, earliest_nb), seen_seq)) => {
-            let block_count = blocks.len();
-            let key_count = key_ids.len();
+        Ok((keys, seen_seq)) => {
+            let block_count = keys.block_ids.len();
+            let key_count = keys.key_ids.len();
             match state.issue_trash_confirm_nonce(PendingTrashAction {
                 action: body.action.clone(),
-                block_ids: blocks,
-                key_ids,
+                block_ids: body.block_ids.clone(),
+                key_ids: keys.key_ids,
                 grace_ms,
                 seen_seq,
                 session_token,
@@ -2755,7 +2754,7 @@ async fn handle_trash_actions_prepare(
                         "block_count": block_count,
                         "key_count": key_count,
                         "grace_ms": grace_ms,
-                        "earliest_not_before_ms": earliest_nb,
+                        "earliest_not_before_ms": keys.earliest_not_before_ms,
                     }
                 })),
                 Err(e) => core_err_to_response(e),
@@ -2788,14 +2787,14 @@ async fn handle_trash_actions_commit(
     };
 
     if pending.action == "purge_history" {
-        if pending.block_ids.len() != 1 {
+        let Some([blk_id]) = pending.block_ids.as_deref() else {
             return core_err_to_response(CoreError::new(
                 ErrorCode::InvalidArgument,
                 "purge_history requires exactly one target block_id",
                 "Select a single block to purge history",
             ));
-        }
-        let blk_id = pending.block_ids[0].clone();
+        };
+        let blk_id = blk_id.clone();
         let res = (|| -> Result<serde_json::Value, CoreError> {
             let t2_decoded = match &body.tier2 {
                 Some(t) => Some((
@@ -2839,8 +2838,6 @@ async fn handle_trash_actions_commit(
         };
     }
 
-    // `expedite` and `confirm_pending` MUST pass key_self_check, re-validate eligibility at commit time,
-    // and use `pending.seen_seq` captured at prepare time (`sync-protocol.md` §5.2, C8)!
     let commit_prep: Result<
         (
             Option<mynote_store::DeviceCredentials>,
@@ -2861,9 +2858,8 @@ async fn handle_trash_actions_commit(
                 "Resolve key integrity or sync keys before expediting/confirming shreds",
             ));
         }
-        let (_, current_eligible, _) =
-            store.collect_trash_action_keys(&pending.action, Some(&pending.block_ids))?;
-        let current_set: HashSet<KeyId> = current_eligible.into_iter().collect();
+        let current = store.collect_trash_action_keys(&pending.action, pending.block_ids.as_deref())?;
+        let current_set: HashSet<KeyId> = current.key_ids.into_iter().collect();
         let validated_keys: Vec<KeyId> = pending
             .key_ids
             .iter()
