@@ -24,5 +24,5 @@ pub use plugin_options::{
 pub use store::{
     BlockDetailDto, BlockHistoryContentDto, HistoryEntryDto, LocalStore, ReadOnlyVersionHints,
     ResolvedRevertTarget, RestoreSummaryDto, RevertPreviewDto, SpaceRecoveryInitInput, Tier2OpInput,
-    VaultHeaderDto, WriteReceipt,
+    TrashActionKeys, VaultHeaderDto, WriteReceipt,
 };

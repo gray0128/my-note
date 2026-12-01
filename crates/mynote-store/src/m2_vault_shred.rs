@@ -120,6 +120,13 @@ fn validate_mnw1_header(mnw1: &[u8]) -> Result<(), CoreError> {
     Ok(())
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TrashActionKeys {
+    pub block_ids: Vec<String>,
+    pub key_ids: Vec<KeyId>,
+    pub earliest_not_before_ms: Option<i64>,
+}
+
 impl LocalStore {
     /// Execute a multi-statement store mutation atomically inside a SQLite SAVEPOINT (re-entrant safe).
     pub(super) fn with_savepoint<T, F>(&mut self, name: &str, f: F) -> Result<T, CoreError>
@@ -1902,17 +1909,116 @@ impl LocalStore {
         }
     }
 
+    pub(super) fn collect_pending_confirm_keys(&self) -> Result<(Vec<KeyId>, Option<i64>), CoreError> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT DISTINCT sm.key_id, sm.not_before_ms
+                 FROM shred_marks sm
+                 WHERE sm.server_acked = 1 AND sm.state = 'pending_confirm'",
+            )
+            .map_err(|e| {
+                CoreError::new(
+                    ErrorCode::IntegrityError,
+                    e.to_string(),
+                    "query pending_confirm shred marks",
+                )
+            })?;
+        let rows: Vec<(String, Option<i64>)> = stmt
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<i64>>(1)?)))
+            .map_err(|e| {
+                CoreError::new(
+                    ErrorCode::IntegrityError,
+                    e.to_string(),
+                    "map pending_confirm shred marks",
+                )
+            })?
+            .flatten()
+            .collect();
+        if rows.is_empty() {
+            return Ok((Vec::new(), None));
+        }
+        let live_active = self.collect_active_live_key_ids()?;
+        let mut keys = BTreeSet::new();
+        let mut earliest_nb: Option<i64> = None;
+        for (ks, nb) in rows {
+            if let Ok(kid) = KeyId::parse(&ks) {
+                if !self.is_key_executed(&kid) && !live_active.contains(&kid) {
+                    keys.insert(kid);
+                    if let Some(t) = nb {
+                        earliest_nb = Some(earliest_nb.map_or(t, |cur| cur.min(t)));
+                    }
+                }
+            }
+        }
+        Ok((keys.into_iter().collect(), earliest_nb))
+    }
+
     /// Collect eligible shred key_ids for UI `trash/actions/prepare` & `commit`.
     /// HARD INVARIANT (`INV-KEY-LIVENESS`, C8):
-    /// - `confirm_pending`: only `server_acked = 1 AND state = 'pending_confirm'` marks;
-    /// - `expedite`: ONLY `TRASHED` blocks' `server_acked = 1 AND state = 'scheduled'` marks,
-    ///   strictly excluding any `key_id` live on an `ACTIVE` block/buffer!
-    #[allow(clippy::type_complexity)]
+    /// Both `confirm_pending` and `expedite` strictly exclude any `key_id` that is executed or
+    /// live on an `ACTIVE` block or `ACTIVE` buffer.
+    /// - `confirm_pending`: `server_acked = 1 AND state = 'pending_confirm'` marks; when
+    ///   `block_ids` is `None`, includes all eligible pending keys across trashed blocks,
+    ///   trashed buffers, and retired historical/lock keys of active blocks.
+    /// - `expedite`: ONLY `TRASHED` blocks' `server_acked = 1 AND state = 'scheduled'` marks.
     pub fn collect_trash_action_keys(
         &self,
         action: &str,
         block_ids: Option<&[String]>,
-    ) -> Result<(Vec<String>, Vec<KeyId>, Option<i64>), CoreError> {
+    ) -> Result<TrashActionKeys, CoreError> {
+        if action == "confirm_pending" && block_ids.is_none() {
+            let (keys, earliest_nb) = self.collect_pending_confirm_keys()?;
+            if keys.is_empty() {
+                return Ok(TrashActionKeys {
+                    block_ids: Vec::new(),
+                    key_ids: Vec::new(),
+                    earliest_not_before_ms: None,
+                });
+            }
+            let key_set: BTreeSet<KeyId> = keys.iter().copied().collect();
+            let mut blk_stmt = self
+                .conn
+                .prepare(
+                    "SELECT DISTINCT b.id, so.key_id
+                     FROM blocks b
+                     JOIN sync_ops so ON so.entity_type = 'block' AND so.entity_id = b.id
+                     JOIN shred_marks sm ON sm.key_id = so.key_id
+                     WHERE b.state = 'TRASHED'
+                       AND sm.server_acked = 1
+                       AND sm.state = 'pending_confirm'",
+                )
+                .map_err(|e| {
+                    CoreError::new(
+                        ErrorCode::IntegrityError,
+                        e.to_string(),
+                        "query trashed blocks for pending_confirm keys",
+                    )
+                })?;
+            let mut eligible_blocks = BTreeSet::new();
+            let rows = blk_stmt
+                .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+                .map_err(|e| {
+                    CoreError::new(
+                        ErrorCode::IntegrityError,
+                        e.to_string(),
+                        "map trashed blocks for pending_confirm keys",
+                    )
+                })?;
+            for (bid, ks) in rows.flatten() {
+                if let Ok(kid) = KeyId::parse(&ks) {
+                    if key_set.contains(&kid) {
+                        eligible_blocks.insert(bid);
+                    }
+                }
+            }
+            return Ok(TrashActionKeys {
+                block_ids: eligible_blocks.into_iter().collect(),
+                key_ids: keys,
+                earliest_not_before_ms: earliest_nb,
+            });
+        }
+
         let target_blocks: Vec<String> = match block_ids {
             Some(ids) => ids.to_vec(),
             None => self.list_trash()?.into_iter().map(|t| t.id).collect(),
@@ -1975,7 +2081,11 @@ impl LocalStore {
                 }
             }
         }
-        Ok((eligible_blocks, keys.into_iter().collect(), earliest_nb))
+        Ok(TrashActionKeys {
+            block_ids: eligible_blocks,
+            key_ids: keys.into_iter().collect(),
+            earliest_not_before_ms: earliest_nb,
+        })
     }
 
     /// Reconcile local unpushed outbox ops against server shred marks (`docs/sync-protocol.md` §5.7):

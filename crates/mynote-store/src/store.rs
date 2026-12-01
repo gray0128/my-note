@@ -136,7 +136,9 @@ pub struct BlockSummaryDto {
 
 #[path = "m2_vault_shred.rs"]
 mod m2_vault_shred;
-pub use m2_vault_shred::{BlockHistoryContentDto, BlockedTier2OpDto, Tier2OpInput, VaultHeaderDto};
+pub use m2_vault_shred::{
+    BlockHistoryContentDto, BlockedTier2OpDto, Tier2OpInput, TrashActionKeys, VaultHeaderDto,
+};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct BlockVersionDto {
@@ -1075,14 +1077,7 @@ impl LocalStore {
                 r.get::<_, i64>(0)
             })
             .unwrap_or(0) as usize;
-        let pending_confirm_count: usize = self
-            .conn
-            .query_row(
-                "SELECT COUNT(*) FROM shred_marks WHERE state = 'pending_confirm' AND server_acked = 1",
-                [],
-                |r| r.get::<_, i64>(0),
-            )
-            .unwrap_or(0) as usize;
+        let pending_confirm_count = self.collect_pending_confirm_keys()?.0.len();
         let next_shred_ms: Option<i64> = self
             .conn
             .query_row(
@@ -7965,11 +7960,11 @@ mod tests {
         let active_blk = store
             .add_block("scratch", "still active!", Some("text"), None, "human", None)
             .unwrap();
-        let (exp_ids, exp_keys, _) = store
+        let exp = store
             .collect_trash_action_keys("expedite", Some(std::slice::from_ref(&active_blk.block_id)))
             .unwrap();
         assert!(
-            exp_ids.is_empty() && exp_keys.is_empty(),
+            exp.block_ids.is_empty() && exp.key_ids.is_empty(),
             "C8: active block must never be expedited"
         );
 
@@ -7998,17 +7993,17 @@ mod tests {
                 executed_at_ms: None,
             })])
             .unwrap();
-        let (_, exp_k2, _) = store
+        let exp2 = store
             .collect_trash_action_keys("expedite", Some(std::slice::from_ref(&trash_blk.block_id)))
             .unwrap();
         assert!(
-            exp_k2.is_empty(),
+            exp2.key_ids.is_empty(),
             "C8: pending_confirm block must not be expedited"
         );
-        let (_, conf_k, _) = store
+        let conf = store
             .collect_trash_action_keys("confirm_pending", Some(std::slice::from_ref(&trash_blk.block_id)))
             .unwrap();
-        assert_eq!(conf_k, vec![trash_kid]);
+        assert_eq!(conf.key_ids, vec![trash_kid]);
 
         // --- C3 Path C: MarkShredMarksAcked(Executed) MUST physically nullify block_keys.key_record on disk! ---
         store
@@ -10049,6 +10044,118 @@ mod tests {
             .find(|b| b.id == scratch.id)
             .unwrap();
         assert_eq!(scratch_after.block_count, Some(1));
+
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn confirm_pending_collects_deleted_buffer_and_retired_active_block_keys() {
+        use mynote_core::ids::MarkId;
+        use mynote_core::model::ShredMarkRow;
+        use mynote_core::sync::AckedOp;
+        use mynote_core::vault::T_GRACE_DEFAULT_MS;
+
+        let dir = temp_dir("confirm_pending_all_entities");
+        let mut store = LocalStore::open(&dir).unwrap();
+
+        let extra_buf = store.create_buffer("ephemeral-nb", None, "human").unwrap();
+        let buf_key_str: String = store
+            .conn
+            .query_row("SELECT key_id FROM buffers WHERE id = ?1", [&extra_buf.id], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        let buf_kid = KeyId::parse(&buf_key_str).unwrap();
+        store.delete_buffer(&extra_buf.id, "human").unwrap();
+
+        let trashed_blk = store
+            .add_block("scratch", "deleted block", Some("text"), None, "human", None)
+            .unwrap();
+        let trashed_blk_kid = store
+            .collect_entity_unshredded_key_ids(EntityType::Block, &trashed_blk.block_id)
+            .unwrap()[0];
+        let _ = store
+            .delete_block(&trashed_blk.block_id, Some(&trashed_blk.head_op_ids), "human")
+            .unwrap();
+
+        let active_blk = store
+            .add_block("scratch", "v1 plaintext", Some("text"), None, "human", None)
+            .unwrap();
+        let (purge_receipt, retired_keys) = store
+            .purge_block_history(
+                &active_blk.block_id,
+                Some(&active_blk.head_op_ids),
+                None,
+                T_GRACE_DEFAULT_MS,
+                "human",
+            )
+            .unwrap();
+        assert_eq!(retired_keys.len(), 1);
+        let retired_active_kid = retired_keys[0];
+        let live_active_kid = store
+            .collect_entity_unshredded_key_ids(EntityType::Block, &active_blk.block_id)
+            .unwrap()
+            .into_iter()
+            .find(|k| *k != retired_active_kid)
+            .expect("active block must have a live current key");
+        store
+            .apply_store_mutations(&[StoreMutation::MarkOpsSynced {
+                epoch: JournalEpoch::from_random_bytes([0x55; 16]),
+                acked: vec![AckedOp {
+                    op_id: OpId::parse(&purge_receipt.op_id).unwrap(),
+                    seq: 10,
+                }],
+            }])
+            .unwrap();
+
+        let now = 1_796_086_800_000_i64;
+        for (idx, kid) in [buf_kid, trashed_blk_kid, retired_active_kid, live_active_kid]
+            .into_iter()
+            .enumerate()
+        {
+            store
+                .apply_store_mutations(&[StoreMutation::UpsertShredMark(ShredMarkRow {
+                    mark_id: MarkId::from_ulid(Ulid::from_parts(
+                        (now + idx as i64) as u64,
+                        [0xC0 + idx as u8; 10],
+                    )),
+                    key_id: kid,
+                    seen_seq: 1,
+                    requested_by: store.device_id().clone(),
+                    requested_at_ms: now + idx as i64,
+                    grace_ms: T_GRACE_DEFAULT_MS,
+                    not_before_ms: None,
+                    state: ShredMarkState::PendingConfirm,
+                    confirmed_at_ms: None,
+                    cancelled_by: None,
+                    executed_at_ms: None,
+                })])
+                .unwrap();
+        }
+
+        let collected = store.collect_trash_action_keys("confirm_pending", None).unwrap();
+        let expected_keys: std::collections::BTreeSet<KeyId> = [buf_kid, trashed_blk_kid, retired_active_kid]
+            .into_iter()
+            .collect();
+        let actual_keys: std::collections::BTreeSet<KeyId> = collected.key_ids.into_iter().collect();
+        assert_eq!(actual_keys, expected_keys);
+        assert_eq!(collected.block_ids, vec![trashed_blk.block_id.clone()]);
+        assert_eq!(collected.earliest_not_before_ms, None);
+
+        let st = store.sync_status().unwrap();
+        assert_eq!(st.trash.pending_confirm_count, 3);
+
+        let exp = store.collect_trash_action_keys("expedite", None).unwrap();
+        assert!(exp.key_ids.is_empty());
+
+        let scoped = store
+            .collect_trash_action_keys(
+                "confirm_pending",
+                Some(std::slice::from_ref(&trashed_blk.block_id)),
+            )
+            .unwrap();
+        assert_eq!(scoped.key_ids, vec![trashed_blk_kid]);
 
         drop(store);
         let _ = std::fs::remove_dir_all(&dir);
