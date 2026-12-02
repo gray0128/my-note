@@ -1127,4 +1127,31 @@ describe("M6-1: Desktop Devices & Sync Modal, SVG QR Sanitizer, confirm_nonce & 
       root.remove();
     }
   });
+
+  it("6. Native <dialog> modals avoid WebKit WKWebView fit-content + flex:1 zero-height collapse", async () => {
+    const fsMod = (await import(/* @vite-ignore */ "node:" + "fs")) as {
+      readFileSync(path: string, encoding: string): string;
+    };
+    const css = fsMod.readFileSync("src/styles.css", "utf8");
+    const extractBlock = (selector: string): string => {
+      const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const m = css.match(new RegExp(`(?:^|\\n)${escaped}\\s*\\{([^}]*)\\}`));
+      expect(m, `missing CSS rule for ${selector}`).not.toBeNull();
+      return m![1];
+    };
+
+    for (const dialogSel of ["dialog.devices-modal", "dialog.plugins-modal"]) {
+      const rule = extractBlock(dialogSel);
+      expect(rule, `${dialogSel} must opt out of UA inset-block-end: 0`).toMatch(/inset-block-end:\s*auto\s*;/);
+      expect(rule, `${dialogSel} must use height: auto instead of UA fit-content`).toMatch(/(?:^|[\s;])height:\s*auto\s*;/);
+    }
+
+    for (const bodySel of [".devices-modal-body", ".plugins-modal-body", ".plugins-split"]) {
+      const rule = extractBlock(bodySel);
+      expect(rule, `${bodySel} must use flex: 1 1 auto (not bare flex: 1 / 0% basis)`).toMatch(/flex:\s*1\s+1\s+auto\s*;/);
+      expect(rule, `${bodySel} must not use bare flex: 1`).not.toMatch(/flex:\s*1\s*;/);
+    }
+
+    expect(extractBlock(".devices-modal-body > *")).toMatch(/flex-shrink:\s*0\s*;/);
+  });
 });

@@ -354,14 +354,23 @@ def main() -> None:
                 page_a_wk.click('[data-testid="devices-add-submit"]')
                 page_a_wk.wait_for_selector('[data-testid="devices-qr-svg-host"] svg.devices-qr-svg', timeout=10000)
                 wk_audit = page_a_wk.evaluate(
-                    """() => ({
-                      csp: window.__cspViolations || [],
-                      styleCount: document.querySelector('[data-testid="devices-modal"]')?.querySelectorAll('[style]').length ?? -1,
-                      code: document.querySelector('[data-testid="devices-pairing-code"]')?.textContent?.trim() || '',
-                    })"""
+                    """() => {
+                      const modal = document.querySelector('[data-testid="devices-modal"]');
+                      const body = modal?.querySelector('.devices-modal-body');
+                      return {
+                        csp: window.__cspViolations || [],
+                        styleCount: modal?.querySelectorAll('[style]').length ?? -1,
+                        code: document.querySelector('[data-testid="devices-pairing-code"]')?.textContent?.trim() || '',
+                        dialogHeight: modal ? Math.round(modal.getBoundingClientRect().height) : 0,
+                        bodyHeight: body ? Math.round(body.getBoundingClientRect().height) : 0,
+                      };
+                    }"""
                 )
                 assert wk_audit["csp"] == [], f"WebKit CSP violations: {wk_audit['csp']}"
                 assert wk_audit["styleCount"] == 0
+                assert wk_audit["dialogHeight"] > 180 and wk_audit["bodyHeight"] > 100, (
+                    f"Devices modal collapsed in WebKit: {wk_audit}"
+                )
                 desk_b_pair_code = wk_audit["code"]
                 assert desk_b_pair_code.startswith("mynote-pair:v1:")
                 ctx_a_wk.close()
