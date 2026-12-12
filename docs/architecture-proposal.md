@@ -10,6 +10,8 @@
 - **11、12**　系统剪贴板的临时数据和笔记归档寿命不同。平台差异见 [macOS](spikes/s-clip-3-macos-pasteboard.md)、[Wayland](spikes/s-clip-4-hyprland-wayland.md)、[Windows](spikes/s-win-1-platform.md)。
 - **13**　[插件权限边界](official-plugins-spec.md)和 [wasmi 调度陷阱](spikes/s-plugin-1-wasmi.md)
 
+[GPUI 桌面客户端提案](gpui-desktop.md) 说明用原生工作台全量替代桌面 Web 的分阶段验证、安全边界与退场条件。当前默认入口保持不变。
+
 ## 尚未完成的环境验证
 
 [真实边缘休眠 #35](https://github.com/gray0128/my-note/issues/35)、[Scriptable #49](https://github.com/gray0128/my-note/issues/49) 和 [Safari #50](https://github.com/gray0128/my-note/issues/50) 分别需要生产计费指标和 iPhone 样机。本地模拟不能替代这些证据。
