@@ -584,14 +584,15 @@ describe("M6-1: Desktop Devices & Sync Modal, SVG QR Sanitizer, confirm_nonce & 
       },
       "digest_v1",
     );
+    const createdAt = Date.now();
     await saveClipItems([
       {
         clip_id: "01JDF900000000000000000099",
         clip_kid: "01JDF900000000000000000002",
         device_id: "dev_desk_01",
         kind: "text",
-        created_at_ms: 1795000000000,
-        expires_at_ms: 1797000000000,
+        created_at_ms: createdAt,
+        expires_at_ms: createdAt + 7 * 86_400_000,
         meta_envelope_b64: "AAEC",
         has_blob: false,
         blob_bytes: null,
@@ -930,13 +931,15 @@ describe("M6-1: Desktop Devices & Sync Modal, SVG QR Sanitizer, confirm_nonce & 
     const newClipId = "01JDF900000000000000000088";
     const oldCodec = new WasmClipCodec(deskDevId, oldClipKid, oldClipKey);
     const newCodec = new WasmClipCodec(deskDevId, newClipKid, newClipKey);
+    const newCreatedAt = Date.now();
+    const oldCreatedAt = newCreatedAt - 5_000;
     const oldClipWire = {
       clip_id: oldClipId,
       clip_kid: oldClipKid,
       device_id: deskDevId,
       kind: "text" as const,
-      created_at_ms: 1795000000000,
-      expires_at_ms: 1797000000000,
+      created_at_ms: oldCreatedAt,
+      expires_at_ms: oldCreatedAt + 7 * 86_400_000,
       meta_envelope_b64: bytesToB64(
         oldCodec.encryptMeta(
           oldClipId,
@@ -945,7 +948,7 @@ describe("M6-1: Desktop Devices & Sync Modal, SVG QR Sanitizer, confirm_nonce & 
             kind: "text",
             mime: "text/plain",
             source_mode: "explicit",
-            created_at_ms: 1795000000000,
+            created_at_ms: oldCreatedAt,
             text: "PRE_ROTATE_CLIP_ALPHA",
             blob: null,
           }),
@@ -960,8 +963,8 @@ describe("M6-1: Desktop Devices & Sync Modal, SVG QR Sanitizer, confirm_nonce & 
       clip_kid: newClipKid,
       device_id: deskDevId,
       kind: "text" as const,
-      created_at_ms: 1795000005000,
-      expires_at_ms: 1797000005000,
+      created_at_ms: newCreatedAt,
+      expires_at_ms: newCreatedAt + 7 * 86_400_000,
       meta_envelope_b64: bytesToB64(
         newCodec.encryptMeta(
           newClipId,
@@ -970,7 +973,7 @@ describe("M6-1: Desktop Devices & Sync Modal, SVG QR Sanitizer, confirm_nonce & 
             kind: "text",
             mime: "text/plain",
             source_mode: "explicit",
-            created_at_ms: 1795000005000,
+            created_at_ms: newCreatedAt,
             text: "POST_ROTATE_CLIP_BRAVO",
             blob: null,
           }),
