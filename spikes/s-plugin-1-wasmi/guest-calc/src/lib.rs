@@ -1,6 +1,6 @@
 //! Zero-import Core WASM 3-Export (+ optional dealloc) guest plugin for S-Plugin-1.
 //!
-//! Exports (`docs/data-structures.md` §2.3):
+//! Exports:
 //! - `mynote_abi_version() -> u32` (returns `1`)
 //! - `mynote_alloc(len: u32) -> u32`
 //! - `mynote_invoke(ptr: u32, len: u32) -> u64` (`(resp_ptr << 32) | resp_len`)

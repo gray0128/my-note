@@ -16,7 +16,7 @@ fn syntax_err(msg: impl Into<String>) -> CoreError {
     )
 }
 
-/// Layer 1 pure-Rust offline formatting & structural transformations (`docs/architecture-proposal.md` §5.3).
+/// Layer 1 pure-Rust offline formatting & structural transformations.
 /// NEVER returns an empty string on invalid input; returns `FORMAT_SYNTAX_ERROR` instead.
 pub fn format_snippet(input: &str, lang: &str, action: Option<&str>) -> Result<String, CoreError> {
     if let Some(act) = action {

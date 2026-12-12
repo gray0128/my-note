@@ -1,15 +1,15 @@
-//! D12 minimal host support contract suite (`docs/official-plugins-spec.md` §2.1–§2.3 & §4.3 row 2,
-//! `docs/interface-contracts.md` §2.3, §2.4 & §3.2, Issue #110):
-//! 1. §2.1 `MYNOTE_BIN` (explicit override validation, `\\?\` verbatim prefix stripping, Cargo test
+//! D12 minimal host support contract suite (`docs/official-plugins-spec.md`,
+//! `docs/interface-contracts.md`, Issue #110):
+//! 1. `MYNOTE_BIN` (explicit override validation, `\\?\` verbatim prefix stripping, Cargo test
 //!    binary parent/sibling resolution, and non-`$PATH` binary execution) + read-only `MYNOTE_DEVICE_ID`
 //!    injection (absent before `mynote.db` init with zero file creation, present after init across CLI & Daemon);
-//! 2. §2.2 `resolve_or_create_plugin_buffer`: atomic on-demand named buffer creation with zero duplicate tabs,
+//! 2. `resolve_or_create_plugin_buffer`: atomic on-demand named buffer creation with zero duplicate tabs,
 //!    strict `/v1/local/ws` `buffers_changed` BEFORE `blocks_changed` broadcast order across both
 //!    `PluginResult::InsertBlock` (`POST /invoke` & `reactor`) and `exec` subprocess callbacks
 //!    (`MYNOTE_BIN add --buf` & `MYNOTE_BIN clip promote --buf` with `MYNOTE_EXEC_PLUGIN_ID` + `ExecScope::BlockInsert`),
 //!    `NOT_FOUND` on non-existent 26-char ULIDs, `PLUGIN_EXECUTION_FAILED` on `exec` `mynote buf create`,
 //!    and `NOT_FOUND` on normal CLI/REST calls without `MYNOTE_EXEC_PLUGIN_ID` (even with `--actor plugin:...`);
-//! 3. §2.3 `<data_dir>/plugin_options.json` (`0600` / Windows Protected NTFS DACL) + OS credential store
+//! 3. `<data_dir>/plugin_options.json` (`0600` / Windows Protected NTFS DACL) + OS credential store
 //!    `PluginOptionKind::Secret` via `mynote ext config` & `GET / PUT /v1/local/plugins/:id/options`,
 //!    `configured_secrets: string[]` on `PluginSummaryDto`, zero plaintext secret echo anywhere,
 //!    three-tier precedence (`manifest default < persisted + OS secret < caller_args`) across WASM & `exec`,

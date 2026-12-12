@@ -1,5 +1,5 @@
 //! M4b-1 / M5-W2 Desktop <-> Desktop background auto-mirror watch engine
-//! (`docs/sync-protocol.md` §11.3, `docs/threat-model.md` §9.2 & §10.1,
+//! (`docs/sync-protocol.md`, `docs/threat-model.md`,
 //! `docs/spikes/s-clip-3-macos-pasteboard.md`, `docs/spikes/s-clip-4-hyprland-wayland.md`,
 //! `docs/spikes/s-win-1-platform.md`).
 //!

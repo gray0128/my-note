@@ -4,7 +4,7 @@
 //!
 //! Grounded in `docs/spikes/s-clip-3-macos-pasteboard.md`,
 //! `docs/spikes/s-clip-4-hyprland-wayland.md`, `docs/spikes/s-win-1-platform.md`,
-//! `docs/threat-model.md` §9.2 & §10.1, and `docs/sync-protocol.md` §11.3.
+//! `docs/threat-model.md`, and `docs/sync-protocol.md`.
 
 use base64::Engine;
 use image::codecs::jpeg::JpegEncoder;
@@ -28,7 +28,7 @@ const MAX_RAW_TIFF_BYTES: usize = 64 * 1024 * 1024;
 /// PNG 8-byte signature.
 pub const PNG_MAGIC: [u8; 8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
 
-/// macOS pasteboard UTIs (`docs/spikes/s-clip-3-macos-pasteboard.md`, `docs/threat-model.md` §9.2).
+/// macOS pasteboard UTIs (`docs/spikes/s-clip-3-macos-pasteboard.md`).
 pub const UTI_UTF8_PLAIN_TEXT: &str = "public.utf8-plain-text";
 pub const UTI_PNG: &str = "public.png";
 pub const UTI_JPEG: &str = "public.jpeg";
@@ -50,7 +50,7 @@ pub const MIME_MYNOTE_SYNCED: &str = "application/x-mynote-synced";
 pub const MIME_MYNOTE_VAULT_SECRET: &str = "application/x-mynote-vault-secret";
 
 /// Windows Win32 clipboard format names & standard format IDs
-/// (`docs/spikes/s-win-1-platform.md`, `docs/threat-model.md` §9.2 & §10.1).
+/// (`docs/spikes/s-win-1-platform.md`).
 pub const WIN_FMT_PNG: &str = "PNG";
 pub const WIN_FMT_IMAGE_PNG_MIME: &str = "image/png";
 pub const WIN_FMT_SVG_MIME: &str = "image/svg+xml";

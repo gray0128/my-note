@@ -4,11 +4,11 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::fmt;
 use std::str::FromStr;
 
-/// Local UI warning threshold for remote clock skew (5 minutes, `docs/data-structures.md` §1.2).
+/// Local UI warning threshold for remote clock skew (5 minutes).
 /// Per F-03 / D3, remote ops are NEVER rejected or clamped regardless of skew.
 pub const CLOCK_SKEW_WARN_MS: u64 = 300_000;
 
-/// Fixed-width canonical Hybrid Logical Clock (`docs/data-structures.md` §1.2).
+/// Fixed-width canonical Hybrid Logical Clock.
 /// String form `"{wall_ms:015}-{counter:05}-{device_id}"` has byte order isomorphic to tuple order.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Hlc {

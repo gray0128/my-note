@@ -300,7 +300,7 @@ const __JSC_ARGS__ = typeof arguments !== "undefined" ? Array.from(arguments) : 
       });
     }
 
-    // JS-generated regular & ephemeral ClipMetaV1 (including image metadata schema from §3.8)
+    // JS-generated regular & ephemeral ClipMetaV1 (including image metadata schema)
     const metaCases = [
       {
         name: "js_meta_image_schema",

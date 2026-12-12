@@ -2,7 +2,7 @@
 //! pipeline with strict timeout, zero-byte fuse, Windows minimal environment allowlist,
 //! `.bat`/`.cmd` refusal (CVE-2024-24576), and `CREATE_NO_WINDOW | CREATE_SUSPENDED` with
 //! Windows Job Object (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) process-tree teardown
-//! (`docs/interface-contracts.md` §2.4, `docs/threat-model.md` §10.1, `SEC-WIN-PIPE`).
+//! (`docs/interface-contracts.md`, `docs/threat-model.md`, `SEC-WIN-PIPE`).
 
 use mynote_core::error::{CoreError, ErrorCode};
 use mynote_core::format::format_snippet;
@@ -12,7 +12,7 @@ use std::path::PathBuf;
 
 const DEFAULT_TIMEOUT_MS: u64 = 2_000;
 
-/// Minimal Windows system environment allowlist (`docs/interface-contracts.md` §2.4).
+/// Minimal Windows system environment allowlist.
 pub const WINDOWS_ENV_ALLOWLIST: &[&str] = &[
     "SYSTEMROOT",
     "WINDIR",
@@ -200,7 +200,7 @@ pub fn build_windows_command_line_utf16(program: &str, args: &[&str]) -> Vec<u16
     line.encode_utf16().chain(core::iter::once(0)).collect()
 }
 
-/// Normalize Windows `\r\n` (and text-mode CRT doubled `\r\r\n`, `S-Win-1` §3.3) line endings to
+/// Normalize Windows `\r\n` (and text-mode CRT doubled `\r\r\n`) line endings to
 /// `\n` without disturbing UTF-8 content.
 pub fn normalize_crlf(s: &str) -> String {
     let mut out = s.replace("\r\n", "\n");

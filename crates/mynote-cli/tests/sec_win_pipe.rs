@@ -1,6 +1,6 @@
 //! `SEC-WIN-PIPE` & M5-W1 Windows platform security integration suite
-//! (`docs/eval-framework.md` §5 `SEC-WIN-PIPE`, `docs/threat-model.md` §10.1,
-//! `docs/interface-contracts.md` §2.4 & §3.3, `docs/spikes/s-win-1-platform.md`).
+//! (`docs/eval-framework.md` `SEC-WIN-PIPE`, `docs/threat-model.md`,
+//! `docs/interface-contracts.md`, `docs/spikes/s-win-1-platform.md`).
 //!
 //! Verifies:
 //! 1. Named Pipe `first_pipe_instance(true)` deterministic 2nd-bind rejection (`ERROR_ACCESS_DENIED`);

@@ -1,4 +1,4 @@
-//! Clap CLI command tree (`docs/interface-contracts.md` §2.3, `docs/architecture-proposal.md` §5.5).
+//! Clap CLI command tree.
 
 use crate::help::{
     ADD_AFTER_HELP, BLOCK_AFTER_HELP, CLIP_AFTER_HELP, EXT_AFTER_HELP, FORMAT_AFTER_HELP, SPACE_AFTER_HELP,

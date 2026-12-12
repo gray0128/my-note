@@ -4,10 +4,6 @@
 //! - Cloud relay window: up to `1,000` items, `30 days` TTL, `5 GiB` R2 blob hard quota guard.
 //! - Desktop local store: unbounded archive with manual prune/delete (no automatic eviction).
 //!
-//! SSOT references:
-//! - Wire layout, AAD & `ClipMetaV1` / `ClipKeyMaterialV1`: `docs/data-structures.md` §3.2, §3.3, §3.8
-//! - Limits, MIME whitelist & isolation: `docs/interface-contracts.md` §4.2(7), §5; `AGENTS.md` §3.3
-//!
 //! Hard invariants:
 //! - Strictly isolated from notes (`ops`, `block_keys`, `shred_marks`, `RecoveryKeyringV1`, `KeyTableState::digest`).
 //! - Uses independent rotatable `ClipKey` (`MNCK`-wrapped by current `SMK`); rotation never retains old keys.
@@ -105,7 +101,7 @@ impl ClipSourceMode {
     }
 }
 
-/// R2 blob descriptor embedded inside `ClipMetaV1` (`docs/data-structures.md` §3.8).
+/// R2 blob descriptor embedded inside `ClipMetaV1`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClipBlobMetaV1 {
     pub byte_size: u64,
@@ -120,7 +116,7 @@ pub struct ClipBlobMetaV1 {
     pub thumb_b64: Option<String>,
 }
 
-/// Compact UTF-8 JSON metadata frame inside `MNC1` (`payload_type = 0`, `docs/data-structures.md` §3.8).
+/// Compact UTF-8 JSON metadata frame inside `MNC1` (`payload_type = 0`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClipMetaV1 {
     pub v: u8,
@@ -302,7 +298,7 @@ pub fn clip_sha256_hex(bytes: &[u8]) -> String {
     out
 }
 
-/// Verify decrypted blob bytes against `ClipBlobMetaV1.sha256_hex` (`docs/data-structures.md` §3.8).
+/// Verify decrypted blob bytes against `ClipBlobMetaV1.sha256_hex`.
 pub fn verify_clip_blob_sha256(raw_bytes: &[u8], expected_hex: &str) -> Result<(), CoreError> {
     if expected_hex.len() != 64 || !expected_hex.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(clip_integrity_err("invalid expected blob sha256_hex"));
@@ -316,7 +312,7 @@ pub fn verify_clip_blob_sha256(raw_bytes: &[u8], expected_hex: &str) -> Result<(
     Ok(())
 }
 
-/// Canonical `MNC1` AAD (`docs/data-structures.md` §3.3):
+/// Canonical `MNC1` AAD:
 /// `"MNC1" || 0x01 || clip_kid (16B) || clip_id (16B) || device_id.as_bytes() || flags (1B)`.
 ///
 /// Rejects any non-zero reserved flag bits (`flags & !CLIP_FLAG_VALID_MASK != 0`) with `IntegrityError`.
@@ -592,9 +588,9 @@ pub fn decrypt_mnc1_blob(
     )
 }
 
-// ---------- Independent Rotatable ClipKey Material (`MNCK`, `docs/data-structures.md` §3.8) ----------
+// ---------- Independent Rotatable ClipKey Material (`MNCK`) ----------
 
-/// `key_material(kind = 'clip_key')` payload (`docs/data-structures.md` §3.8).
+/// `key_material(kind = 'clip_key')` payload.
 /// Stored separately from `RecoveryKeyringV1` and replaced destructively on rotation (old keys never kept).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClipKeyMaterialV1 {
@@ -751,7 +747,7 @@ pub fn decode_clip_key_material(raw: &[u8]) -> Result<ClipKeyMaterialV1, CoreErr
 }
 
 /// Rotate to a fresh `(ClipKid, Zeroizing<[u8; 32]>)` wrapped under the current `SMK`.
-/// Never retains any prior `ClipKey` generation (`docs/data-structures.md` §3.8).
+/// Never retains any prior `ClipKey` generation.
 pub fn rotate_clip_key(
     smk_kid: SmkKid,
     smk: &[u8; 32],

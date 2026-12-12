@@ -1,24 +1,10 @@
 ---
 name: mynote
-description: Local-first block scratchpad with E2EE sync & offline formatting.
+description: Read and edit local mynote scratchpad blocks with the mynote CLI.
 ---
 
-# mynote
+Use `--json` on every programmatic call (`{ok, data, error, meta}`; offline writes succeed locally with exit `0` and `pending_offline`).
 
-Local-first multi-language block scratchpad. Invoke CLI directly (no MCP).
-
-## Discovery
-- `mynote --help` — command overview
-- `mynote <cmd> --help` — flags, IO & exit codes
-- `mynote help agent` — full agent contract & conflict recipes
-
-## Golden Rules
-1. Always pass `--json` (`{ok, data, error, meta}`; offline writes exit `0` with `pending_offline`).
-2. Always pass `--expected-head <op>` (all leaves) on updates; retry with `error.details.actual_heads` on exit `4`.
-3. Never decrypt locked blocks (`redacted: true`, exit `5`).
-4. Bound queries with `--limit` (default `20`). `block delete` trashes only; permanent actions require desktop UI.
-
-## Top Commands
-- `mynote add --buf scratch --json`
-- `mynote ls --limit 20 --json` | `mynote search "<q>" --json`
-- `mynote block get <id> --json` | `mynote block update <id> --expected-head <op> --json`
+- **Read**: `mynote ls --limit 20 --json` | `mynote search "<query>" --limit 20 --json` | `mynote block get <id> --json` (or `--raw`). Never attempt to decrypt locked blocks (`is_locked: true`, `redacted: true`, exit `5`).
+- **Write**: `mynote add "<text>" --buf scratch --json` (or pipe stdin) | `mynote block update <id> --expected-head <op_id> --json < file`.
+- **Conflicts & safety**: On exit `4` (`HEAD_MISMATCH` / `CONFLICT_PRESENT`), inspect all leaves with `mynote block get <id> --json`, merge content, and pass every leaf via repeatable `--expected-head <op_id>` (never blindly overwrite concurrent edits). `block delete` moves to trash only; run `mynote help agent` for full exit codes and recipes.

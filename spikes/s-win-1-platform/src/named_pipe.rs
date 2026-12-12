@@ -1,5 +1,5 @@
-//! Windows Named Pipe isolation primitive (`SEC-WIN-PIPE`, `docs/interface-contracts.md` §3.3,
-//! `docs/threat-model.md` §10.1).
+//! Windows Named Pipe isolation primitive (`SEC-WIN-PIPE`, `docs/interface-contracts.md`,
+//! `docs/threat-model.md`).
 
 use serde::{Deserialize, Serialize};
 

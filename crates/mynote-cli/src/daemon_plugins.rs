@@ -1,6 +1,6 @@
 //! Daemon Tier 1 plugin discovery, invocation, `reactor` loop-guarded event runner,
 //! and verified Tier 2 `.wasm` byte serving
-//! (`docs/interface-contracts.md` §3.2 `/v1/local/plugins*`, `M5-P2..P4`, D10, `SEC-10`).
+//! (`docs/interface-contracts.md` `/v1/local/plugins*`, `M5-P2..P4`, D10, `SEC-10`).
 
 use crate::daemon::{core_err_to_response, ok_json, DaemonState};
 use crate::exec_host::enforce_exec_output_gates;

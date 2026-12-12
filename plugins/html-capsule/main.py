@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Official `html-capsule` oneshot exec plugin (`docs/official-plugins-spec.md` §3.7).
+"""Official `html-capsule` oneshot exec plugin.
 
 Capabilities:
 - `preview-html` / `export-html`: Escaped-first zero-CDN GFM offline HTML brief with inline theme CSS,

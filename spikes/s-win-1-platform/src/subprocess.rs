@@ -1,5 +1,5 @@
-//! Windows subprocess hardening primitive (`docs/interface-contracts.md` §2.4,
-//! `docs/threat-model.md` §10.1, `SEC-WIN-PIPE`):
+//! Windows subprocess hardening primitive (`docs/interface-contracts.md`,
+//! `docs/threat-model.md`, `SEC-WIN-PIPE`):
 //! - `.bat` / `.cmd` / `cmd.exe` batch-script rejection (CVE-2024-24576 / BatBadBut defense);
 //! - Minimal Windows environment allowlist (`SYSTEMROOT` etc.) + `PYTHONUTF8=1`;
 //! - `CREATE_NO_WINDOW | CREATE_SUSPENDED` -> `CreateJobObjectW` (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`)
@@ -8,7 +8,7 @@
 
 use std::collections::BTreeMap;
 
-/// Minimal Windows system environment allowlist (`docs/interface-contracts.md` §2.4).
+/// Minimal Windows system environment allowlist.
 pub const WINDOWS_ENV_ALLOWLIST: &[&str] = &[
     "SYSTEMROOT",
     "WINDIR",

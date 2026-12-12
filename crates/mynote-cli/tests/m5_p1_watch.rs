@@ -1,5 +1,5 @@
-//! Cross-platform `M5-P1` integration suite (`docs/interface-contracts.md` §1, §2.3 & §3.3,
-//! `docs/architecture-proposal.md` §5.7 & §7, Issue #81).
+//! Cross-platform `M5-P1` integration suite (`docs/interface-contracts.md`,
+//! `docs/architecture-proposal.md`, Issue #81).
 //!
 //! Runs identically across macOS (`0600` UDS), Linux (`0600` UDS), and Windows (Owner-SDDL Named Pipe):
 //! 1. Offline / CLI flag & buffer-filter validation (`SYNC_OFFLINE` exit 6, `INVALID_ARGUMENT` exit 2,

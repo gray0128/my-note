@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 D12 Slice 3 E2E Audit: `html-capsule` Offline Brief & WebCrypto Capsule over `file://`
-in Real Headless Chromium and WebKit (`docs/official-plugins-spec.md` §3.7 & §4.3).
+in Real Headless Chromium and WebKit.
 """
 
 from __future__ import annotations

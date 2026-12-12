@@ -1,4 +1,4 @@
-//! Deterministic Simulation Testing (`SimCluster`, M1-12 / `docs/eval-framework.md` §2 & §4).
+//! Deterministic Simulation Testing (`SimCluster`, M1-12 / `docs/eval-framework.md`).
 //!
 //! Zero system clocks, zero real I/O: every schedule, fault injection, PITR rollback,
 //! SMK rotation, and R2 archive recovery is 100% determined by a single `SimSeed(u64)`.
@@ -137,7 +137,7 @@ pub struct SimRelay {
     pub shred_batch_limit_24h: usize,
     pub migration_exempt_used: bool,
     pub phone_snapshots: Vec<StoredPhoneSnapshot>,
-    /// Tracks DO SQLite row writes for `INV-SYNC-6` telemetry (`docs/eval-framework.md` §2.2 & §10.1).
+    /// Tracks DO SQLite row writes for `INV-SYNC-6` telemetry.
     pub do_row_writes: usize,
 }
 
@@ -1207,7 +1207,7 @@ impl SimCluster {
             .update_keyring_material(self.keyring.keyring_gen, kr_bytes);
     }
 
-    /// Mirror `LocalStore::reconcile_outbox_with_imminent_shreds` (`docs/sync-protocol.md` §5.7):
+    /// Mirror `LocalStore::reconcile_outbox_with_imminent_shreds`:
     /// rekey unpushed Tier 1 live leaves whose `key_id` was retired by remote `LOCK` or already shredded,
     /// without cancelling the remote shred mark (`INV-SYNC-2`), and rebase leaves over retiring ancestors (`H8`)
     /// using fresh `op_id`s and transitive `merged_parents` so pre-PITR peers never diverge.

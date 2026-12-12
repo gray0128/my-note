@@ -86,7 +86,7 @@ pub(super) fn shred_state_rank(s: ShredMarkState) -> u8 {
 }
 
 fn validate_mnb1_header(key_id: KeyId, mnb1: &[u8]) -> Result<(), CoreError> {
-    // MNB1 layout: 45B header + 256B-padded ciphertext (>=256B) + 16B Poly1305 tag (`data-structures.md` §3.1/§3.2)
+    // MNB1 layout: 45B header + 256B-padded ciphertext (>=256B) + 16B Poly1305 tag
     if mnb1.len() < 45 + 256 + 16
         || !(mnb1.len() - 61).is_multiple_of(256)
         || &mnb1[0..4] != MAGIC_MNB1
@@ -109,7 +109,7 @@ fn validate_mnb1_header(key_id: KeyId, mnb1: &[u8]) -> Result<(), CoreError> {
 }
 
 fn validate_mnw1_header(mnw1: &[u8]) -> Result<(), CoreError> {
-    // MNW1 wraps exactly 32B BDEK: 45B header + 32B ciphertext + 16B tag = 93B (`data-structures.md` §3.4.2)
+    // MNW1 wraps exactly 32B BDEK: 45B header + 32B ciphertext + 16B tag = 93B
     if mnw1.len() != 45 + 32 + 16 || &mnw1[0..4] != MAGIC_MNW1 || mnw1[4] != 1 {
         return Err(CoreError::new(
             ErrorCode::IntegrityError,
@@ -255,7 +255,7 @@ impl LocalStore {
         })
     }
 
-    /// Enrich a `BlockDetailDto` for the local Desktop Daemon REST/WS boundary (`docs/interface-contracts.md` §3.2).
+    /// Enrich a `BlockDetailDto` for the local Desktop Daemon REST/WS boundary.
     /// For locked (`tier == 2`) leaves, populates `key_id`, `mnb1_b64`, and inner `mnw1_b64` (unwrapped from outer `MNR1`
     /// via `SMK`, NEVER plaintext!) while keeping `content: None`.
     pub fn get_block_for_daemon(&self, block_id_str: &str) -> Result<BlockDetailDto, CoreError> {
@@ -265,7 +265,7 @@ impl LocalStore {
     }
 
     /// Decrypt a specific concurrent Tier 1 (`tier == 1`) live leaf on a locked block on demand
-    /// after the Desktop UI has unlocked the Vault (`docs/sync-protocol.md` §4.2, H17).
+    /// after the Desktop UI has unlocked the Vault (`docs/sync-protocol.md`, H17).
     pub fn get_tier1_leaf_plaintext(&self, block_id_str: &str, op_id_str: &str) -> Result<String, CoreError> {
         let blk_id = BlockId::parse(block_id_str)?;
         let op_id = OpId::parse(op_id_str)?;
@@ -1044,7 +1044,7 @@ impl LocalStore {
         })
     }
 
-    /// Purge history via rekey (`docs/sync-protocol.md` §5.5): re-encrypts current Tier 1 content
+    /// Purge history via rekey: re-encrypts current Tier 1 content
     /// under a fresh BDEK and schedules shred marks for all old unshredded keys.
     pub fn purge_block_history(
         &mut self,
@@ -1109,7 +1109,7 @@ impl LocalStore {
                         "Unlock Vault in the UI and re-submit purge_history",
                     ));
                 }
-                // HARD INVARIANT §3.1: NEVER coerce missing/undecryptable content to `""` (C5)!
+                // HARD INVARIANT: NEVER coerce missing/undecryptable content to `""` (C5)!
                 let content = detail.content.as_deref().ok_or_else(|| {
                     CoreError::new(
                         ErrorCode::KeyMissing,
@@ -2088,7 +2088,7 @@ impl LocalStore {
         })
     }
 
-    /// Reconcile local unpushed outbox ops against server shred marks (`docs/sync-protocol.md` §5.7):
+    /// Reconcile local unpushed outbox ops against server shred marks:
     /// - Delete-intent (`CancelAndPush`): handled automatically by `build_pending_push()` (`cancel_key_ids`).
     /// - Rekey-intent / Shredded (`NeedsRekey`):
     ///   - Tier 1: automatically rekeys onto a fresh Tier 1 BDEK (zero data loss, does NOT cancel shred mark!).
@@ -2468,7 +2468,7 @@ impl LocalStore {
                             .flatten()
                     };
                     if let Some(pt) = plaintext {
-                        // Fill complete metadata in case block was shredded remotely (sync-protocol §5.7 row 3)
+                        // Fill complete metadata in case block was shredded remotely
                         let existing_meta: Option<(String, String, String)> = self
                             .conn
                             .query_row(
@@ -3114,14 +3114,14 @@ impl LocalStore {
         Ok(receipt)
     }
 
-    /// Execute physical local key destruction when server confirms `Executed` (`sync-protocol.md` §5.4 #4, `SEC-01`, `INV-SHRED-BOUND`).
+    /// Execute physical local key destruction when server confirms `Executed` (`SEC-01`, `INV-SHRED-BOUND`).
     /// Runs fail-closed INV-KEY-LIVENESS guard BEFORE setting `block_keys.key_record = NULL`.
     pub(super) fn execute_shred_in_tx(
         &self,
         key_id: KeyId,
         remote_meta: Option<(u32, i64)>,
     ) -> Result<bool, CoreError> {
-        // 1. Live-leaf INV-KEY-LIVENESS safety guard (`sync-protocol.md` §5.4 #4, fail-closed):
+        // 1. Live-leaf INV-KEY-LIVENESS safety guard (fail-closed):
         // Never wipe a key that is still actively used by a live leaf of an ACTIVE block or ACTIVE buffer!
         let live_on_active: i64 = self
             .conn
@@ -3300,7 +3300,7 @@ impl LocalStore {
         Ok(())
     }
 
-    /// One-time M1 -> M2 trash migration (`docs/sync-protocol.md` §5.9):
+    /// One-time M1 -> M2 trash migration:
     /// creates `T_grace` marks for any pre-existing `TRASHED` blocks and buffers that have zero shred marks.
     /// Does NOT set `m2_trash_migrated = "1"` until caller confirms cloud `POST /v1/keys/shred` succeeded
     /// and calls `mark_m1_trash_migrated()`.
@@ -3363,7 +3363,7 @@ impl LocalStore {
         self.set_local_meta("m2_trash_migrated", "1")
     }
 
-    /// Pack an encrypted `MNP1` mobile state snapshot at current `last_seq` (`docs/sync-protocol.md` §9.1).
+    /// Pack an encrypted `MNP1` mobile state snapshot at current `last_seq`.
     pub fn build_state_snapshot(&mut self) -> Result<(SnapshotHeaderV1, Vec<u8>), CoreError> {
         let snap = self.export_engine_snapshot()?;
         if !snap.bootstrap_completed || snap.journal_epoch.is_none() || snap.reconciling_epoch.is_some() {

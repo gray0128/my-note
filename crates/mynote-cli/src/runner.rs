@@ -1,4 +1,4 @@
-//! CLI command execution engine implementing `docs/interface-contracts.md` §1 & §2.
+//! CLI command execution.
 
 use crate::cli::{
     build_cli, AddArgs, BlockCommand, BufCommand, Cli, Commands, DaemonArgs, DeviceCommand, FormatArgs,
@@ -405,8 +405,8 @@ pub const fn suppress_console_echo_mode(orig_mode: u32) -> u32 {
 }
 
 /// Read a secret passphrase interactively from `/dev/tty` on Unix or `CONIN$` on Windows,
-/// with terminal echo suppressed and guaranteed restoration on drop (`docs/interface-contracts.md` §3.0,
-/// `docs/threat-model.md` §10.1, H15).
+/// with terminal echo suppressed and guaranteed restoration on drop (`docs/interface-contracts.md`,
+/// `docs/threat-model.md`, H15).
 pub(crate) fn read_tty_secret(prompt: &str) -> Result<Zeroizing<String>, CoreError> {
     #[cfg(unix)]
     {
@@ -1545,7 +1545,7 @@ fn handle_block(
             decrypt,
         } => {
             if decrypt {
-                // `docs/interface-contracts.md` §2.6 #9: --decrypt in non-TTY returns BLOCK_LOCKED (exit 5)
+                // `docs/interface-contracts.md`: --decrypt in non-TTY returns BLOCK_LOCKED (exit 5)
                 if non_interactive || !io::stdin().is_terminal() {
                     return Err(CoreError::new(
                         ErrorCode::BlockLocked,
@@ -1644,7 +1644,7 @@ fn handle_block(
 
             if raw {
                 if detail.is_locked {
-                    // `docs/interface-contracts.md` §2.2 #2 & G10: stdout MUST be empty, exit 5
+                    // `docs/interface-contracts.md` & G10: stdout MUST be empty, exit 5
                     if mode == OutputMode::Json {
                         return Err(CoreError::new(
                             ErrorCode::BlockLocked,
@@ -1668,7 +1668,7 @@ fn handle_block(
             if detail.is_locked {
                 // Non-TTY human/default access to a locked block returns BLOCK_LOCKED (exit 5) with ZERO plaintext (`G10`),
                 // while `--json` returns either redacted metadata OR if the user only inspects metadata without --raw:
-                // Wait: per `docs/interface-contracts.md` §2.2 #2 & `eval-framework.md` G10:
+                // G10:
                 // - `block get <id> --json` returns redacted DTO (`content: null`, `versions[*].content: null`, `redacted: true`)
                 //   UNLESS `--decrypt` was requested (exit 5).
                 // - `block get <id>` (human) or `--raw` on a locked block exits 5 (`BLOCK_LOCKED`) with zero plaintext!
@@ -3419,7 +3419,7 @@ fn handle_recovery(
     match action {
         RecoveryCommand::Show => {
             require_tty(non_interactive, "recovery show")?;
-            // Recovery words are NEVER written into --json output (`docs/interface-contracts.md` §2.3)
+            // Recovery words are NEVER written into --json output
             if mode != OutputMode::Human {
                 return Err(CoreError::new(
                     ErrorCode::InteractionRequired,

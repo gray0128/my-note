@@ -1,6 +1,6 @@
 //! Device sync credential, OS Keychain / Secret Service / Windows Credential Manager + DPAPI,
 //! and cross-platform private file / NTFS user-only DACL primitives
-//! (`docs/threat-model.md` §2.3 & §10.1, `docs/data-structures.md` §4.1, D5′ / D9).
+//! (`docs/threat-model.md`, `docs/data-structures.md`, D5′ / D9).
 //!
 //! - macOS: Keychain via `/usr/bin/security -i` (`0600` atomic fallback for isolated/CI dirs).
 //! - Omarchy Linux: Secret Service via `secret-tool` (`0600` atomic fallback for isolated/CI dirs).
@@ -1070,7 +1070,7 @@ fn plugin_secret_account_and_fallback(data_dir: &Path, pid: &str, key: &str) -> 
 
 /// Store a `PluginOptionKind::Secret` value in the OS credential store (macOS Keychain, Linux
 /// `secret-tool`, Windows Credential Manager + DPAPI) or isolated `0600` / Windows Protected NTFS
-/// DACL fallback (`docs/official-plugins-spec.md` §2.3).
+/// DACL fallback.
 pub fn save_plugin_secret(
     data_dir: &Path,
     plugin_id: &str,
@@ -1129,7 +1129,7 @@ pub fn save_plugin_secret(
 }
 
 /// Load a `PluginOptionKind::Secret` value into a `Zeroizing<String>` from the OS credential store
-/// or isolated `0600` / DPAPI fallback (`docs/official-plugins-spec.md` §2.3).
+/// or isolated `0600` / DPAPI fallback.
 pub fn load_plugin_secret(
     data_dir: &Path,
     plugin_id: &str,
@@ -1220,7 +1220,7 @@ pub fn delete_plugin_secret(data_dir: &Path, plugin_id: &str, option_key: &str) 
     }
 }
 
-/// Best-effort Time Machine exclusion on macOS (`docs/threat-model.md` §3.5).
+/// Best-effort Time Machine exclusion on macOS.
 pub fn exclude_from_os_backups(data_dir: &Path) {
     #[cfg(target_os = "macos")]
     {

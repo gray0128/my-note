@@ -112,7 +112,7 @@ pub fn sha256_hex(input: &[u8]) -> String {
     hex_encode(&digest)
 }
 
-/// Exact HKDF chain matching `crates/mynote-core/src/crypto.rs` lines 478-501 and `docs/data-structures.md` §3.5:
+/// Exact HKDF chain matching `crates/mynote-core/src/crypto.rs` lines 478-501 and `docs/data-structures.md`:
 /// 1. `root_seed = HKDF-SHA256(ikm = entropy, salt = Some("mynote-recovery-v1"), info = "seed", len = 32)`
 /// 2. `recovery_sk = HKDF-SHA256(ikm = root_seed, salt = None, info = "x25519-recovery", len = 32)`
 /// 3. `owner_seed = HKDF-SHA256(ikm = root_seed, salt = None, info = "ed25519-space-owner-v1", len = 32)`
@@ -162,7 +162,7 @@ pub fn derive_from_entropy(entropy: &[u8; 32]) -> DerivedSpaceOwner {
     }
 }
 
-/// Exact domain-separated challenge message (`docs/data-structures.md` §3.5):
+/// Exact domain-separated challenge message:
 /// `"mynote-space-recover-v1\0" || space_id || "\0" || challenge_id || "\0" || challenge_nonce_hex || "\0" || device_id || "\0" || token_sha256_hex || "\0" || (revoke_existing ? "1" : "0")`
 pub fn build_recover_message(
     space_id: &str,

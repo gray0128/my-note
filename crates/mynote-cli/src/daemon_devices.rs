@@ -1,5 +1,5 @@
 //! Local Daemon M6 device lifecycle & two-step confirmation REST endpoints
-//! (`docs/interface-contracts.md` §3.2 `/v1/local/devices*`, D11 `M6-1`).
+//! (`docs/interface-contracts.md` `/v1/local/devices*`, D11 `M6-1`).
 //!
 //! Security & privacy invariants:
 //! - NEVER exposes plaintext `device_token` over `/v1/local/devices*`.
@@ -123,7 +123,7 @@ fn default_daemon_device_name(explicit: Option<&str>) -> Result<String, CoreErro
     }
 }
 
-/// `GET /v1/local/devices` (`docs/interface-contracts.md` §3.2):
+/// `GET /v1/local/devices`:
 /// Proxies cloud `GET /v1/devices` and merges local context without EVER exposing `device_token`.
 pub(super) async fn handle_list_devices(State(state): State<Arc<DaemonState>>) -> Response {
     let local_ctx = {
@@ -321,7 +321,7 @@ pub(super) struct DeviceActionPrepareBody {
     confirm_self: bool,
 }
 
-/// `POST /v1/local/devices/actions/prepare` (`docs/interface-contracts.md` §3.2):
+/// `POST /v1/local/devices/actions/prepare`:
 /// Issues a 60s single-use `confirm_nonce` bound to the caller's `HttpOnly` session cookie.
 pub(super) async fn handle_device_actions_prepare(
     State(state): State<Arc<DaemonState>>,
@@ -574,7 +574,7 @@ pub(super) struct DeviceActionCommitBody {
     confirm_nonce: String,
 }
 
-/// `POST /v1/local/devices/actions/commit` (`docs/interface-contracts.md` §3.2):
+/// `POST /v1/local/devices/actions/commit`:
 /// Enforces single-use session-bound `confirm_nonce` (`428` on missing/expired/invalid).
 pub(super) async fn handle_device_actions_commit(
     State(state): State<Arc<DaemonState>>,
@@ -778,7 +778,7 @@ pub(super) struct LocalSpaceCreateBody {
     device_name: Option<String>,
 }
 
-/// `POST /v1/local/space/create` (`docs/interface-contracts.md` §3.2, `F-MT-01`):
+/// `POST /v1/local/space/create` (`F-MT-01`):
 /// Binds the current unbound local store (including any offline blocks already written!) to an
 /// invited cloud space using its persisted `space_owner_pk` and hot-starts cloud sync via `creds_tx`.
 pub(super) async fn handle_space_create(
@@ -922,7 +922,7 @@ pub(super) struct LocalSpaceClaimBody {
     pairing_code: String,
 }
 
-/// `POST /v1/local/space/claim` (`docs/interface-contracts.md` §3.2, `F-MT-01`, `SEC-MT-04` ②):
+/// `POST /v1/local/space/claim` (`F-MT-01`, `SEC-MT-04` ②):
 /// Strictly enforces `UnclaimedFresh == true` (409 `INVALID_ARGUMENT` if local notes exist),
 /// creates `backups/pre-join-<ts>.db` via `VACUUM INTO`, atomically swaps the store in-process,
 /// and hot-starts cloud sync via `creds_tx`.
@@ -1081,7 +1081,7 @@ pub(super) struct LocalSpaceRecoverBody {
     revoke_existing: bool,
 }
 
-/// `POST /v1/local/space/recover` (`docs/interface-contracts.md` §3.2, `F-MT-01`):
+/// `POST /v1/local/space/recover` (`F-MT-01`):
 /// Strictly enforces `UnclaimedFresh == true` (409 `INVALID_ARGUMENT` if local notes exist),
 /// executes Ed25519 challenge-response in `Zeroizing` memory, creates `backups/pre-join-<ts>.db`,
 /// atomically swaps the store in-process, and hot-starts cloud sync via `creds_tx`.

@@ -376,7 +376,7 @@ impl DaemonState {
         }
     }
 
-    /// Enforce `F-MT-04` revoked desktop convergence (`docs/sync-protocol.md` §10.5 (2)):
+    /// Enforce `F-MT-04` revoked desktop convergence:
     /// NEVER deletes SQLite, `clip_cache/`, or `mirror/`; erases secret `device_token`,
     /// records `device_revoked_at_ms`, aborts Cloud WS reconnects via `creds_tx`, and
     /// broadcasts `sync_status` (`state: "device_revoked"`) + `alert` (`code: "DEVICE_REVOKED"`).
@@ -511,7 +511,7 @@ impl DaemonState {
         }
         self.broadcast_sync_and_trash();
 
-        // Cross-epoch PITR reconciliation (`docs/sync-protocol.md` §11.1 #2):
+        // Cross-epoch PITR reconciliation:
         // Reset local clip_last_id cursor and re-pull cloud clips without re-pushing old items.
         if report.reconciled_epoch_change {
             {
@@ -1552,7 +1552,7 @@ fn extract_session_cookie(req: &Request) -> Option<String> {
     extract_session_cookie_from_headers(req.headers())
 }
 
-/// Strict `SEC-05` middleware (`docs/interface-contracts.md` §3.1, `docs/threat-model.md` §5.1):
+/// Strict `SEC-05` middleware:
 /// 1. `Host` MUST equal `localhost:<port>` ONLY (rejects `127.0.0.1:<port>`, `[::1]:<port>`, DNS rebind).
 /// 2. `Origin` MUST equal `http://localhost:<port>` on all non-GET HTTP requests, `/v1/local/ws`, and any GET that sends `Origin`.
 /// 3. Session Cookie `mynote_local_session` MUST be valid on all `/v1/local/*` (except `/auth/exchange`) & WS.

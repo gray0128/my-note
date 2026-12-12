@@ -1,5 +1,4 @@
-//! Unified CLI JSON envelope, JSONL streaming, and human output formatting
-//! (`docs/interface-contracts.md` §2.1 & §2.6).
+//! Unified CLI JSON envelope, JSONL streaming, and human output formatting.
 
 use mynote_core::error::CoreError;
 use serde::Serialize;

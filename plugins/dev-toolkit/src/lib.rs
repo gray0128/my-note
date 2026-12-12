@@ -1,6 +1,6 @@
 //! Zero-import Core WASM 3-Export ABI v1 official plugin: `dev-toolkit` (`< 50 KiB`, D12 / Issue #110).
 //!
-//! Capabilities (`docs/official-plugins-spec.md` §3.1):
+//! Capabilities:
 //! - `semantic-diff`: Recursive RFC 8259 JSON key canonicalizer & normalized line diff (`View { Diff }`)
 //! - `inspect-tokens`: Deterministic JWT, Unix Epoch, URL/Query, IPv4 CIDR, and 5-field Cron parser (`View { Kv }`)
 //! - `inline-hints`: 1-based per-line diagnostic gutter annotations (`Gutter`)

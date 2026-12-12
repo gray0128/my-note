@@ -1,5 +1,5 @@
-//! Cross-platform `LocalIpc` single-writer NDJSON protocol (`docs/interface-contracts.md` §3.0 & §3.3,
-//! `docs/threat-model.md` §10.1, `SEC-WIN-PIPE`, D9).
+//! Cross-platform `LocalIpc` single-writer NDJSON protocol (`docs/interface-contracts.md`,
+//! `docs/threat-model.md`, `SEC-WIN-PIPE`, D9).
 //!
 //! - Unix (`macOS` / `Omarchy Linux`): `0600` Unix Domain Socket (`daemon.sock`) inside `0700`
 //!   owner-verified directory, with deterministic SHA-256 fallback under macOS `104 B` `sun_path`.
@@ -163,8 +163,7 @@ pub fn canonical_data_dir_key(data_dir: &Path) -> String {
     }
 }
 
-/// Compute the deterministic Windows Named Pipe path `\\.\pipe\mynote-<blake3_16(canonical_data_dir)>`
-/// (`docs/interface-contracts.md` §3.3).
+/// Compute the deterministic Windows Named Pipe path `\\.\pipe\mynote-<blake3_16(canonical_data_dir)>`.
 pub fn pipe_name_for(data_dir: &Path) -> String {
     let key = canonical_data_dir_key(data_dir);
     let hash = blake3::hash(key.as_bytes());
@@ -406,7 +405,7 @@ pub struct BlockSavedPayload {
 
 impl BlockSavedPayload {
     /// Construct a `block.saved` payload from `BlockDetailDto`.
-    /// SECURITY HARD INVARIANT (`SEC-03` / `SEC-10`, `docs/interface-contracts.md` §3.3):
+    /// SECURITY HARD INVARIANT (`SEC-03` / `SEC-10`):
     /// Locked blocks NEVER include plaintext or ciphertext (`mnb1`/`mnw1`/`key_id`) in IPC events.
     pub fn from_block_detail(detail: &mynote_store::BlockDetailDto) -> Self {
         let op_id = detail
@@ -462,7 +461,7 @@ pub enum IpcEventPayload {
     ClipEphemeral(ClipEphemeralPayload),
 }
 
-/// Single-line NDJSON event frame streamed over `LocalIpc` `Subscribe` (`docs/interface-contracts.md` §3.3):
+/// Single-line NDJSON event frame streamed over `LocalIpc` `Subscribe`:
 /// `{"event":"block.saved"|"clip.received"|"clip.ephemeral","actor":"...","payload":{...}}`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct IpcSubscribeEvent {
@@ -975,7 +974,7 @@ mod win_imp {
 
     /// Create the production `NamedPipeServer` for `pipe_name` using `PIPE_OWNER_ONLY_SDDL`
     /// (`D:P(A;;GA;;;OW)`) anchored to the current `TokenUser` SID as explicit Owner so even
-    /// UAC-elevated sessions isolate strictly to the current user SID (`S-Win-1` §3.1).
+    /// UAC-elevated sessions isolate strictly to the current user SID.
     pub fn create_hardened_pipe_server(pipe_name: &str, first_instance: bool) -> io::Result<NamedPipeServer> {
         if let Ok(sids) = query_current_process_sids() {
             let user_owned_sddl = format!("O:{}{PIPE_OWNER_ONLY_SDDL}", sids.token_user_sid);

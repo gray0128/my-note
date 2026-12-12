@@ -1,5 +1,5 @@
 //! Win32 native clipboard & `HWND_MESSAGE` `WM_CLIPBOARDUPDATE` watcher (`SEC-WIN-CLIP`,
-//! `docs/architecture-proposal.md` §5.7, `docs/threat-model.md` §10.1, `docs/eval-framework.md` §5):
+//! `docs/architecture-proposal.md`, `docs/threat-model.md`):
 //! - Event-driven zero-polling `HWND_MESSAGE` + `AddClipboardFormatListener` (`WM_CLIPBOARDUPDATE`);
 //! - `OpenClipboard` UTF-16 (`CF_UNICODETEXT`) text read/write;
 //! - Registered `"PNG"` format priority over `CF_DIBV5`, with `CF_DIBV5` (`BITMAPV5HEADER`) fallback

@@ -1,5 +1,4 @@
-//! L1–L3a progressive help templates and offline topic guides
-//! (`docs/architecture-proposal.md` §5.5, `docs/interface-contracts.md` §2.4).
+//! L1–L3a progressive help templates and offline topic guides.
 
 pub const TOP_LEVEL_HELP: &str = "\
 mynote — Local-first block scratchpad with E2EE sync & formatting

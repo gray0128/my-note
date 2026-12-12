@@ -1,6 +1,5 @@
 // Pure synchronous JS XChaCha20-Poly1305 + MNC1 codec (zero deps, zero crypto.subtle, zero BigInt).
 // Zero JS function calls inside ChaCha20/Poly1305 hot loops so JSC LLInt (no-JIT iOS App Extensions) stays fast.
-// Spec SSOT: docs/data-structures.md §3.1, §3.2, §3.3, §3.8 & crates/mynote-core/src/{crypto,ids}.rs.
 (function (root) {
   "use strict";
 
@@ -86,7 +85,7 @@
     return o;
   }
 
-  // Bijective 256-byte bucket padding (docs/data-structures.md §3.1).
+  // Bijective 256-byte bucket padding.
   function pad256(raw) {
     const n = raw.length, z = (256 - ((n + 1) & 255)) & 255, o = new Uint8Array(n + z + 1);
     o.set(raw, 0); o[n + z] = z; return o;
@@ -331,7 +330,7 @@
     return pt;
   }
 
-  // Exact MNC1 AAD (docs/data-structures.md §3.3):
+  // Exact MNC1 AAD:
   // "MNC1" || 0x01 || clip_kid(16B) || clip_id(16B) || utf8(device_id) || flags(1B)
   function buildMnc1Aad(kidB, idB, deviceId, flags) {
     if ((flags & ~0xff) !== 0 || (flags & F_RES) !== 0) fail("reserved flags");

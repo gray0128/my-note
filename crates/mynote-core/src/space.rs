@@ -1,6 +1,6 @@
 //! M6 controlled accountless multi-tenant routing identifiers, public space locators,
 //! client-side invite payload parsing, and desktop `ed25519-space-owner-v1` recovery signing
-//! (`docs/data-structures.md` §1.4 & §3.5, `docs/interface-contracts.md` §2.3 & §4.2, D11).
+//! (`docs/data-structures.md`, `docs/interface-contracts.md`, D11).
 //!
 //! Strictly Sans-I/O: zero filesystem, network, or wall-clock calls.
 //! The `space-owner` Cargo feature gates `ed25519-dalek` so Mobile PWA WASM (`--features pwa`)
@@ -271,7 +271,7 @@ struct RawSpaceLocator {
     space_id: String,
 }
 
-/// Encode a public non-secret space locator (`mynote-space:v1:<b64u>`, `docs/data-structures.md` §1.4).
+/// Encode a public non-secret space locator (`mynote-space:v1:<b64u>`).
 pub fn encode_space_locator(sync_url: &str, space_id: &InvitedSpaceId) -> Result<String, CoreError> {
     let clean_url = validate_sync_base_url(sync_url)?;
     let raw = RawSpaceLocator {
@@ -366,7 +366,7 @@ struct RawInvitePayload {
     label: Option<String>,
 }
 
-/// Client-side parser for `mynote-invite:v1:<payload_b64u>.<mac_b64u>` (`docs/data-structures.md` §1.4).
+/// Client-side parser for `mynote-invite:v1:<payload_b64u>.<mac_b64u>`.
 /// Validates structure, 32-byte HMAC tag presence, `v == 1`, origin URL, `sp_...` syntax, positive
 /// quotas, and `exp_ms > now_ms` before transmitting to the Worker edge (which verifies `K_invite` + `K_route`).
 pub fn parse_invite_code_client(
@@ -476,7 +476,7 @@ pub fn parse_invite_code_client(
     ))
 }
 
-/// Build the domain-separated Ed25519 space recovery challenge message (`docs/data-structures.md` §3.5):
+/// Build the domain-separated Ed25519 space recovery challenge message:
 /// `"mynote-space-recover-v1\0" || space_id || "\0" || challenge_id || "\0" || challenge_nonce_hex || "\0" || device_id || "\0" || token_sha256_hex || "\0" || (revoke_existing ? "1" : "0")`
 pub fn build_space_recover_message(
     space_id: &str,

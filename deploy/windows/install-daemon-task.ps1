@@ -331,7 +331,7 @@ function Wait-DaemonLoopbackReady {
 $resolvedBin = Resolve-MyNoteBinary -ExplicitPath $BinPath
 $ext = [System.IO.Path]::GetExtension($resolvedBin)
 if ($ext -ine '.exe') {
-    throw "Refusing non-.exe daemon target '$resolvedBin' (batch scripts are forbidden per AGENTS.md §3.3)."
+    throw "Refusing non-.exe daemon target '$resolvedBin'."
 }
 
 $resolvedDataDir = Resolve-MyNoteDataDir -ExplicitDir $DataDir

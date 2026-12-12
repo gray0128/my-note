@@ -3183,7 +3183,7 @@ export class MyNoteApp {
     chkLabel.className = "dialog-check";
     const chk = document.createElement("input");
     chk.type = "checkbox";
-    // Per docs/sync-protocol.md §4.2, default retains old Tier 2 key unless explicitly opted in.
+    // Per docs/sync-protocol.md, default retains old Tier 2 key unless explicitly opted in.
     chk.checked = false;
     const chkText = document.createElement("span");
     chkText.textContent = t("downgradeModal.shredOpt");

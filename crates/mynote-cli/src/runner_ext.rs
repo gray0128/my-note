@@ -1,4 +1,4 @@
-//! `mynote ext ls / run` CLI handler (`docs/interface-contracts.md` §2.3, `M5-P2`, D10).
+//! `mynote ext ls / run` CLI handler (`M5-P2`, D10).
 
 use crate::cli::ExtCommand;
 use crate::local_ipc::{ApplyMeta, ApplyRequest};

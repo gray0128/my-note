@@ -1,4 +1,4 @@
-/** DTOs mirroring `docs/interface-contracts.md` §3.2 & §3.3. */
+/** Desktop API DTOs. */
 
 export type SyncStateLabel =
   | "synced"
@@ -341,7 +341,7 @@ export type LocalWsFrame =
     }
   | AlertFrame;
 
-// ---------- M5 Plugin Domain Contracts (`docs/data-structures.md` §2.3 & `interface-contracts.md` §3.2) ----------
+// ---------- M5 Plugin Domain Contracts (`docs/data-structures.md` & `interface-contracts.md`) ----------
 
 export type PluginSlot = "transform" | "command" | "inspector" | "reactor";
 export type PluginRuntimeKind = "wasm" | "exec";
@@ -511,7 +511,7 @@ export interface PluginInvokeResponse {
   readonly block?: BlockDto;
 }
 
-// ---------- M6 Device Lifecycle & Space Quota Contracts (`docs/interface-contracts.md` §3.2 & §4.2) ----------
+// ---------- M6 Device Lifecycle & Space Quota Contracts ----------
 
 export type DeviceScopeValue = "read-write" | "read+clip" | "read" | "clip-write";
 export type DeviceStatusValue = "pending_claim" | "active" | "revoked";

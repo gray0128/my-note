@@ -11,7 +11,6 @@
 // - Text <= 64 KiB (or ephemeral <= 256 KiB): POST /v1/clip (JSON envelope).
 // - Text > 64 KiB or bitmap image (PNG/JPEG/WebP/GIF <= 10 MiB): PUT /v1/clip/blob with raw
 //   binary MNC1 stream (ZERO Base64 bloat on body). Strictly rejects image/svg+xml.
-// - Spec SSOT: docs/data-structures.md §3.1, §3.2, §3.3, §3.8 & docs/interface-contracts.md §4.2(7).
 
 (function (root) {
   "use strict";
@@ -657,7 +656,7 @@
     return pt;
   }
 
-  // ---------- MNC1 Codec (`docs/data-structures.md` §3.3 & §3.8) ----------
+  // ---------- MNC1 Codec ----------
 
   function buildMnc1Aad(kidB, idB, deviceId, flags) {
     if ((flags & ~0xff) !== 0 || (flags & F_RES) !== 0) fail("reserved flags");

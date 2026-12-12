@@ -1,6 +1,6 @@
 //! Local Daemon 100-item text & bitmap clipboard API (`/v1/local/clip*`),
 //! Cloud WS clip event handlers (`clip_wake`, `clip_ephemeral`, `clip_cleared`),
-//! and UDS clip IPC helpers (`M4a-3`, `docs/interface-contracts.md` §3.2–§3.3).
+//! and UDS clip IPC helpers (`M4a-3`).
 
 use super::*;
 use crate::clip_watch::{
@@ -533,7 +533,7 @@ impl DaemonState {
         }
     }
 
-    /// Handle zero-DB pure-memory `clip_ephemeral` WS direct push (`docs/sync-protocol.md` §11.3).
+    /// Handle zero-DB pure-memory `clip_ephemeral` WS direct push.
     /// NEVER writes to `clip_items`, `clip_cache/`, or `sync_ops`!
     pub async fn handle_cloud_clip_ephemeral(
         &self,

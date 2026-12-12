@@ -52,7 +52,7 @@ fn raw_http_client() -> reqwest::Client {
         .unwrap()
 }
 
-/// SEC-05 (`docs/interface-contracts.md` §3.1, `docs/threat-model.md` §5.1):
+/// SEC-05:
 /// - Sole allowed Host: `localhost:<port>` (`127.0.0.1`, `[::1]`, DNS rebind -> 403)
 /// - Strict Origin on non-GET HTTP and `/v1/local/ws` (-> 403)
 /// - HttpOnly SameSite=Strict session cookie required on `/v1/local/*` & WS (-> 401)
@@ -405,7 +405,7 @@ async fn cli_daemon_uds_live_ws_refresh_and_offline_fallback() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Anti-302 captive-portal / CF Access defense (`#14` AC #1, `AGENTS.md` §3.3):
+/// Anti-302 captive-portal / CF Access defense (`#14` AC #1):
 /// A `302 Found -> 200 text/html` login redirect or `200 text/html` response MUST NEVER advance
 /// `last_seq` or mark local outbox ops synced.
 #[tokio::test]

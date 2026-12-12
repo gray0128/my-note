@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-/// Global machine-readable error code registry (`docs/interface-contracts.md` §1).
+/// Global machine-readable error code registry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum ErrorCode {
@@ -47,7 +47,7 @@ pub enum ErrorCode {
 }
 
 impl ErrorCode {
-    /// Stable CLI exit code (`docs/interface-contracts.md` §1).
+    /// Stable CLI exit code.
     pub const fn exit_code(self) -> i32 {
         match self {
             Self::InvalidArgument
@@ -83,7 +83,7 @@ impl ErrorCode {
         }
     }
 
-    /// Canonical HTTP status code (`docs/interface-contracts.md` §1).
+    /// Canonical HTTP status code.
     pub const fn http_status(self) -> u16 {
         match self {
             Self::InvalidArgument | Self::EmptyStdinRefused | Self::InteractionRequired => 400,

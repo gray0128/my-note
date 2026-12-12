@@ -1,5 +1,4 @@
 // ---------- S-Clip-2 Prototype: Independent Clipboard MNC1 Codec (`WasmClipCodec`) ----------
-// SSOT contract: `docs/interface-contracts.md` §5, `docs/data-structures.md` §3.3 & §3.8.
 
 #[cfg(feature = "pwa")]
 #[wasm_bindgen]
@@ -127,7 +126,7 @@ impl WasmClipCodec {
             .map_err(err_to_js)
     }
 
-    /// `ephemeral` is optional for signature compatibility with `docs/interface-contracts.md` §5
+    /// `ephemeral` is optional for signature compatibility with `docs/interface-contracts.md`
     /// (defaults to `false`, and when passed explicitly enforces exact `flags` bit 0 in AAD).
     #[wasm_bindgen(js_name = decryptMeta)]
     pub fn decrypt_meta(

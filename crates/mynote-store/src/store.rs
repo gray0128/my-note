@@ -777,7 +777,7 @@ impl LocalStore {
         Ok(updated)
     }
 
-    /// Enforce Bootstrap Gate (`AGENTS.md` §3.1, `docs/sync-protocol.md` §3 #1, `INV-SYNC-3`):
+    /// Enforce Bootstrap Gate (`INV-SYNC-3`):
     /// Before `bootstrap_completed == 1`, refuse non-CREATE mutations against remote-existing entities.
     fn check_bootstrap_gate(
         &self,
@@ -1632,7 +1632,7 @@ impl LocalStore {
         Ok(mat)
     }
 
-    /// Default-on unidirectional read-only Markdown mirror (`F-19`, `docs/architecture-proposal.md` §0.4).
+    /// Default-on unidirectional read-only Markdown mirror (`F-19`).
     /// Atomically projects ACTIVE unlocked blocks to `<data_dir>/mirror/<buffer>.md`;
     /// locked blocks output ONLY a redacted placeholder comment; trashed/deleted items removed.
     pub fn refresh_mirror(&self) -> Result<(), CoreError> {
@@ -2970,7 +2970,7 @@ impl LocalStore {
             });
         }
 
-        // Display version ALWAYS first (`docs/interface-contracts.md` §2.2 & §2.6 #5)
+        // Display version ALWAYS first
         versions.sort_by(|a, b| {
             b.is_display
                 .cmp(&a.is_display)
@@ -3394,7 +3394,7 @@ impl LocalStore {
                 shred_state,
             });
         }
-        // `docs/interface-contracts.md` §2.6 #5: sort by `shred_not_before_ms` ASC NULLS LAST
+        // `docs/interface-contracts.md`: sort by `shred_not_before_ms` ASC NULLS LAST
         out.sort_by(|a, b| match (a.shred_not_before_ms, b.shred_not_before_ms) {
             (Some(x), Some(y)) => x.cmp(&y).then_with(|| a.id.cmp(&b.id)),
             (Some(_), None) => std::cmp::Ordering::Less,
@@ -4058,7 +4058,7 @@ impl LocalStore {
     }
 
     /// Run daily `VACUUM INTO` automatic backup (`0600`), updating `last_local_backup_ms` and pruning
-    /// `auto-*.db` files older than `T_snap` (30 days, `docs/threat-model.md` §2.3, H9).
+    /// `auto-*.db` files older than `T_snap` (30 days, `docs/threat-model.md`, H9).
     pub fn create_auto_backup(&self, label: &str) -> Result<PathBuf, CoreError> {
         if label.is_empty()
             || label.len() > 64
@@ -4942,7 +4942,7 @@ impl LocalStore {
     }
 
     /// Initialize an empty data directory when recovering an existing cloud account via
-    /// `mynote device bootstrap --revoke-existing` (Disaster Recovery Path #1, `docs/sync-protocol.md` §5.3).
+    /// `mynote device bootstrap --revoke-existing` (Disaster Recovery Path #1).
     /// Installs the registered `device_id`, remote `keyring` (`gen`, `blob`), sync credentials, and an
     /// empty local SMK store (awaiting `mynote keyring unlock` with the user's 24-word recovery bundle),
     /// WITHOUT generating a conflicting gen=1 keyring or dummy `"scratch"` buffer.
@@ -5584,7 +5584,7 @@ impl LocalStore {
         self.device_revoked_at_ms().is_some()
     }
 
-    /// Record desktop device revocation (`F-MT-04`, `docs/sync-protocol.md` §10.5 (2)):
+    /// Record desktop device revocation (`F-MT-04`):
     /// NEVER deletes SQLite tables, `clip_cache/`, or `mirror/`; erases only secret `device_token`
     /// while preserving `sync_url` / `last_sync_url` and setting `device_revoked_at_ms`.
     pub fn mark_device_revoked(&self, now_ms_val: i64) -> Result<(), CoreError> {
@@ -5754,7 +5754,7 @@ impl LocalStore {
         Ok(true)
     }
 
-    /// `UnclaimedFresh` predicate (`docs/data-structures.md` §4.1, `F-MT-01`):
+    /// `UnclaimedFresh` predicate (`F-MT-01`):
     /// true iff `sync_url IS NULL`, `device_revoked_at_ms IS NULL`, `blocks` == 0, `clip_items` == 0,
     /// `buffers` has at most the single initial `"scratch"` buffer, and `sync_ops` has at most that 1 buffer CREATE.
     pub fn is_unclaimed_fresh(&self) -> bool {

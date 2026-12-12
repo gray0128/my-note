@@ -1,10 +1,6 @@
 //! Tier 2 Vault key management (`VaultHeaderV1`, `MNW1` double-wrapping, passphrase & 24-word recovery)
 //! and local high-risk credential pattern detection (`#15 [M2-1]`, `#16 [M2-2]`).
 //!
-//! SSOT references:
-//! - `docs/data-structures.md` §3.4, §3.5
-//! - `docs/threat-model.md` §2, §4, §7.4, §8
-//! - `docs/spikes/s0-3-wasm-argon2.md` (iPhone calibrated Argon2id `(32768, 2, 1)`)
 
 use crate::crypto::{
     decrypt_mnvh, decrypt_mnw1, derive_passphrase_key, encrypt_mnvh, encrypt_mnw1, peek_envelope_kid,
@@ -14,9 +10,9 @@ use crate::error::{CoreError, ErrorCode};
 use crate::ids::{BlockId, KeyId, VkekKid};
 use zeroize::{Zeroize, Zeroizing};
 
-/// Default trash/shred grace period: 7 days (`docs/threat-model.md` §3.3).
+/// Default trash/shred grace period: 7 days.
 pub const T_GRACE_DEFAULT_MS: i64 = 7 * 24 * 60 * 60 * 1000;
-/// Server-enforced minimum grace period: 24 hours (`docs/threat-model.md` §3.3).
+/// Server-enforced minimum grace period: 24 hours.
 pub const T_GRACE_MIN_MS: i64 = 24 * 60 * 60 * 1000;
 /// Rolling 24-hour shred batch threshold before entering `pending_confirm`.
 pub const SHRED_BATCH_LIMIT_24H: usize = 20;
@@ -208,7 +204,7 @@ pub fn unseal_vault_with_recovery(
     })
 }
 
-/// Change Vault passphrase without changing VKEK or touching `block_keys` (`docs/data-structures.md` §3.5).
+/// Change Vault passphrase without changing VKEK or touching `block_keys`.
 /// Generates fresh Argon2id salt, re-wraps active + retired VKEKs, and monotonically bumps `updated_at_ms`.
 #[allow(clippy::too_many_arguments)]
 pub fn change_vault_passphrase(
@@ -392,8 +388,8 @@ pub fn rotate_vault_vkek(
     })
 }
 
-/// Fast, zero-regex credential pattern scanner for paste-time lock nudge (`docs/threat-model.md` §4 #6,
-/// `docs/interface-contracts.md` §5).
+/// Fast, zero-regex credential pattern scanner for paste-time lock nudge (`docs/threat-model.md`,
+/// `docs/interface-contracts.md`).
 ///
 /// Detects:
 /// - PEM private keys (`pem_private_key`)

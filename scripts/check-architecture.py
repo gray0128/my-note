@@ -137,7 +137,7 @@ def audit_repo(repo: Path) -> list[tuple[str, str]]:
             if spike_rx.search(txt):
                 failures.append(("ARCH-03", f"{rel} references isolated `spikes/` directory"))
 
-    # ARCH-04: Complexity LOC budgets (`AGENTS.md` §1 C1)
+    # ARCH-04: Complexity LOC budgets
     cf_src = repo / "cloud-cf" / "src"
     if cf_src.is_dir():
         cf_loc = sum(
@@ -159,7 +159,7 @@ def audit_repo(repo: Path) -> list[tuple[str, str]]:
                 ("ARCH-04", f"mynote-core sync core non-test LOC={sync_loc} exceeds < {SYNC_CORE_MAX_LOC} budget")
             )
 
-    # ARCH-05: Anti-302 captive-portal / CF-Access silent-drop guard (`AGENTS.md` §3.3)
+    # ARCH-05: Anti-302 captive-portal / CF-Access silent-drop guard
     rust_sync_client = repo / "crates" / "mynote-cli" / "src" / "sync_client.rs"
     pwa_cloud_api = repo / "web" / "src" / "pwa" / "cloudApi.ts"
     if not rust_sync_client.is_file() or "Policy::none()" not in rust_sync_client.read_text(encoding="utf-8"):

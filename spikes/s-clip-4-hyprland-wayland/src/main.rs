@@ -54,8 +54,8 @@ enum OfferDecision {
 }
 
 fn decide_offer(mime_types: &[String]) -> OfferDecision {
-    // Hard skip rules BEFORE opening any Wayland pipe (docs/threat-model.md §9.2,
-    // docs/sync-protocol.md §11.3).
+    // Hard skip rules BEFORE opening any Wayland pipe (docs/threat-model.md,
+    // docs/sync-protocol.md).
     if mime_types
         .iter()
         .any(|m| m == PASSWORD_MANAGER_HINT_MIME_TYPE)

@@ -4,7 +4,7 @@ After=graphical-session.target
 
 [Service]
 Type=simple
-# Installed to root-owned /usr/bin/mynote via AUR/pacman (ADR-09 / threat-model.md §5.2).
+# Installed to root-owned /usr/bin/mynote via AUR/pacman (ADR-09).
 # Adjust if you installed via `cargo install` to %h/.cargo/bin/mynote.
 ExecStart=/usr/bin/mynote daemon
 Restart=on-failure

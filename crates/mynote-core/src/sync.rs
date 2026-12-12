@@ -57,7 +57,7 @@ pub struct AckedOp {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PushOpDto {
     pub op_id: OpId,
-    /// Immutable originating author device_id bound into MNS1 AAD (`data-structures.md` §3.3).
+    /// Immutable originating author device_id bound into MNS1 AAD.
     /// Must be preserved when a peer device rescues another device's op during PITR Set-Union reconciliation.
     pub device_id: DeviceId,
     pub key_id: Option<KeyId>,
@@ -72,7 +72,7 @@ pub struct ShredResultDto {
 }
 
 /// Classification of an unpushed local op against current key table & remote entity state
-/// (`docs/sync-protocol.md` §5.7 Update-Wins vs rekey vs shredded).
+/// (`docs/sync-protocol.md` Update-Wins vs rekey vs shredded).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OutboxKeyAction {
     /// Key is live and unshredded; push op normally.
@@ -122,7 +122,7 @@ pub struct KeyTableSyncDto {
     pub vault_header_material: Option<(i64, Vec<u8>)>,
 }
 
-/// Complete Sans-I/O input state to `step()` (`docs/sync-protocol.md` §1.2).
+/// Complete Sans-I/O input state to `step()`.
 #[derive(Clone)]
 pub struct EngineSnapshot {
     pub device_id: DeviceId,
@@ -159,7 +159,7 @@ impl EngineSnapshot {
         }
     }
 
-    /// Bootstrap Gate check (`docs/sync-protocol.md` §3 #1, `INV-SYNC-3`):
+    /// Bootstrap Gate check (`INV-SYNC-3`):
     /// Before `bootstrap_completed == true`, mutations against remote-existing entities are forbidden.
     pub fn check_bootstrap_gate(&self, entity_id: &str, op_type: OpType) -> Result<(), CoreError> {
         if self.bootstrap_completed || op_type == OpType::Create {
@@ -407,7 +407,7 @@ impl EngineSnapshot {
 
     /// Returns true if the remote-confirmed (`server_seq.is_some()`) projection of `(entity_type, entity_id)`
     /// is `Trashed` AND `kid` was directly superseded by a remote `DELETE` leaf (not replaced earlier by
-    /// `LOCK` / `purge_history` prior to deletion, per `docs/sync-protocol.md` §5.7).
+    /// `LOCK` / `purge_history` prior to deletion, see `docs/sync-protocol.md`).
     pub fn is_remote_key_trashed_by_delete(
         &self,
         entity_type: EntityType,
@@ -525,7 +525,7 @@ impl EngineSnapshot {
             .is_some_and(|k| self.is_remote_key_trashed_by_delete(entity_type, entity_id, k))
     }
 
-    /// Classify an unpushed local op against current key table & remote entity state (`§5.7`).
+    /// Classify an unpushed local op against current key table & remote entity state.
     pub fn classify_unpushed_op(&self, op: &LocalOpRecord) -> OutboxKeyAction {
         let Some(kid) = op.key_id else {
             return OutboxKeyAction::PushNormal;
@@ -1198,7 +1198,7 @@ pub enum SyncCommand {
     SyncKeyTable(KeyTableSyncDto),
 }
 
-/// Pure Sans-I/O sync protocol transition (`docs/sync-protocol.md` §1.2, §2.4, §6).
+/// Pure Sans-I/O sync protocol transition.
 pub fn step(
     state: &EngineSnapshot,
     event: SyncEvent,
@@ -1248,7 +1248,7 @@ pub fn step(
 
         SyncEvent::PushKeyRaceError { .. } => {
             // Pull remote ops FIRST so remote DELETE/LOCK/UPDATE ops settle before `PullResponse`
-            // triggers `SyncKeyTable` on `keys_digest` diff (C11, §5.7).
+            // triggers `SyncKeyTable` on `keys_digest` diff (C11).
             commands.push(SyncCommand::HttpPull {
                 since_seq: state.last_seq,
                 limit: DEFAULT_PULL_LIMIT,
@@ -1420,7 +1420,7 @@ pub fn step(
             vault_header,
             server_now_ms,
         } => {
-            // HARD INVARIANT (`sync-protocol.md` §5.2):
+            // HARD INVARIANT:
             // ONLY server-reported `key_record == None` or `mark.state == Executed` triggers
             // local `ExecuteShred` — client local clock NEVER decides expiration.
             let mut exec_shreds = BTreeSet::new();

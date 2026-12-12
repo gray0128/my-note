@@ -1,4 +1,4 @@
-//! CLI `mynote clip` subcommand execution (`docs/interface-contracts.md` §2.3, `M4a-3`).
+//! CLI `mynote clip` subcommand execution (`M4a-3`).
 
 use super::*;
 use crate::cli::ClipCommand;

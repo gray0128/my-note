@@ -1,7 +1,6 @@
 //! `mynote-wasm`: Opaque Rust WASM security boundary for Desktop UI (Tier 2 Vault + Layer 1 format + Clip)
 //! and Mobile Read-Only PWA (`WasmSyncEngine` + `WasmVaultSession` + `WasmClipCodec`).
 //!
-//! SSOT contract: `docs/interface-contracts.md` §5, `docs/data-structures.md` §3.3–§3.8.
 //!
 //! Hard invariants:
 //! - Unlocked `VKEK`, `SMK`, and `ClipKey` key bytes NEVER leave Rust WASM linear memory as raw bytes.
@@ -129,7 +128,7 @@ struct OpContextIn {
     last_hlc: Option<String>,
 }
 
-/// Tier 2 WASM encryption output (`docs/interface-contracts.md` §5).
+/// Tier 2 WASM encryption output.
 /// Daemon reuses `opId` and `keyId` verbatim when wrapping outer `MNS1` and `MNR1`.
 #[cfg(feature = "desktop")]
 #[wasm_bindgen]
@@ -656,7 +655,7 @@ struct MobileBufferView {
     updated_at_ms: i64,
 }
 
-/// Mobile Read-Only PWA Sans-I/O sync & decryption bridge (`docs/interface-contracts.md` §5, D1).
+/// Mobile Read-Only PWA Sans-I/O sync & decryption bridge (`docs/interface-contracts.md`, D1).
 /// Strictly read-only: holds SMK generations in `Zeroizing<[u8; 32]>` and never generates write ops.
 #[cfg(feature = "pwa")]
 #[wasm_bindgen]
@@ -1327,7 +1326,7 @@ impl Drop for WasmSyncEngine {
 
 // ---------- Independent Clipboard MNC1 Codec (`WasmClipCodec`, Desktop & PWA) ----------
 
-/// Independent clipboard channel `MNC1` codec (`docs/interface-contracts.md` §5, D8).
+/// Independent clipboard channel `MNC1` codec (`docs/interface-contracts.md`, D8).
 /// Holds rotatable `ClipKey` strictly in Rust WASM linear memory (`Zeroizing<[u8; 32]>`).
 #[wasm_bindgen]
 pub struct WasmClipCodec {
@@ -1497,7 +1496,7 @@ impl Drop for WasmClipCodec {
     }
 }
 
-/// Layer 1 millisecond pure-memory formatter (`docs/interface-contracts.md` §5).
+/// Layer 1 millisecond pure-memory formatter.
 /// Desktop unlocked Tier 2 blocks MUST use this WASM function and NEVER call `/v1/local/format`!
 #[cfg(feature = "desktop")]
 #[wasm_bindgen(js_name = formatSnippet)]
@@ -1506,7 +1505,7 @@ pub fn format_snippet(content: &str, lang: &str, action: Option<String>) -> Resu
     core_format_snippet(content, lang, act).map_err(err_to_js)
 }
 
-/// Fast local high-risk credential scanner (`docs/interface-contracts.md` §5).
+/// Fast local high-risk credential scanner.
 #[cfg(feature = "desktop")]
 #[wasm_bindgen(js_name = detectSecretPattern)]
 pub fn detect_secret_pattern(pasted_text: &str) -> Option<String> {

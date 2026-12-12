@@ -9,7 +9,7 @@ fn default_actor() -> String {
     "human".to_string()
 }
 
-/// Entity kind in `InnerOpV1` (`docs/data-structures.md` §2.1).
+/// Entity kind in `InnerOpV1`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum EntityType {
@@ -17,7 +17,7 @@ pub enum EntityType {
     Block,
 }
 
-/// Operation type (`docs/data-structures.md` §2.1; `Resolve` is accepted as an alias for `Update`).
+/// Operation type (`docs/data-structures.md`; `Resolve` is accepted as an alias for `Update`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum OpType {
@@ -37,7 +37,7 @@ impl OpType {
     }
 }
 
-/// Decrypted plaintext inside an `MNS1` sync envelope (`docs/data-structures.md` §2.1).
+/// Decrypted plaintext inside an `MNS1` sync envelope.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InnerOpV1 {
     pub v: u8,
@@ -62,7 +62,7 @@ impl InnerOpV1 {
     }
 }
 
-/// Tagged op body (`docs/data-structures.md` §2.1).
+/// Tagged op body.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "k", content = "d")]
 pub enum OpBodyV1 {
@@ -91,13 +91,13 @@ pub enum OpBodyV1 {
     },
 }
 
-/// Plaintext payload inside `MNB1` (`docs/data-structures.md` §2.1).
+/// Plaintext payload inside `MNB1`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BlockPlaintextV1 {
     pub content: String,
 }
 
-/// Single leaf body state (`docs/data-structures.md` §2).
+/// Single leaf body state.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum LeafBody {
     Plaintext(String),
@@ -107,7 +107,7 @@ pub enum LeafBody {
     DecryptFailed { error_code: String },
 }
 
-/// Compile-time anti-empty-UPDATE write token (`docs/sync-protocol.md` §3 #2).
+/// Compile-time anti-empty-UPDATE write token.
 /// Can ONLY be constructed from a verified `BlockBodyState::Plaintext` or fresh user input;
 /// `Locked`, `KeyUnavailable`, `DecryptFailed`, and `Unhydrated` have NO way to produce one.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -212,7 +212,7 @@ pub struct BlockFieldHlc {
     pub public_hint: Hlc,
 }
 
-/// Complete materialized view of a single block (`docs/data-structures.md` §2).
+/// Complete materialized view of a single block.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MaterializedBlock {
     pub id: BlockId,
@@ -252,7 +252,7 @@ pub struct BufferFieldHlc {
     pub position: Hlc,
 }
 
-/// Complete materialized view of a Buffer (`docs/data-structures.md` §4).
+/// Complete materialized view of a Buffer.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MaterializedBuffer {
     pub id: BufferId,
@@ -265,7 +265,7 @@ pub struct MaterializedBuffer {
     pub deleted_at_ms: Option<i64>,
 }
 
-/// Shred mark lifecycle (`docs/data-structures.md` §3.4.3, M2 active, M1 schema ready).
+/// Shred mark lifecycle (`docs/data-structures.md`, M2 active, M1 schema ready).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ShredMarkState {
@@ -298,7 +298,7 @@ pub struct ShredMarkRow {
     pub executed_at_ms: Option<i64>,
 }
 
-/// Four-state device token scope (`docs/interface-contracts.md` §4.1, D1′ / D8).
+/// Four-state device token scope (`docs/interface-contracts.md`, D1′ / D8).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum DeviceScope {
     #[serde(rename = "read")]

@@ -2,12 +2,6 @@
 //! `CrossOsEntry` direct binary resolution, `formatters.toml` unified compatibility,
 //! `ExecScope` capability enforcement, and `reactor` rolling rate limiter (`M5-P4`, D10).
 //!
-//! SSOT references:
-//! - `docs/architecture-proposal.md` §5.7, §7 (`M5-P4`), §8 (`ADR-13`)
-//! - `docs/data-structures.md` §2.3 (`ExecMode`, `CrossOsEntry`, `ExecLauncher`, `ExecScope`)
-//! - `docs/interface-contracts.md` §1 (`PLUGIN_*`), §2.4 (hardened subprocess contract), §3.2
-//! - `docs/threat-model.md` §10.2 (honest T5 same-UID boundary, `423 BLOCK_LOCKED` 0-spawn guard)
-//! - `docs/eval-framework.md` §5 (`SEC-10` items ② & ④)
 
 use crate::formatters::{normalize_crlf, validate_executable_target, SubprocessError};
 use mynote_core::error::{CoreError, ErrorCode};
@@ -55,8 +49,7 @@ fn execution_failed(msg: impl Into<String>) -> CoreError {
     CoreError::new(ErrorCode::PluginExecutionFailed, msg, EXEC_HINT)
 }
 
-/// Legacy `formatters.toml` entry compiled into a unified oneshot `Transform` descriptor
-/// (`docs/interface-contracts.md` §2.4).
+/// Legacy `formatters.toml` entry compiled into a unified oneshot `Transform` descriptor.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CompiledLegacyFormatter {
     pub lang: String,
@@ -277,7 +270,7 @@ fn validate_native_binary_file(path: &Path) -> Result<(), CoreError> {
     Ok(())
 }
 
-/// Resolve a `CrossOsEntry` into a direct OS binary + argument vector (`docs/interface-contracts.md` §2.4).
+/// Resolve a `CrossOsEntry` into a direct OS binary + argument vector.
 /// Never invokes `cmd.exe`, `/bin/sh`, or `.bat`/`.cmd` wrappers.
 pub fn resolve_cross_os_entry(
     plugin_dir: &Path,
@@ -502,8 +495,7 @@ pub fn parse_scopes_env(raw: &str) -> Vec<ExecScope> {
         .collect()
 }
 
-/// Resolve the absolute `MYNOTE_BIN` path injected into `exec` plugin subprocesses
-/// (`docs/official-plugins-spec.md` §2.1):
+/// Resolve the absolute `MYNOTE_BIN` path injected into `exec` plugin subprocesses:
 /// 1. Explicit non-empty `MYNOTE_BIN` override (validated via `validate_executable_target`, preserved verbatim);
 /// 2. `std::env::current_exe()` when its filename is `mynote` / `mynote.exe` (stripping Windows `\\?\`);
 /// 3. Parent/sibling `mynote` (`mynote.exe` on Windows) when running inside a Cargo test binary (`target/debug/deps/...`).

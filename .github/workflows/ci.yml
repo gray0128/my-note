@@ -56,6 +56,8 @@ jobs:
         run: rm -rf evals/ && git checkout "${{ github.event.pull_request.base.sha }}" -- evals/
       - name: Run Tier 0 static architecture & budget guard (with mutant selftest)
         run: |
+          python3 scripts/check-context.py --selftest
+          python3 scripts/check-context.py
           python3 scripts/check-architecture.py --selftest
           python3 scripts/check-architecture.py
       - uses: dtolnay/rust-toolchain@stable
@@ -73,6 +75,10 @@ jobs:
           node-version: "22"
           cache: "pnpm"
           cache-dependency-path: web/pnpm-lock.yaml
+      - name: Check AEL architecture boundaries and locked verifiers
+        run: |
+          npm install --global @0xff-ai/ael@0.2.0
+          ael --no-daemon check --strict --depth
       - name: Build Desktop & PWA WASM packages (with instantiation smoke check)
         run: ./scripts/build-wasm.sh
       - name: Install web dependencies

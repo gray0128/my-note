@@ -51,7 +51,7 @@ export interface DoInspectionSnapshot {
   activeClipCount: number;
 }
 
-// Exact regexes per `docs/data-structures.md` §1.4 (NEVER bare `split("_")` on `sp_` strings!)
+// Exact regexes per `docs/data-structures.md` (NEVER bare `split("_")` on `sp_` strings!)
 export const SPACE_ID_RE = /^sp_([0-9a-hjkmnp-tv-z]{16})-([0-9a-f]{16})$/;
 export const DEVICE_TOKEN_RE = /^mnt_(sp_[0-9a-hjkmnp-tv-z]{16}-[0-9a-f]{16})_([0-9a-f]{64})$/;
 export const PAIR_ID_RE = /^pr_(sp_[0-9a-hjkmnp-tv-z]{16}-[0-9a-f]{16})_([0-9a-f]{32})$/;
@@ -129,7 +129,7 @@ export async function sha256Hex(input: string | Uint8Array): Promise<string> {
 }
 
 /**
- * Exact domain-separated recovery challenge message (`docs/data-structures.md` §3.5):
+ * Exact domain-separated recovery challenge message:
  * `"mynote-space-recover-v1\0" || space_id || "\0" || challenge_id || "\0" || challenge_nonce_hex || "\0" || device_id || "\0" || token_sha256_hex || "\0" || (revoke_existing ? "1" : "0")`
  */
 export function buildRecoverMessage(
@@ -542,7 +542,7 @@ export class LazySpaceDO extends DurableObject<Env> {
   }
 
   /**
-   * `INV-MT-IDLE-ALARM` (`docs/cloudflare-cloud-architecture.md` §3.1 & `F-MT-06`):
+   * `INV-MT-IDLE-ALARM` (`docs/cloudflare-cloud-architecture.md` & `F-MT-06`):
    * Skip scheduling next alarm if and only if ALL 4 conditions hold:
    * 1. `head_seq === last_archive_seq`
    * 2. `current_keys_digest === last_archived_keys_digest`
@@ -730,7 +730,7 @@ export class LazySpaceDO extends DurableObject<Env> {
       if (b.space_id !== this.spaceId) {
         return jsonRes({ ok: false, error: { code: "AUTH_REQUIRED", message: "space_id mismatch" } }, 401);
       }
-      // Atomic single-use removal BEFORE signature verification (`F-MT-07` / `interface-contracts.md` §4.2(8))
+      // Atomic single-use removal BEFORE signature verification (`F-MT-07`)
       const entry = this.challenges.get(b.challenge_id);
       this.challenges.delete(b.challenge_id);
       if (!entry || entry.expiresAtMs <= now) {

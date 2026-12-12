@@ -1,10 +1,5 @@
 //! Sans-I/O cross-platform dual-host plugin domain contract (`M5-P1`, D10).
 //!
-//! SSOT references:
-//! - `docs/data-structures.md` §2.3 (`PluginId`, `PluginSlot`, `PluginRuntime`, `PluginResult`,
-//!   `PluginManifestV1`, Core WASM 3-Export ABI v1)
-//! - `docs/interface-contracts.md` §1 (`PLUGIN_*` error codes), §2.4 & §3.2
-//! - `docs/threat-model.md` §10.2 (`SEC-10`, `INV-PLUGIN-ZERO-IMPORT`, `INV-PLUGIN-RESOURCE-BOUND`)
 
 use crate::error::{CoreError, ErrorCode};
 use serde::{de, Deserialize, Deserializer, Serialize, Serializer};
@@ -119,7 +114,7 @@ impl<'de> Deserialize<'de> for PluginId {
     }
 }
 
-/// Orthogonal plugin capability slots (`docs/data-structures.md` §2.3).
+/// Orthogonal plugin capability slots.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PluginSlot {
@@ -227,7 +222,7 @@ fn validate_env_key(key: &str) -> Result<(), CoreError> {
     Ok(())
 }
 
-/// Subprocess lifecycle mode for Level 1 `exec` plugins (`docs/data-structures.md` §2.3).
+/// Subprocess lifecycle mode for Level 1 `exec` plugins.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ExecMode {
@@ -298,7 +293,7 @@ impl<'de> Deserialize<'de> for ExecMode {
     }
 }
 
-/// Cross-platform direct executable launcher (`docs/interface-contracts.md` §2.4).
+/// Cross-platform direct executable launcher.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ExecLauncher {
@@ -319,7 +314,7 @@ impl ExecLauncher {
     }
 }
 
-/// Cross-platform entrypoint definition for `exec` plugins (`docs/data-structures.md` §2.3).
+/// Cross-platform entrypoint definition for `exec` plugins.
 /// Rejects `..`, absolute paths, and `.bat`/`.cmd` scripts on creation and deserialization.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(untagged)]
@@ -420,7 +415,7 @@ impl<'de> Deserialize<'de> for CrossOsEntry {
     }
 }
 
-/// Capability scopes declared by Level 1 `exec` plugins (`docs/data-structures.md` §2.3).
+/// Capability scopes declared by Level 1 `exec` plugins.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ExecScope {
@@ -469,7 +464,7 @@ impl ExecScope {
     }
 }
 
-/// Dual-host plugin runtime contract (`docs/data-structures.md` §2.3).
+/// Dual-host plugin runtime contract.
 ///
 /// - `Wasm`: Zero-import Core WASM module; only variant capable of setting `tier2_capable = true`.
 /// - `Exec`: External OS child process; structurally prohibited from representing `tier2_capable = true`,
@@ -666,7 +661,7 @@ impl<'de> Deserialize<'de> for PluginRuntime {
     }
 }
 
-/// Declarative option kinds supported in `[[options]]` (`docs/data-structures.md` §2.3).
+/// Declarative option kinds supported in `[[options]]`.
 /// `Secret` options are stored exclusively in OS credential managers and MUST NOT define defaults.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -843,7 +838,7 @@ impl PluginContributes {
     }
 }
 
-/// Validated `plugin.toml` v1 manifest (`docs/data-structures.md` §2.3).
+/// Validated `plugin.toml` v1 manifest.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct PluginManifestV1 {
     pub schema_version: u32,
@@ -1071,7 +1066,7 @@ pub struct KvEntry {
     pub value: String,
 }
 
-/// Safe declarative UI views (`SEC-10`, `docs/data-structures.md` §2.3).
+/// Safe declarative UI views (`SEC-10`).
 /// Rendered exclusively by the host's sanitized Markdown / Pele SVG / diff / text components;
 /// raw DOM or script injection is unrepresentable.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1104,7 +1099,7 @@ pub enum DeclarativeView {
     },
 }
 
-/// Six declarative output primitives permitted from plugins (`docs/data-structures.md` §2.3).
+/// Six declarative output primitives permitted from plugins.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum PluginResult {
@@ -1165,7 +1160,7 @@ impl PluginResult {
         })
     }
 
-    /// Enforce slot-level side-effect and zero-byte safety fuses (`docs/interface-contracts.md` §2.4).
+    /// Enforce slot-level side-effect and zero-byte safety fuses.
     pub fn validate_for_slot(&self, slot: PluginSlot, non_empty_input: bool) -> Result<(), CoreError> {
         match (slot, self) {
             (PluginSlot::Transform, Self::ReplaceContent { content, .. })

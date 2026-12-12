@@ -1,5 +1,5 @@
 //! Desktop local storage for the independent text & bitmap clipboard archive
-//! (`docs/data-structures.md` §4 & §4.1, `docs/sync-protocol.md` §11, `INV-CLIP-ISOLATION`, D8′).
+//! (`docs/data-structures.md`, `docs/sync-protocol.md`, `INV-CLIP-ISOLATION`, D8′).
 //!
 //! Hard invariants:
 //! - Strictly isolated from `sync_ops`, `blocks`, `buffers`, `block_keys`, `shred_marks`,
@@ -86,7 +86,7 @@ pub struct LocalClipStats {
     pub newest_created_at_ms: Option<i64>,
 }
 
-/// Local SQLite `clip_items` row (`docs/data-structures.md` §4).
+/// Local SQLite `clip_items` row.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClipItemRow {
     pub clip_id: String,

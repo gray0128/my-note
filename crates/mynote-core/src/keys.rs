@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Local or remote replica of the independent key table (`block_keys` + `shred_marks` + `key_material`),
-/// merged via 2P-Set lattice rules (`docs/data-structures.md` §3.4.4, `docs/sync-protocol.md` §5.2).
+/// merged via 2P-Set lattice rules.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KeyTableState {
     pub records: BTreeMap<KeyId, KeyRecordRow>,
@@ -94,7 +94,7 @@ impl KeyTableState {
             .any(|m| &m.key_id == key_id && m.state == ShredMarkState::Executed)
     }
 
-    /// Available key set `K \ ExecutedShreds` (`docs/data-structures.md` §3.4.4 #4).
+    /// Available key set `K \ ExecutedShreds`.
     pub fn is_key_available(&self, key_id: &KeyId) -> bool {
         !self.is_shredded(key_id) && self.records.get(key_id).is_some_and(|r| r.key_record.is_some())
     }
@@ -233,7 +233,7 @@ fn merge_mark(a: &ShredMarkRow, b: &ShredMarkRow) -> ShredMarkRow {
         },
         requested_at_ms: a.requested_at_ms.min(b.requested_at_ms),
         grace_ms: a.grace_ms.max(b.grace_ms),
-        // Per docs/data-structures.md §3.4.4 #2 & sync-protocol.md §5.2:
+        // Per docs/data-structures.md & sync-protocol.md:
         // Scheduled marks converge by `min` over non-null `not_before_ms` (expedite moves deadline earlier).
         not_before_ms: opt_min_i64(a.not_before_ms, b.not_before_ms),
         state,
@@ -243,7 +243,7 @@ fn merge_mark(a: &ShredMarkRow, b: &ShredMarkRow) -> ShredMarkRow {
     }
 }
 
-/// Daily INV-KEY-LIVENESS self-check (`docs/sync-protocol.md` §5.6 #8).
+/// Daily INV-KEY-LIVENESS self-check.
 /// Returns `(ok, missing_key_ids)` where any missing or retiring key for an Active block
 /// triggers `KEY_MISSING` and halts shred issuance on this device.
 pub fn self_check_key_liveness(blocks: &[MaterializedBlock], keys: &KeyTableState) -> (bool, Vec<KeyId>) {

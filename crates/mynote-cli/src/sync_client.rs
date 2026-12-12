@@ -2339,7 +2339,7 @@ impl RelayClient {
             ));
         }
 
-        // One-time M1 -> M2 trash migration (`sync-protocol.md` §5.9): submit pre-existing trashed items
+        // One-time M1 -> M2 trash migration: submit pre-existing trashed items
         // with `migration_exempt: true` and persist `m2_trash_migrated = 1` ONLY after HTTP success!
         if !read_only && store.get_local_meta("bootstrap_completed").as_deref() == Some("1") {
             if let Ok((self_check_ok, mig_marks)) = store.collect_m1_trashed_migration_marks() {

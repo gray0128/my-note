@@ -136,7 +136,7 @@ impl<'de> Deserialize<'de> for Ulid {
     }
 }
 
-/// Sans-I/O monotonic ULID generator (`docs/data-structures.md` §1.1).
+/// Sans-I/O monotonic ULID generator.
 /// Within the same millisecond (or backward wall clock), increments the 80-bit low random part.
 #[derive(Clone, Debug, Default)]
 pub struct MonotonicUlidGen {
@@ -286,7 +286,7 @@ impl<'de> Deserialize<'de> for DeviceId {
     }
 }
 
-/// Cloud DO journal epoch identifier (UUIDv4, `docs/data-structures.md` §1.1).
+/// Cloud DO journal epoch identifier (UUIDv4).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct JournalEpoch(uuid::Uuid);

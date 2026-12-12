@@ -1,5 +1,5 @@
 //! Pure Sans-I/O SemVer 2.0.0 parser and comparator for D13 edge version negotiation
-//! (`docs/interface-contracts.md` §1 & §4, `ADR-09`, D13).
+//! (`ADR-09`, D13).
 //!
 //! Matches the exact Cloud Worker TypeScript specification:
 //! `^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$`

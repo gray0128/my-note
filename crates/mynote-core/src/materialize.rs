@@ -15,11 +15,60 @@ pub struct DecodedOp {
     pub inner: InnerOpV1,
 }
 
-/// Pure Path γ materialization of a single block over the COMPLETE causal graph `G(b)`
-/// (`docs/sync-protocol.md` §4.2, §4.3).
-///
-/// Crucially, `L(b)` is computed on ALL known `MNS1` DAG ops BEFORE checking BDEK availability
-/// so that an intermediate shredded BDEK NEVER resurrects older plaintext ancestors.
+pub(crate) struct BlockDisplay {
+    pub state: BlockState,
+    pub is_locked: bool,
+    pub has_unlocked_concurrent_version: bool,
+    pub display_op_id: Option<OpId>,
+    pub deleted_at_ms: Option<i64>,
+}
+
+impl BlockDisplay {
+    pub(crate) fn from_newest_first(
+        leaves: &[BlockLeaf],
+        has_key: bool,
+        latest_tombstone_ms: Option<i64>,
+        updated_at_ms: i64,
+    ) -> Self {
+        debug_assert!(
+            leaves
+                .windows(2)
+                .all(|w| (&w[0].hlc, w[0].op_id) >= (&w[1].hlc, w[1].op_id)),
+            "BlockDisplay::from_newest_first requires leaves sorted descending by (hlc, op_id)"
+        );
+        let mut first = None;
+        let mut locked = None;
+        let mut unlocked = false;
+        for leaf in leaves.iter().filter(|leaf| leaf.is_live()) {
+            first.get_or_insert(leaf.op_id);
+            if leaf.tier == Some(2) {
+                locked.get_or_insert(leaf.op_id);
+            }
+            unlocked |= leaf.tier == Some(1);
+            if locked.is_some() && unlocked {
+                break;
+            }
+        }
+        let state = if first.is_some() {
+            BlockState::Active
+        } else if has_key {
+            BlockState::Trashed
+        } else {
+            BlockState::Shredded
+        };
+        Self {
+            state,
+            is_locked: locked.is_some(),
+            has_unlocked_concurrent_version: locked.is_some() && unlocked,
+            display_op_id: locked.or(first),
+            deleted_at_ms: first
+                .is_none()
+                .then_some(latest_tombstone_ms.unwrap_or(updated_at_ms)),
+        }
+    }
+}
+
+/// Compute leaves before resolving keys so a shredded parent cannot resurrect an ancestor.
 pub fn materialize_block<F>(
     block_id: BlockId,
     ops: &[DecodedOp],
@@ -153,44 +202,18 @@ where
         ),
     };
 
-    // 4. Live leaves, Update-Wins state, locked rendering (no Lock-Wins special case), display_op_id
-    let live_leaves: Vec<&BlockLeaf> = leaves.iter().filter(|l| l.is_live()).collect();
-    let state = if !live_leaves.is_empty() {
-        BlockState::Active
-    } else if block_has_unshredded_key {
-        BlockState::Trashed
-    } else {
-        BlockState::Shredded
-    };
-
-    let has_locked_live = live_leaves.iter().any(|l| l.tier == Some(2));
-    let has_unlocked_live = live_leaves.iter().any(|l| l.tier == Some(1));
-    let is_locked = has_locked_live;
-    let has_unlocked_concurrent_version = has_locked_live && has_unlocked_live;
-
-    let display_op_id = if state == BlockState::Active {
-        let candidates = if is_locked {
-            live_leaves
-                .iter()
-                .copied()
-                .filter(|l| l.tier == Some(2))
-                .collect::<Vec<_>>()
-        } else {
-            live_leaves
-        };
-        candidates
-            .into_iter()
-            .max_by(|a, b| (&a.hlc, a.op_id).cmp(&(&b.hlc, b.op_id)))
-            .map(|l| l.op_id)
-    } else {
-        None
-    };
-
-    let deleted_at_ms = if state == BlockState::Active {
-        None
-    } else {
-        latest_tombstone_ms.or(Some(updated_at_ms))
-    };
+    let BlockDisplay {
+        state,
+        is_locked,
+        has_unlocked_concurrent_version,
+        display_op_id,
+        deleted_at_ms,
+    } = BlockDisplay::from_newest_first(
+        &leaves,
+        block_has_unshredded_key,
+        latest_tombstone_ms,
+        updated_at_ms,
+    );
 
     Some(MaterializedBlock {
         id: block_id,
@@ -214,7 +237,7 @@ where
     })
 }
 
-/// Pure deterministic materialization for a Buffer entity (`docs/data-structures.md` §2.1, §4).
+/// Pure deterministic materialization for a Buffer entity.
 pub fn materialize_buffer<F>(
     buffer_id: BufferId,
     ops: &[DecodedOp],
@@ -531,6 +554,26 @@ mod tests {
     }
 
     #[test]
+    fn shredded_leaf_without_tombstone_uses_last_update_as_deletion_time() {
+        let mut g = MonotonicUlidGen::new();
+        let buf = BufferId::from_ulid(g.next(100, [1; 10]));
+        let blk = BlockId::from_ulid(g.next(100, [2; 10]));
+        let key = KeyId::from_ulid(g.next(100, [3; 10]));
+        let dev = DeviceId::parse("dev_mac00001").unwrap();
+        let id = OpId::from_ulid(g.next(1000, [4; 10]));
+        let op = mk_op(id, blk, buf, &dev, 1000, OpType::Create, vec![], 2, key, "");
+        let block = materialize_block(blk, &[op], false, |_, key_id, _, _| LeafBody::KeyUnavailable {
+            key_id,
+            shredded: true,
+        })
+        .unwrap();
+        assert_eq!(block.state, BlockState::Shredded);
+        assert_eq!(block.deleted_at_ms, Some(1000));
+        assert_eq!(block.display_op_id, None);
+        assert!(!block.is_locked);
+    }
+
+    #[test]
     fn locked_concurrent_leaf_forces_locked_rendering_and_flags_unlocked_version() {
         let mut g = MonotonicUlidGen::new();
         let buf = BufferId::from_ulid(g.next(100, [1; 10]));
@@ -588,6 +631,31 @@ mod tests {
         assert!(m.has_unlocked_concurrent_version);
         assert_eq!(m.display_op_id, Some(op_lock)); // Locked leaf takes display precedence
         assert!(m.has_conflict());
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "sorted descending")]
+    fn block_display_rejects_unsorted_leaves_in_debug() {
+        let mut g = MonotonicUlidGen::new();
+        let dev = DeviceId::parse("dev_mac00001").unwrap();
+        let older = BlockLeaf {
+            op_id: OpId::from_ulid(g.next(100, [1; 10])),
+            hlc: Hlc::new(100, 0, dev.clone()),
+            device_id: dev.clone(),
+            actor: "human".to_string(),
+            tier: Some(1),
+            body: LeafBody::Plaintext("old".to_string()),
+        };
+        let newer = BlockLeaf {
+            op_id: OpId::from_ulid(g.next(200, [2; 10])),
+            hlc: Hlc::new(200, 0, dev),
+            device_id: older.device_id.clone(),
+            actor: "human".to_string(),
+            tier: Some(1),
+            body: LeafBody::Plaintext("new".to_string()),
+        };
+        let _ = BlockDisplay::from_newest_first(&[older, newer], true, None, 200);
     }
 
     proptest! {

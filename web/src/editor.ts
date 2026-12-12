@@ -284,7 +284,7 @@ interface OverflowMenuState {
  * - Physically isolates block boundaries against Vim `dd`/`dG` and `Mod-a`+`Backspace`.
  * - Bridges `ArrowUp`/`ArrowDown` cursor jumps and 2-stage `Mod-a`.
  * - Preserves original `baseHeads` per dirty draft so concurrent remote edits trigger `HEAD_MISMATCH`
- *   instead of silently overwriting sibling writes (`AGENTS.md` §3.1).
+ *   instead of silently overwriting sibling writes.
  * - Serializes per-block in-flight saves so keystrokes typed during PATCH are never clobbered.
  * - Holds decrypted Tier 2 plaintext strictly in RAM (`unlockedPlaintext`) and scrubs DOM/editors on lock (`SEC-03`).
  */

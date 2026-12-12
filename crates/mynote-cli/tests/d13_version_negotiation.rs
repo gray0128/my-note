@@ -118,7 +118,7 @@ fn attach_version_headers(mut resp: Response, min_v: Option<&str>, latest_v: Opt
     resp
 }
 
-/// Edge client version check matching `d13-contract.md` §2 (runs BEFORE auth or DO dispatch).
+/// Edge client version check (runs BEFORE auth or DO dispatch).
 #[allow(clippy::result_large_err)]
 fn check_edge_version_gate(
     headers: &HeaderMap,

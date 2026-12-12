@@ -1,0 +1,823 @@
+{
+  "entities": {
+    "invariant.anti_302_and_non_destructive_cli_fuses": {
+      "verifier_files": {
+        "crates/mynote-cli/tests/cli_contract.rs": {
+          "content_hash": "aafbaf27c79426bd9a6e775f890a2006bb308fd55238bfb947b5fa4c21154170"
+        },
+        "crates/mynote-cli/tests/daemon_and_sync.rs": {
+          "content_hash": "98d5f12656727a958549b488440f61dff2b98eb0998d068fce23d44dcc42473d"
+        },
+        "scripts/check-architecture.py": {
+          "content_hash": "614a8805ef9f4374c308c7546c5d2eb547ebaa5dabc6f9ce3c994e1d44e2e1d2"
+        }
+      }
+    },
+    "invariant.clipboard_physical_isolation": {
+      "verifier_files": {
+        "cloud-cf/test/clip.test.ts": {
+          "content_hash": "bc626457aafc393069703d25b6f2963852170251dad2138cc028add2b33846a8"
+        },
+        "crates/mynote-cli/tests/clip_m4a3.rs": {
+          "content_hash": "e2de45fe880cd37280312c33b893e966778f0f34c0cc913042aadf5212d2c4a2"
+        },
+        "crates/mynote-cli/tests/clip_m4b_watch.rs": {
+          "content_hash": "60fcb40b87368f2298c7a7c57b496528f4d4895dd7822a60ed7950db513a6e24"
+        },
+        "crates/mynote-cli/tests/sec_win_clip.rs": {
+          "content_hash": "62c9272d11c266cd87bb13381700cfa3d725f087b715f1563c4c0b18713a18ab"
+        }
+      },
+      "verifier_symbols": {
+        "crates::mynote-core::src::clip::tests::strict_bitmap_whitelist_rejects_svg_on_both_encrypt_and_decrypt": {
+          "file": "crates/mynote-core/src/clip.rs",
+          "signature_hash": "9de8663dff8100e7e4d27860fab8ce2023688233420d4c1fff91966d5a80544c",
+          "body_hash": "9d3011c2b8bb66bd08a7a72aa921eef27b032884651b4f425ddd02762434500e"
+        }
+      }
+    },
+    "invariant.cloud_cf_loc_budget": {
+      "verifier_files": {
+        "scripts/check-architecture.py": {
+          "content_hash": "614a8805ef9f4374c308c7546c5d2eb547ebaa5dabc6f9ce3c994e1d44e2e1d2"
+        }
+      }
+    },
+    "invariant.daemon_zero_tier2_plaintext": {
+      "verifier_files": {
+        "tests/e2e/test_m2_sec03_desktop_chromium.py": {
+          "content_hash": "7756ebe26ab840d4f5bbc2997f3fce848a791bd812eb4734112c559246882c84"
+        }
+      },
+      "verifier_symbols": {
+        "crates::mynote-store::src::store::tests::locked_block_has_zero_plaintext_in_fts_and_mirror_and_multi_leaf_merge_works": {
+          "file": "crates/mynote-store/src/store.rs",
+          "signature_hash": "86d3e4a41d90db8aef543fee238d39cca153034ba9b45a9b754a15f19be45e37",
+          "body_hash": "b712959b3826bd3f31a6246d592a2b7a13d83bbb50db38548515aaba70498750"
+        },
+        "crates::mynote-wasm::src::lib::tests::wasm_vault_session_roundtrip_passwd_recovery_and_zeroize": {
+          "file": "crates/mynote-wasm/src/lib.rs",
+          "signature_hash": "5e5279caa2d858e65c7e3b5bb086b2dd8c492bcb1acdefb7b656f6029832b6f0",
+          "body_hash": "9a79f503fc0eb1ecb97198eb98c8d423a817d8e2e3970d26d1281a110d156104"
+        }
+      }
+    },
+    "invariant.edge_zero_wakeup_and_multitenant_do_hygiene": {
+      "verifier_files": {
+        "cloud-cf/test/multitenant.test.ts": {
+          "content_hash": "e478087ede8c3f9cc1c99da79e0bb11c2af163e2343e579f6025f0b2247896e0"
+        },
+        "cloud-cf/test/version.test.ts": {
+          "content_hash": "2839a10287c964f924e585ea41b4ff16e608f4ceb05e35b578ba6ecb37e55432"
+        }
+      }
+    },
+    "invariant.epoch_union_and_pull_only_watermark": {
+      "verifier_files": {
+        "evals/seeds/regression_seeds.txt": {
+          "content_hash": "7cd56f5fe85e67810d12744235a28b6d2134879745393a87af65c4db18ee5704"
+        }
+      },
+      "verifier_symbols": {
+        "crates::mynote-core::src::sim::tests::dst_random_seeds_pass_all_m1_invariants_including_pitr_rotation_and_offline_recovery": {
+          "file": "crates/mynote-core/src/sim/mod.rs",
+          "signature_hash": "0bdd18d57e17a7f117ad4b090a9417017972f8a9a0712229865d4bc68f61549e",
+          "body_hash": "25406ad4c5172a3e15eabaedb5020e1c10b037f45149e6e408249528466aa783"
+        },
+        "crates::mynote-core::src::sim::tests::pitr_rollback_reconciles_scheduled_and_cancelled_shred_marks_without_digest_drift": {
+          "file": "crates/mynote-core/src/sim/mod.rs",
+          "signature_hash": "50466197856b39a8f3e7dc50495476dc097fd6c761f3734250e3c05e21674a00",
+          "body_hash": "89a825f385605dd946122022c4059c84a55a7d08a480963b8f4514ab648ba17e"
+        }
+      }
+    },
+    "invariant.full_dag_leaves_before_keys": {
+      "verifier_symbols": {
+        "crates::mynote-core::src::hlc::tests::receive_never_rejects_large_clock_skew_and_warns": {
+          "file": "crates/mynote-core/src/hlc.rs",
+          "signature_hash": "caf415a585f7c6bbe696c30700a998aa890eb507c9c8872406a8f69825db8b8e",
+          "body_hash": "21fb78d3a59b69f0b1af057787c7b5b9ca1dd1d8fb99de8a01b286d57074ea7a"
+        },
+        "crates::mynote-core::src::materialize::tests::intermediate_shredded_key_never_resurrects_older_plaintext_ancestor": {
+          "file": "crates/mynote-core/src/materialize.rs",
+          "signature_hash": "e6622cbc1aba9f2d0e1a6e33b3ca5f48f42874fff23feffb326b67125847e68d",
+          "body_hash": "0b205b322eb4ee25a95bd34ab684d075fcf69dd0c5ee26109c1271c90a7ad5c6"
+        }
+      }
+    },
+    "invariant.immutable_author_aad_and_compile_time_write_guard": {
+      "verifier_symbols": {
+        "crates::mynote-core::src::crypto::tests::unified_24_word_recovery_unseals_all_smk_generations_across_rotations_and_archives": {
+          "file": "crates/mynote-core/src/crypto.rs",
+          "signature_hash": "f83905cf839a17e525a1e7cd0d779b5411cc95d7a5713f8633b81de7960b657d",
+          "body_hash": "d80ec280d18aead9bd65fe0e880956f257a2f3f270d4022f4bbb2293bdb17df4"
+        },
+        "crates::mynote-core::src::crypto::tests::v1_aad_binds_the_original_author_and_pads_absent_keys": {
+          "file": "crates/mynote-core/src/crypto.rs",
+          "signature_hash": "77e02a234a51b1dac1b7ac55447e2c5643d0d9f42f8bde513bed893490620b8b",
+          "body_hash": "9f27330edda737e64f313170d455e92c434119fc6bf873a1296d678f3df14cf6"
+        },
+        "crates::mynote-core::src::model::tests::non_plaintext_states_cannot_produce_writable_plaintext": {
+          "file": "crates/mynote-core/src/model.rs",
+          "signature_hash": "b935fc3c1a60a5580ee6f2aae82f93f8ca02893be2886131732f6fc5d489386b",
+          "body_hash": "8b742855bd1b6f29bc8df0c160ab82cfabaf835233a808fd63158dcfded8c5db"
+        }
+      }
+    },
+    "invariant.localhost_sec05_and_local_ipc_isolation": {
+      "verifier_files": {
+        "crates/mynote-cli/tests/daemon_and_sync.rs": {
+          "content_hash": "98d5f12656727a958549b488440f61dff2b98eb0998d068fce23d44dcc42473d"
+        },
+        "crates/mynote-cli/tests/sec_win_pipe.rs": {
+          "content_hash": "d37a72f575430363702d4d729c3a8e78de86ae0dd91f0eb96a263aba43f6ac1d"
+        }
+      }
+    },
+    "invariant.non_destructive_revocation_and_upgrade_gate": {
+      "verifier_files": {
+        "crates/mynote-cli/tests/d13_version_negotiation.rs": {
+          "content_hash": "b5244f8900aa940579e772a92547393a19f344ff3cabe39c253d110d0d547510"
+        },
+        "crates/mynote-cli/tests/m6_device_lifecycle.rs": {
+          "content_hash": "fde992aa5257e3fdc90e13f63e50e7c15a9f7855c3b131eb76e3962f5f05d05d"
+        },
+        "tests/e2e/test_m6_sec_mt04_space_and_devices.py": {
+          "content_hash": "4f403b432230cfba141aaf0eb77dc4110bcc504eb7f0bad854c52fa913942f8a"
+        },
+        "web/test/m6_devices.test.ts": {
+          "content_hash": "430f100a46dfcd3bd83959783886e491d07946f2720978d34d1684235101debe"
+        }
+      }
+    },
+    "invariant.sanitized_declarative_rendering_and_csp": {
+      "verifier_files": {
+        "scripts/check-architecture.py": {
+          "content_hash": "614a8805ef9f4374c308c7546c5d2eb547ebaa5dabc6f9ce3c994e1d44e2e1d2"
+        },
+        "tests/e2e/test_m3_sec06_pele_history.py": {
+          "content_hash": "74af24486c6eefbd9570082fec0ef3f1ad01bfb07e1193b41f445303c62f7524"
+        },
+        "web/test/m3_render.test.ts": {
+          "content_hash": "12c2bd45006051ec7be96d6f27017ea7dfd973ae3815d264a9876bc6854e4a15"
+        }
+      }
+    },
+    "invariant.shred_liveness_and_forensic_scrub": {
+      "verifier_files": {
+        "cloud-cf/test/contract.test.ts": {
+          "content_hash": "0b2a8ffa3b06df39770c117fbda6e2000976b977b753d9b75a9fa62571c43636"
+        }
+      },
+      "verifier_symbols": {
+        "crates::mynote-core::src::sim::tests::dst_m2_vault_shred_update_wins_and_mobile_snapshot_invariants": {
+          "file": "crates/mynote-core/src/sim/mod.rs",
+          "signature_hash": "586ef437c23bf994c323cc861d1eb466989f29e183a7ff887456d0cc56b9c7d3",
+          "body_hash": "eb10649364d09e53f7ec7fe50addc237175809c6185481e20eeaaaa507eeeaf9"
+        },
+        "crates::mynote-store::src::store::tests::sec_01_and_inv_shred_bound_zero_plaintext_in_db_wal_fts_mirror_and_backup": {
+          "file": "crates/mynote-store/src/store.rs",
+          "signature_hash": "78f931141ea900f06f799683217bfd1b63074c41b02375d0286e8c753a0ed7ad",
+          "body_hash": "1556eee516610a3bd88a372866c28f324e0f66e9ead4ae268cd46e124b704868"
+        }
+      }
+    },
+    "invariant.sync_core_loc_budget": {
+      "verifier_files": {
+        "scripts/check-architecture.py": {
+          "content_hash": "614a8805ef9f4374c308c7546c5d2eb547ebaa5dabc6f9ce3c994e1d44e2e1d2"
+        }
+      }
+    },
+    "invariant.zero_import_wasm_and_tier2_exec_ban": {
+      "verifier_files": {
+        "crates/mynote-cli/tests/m5_p2_wasm_plugins.rs": {
+          "content_hash": "bb354fa391fba946ba17e9e230b3669bf20982f4987c5349224982d05abc56ec"
+        },
+        "crates/mynote-cli/tests/m5_p4_exec_and_reactor.rs": {
+          "content_hash": "e1a44904664993a022d10171ece9500feac5ead0f042345e38d00a4a5b812d31"
+        },
+        "tests/e2e/test_m5_sec10_plugins.py": {
+          "content_hash": "49ce6ffe5a5c4e0cf8bc851bcebbf23d67a1c661da0c2ff926b790270dd2ed07"
+        }
+      },
+      "verifier_symbols": {
+        "crates::mynote-core::src::plugin::tests::exec_with_tier2_capable_true_is_rejected_in_toml_and_json": {
+          "file": "crates/mynote-core/src/plugin.rs",
+          "signature_hash": "8f96abe17804dc6da1bf74a15efc24f287f472c9ee75d837d3e21971846775a4",
+          "body_hash": "e43ce8051f66b25a6518046d3666564f4717f55066a3d8ddef056dd72c7c1608"
+        },
+        "crates::mynote-core::src::plugin::tests::path_traversal_absolute_paths_and_batch_scripts_are_rejected": {
+          "file": "crates/mynote-core/src/plugin.rs",
+          "signature_hash": "b7cb16112906855a0656af439ce03b40a4b5d35b82256af8c5c4e9afd0034cea",
+          "body_hash": "ad0acc9184aa30ebd3d461fdc1ef4134fe36363e4322111fe037f4a4f85d7a4b"
+        }
+      }
+    },
+    "measure.cloud_cf_lines": {
+      "verifier_files": {
+        "scripts/check-architecture.py": {
+          "content_hash": "614a8805ef9f4374c308c7546c5d2eb547ebaa5dabc6f9ce3c994e1d44e2e1d2"
+        }
+      }
+    },
+    "measure.sync_core_lines": {
+      "verifier_files": {
+        "scripts/check-architecture.py": {
+          "content_hash": "614a8805ef9f4374c308c7546c5d2eb547ebaa5dabc6f9ce3c994e1d44e2e1d2"
+        }
+      }
+    },
+    "component.cli_daemon": {
+      "signatures": {
+        "crates::mynote-cli::src::daemon::DaemonState": {
+          "file": "crates/mynote-cli/src/daemon.rs",
+          "signature_hash": "bdf8be7bb86b62ba878cae03848ca6b6febc5ffeade41857c6f22fe4e5ef5cc8"
+        },
+        "crates::mynote-cli::src::daemon::sec05_security_middleware": {
+          "file": "crates/mynote-cli/src/daemon.rs",
+          "signature_hash": "39f0ed5c5babbe06b95b878f2b6944deb4ef48057affa5c6cc85ea7479a90c75"
+        },
+        "crates::mynote-cli::src::exec_host::ExecPluginHost": {
+          "file": "crates/mynote-cli/src/exec_host.rs",
+          "signature_hash": "c2d92537728a1d913f1ed548e8a2789608dd203aa4874ece56f220b5b1e0014d"
+        },
+        "crates::mynote-cli::src::sync_client::RelayClient": {
+          "file": "crates/mynote-cli/src/sync_client.rs",
+          "signature_hash": "2f4bcf91ed66d79a80638962e787100859de32ecb178cfc78412ce4ac70e1e7f"
+        },
+        "crates::mynote-cli::src::wasm_host::WasmPluginHost": {
+          "file": "crates/mynote-cli/src/wasm_host.rs",
+          "signature_hash": "e4931b234c893c3b8a42ac438859f3ba070f29bcb7930d81e66f4907d115775f"
+        }
+      }
+    },
+    "component.cloud_admin": {
+      "signatures": {
+        "cloud-cf::scripts::issue-invite::issueInviteBundle": {
+          "file": "cloud-cf/scripts/issue-invite.ts",
+          "signature_hash": "0948fe97fef5d01b2603044c6d367328bc5b80d74ac2d1be94e50c7a9703faf8"
+        }
+      }
+    },
+    "component.cloud_relay": {
+      "signatures": {
+        "cloud-cf::src::SyncJournalDO": {
+          "file": "cloud-cf/src/index.ts",
+          "signature_hash": "21b6a2fb6463ec49a7327a54e18ddfc6ed459676ba348032811ad7d0a147b684"
+        },
+        "cloud-cf::src::space::routeBearerToken": {
+          "file": "cloud-cf/src/space.ts",
+          "signature_hash": "7e4959f5865a30e98e680c966381094cd62e0955e1f0c82fef75020f35fbe9a3"
+        },
+        "cloud-cf::src::wire::computeKeysDigest": {
+          "file": "cloud-cf/src/wire.ts",
+          "signature_hash": "acaa9434c296fb424ee91efe5a5abfedcc84a27d37016a0e24860c22be8da5aa"
+        }
+      }
+    },
+    "component.core": {
+      "signatures": {
+        "crates::mynote-core::src::keys::KeyTableState": {
+          "file": "crates/mynote-core/src/keys.rs",
+          "signature_hash": "5c5518142e40cfb260a8015ea4d0c42f4ecfdee44dd443a40f941e6a7ee362f6"
+        },
+        "crates::mynote-core::src::materialize::materialize_block": {
+          "file": "crates/mynote-core/src/materialize.rs",
+          "signature_hash": "7860a45f697f74d9e4a8c8d14f6415b5fd8adb4caa921e899b8967980920856d"
+        },
+        "crates::mynote-core::src::plugin::PluginManifestV1": {
+          "file": "crates/mynote-core/src/plugin.rs",
+          "signature_hash": "7f19cb788b4820d6a49ee6cc11c18d25226ff6e0577cea158d0ca066fbb83f4c"
+        },
+        "crates::mynote-core::src::snapshot::MobileReadState": {
+          "file": "crates/mynote-core/src/snapshot.rs",
+          "signature_hash": "062aed39815d98a3294a90edb654165af811709ffb080f6a0ce56904e9b74d6f"
+        },
+        "crates::mynote-core::src::sync::step": {
+          "file": "crates/mynote-core/src/sync.rs",
+          "signature_hash": "3c42b5e2ccb1a7e3697c67bd4ef1ee68f5c9edc8f402f565e594bfd94be36b79"
+        }
+      }
+    },
+    "component.desktop_web": {
+      "signatures": {
+        "web::src::api::LocalApiClient": {
+          "file": "web/src/api.ts",
+          "signature_hash": "f9ea12a54876f3007cdb0fc73448ce0e2132f6e4ac4d9edb5d3be3080afd8e94"
+        },
+        "web::src::editor::BlockStreamController": {
+          "file": "web/src/editor.ts",
+          "signature_hash": "631b4b99755ed3d6118782cc727f6f3d5bdf86ae2c7dfc9ca32241dc9f9491a3"
+        }
+      }
+    },
+    "component.exec_plugins": {
+      "signatures": {
+        "plugins::query-runner::main::resolve_readonly_sqlite_uri": {
+          "file": "plugins/query-runner/main.py",
+          "signature_hash": "1918dbf94052204f0ef469b432728c7c873942266b63acce2d572e65f5572aad"
+        }
+      }
+    },
+    "component.mobile_pwa": {
+      "signatures": {
+        "web::src::pwa::cloudApi::reqCloudJson": {
+          "file": "web/src/pwa/cloudApi.ts",
+          "signature_hash": "1f8e9687fb61f8652ec41c3b2f9891ecb150f86553cd514f2338352f526c1882"
+        },
+        "web::src::pwa::idb::clearAllPwaStorage": {
+          "file": "web/src/pwa/idb.ts",
+          "signature_hash": "9a0c01d13fa4ff9fa2867f43e0613ebdd8a3671b4abc7539034ffe8b23d4023c"
+        },
+        "web::src::pwa::idb::openPwaDb": {
+          "file": "web/src/pwa/idb.ts",
+          "signature_hash": "32ebd75aac2495b26cf4f4d34fed65a3ee77114c978dd38cdca7e9cd7ac783c0"
+        }
+      }
+    },
+    "component.plugin_worker_sandbox": {
+      "signatures": {
+        "web::src::plugins::sandbox::compileZeroImportPluginModule": {
+          "file": "web/src/plugins/sandbox.ts",
+          "signature_hash": "d586eba5c1fb11f7c11a46604b33b7ecbbdafc5392c30300203ae86639b3fb13"
+        },
+        "web::src::plugins::sandbox::invokeCompiledWasmPlugin": {
+          "file": "web/src/plugins/sandbox.ts",
+          "signature_hash": "78ed32f6d0ffe54ed6a699754af35d6880159a4f6df1573205d5db047a2d9082"
+        }
+      }
+    },
+    "component.store": {
+      "signatures": {
+        "crates::mynote-store::src::credentials::save_plugin_secret": {
+          "file": "crates/mynote-store/src/credentials.rs",
+          "signature_hash": "01570381791102eab0a5809638dfe7aacd2345b4466a405bb42da682a3c5a222"
+        },
+        "crates::mynote-store::src::schema::vacuum_into": {
+          "file": "crates/mynote-store/src/schema.rs",
+          "signature_hash": "a4912e47a9a4ff6308149af69e8dc4c177c48c37ed090f01817be9f445260f17"
+        },
+        "crates::mynote-store::src::store::LocalStore": {
+          "file": "crates/mynote-store/src/store.rs",
+          "signature_hash": "da8b85fa74092f1164bbd996bfc23262d226ae4e83d924b770129ca889b959f8"
+        }
+      }
+    },
+    "component.wasm_bridge": {
+      "signatures": {
+        "crates::mynote-wasm::src::lib::WasmClipCodec": {
+          "file": "crates/mynote-wasm/src/lib.rs",
+          "signature_hash": "1effd37215247c57c2292f40419b87584bfefaa84bd9c9a30eff5299bd7d6671"
+        },
+        "crates::mynote-wasm::src::lib::WasmSyncEngine": {
+          "file": "crates/mynote-wasm/src/lib.rs",
+          "signature_hash": "bc9c87ab2aa64e516c500035ccf2d220ce850c3c24dddc7fdc8fea69e80bb4b9"
+        },
+        "crates::mynote-wasm::src::lib::WasmVaultSession": {
+          "file": "crates/mynote-wasm/src/lib.rs",
+          "signature_hash": "5d5352348799a5601102d5abc76254f2c82f1963d67fd697c10558b938a516e5"
+        }
+      }
+    },
+    "component.wasm_plugins": {
+      "signatures": {
+        "plugins::calc::src::lib::mynote_abi_version": {
+          "file": "plugins/calc/src/lib.rs",
+          "signature_hash": "466d3a164e01b1c62eff41bfd348af7e3c6b2da4b1dd62dafe7900822f0d408d"
+        },
+        "plugins::calc::src::lib::mynote_alloc": {
+          "file": "plugins/calc/src/lib.rs",
+          "signature_hash": "0cc5595237bf3d3853566a2b1c9a076d9eb697af6309d1f34e8b70537323bd6d"
+        },
+        "plugins::calc::src::lib::mynote_invoke": {
+          "file": "plugins/calc/src/lib.rs",
+          "signature_hash": "f5072c1c80b5665fed67a597b96629ec13018c1f920467ca90ffa3ad32b26b14"
+        }
+      }
+    },
+    "component.web_shared": {
+      "signatures": {
+        "web::src::render::diagram::sanitizeRenderedSvg": {
+          "file": "web/src/render/diagram.ts",
+          "signature_hash": "8d77d69a80fdaa04e210e3f0217fd9eaf9a06e687b81827273dab9b8b5c2e3dc"
+        },
+        "web::src::render::markdown::renderSafeMarkdown": {
+          "file": "web/src/render/markdown.ts",
+          "signature_hash": "e5f3538643526c9d03030dd37f33c6fae699f66f701424981778e3883a1346c9"
+        },
+        "web::src::version::getPlatformUpgradeCommand": {
+          "file": "web/src/version.ts",
+          "signature_hash": "aa2a8e3a8725d59901f947ecb5208369c7e29966165116ee8fe3cf406a9fe0e4"
+        }
+      }
+    },
+    "interface.aead_wire_envelopes": {
+      "signatures": {
+        "crates::mynote-core::src::clip::aad_mnc1": {
+          "file": "crates/mynote-core/src/clip.rs",
+          "signature_hash": "cb07b7f5a8b0a4c51eaaa8ddb931e659e5cc697cd1e0238cc402c7213951e40a"
+        },
+        "crates::mynote-core::src::crypto::aad_mnb1": {
+          "file": "crates/mynote-core/src/crypto.rs",
+          "signature_hash": "10e987b9040e05e8ad307ea25011f0443bcce565d76380c62463eccd8cc220d3"
+        },
+        "crates::mynote-core::src::crypto::aad_mns1": {
+          "file": "crates/mynote-core/src/crypto.rs",
+          "signature_hash": "1fb13b6cc80ee7629056c5d3e21448d5824458b4575f4b23b624fb894d8d7195"
+        },
+        "crates::mynote-core::src::snapshot::aad_mnp1_header": {
+          "file": "crates/mynote-core/src/snapshot.rs",
+          "signature_hash": "d9205814b058a03a59cd84763f7f57c3acd0cae906bc54f63e1e20af9f7f8249"
+        }
+      },
+      "verifier_files": {
+        "web/test/ios_shortcuts.test.ts": {
+          "content_hash": "4b25e0453f6b8452b5072c23cfa40cd4dc74790d4922e72a34570c8e2aad5b03"
+        }
+      },
+      "verifier_symbols": {
+        "crates::mynote-core::src::clip::tests::s_clip_1_embedded_golden_vectors_match_byte_for_byte": {
+          "file": "crates/mynote-core/src/clip.rs",
+          "signature_hash": "0ebe94d55397613953d58f9a87fb3cc3d0d46b93bf7ba95c083d6971f82556d9",
+          "body_hash": "e7ea4da4421c1e7fdd689fd503224b67634b4b4fb03f5b2656c04008f3469fc5"
+        },
+        "crates::mynote-core::src::crypto::tests::all_envelopes_roundtrip_and_reject_tampering_or_aad_swap": {
+          "file": "crates/mynote-core/src/crypto.rs",
+          "signature_hash": "998693417025ff1f8e274261718bc42c50d300039330839e8f09463b95eff48d",
+          "body_hash": "0f7f48f6f1fb402e53541bcef234b793842171e38d2cdf0258ab8d13c2d3fa48"
+        },
+        "crates::mynote-core::src::crypto::tests::v1_aad_binds_the_original_author_and_pads_absent_keys": {
+          "file": "crates/mynote-core/src/crypto.rs",
+          "signature_hash": "77e02a234a51b1dac1b7ac55447e2c5643d0d9f42f8bde513bed893490620b8b",
+          "body_hash": "9f27330edda737e64f313170d455e92c434119fc6bf873a1296d678f3df14cf6"
+        }
+      }
+    },
+    "interface.cli_json_and_agent_contract": {
+      "signatures": {
+        "crates::mynote-core::src::error::ErrorCode::exit_code": {
+          "file": "crates/mynote-core/src/error.rs",
+          "signature_hash": "9eed04f999930db585e8d159a980fe5bf17c3da1fea5d2d5c8a67b52bb2ad42e"
+        }
+      },
+      "verifier_files": {
+        "crates/mynote-cli/tests/cli_contract.rs": {
+          "content_hash": "aafbaf27c79426bd9a6e775f890a2006bb308fd55238bfb947b5fa4c21154170"
+        }
+      },
+      "verifier_symbols": {
+        "evals::golden::run_golden::scenario_g04": {
+          "file": "evals/golden/run_golden.py",
+          "signature_hash": "f03bbb9533fcb4ac81c0e748f7db3d712f74bf0d9008fd8d906e6534c0448106",
+          "body_hash": "f73fce19792347c46fbf89127722e81f2aa537eb51cdc08a0c11db8b1b0bb759"
+        },
+        "evals::golden::run_golden::scenario_g08": {
+          "file": "evals/golden/run_golden.py",
+          "signature_hash": "8a42f587ee608b9019cb05b82311135baa33f1369f451299d5c3e27e5d0d77a1",
+          "body_hash": "5e23e5b339e019eb14ce4c90b38cd1d8ac4f883c6e72f3c483d5e01651cf1d12"
+        },
+        "evals::golden::run_golden::scenario_g10": {
+          "file": "evals/golden/run_golden.py",
+          "signature_hash": "eef8afd3ba948512b1dd7b027ac2d50610a006a757f4054a9d5161281aeaf51e",
+          "body_hash": "892f998ece546b44902ae2713cfda93bda49d89626e19b9ea879c44e610f34f7"
+        }
+      }
+    },
+    "interface.cloud_blind_relay_api": {
+      "signatures": {
+        "cloud-cf::src::SyncJournalDO::route": {
+          "file": "cloud-cf/src/index.ts",
+          "signature_hash": "2353655d25e07eb6e535208142377c055616a4594c2367c31a5c169f179dcab9"
+        },
+        "cloud-cf::src::space::routeBearerToken": {
+          "file": "cloud-cf/src/space.ts",
+          "signature_hash": "7e4959f5865a30e98e680c966381094cd62e0955e1f0c82fef75020f35fbe9a3"
+        },
+        "crates::mynote-cli::src::sync_client::RelayClient::run_sync_round": {
+          "file": "crates/mynote-cli/src/sync_client.rs",
+          "signature_hash": "05ac119d72e9a83842c82e330d910300a7e13a69e66bcf12553b99fade4b35b6"
+        },
+        "web::src::pwa::cloudApi::reqCloudJson": {
+          "file": "web/src/pwa/cloudApi.ts",
+          "signature_hash": "1f8e9687fb61f8652ec41c3b2f9891ecb150f86553cd514f2338352f526c1882"
+        }
+      },
+      "verifier_files": {
+        "cloud-cf/test/contract.test.ts": {
+          "content_hash": "0b2a8ffa3b06df39770c117fbda6e2000976b977b753d9b75a9fa62571c43636"
+        },
+        "cloud-cf/test/multitenant.test.ts": {
+          "content_hash": "e478087ede8c3f9cc1c99da79e0bb11c2af163e2343e579f6025f0b2247896e0"
+        },
+        "cloud-cf/test/version.test.ts": {
+          "content_hash": "2839a10287c964f924e585ea41b4ff16e608f4ceb05e35b578ba6ecb37e55432"
+        },
+        "crates/mynote-cli/tests/d13_version_negotiation.rs": {
+          "content_hash": "b5244f8900aa940579e772a92547393a19f344ff3cabe39c253d110d0d547510"
+        }
+      }
+    },
+    "interface.core_wasm_plugin_abi": {
+      "signatures": {
+        "crates::mynote-cli::src::wasm_host::WasmPluginHost::compile_and_verify_zero_import": {
+          "file": "crates/mynote-cli/src/wasm_host.rs",
+          "signature_hash": "0bb07b730fee35d1abac98bcfb045958a583cf85dd3c03932a161cd3322bf6e5"
+        },
+        "crates::mynote-core::src::plugin::PluginResult": {
+          "file": "crates/mynote-core/src/plugin.rs",
+          "signature_hash": "9720b87f885d34deee3f6e65ef40deb54fec09eb1d4cba9e11babe0030170eba"
+        },
+        "web::src::plugins::sandbox::compileZeroImportPluginModule": {
+          "file": "web/src/plugins/sandbox.ts",
+          "signature_hash": "d586eba5c1fb11f7c11a46604b33b7ecbbdafc5392c30300203ae86639b3fb13"
+        }
+      },
+      "verifier_files": {
+        "crates/mynote-cli/tests/m5_p2_wasm_plugins.rs": {
+          "content_hash": "bb354fa391fba946ba17e9e230b3669bf20982f4987c5349224982d05abc56ec"
+        },
+        "web/test/m5_plugins.test.ts": {
+          "content_hash": "83c72fa5894e15fb0cf77a7a6054bb49953aa07e3c97477010d1e9b58921612c"
+        }
+      },
+      "verifier_symbols": {
+        "crates::mynote-core::src::plugin::tests::all_six_plugin_results_and_declarative_views_roundtrip_and_enforce_slot_fuses": {
+          "file": "crates/mynote-core/src/plugin.rs",
+          "signature_hash": "2442b63cb4e46049aef9877441a4665c864a16de48258265a86fcf0f6870b11b",
+          "body_hash": "aac196abaf1c8421ea0dbb5187b17d4641f2b6719f85fe349f1f3e2cb8897e26"
+        }
+      }
+    },
+    "interface.local_daemon_http_ws_ipc": {
+      "signatures": {
+        "crates::mynote-cli::src::daemon::dispatch_ipc_request": {
+          "file": "crates/mynote-cli/src/daemon.rs",
+          "signature_hash": "59d3bdfbe9f86d4dd13598404213b25032cd9cac369ec15ec2db3a590ecefa11"
+        },
+        "crates::mynote-cli::src::daemon::sec05_security_middleware": {
+          "file": "crates/mynote-cli/src/daemon.rs",
+          "signature_hash": "39f0ed5c5babbe06b95b878f2b6944deb4ef48057affa5c6cc85ea7479a90c75"
+        },
+        "crates::mynote-cli::src::local_ipc::BlockSavedPayload::from_block_detail": {
+          "file": "crates/mynote-cli/src/local_ipc.rs",
+          "signature_hash": "979b580f4cfacba918e4f417b43a2c27feed00fb57bd731876a948624d209361"
+        },
+        "web::src::api::LocalApiClient": {
+          "file": "web/src/api.ts",
+          "signature_hash": "f9ea12a54876f3007cdb0fc73448ce0e2132f6e4ac4d9edb5d3be3080afd8e94"
+        }
+      },
+      "verifier_files": {
+        "crates/mynote-cli/tests/daemon_and_sync.rs": {
+          "content_hash": "98d5f12656727a958549b488440f61dff2b98eb0998d068fce23d44dcc42473d"
+        },
+        "crates/mynote-cli/tests/m5_p1_watch.rs": {
+          "content_hash": "4cc303c56ffa1f46393d6f4d7421f04ac17bf81597d70f512b95bbe756b90478"
+        },
+        "crates/mynote-cli/tests/sec_win_pipe.rs": {
+          "content_hash": "d37a72f575430363702d4d729c3a8e78de86ae0dd91f0eb96a263aba43f6ac1d"
+        }
+      }
+    },
+    "state.cloud_relay::space_journal_do": {
+      "signatures": {
+        "cloud-cf::src::SyncJournalDO::bootProbe": {
+          "file": "cloud-cf/src/index.ts",
+          "signature_hash": "be791d301687a457d5df668c88213339de55cfb2dfc37ce753e33d8891857e2f"
+        },
+        "cloud-cf::src::SyncJournalDO::rescheduleAlarm": {
+          "file": "cloud-cf/src/index.ts",
+          "signature_hash": "48a548ce3f9fa8f812ba1c9fc54b46a9f5d682315e7aa832984b1e033e8f1ab6"
+        }
+      }
+    },
+    "state.core::shred_lifecycle": {
+      "signatures": {
+        "crates::mynote-core::src::keys::merge_mark": {
+          "file": "crates/mynote-core/src/keys.rs",
+          "signature_hash": "c5a5d65937d9a7c6792f391529084be0609428775de3c07aee6bf4fbbe6598d2"
+        },
+        "crates::mynote-core::src::model::ShredMarkState": {
+          "file": "crates/mynote-core/src/model.rs",
+          "signature_hash": "aec94f074b962b890542917d72bf64616aa809757309b15792a8651417752a8d"
+        }
+      }
+    },
+    "state.store::client_sync_gate": {
+      "signatures": {
+        "crates::mynote-store::src::store::LocalStore::is_unclaimed_fresh": {
+          "file": "crates/mynote-store/src/store.rs",
+          "signature_hash": "8d6c9bf85164c02479e02b47d451d1f28fdf903d5062973a799599163fdef2f8"
+        },
+        "crates::mynote-store::src::store::LocalStore::mark_device_revoked": {
+          "file": "crates/mynote-store/src/store.rs",
+          "signature_hash": "4877274c01d2d950065893ccd940e864d18cd06bf83e10825f776635ecf2ff41"
+        },
+        "crates::mynote-store::src::store::LocalStore::mark_upgrade_required": {
+          "file": "crates/mynote-store/src/store.rs",
+          "signature_hash": "89558b23c3ed3b9a1fab157dc621b0b7b697fd9aeb9e66690531f41af7bb682a"
+        }
+      }
+    },
+    "operation.cli_daemon::invoke_plugin_dual_host": {
+      "signatures": {
+        "crates::mynote-cli::src::exec_host::ExecPluginHost::invoke_exec_plugin": {
+          "file": "crates/mynote-cli/src/exec_host.rs",
+          "signature_hash": "6ec7dd8be57ae40c8d82e5f87beeb6972ec6bbad6b7e3009f9a8cb3229bb6330"
+        },
+        "crates::mynote-cli::src::exec_host::resolve_cross_os_entry": {
+          "file": "crates/mynote-cli/src/exec_host.rs",
+          "signature_hash": "839245b1931e33c39f061fef0c65ea68ce45ba8f743f94a4bc64047632624115"
+        },
+        "crates::mynote-cli::src::wasm_host::WasmPluginHost::invoke_installed_plugin": {
+          "file": "crates/mynote-cli/src/wasm_host.rs",
+          "signature_hash": "7d9c767fb174000fb485adb3339a54200ef050b28323809284f5d50ee03fb3d9"
+        }
+      },
+      "verifier_files": {
+        "crates/mynote-cli/tests/m5_p2_wasm_plugins.rs": {
+          "content_hash": "bb354fa391fba946ba17e9e230b3669bf20982f4987c5349224982d05abc56ec"
+        },
+        "crates/mynote-cli/tests/m5_p4_exec_and_reactor.rs": {
+          "content_hash": "e1a44904664993a022d10171ece9500feac5ead0f042345e38d00a4a5b812d31"
+        }
+      }
+    },
+    "operation.cloud_relay::dispatch_do_request": {
+      "signatures": {
+        "cloud-cf::src::SyncJournalDO::fetch": {
+          "file": "cloud-cf/src/index.ts",
+          "signature_hash": "9ee755fd9c0d813450769f90eed8eab26781a37e16d04fb74f69e87008ff3642"
+        },
+        "cloud-cf::src::SyncJournalDO::route": {
+          "file": "cloud-cf/src/index.ts",
+          "signature_hash": "2353655d25e07eb6e535208142377c055616a4594c2367c31a5c169f179dcab9"
+        },
+        "cloud-cf::src::space::routeBearerToken": {
+          "file": "cloud-cf/src/space.ts",
+          "signature_hash": "7e4959f5865a30e98e680c966381094cd62e0955e1f0c82fef75020f35fbe9a3"
+        }
+      },
+      "verifier_files": {
+        "cloud-cf/test/clip.test.ts": {
+          "content_hash": "bc626457aafc393069703d25b6f2963852170251dad2138cc028add2b33846a8"
+        },
+        "cloud-cf/test/multitenant.test.ts": {
+          "content_hash": "e478087ede8c3f9cc1c99da79e0bb11c2af163e2343e579f6025f0b2247896e0"
+        },
+        "cloud-cf/test/version.test.ts": {
+          "content_hash": "2839a10287c964f924e585ea41b4ff16e608f4ceb05e35b578ba6ecb37e55432"
+        }
+      }
+    },
+    "operation.cloud_relay::run_do_alarm": {
+      "signatures": {
+        "cloud-cf::src::SyncJournalDO::alarm": {
+          "file": "cloud-cf/src/index.ts",
+          "signature_hash": "0febf6335875a5b0fc7bb0fc9b9403ce3569cb8b7976e6db15d6cbfb41568c5b"
+        },
+        "cloud-cf::src::SyncJournalDO::isArchiveClean": {
+          "file": "cloud-cf/src/index.ts",
+          "signature_hash": "e6d080572a82a30dd864d95a6dd9ecac811d42efd4e8bf84fbdb287f826b4a0d"
+        }
+      },
+      "verifier_files": {
+        "cloud-cf/test/contract.test.ts": {
+          "content_hash": "0b2a8ffa3b06df39770c117fbda6e2000976b977b753d9b75a9fa62571c43636"
+        },
+        "cloud-cf/test/multitenant.test.ts": {
+          "content_hash": "e478087ede8c3f9cc1c99da79e0bb11c2af163e2343e579f6025f0b2247896e0"
+        }
+      }
+    },
+    "operation.core::materialize_causal_dag": {
+      "signatures": {
+        "crates::mynote-core::src::materialize::materialize_block": {
+          "file": "crates/mynote-core/src/materialize.rs",
+          "signature_hash": "7860a45f697f74d9e4a8c8d14f6415b5fd8adb4caa921e899b8967980920856d"
+        },
+        "crates::mynote-core::src::snapshot::MobileReadState::materialize_block": {
+          "file": "crates/mynote-core/src/snapshot.rs",
+          "signature_hash": "8178144599f5f49cc02b0b888648553cda686ef93e27484059c24b8473e66a7c"
+        }
+      },
+      "verifier_symbols": {
+        "crates::mynote-core::src::materialize::tests::intermediate_shredded_key_never_resurrects_older_plaintext_ancestor": {
+          "file": "crates/mynote-core/src/materialize.rs",
+          "signature_hash": "e6622cbc1aba9f2d0e1a6e33b3ca5f48f42874fff23feffb326b67125847e68d",
+          "body_hash": "0b205b322eb4ee25a95bd34ab684d075fcf69dd0c5ee26109c1271c90a7ad5c6"
+        },
+        "crates::mynote-core::src::materialize::tests::locked_concurrent_leaf_forces_locked_rendering_and_flags_unlocked_version": {
+          "file": "crates/mynote-core/src/materialize.rs",
+          "signature_hash": "8f13c02089b4f138b382436262ad532746021059bbc685b29355ecf2078bafd3",
+          "body_hash": "2956dd3d4ba31a6b62b3c85c9954e7250b8d7ea0632159459a72a12b9233241b"
+        },
+        "crates::mynote-core::src::snapshot::tests::mnp1_roundtrip_tamper_rejection_and_inv_sync_7_with_trash_revival_and_out_of_order_tail": {
+          "file": "crates/mynote-core/src/snapshot.rs",
+          "signature_hash": "94da9b3576669f1b551ae9ca86534feb57bfb0b16349ee7dac7f7f595b2fe4d5",
+          "body_hash": "7bf9103e804f736c6a6a01f334aca3e0b1cc481ef512daa69ff3e92ff0078e98"
+        }
+      }
+    },
+    "operation.core::merge_key_table": {
+      "signatures": {
+        "crates::mynote-core::src::keys::KeyTableState::merge_from": {
+          "file": "crates/mynote-core/src/keys.rs",
+          "signature_hash": "798804ed1e1a257d9f19eb99082085cc7ba4bebe49f5b3f5d73d007079319bf7"
+        },
+        "crates::mynote-core::src::keys::self_check_key_liveness": {
+          "file": "crates/mynote-core/src/keys.rs",
+          "signature_hash": "d144bdacd8db87e9460cdecda0413bb4776ea512bf7286a9d8b4cbcfa1e7afc2"
+        }
+      },
+      "verifier_symbols": {
+        "crates::mynote-core::src::keys::tests::shred_mark_merge_converges_not_before_by_min_and_monotonic_state": {
+          "file": "crates/mynote-core/src/keys.rs",
+          "signature_hash": "b8f131f394c9fd54f5fdb14a9f742e3654128b8425e0358122b7b233337c42ae",
+          "body_hash": "8ea48338bf59f9cf39764606806038b12d1be8e4bd1c4de21ac90849ad1ad610"
+        }
+      }
+    },
+    "operation.core::step_sync": {
+      "signatures": {
+        "crates::mynote-core::src::sync::EngineSnapshot::check_bootstrap_gate": {
+          "file": "crates/mynote-core/src/sync.rs",
+          "signature_hash": "f9c0f34f6e705769c59bd7f778dc8fe8786feb82649c734542ea3765b8f93f32"
+        },
+        "crates::mynote-core::src::sync::step": {
+          "file": "crates/mynote-core/src/sync.rs",
+          "signature_hash": "3c42b5e2ccb1a7e3697c67bd4ef1ee68f5c9edc8f402f565e594bfd94be36b79"
+        }
+      },
+      "verifier_symbols": {
+        "crates::mynote-core::src::sim::tests::c6_c7_c11_h10_sync_push_deferral_live_key_guard_race_order_and_idempotent_replay": {
+          "file": "crates/mynote-core/src/sim/mod.rs",
+          "signature_hash": "3f1c05dc3c56732973d719625e7ab311b26f2ce083dec9af955bbddca5b169ea",
+          "body_hash": "77e6bb4be3e783a5d330b17c5039e691aa746e28287f00b1f1480c2d4424f2c7"
+        },
+        "crates::mynote-core::src::sim::tests::replay_all_active_regression_seeds_from_evals": {
+          "file": "crates/mynote-core/src/sim/mod.rs",
+          "signature_hash": "861da782f46e80b6a941d6b4246429c73f90467a54e85d578facdcf87371ba61",
+          "body_hash": "c1fbf022c2686d58a1d78f105afb06d1fb22fdc1ceaae7923e8c560a9fd873c8"
+        }
+      }
+    },
+    "operation.store::apply_sync_gate": {
+      "signatures": {
+        "crates::mynote-store::src::store::LocalStore::clear_satisfied_upgrade_gate": {
+          "file": "crates/mynote-store/src/store.rs",
+          "signature_hash": "b64c047a444b2e63a357ec9f5d0904321053941fa652828a7d91b54309d5616b"
+        },
+        "crates::mynote-store::src::store::LocalStore::mark_device_revoked": {
+          "file": "crates/mynote-store/src/store.rs",
+          "signature_hash": "4877274c01d2d950065893ccd940e864d18cd06bf83e10825f776635ecf2ff41"
+        },
+        "crates::mynote-store::src::store::LocalStore::mark_upgrade_required": {
+          "file": "crates/mynote-store/src/store.rs",
+          "signature_hash": "89558b23c3ed3b9a1fab157dc621b0b7b697fd9aeb9e66690531f41af7bb682a"
+        }
+      },
+      "verifier_files": {
+        "crates/mynote-cli/tests/d13_version_negotiation.rs": {
+          "content_hash": "b5244f8900aa940579e772a92547393a19f344ff3cabe39c253d110d0d547510"
+        }
+      },
+      "verifier_symbols": {
+        "crates::mynote-store::src::store::tests::d13_upgrade_gate_preserves_device_token_self_heals_and_keeps_offline_sync_status_identical": {
+          "file": "crates/mynote-store/src/store.rs",
+          "signature_hash": "93e7504612107044aec6116b416ac6b5c9b740db367b4d55927bd91268754ace",
+          "body_hash": "93b1a7180392e4732d2c1501f433bb9b856b63ad386358c29e96e4d5fdbfaa20"
+        }
+      }
+    },
+    "operation.store::onboard_or_swap_space": {
+      "signatures": {
+        "crates::mynote-store::src::store::LocalStore::bind_invited_space": {
+          "file": "crates/mynote-store/src/store.rs",
+          "signature_hash": "23f2e5a46d3fa907d2d8ca7ee37ece1f2830e469dcff5f9e80d0f131eed19953"
+        },
+        "crates::mynote-store::src::store::LocalStore::replace_unclaimed_for_claim": {
+          "file": "crates/mynote-store/src/store.rs",
+          "signature_hash": "f661a961f01fe29938afdbfbc23a743c881c42b17a8699de6d2b025faaf0bde6"
+        },
+        "crates::mynote-store::src::store::LocalStore::replace_unclaimed_for_space_recovery": {
+          "file": "crates/mynote-store/src/store.rs",
+          "signature_hash": "e9df0ddb103e6ba6f470ea14561f45c98516871f28d193c2163f7e640f2c7407"
+        }
+      },
+      "verifier_symbols": {
+        "crates::mynote-store::src::store::tests::f_mt_01_unclaimed_fresh_backup_and_in_process_claim_refuses_dirty_store": {
+          "file": "crates/mynote-store/src/store.rs",
+          "signature_hash": "58c51c5a6ecd8a92091675b7772ebc2d99dfe48b9b09d8b20ce31104904c9f47",
+          "body_hash": "8e1e58cb18c98e71a32c5eafd7edb4e510c9da7b265538da9613ca1aecce9a86"
+        },
+        "crates::mynote-store::src::store::tests::f_mt_02_space_owner_pk_persisted_on_create_and_backfilled_on_unlock_and_drill": {
+          "file": "crates/mynote-store/src/store.rs",
+          "signature_hash": "0c97749c8130355314e316194cec0c313816a0f5f7eb6ce004629c2331066033",
+          "body_hash": "a38dc9c81517523ea2f587e6b2d729dd8fa82eafb43567e54ec54edcea63c11b"
+        }
+      }
+    }
+  }
+}

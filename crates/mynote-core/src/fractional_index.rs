@@ -1,7 +1,7 @@
 use crate::error::{CoreError, ErrorCode};
 use std::cmp::Ordering;
 
-/// Strictly ASCII-ascending Base62 alphabet (`docs/data-structures.md` §1.3).
+/// Strictly ASCII-ascending Base62 alphabet.
 pub const BASE62: &[u8; 62] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
 
 fn char_to_digit(b: u8) -> Result<u8, CoreError> {
@@ -31,7 +31,7 @@ fn validate_key(s: &str) -> Result<(), CoreError> {
     Ok(())
 }
 
-/// Deterministic total order comparator `(position_bytes, id_bytes)` (`docs/data-structures.md` §1.3).
+/// Deterministic total order comparator `(position_bytes, id_bytes)`.
 pub fn compare_order(pos_a: &str, id_a: &str, pos_b: &str, id_b: &str) -> Ordering {
     (pos_a.as_bytes(), id_a.as_bytes()).cmp(&(pos_b.as_bytes(), id_b.as_bytes()))
 }

@@ -57,7 +57,7 @@ fn ulid_encode(raw: &[u8; 16]) -> String {
     String::from_utf8(out.to_vec()).expect("ASCII")
 }
 
-/// Exact copy of `crates/mynote-core/src/crypto.rs` `pad256` (`docs/data-structures.md` §3.1).
+/// Exact copy of `crates/mynote-core/src/crypto.rs` `pad256`.
 fn pad256(raw: &[u8]) -> Vec<u8> {
     let pad_zeros = (256 - ((raw.len() + 1) % 256)) % 256;
     let mut out = Vec::with_capacity(raw.len() + pad_zeros + 1);
@@ -67,7 +67,7 @@ fn pad256(raw: &[u8]) -> Vec<u8> {
     out
 }
 
-/// Exact copy of `crates/mynote-core/src/crypto.rs` `unpad256` (`docs/data-structures.md` §3.1).
+/// Exact copy of `crates/mynote-core/src/crypto.rs` `unpad256`.
 fn unpad256(padded: &[u8]) -> Result<&[u8], String> {
     if padded.len() < 256 || !padded.len().is_multiple_of(256) {
         return Err(format!("invalid padded length {}", padded.len()));
@@ -83,7 +83,7 @@ fn unpad256(padded: &[u8]) -> Result<&[u8], String> {
     Ok(&padded[..data_end])
 }
 
-/// Exact MNC1 AAD (`docs/data-structures.md` §3.3):
+/// Exact MNC1 AAD:
 /// `"MNC1" || 0x01 || clip_kid (16B) || clip_id (16B) || device_id.as_bytes() || flags (1B)`
 fn aad_mnc1(clip_kid: &[u8; 16], clip_id: &[u8; 16], device_id: &str, flags: u8) -> Result<Vec<u8>, String> {
     if flags & FLAGS_RESERVED_MASK != 0 {

@@ -127,7 +127,7 @@ fn static_clap_debug_assert_all_subcommand_helps_and_skill_token_budget() {
         assert!(!String::from_utf8(out.stdout).unwrap().trim().is_empty());
     }
 
-    // 5. skill/SKILL.md token budget strictly < 250 tokens (`docs/eval-framework.md` §7)
+    // 5. skill/SKILL.md token budget strictly < 250 tokens
     let skill_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../skill/SKILL.md");
     let skill = std::fs::read_to_string(&skill_path)
         .unwrap_or_else(|e| panic!("missing {}: {e}", skill_path.display()));
@@ -684,7 +684,7 @@ fn non_tty_gates_and_heynote_cli_import_match_contracts() {
     let add_j = parse_single_json_stdout(&run_cli(&dir, &["add", "hello", "--json"], None));
     let blk_id = add_j["data"]["block_id"].as_str().unwrap().to_string();
 
-    // Non-TTY interactive gates (`docs/interface-contracts.md` §2.6 #9)
+    // Non-TTY interactive gates
     let cases: Vec<Vec<&str>> = vec![
         vec!["block", "update", &blk_id, "x", "--force", "--json"],
         vec!["vault", "init", "--json"],

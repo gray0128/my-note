@@ -1,5 +1,5 @@
 //! D12 Slice 4 integration suite for `agent-board`, `dead-drop`, `clip-inbox`, and `micro-handoff`
-//! (`docs/official-plugins-spec.md` §3.2, §3.3, §3.5, §3.6 & §4.3, Issue #112).
+//! (`docs/official-plugins-spec.md`, Issue #112).
 
 use axum::body::Bytes;
 use axum::extract::ws::{Message as AxumWsMsg, WebSocket, WebSocketUpgrade};

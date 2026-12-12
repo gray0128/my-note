@@ -1,6 +1,6 @@
 //! Zero-import Core WASM 3-Export ABI v1 reference plugin: `calc` (`< 50 KiB`, D10 / `M5-P2`).
 //!
-//! Exports (`docs/data-structures.md` §2.3):
+//! Exports:
 //! - `mynote_abi_version() -> u32` (`1`)
 //! - `mynote_alloc(len: u32) -> u32`
 //! - `mynote_invoke(ptr: u32, len: u32) -> u64`

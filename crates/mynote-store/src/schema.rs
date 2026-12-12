@@ -1,5 +1,4 @@
-//! Desktop SQLite STRICT DDL, PRAGMA initialization, schema version guard, and `VACUUM INTO` backups
-//! (`docs/data-structures.md` §4 & §4.1).
+//! Desktop SQLite STRICT DDL, PRAGMA initialization, schema version guard, and `VACUUM INTO` backups.
 
 use mynote_core::error::{CoreError, ErrorCode};
 use rusqlite::Connection;
@@ -401,7 +400,7 @@ pub fn vacuum_into(conn: &Connection, dest: &Path) -> Result<(), CoreError> {
 }
 
 /// Keep at most `keep_latest` `mynote-pre-schema-v*.db` files in `dir` so shredded data does not
-/// linger indefinitely in ancient schema-migration backups (`docs/threat-model.md` §2.3, H9).
+/// linger indefinitely in ancient schema-migration backups (`docs/threat-model.md`, H9).
 fn prune_pre_schema_backups(dir: &Path, keep_latest: usize) {
     let Ok(rd) = std::fs::read_dir(dir) else {
         return;

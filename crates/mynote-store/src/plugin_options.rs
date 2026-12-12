@@ -1,5 +1,5 @@
 //! Persistent non-secret `<data_dir>/plugin_options.json` (`schema_version = 1`) and
-//! OS credential store `PluginOptionKind::Secret` integration (`docs/official-plugins-spec.md` §2.3, D12).
+//! OS credential store `PluginOptionKind::Secret` integration (`docs/official-plugins-spec.md`, D12).
 //!
 //! Security & integrity invariants:
 //! - Non-secret options (`String` | `Number` | `Boolean`) are validated against `PluginManifestV1.options`
@@ -42,7 +42,7 @@ impl Default for PluginOptionsFile {
 }
 
 /// Redacted option state returned by `mynote ext config` and `GET / PUT /v1/local/plugins/:id/options`.
-/// Never contains `secret` plaintext values (`docs/official-plugins-spec.md` §2.3).
+/// Never contains `secret` plaintext values.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PluginOptionsViewDto {
     pub plugin_id: String,
@@ -261,7 +261,7 @@ pub fn validate_non_secret_option_value(
     Ok(())
 }
 
-/// Parse a CLI `--set <key=val>` argument strictly against `manifest.options` (`docs/official-plugins-spec.md` §2.3).
+/// Parse a CLI `--set <key=val>` argument strictly against `manifest.options`.
 pub fn parse_cli_option_set_arg(
     manifest: &PluginManifestV1,
     raw_pair: &str,
@@ -533,7 +533,7 @@ pub fn purge_plugin_options(
     Ok(())
 }
 
-/// Merge plugin arguments for local Tier 1 host execution ONLY (`docs/official-plugins-spec.md` §2.3 item 4):
+/// Merge plugin arguments for local Tier 1 host execution ONLY (`docs/official-plugins-spec.md` item 4):
 /// `manifest.options[*].default < plugin_options.json + OS credential store secrets < caller_args`.
 ///
 /// Tier 2 browser Web Workers NEVER call this function and NEVER receive OS credential store secrets.

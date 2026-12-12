@@ -1,8 +1,5 @@
 //! S-Clip-2 prototype for `mynote_core::clip` (`MNC1` dual-payload codec).
 //!
-//! SSOT references:
-//! - Envelope & AAD: `docs/data-structures.md` §3.2, §3.3, §3.8
-//! - Limits & bitmap MIME whitelist: `docs/data-structures.md` §3.8, `AGENTS.md` §3.3
 
 use crate::crypto::{pad256, unpad256, WIRE_VERSION};
 use crate::error::{CoreError, ErrorCode};
@@ -16,7 +13,7 @@ pub const MAGIC_MNC1: &[u8; 4] = b"MNC1";
 pub const MNC1_HEADER_LEN: usize = 4 + 1 + 16 + 24; // 45 bytes
 pub const MNC1_TAG_LEN: usize = 16;
 
-/// `flags` bitmask (`docs/data-structures.md` §3.8).
+/// `flags` bitmask.
 pub const CLIP_FLAG_EPHEMERAL: u8 = 0x01;
 pub const CLIP_FLAG_BLOB_PAYLOAD: u8 = 0x02;
 pub const CLIP_FLAGS_RESERVED_MASK: u8 = !(CLIP_FLAG_EPHEMERAL | CLIP_FLAG_BLOB_PAYLOAD);
@@ -25,7 +22,7 @@ pub const CLIP_FLAGS_RESERVED_MASK: u8 = !(CLIP_FLAG_EPHEMERAL | CLIP_FLAG_BLOB_
 pub const MAX_CLIP_BLOB_BYTES: usize = 10 * 1024 * 1024;
 /// Hard upper bound for ephemeral direct-push metadata JSON (`256 KiB`, D8).
 pub const MAX_EPHEMERAL_META_BYTES: usize = 256 * 1024;
-/// Hard upper bound for regular DO-inlined metadata JSON (`96 KiB`, `docs/interface-contracts.md` §4.2(7)).
+/// Hard upper bound for regular DO-inlined metadata JSON (`96 KiB`).
 pub const MAX_REGULAR_META_BYTES: usize = 96 * 1024;
 
 /// Strictly allowed bitmap image MIME types (`image/svg+xml` is ALWAYS rejected, T4 / SEC-06 / SEC-09).
@@ -124,7 +121,7 @@ pub fn validate_clip_meta(meta: &ClipMetaV1) -> Result<(), CoreError> {
     Ok(())
 }
 
-/// Canonical `MNC1` AAD (`docs/data-structures.md` §3.3):
+/// Canonical `MNC1` AAD:
 /// `"MNC1" || 0x01 || clip_kid (16B) || clip_id (16B) || device_id.as_bytes() || flags (1B)`
 pub fn aad_mnc1(clip_kid: Ulid, clip_id: Ulid, device_id: &DeviceId, flags: u8) -> Result<Vec<u8>, CoreError> {
     if flags & CLIP_FLAGS_RESERVED_MASK != 0 {

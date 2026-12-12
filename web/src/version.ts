@@ -87,7 +87,7 @@ export function normalizeVersionLabel(raw: string | null | undefined): string | 
 }
 
 /**
- * Pure platform-specific out-of-process explicit upgrade command (`D13` §4).
+ * Pure platform-specific out-of-process explicit upgrade command (`D13`).
  */
 export function getPlatformUpgradeCommand(platform?: string | null): string {
   const norm = (platform ?? "").trim().toLowerCase();

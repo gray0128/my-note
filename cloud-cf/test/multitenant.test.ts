@@ -921,7 +921,7 @@ describe("M6-3 Controlled Accountless Multi-Tenant Relay, Lazy DO, Category-Firs
     ]);
     await Promise.all([runDurableObjectAlarm(stubP), runDurableObjectAlarm(stubA), runDurableObjectAlarm(stubB)]);
 
-    // Verify Category-First R2 layout across all 5 prefixes (`docs/cloudflare-cloud-architecture.md` §3.3)
+    // Verify Category-First R2 layout across all 5 prefixes
     expect((await env.ARCHIVE_BUCKET.list({ prefix: `archives/ops/${bootP.epoch}/` })).objects.length).toBeGreaterThanOrEqual(1);
     expect((await env.ARCHIVE_BUCKET.list({ prefix: `archives/ops/${invA.space_id}/${bootA.epoch}/` })).objects).toHaveLength(1);
     expect((await env.ARCHIVE_BUCKET.list({ prefix: `archives/ops/${invB.space_id}/${bootB.epoch}/` })).objects).toHaveLength(1);

@@ -39,7 +39,7 @@ fn integrity_err(msg: impl Into<String>) -> CoreError {
     )
 }
 
-/// Deterministic bijective 256-byte bucket padding (`docs/data-structures.md` §3.1).
+/// Deterministic bijective 256-byte bucket padding.
 pub fn pad256(raw: &[u8]) -> Vec<u8> {
     let pad_zeros = (256 - ((raw.len() + 1) % 256)) % 256;
     let mut out = Vec::with_capacity(raw.len() + pad_zeros + 1);
@@ -49,7 +49,7 @@ pub fn pad256(raw: &[u8]) -> Vec<u8> {
     out
 }
 
-/// Strict canonical unpadding rejecting non-zero padding bytes or invalid length (`docs/data-structures.md` §3.1).
+/// Strict canonical unpadding rejecting non-zero padding bytes or invalid length.
 pub fn unpad256(padded: &[u8]) -> Result<&[u8], CoreError> {
     if padded.len() < 256 || !padded.len().is_multiple_of(256) {
         return Err(integrity_err(format!(
@@ -163,7 +163,7 @@ pub fn peek_envelope_kid(expected_magic: &[u8; 4], data: &[u8]) -> Result<[u8; 1
     Ok(parse_header(expected_magic, data)?.kid)
 }
 
-// ---------- Exact AAD builders (SINGLE SOURCE OF TRUTH: docs/data-structures.md §3.3) ----------
+// ---------- Exact AAD builders ----------
 
 fn aad_mns1(smk_kid: SmkKid, op_id: OpId, device_id: &DeviceId, key_id: Option<KeyId>) -> Vec<u8> {
     let dev = device_id.as_bytes();
@@ -301,7 +301,7 @@ pub fn decrypt_mnb1(
 
 // ---------- (3) MNR1 Key Record Envelope ----------
 
-/// Plaintext inside `MNR1` (`docs/data-structures.md` §3.4.2).
+/// Plaintext inside `MNR1`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KeyRecordV1 {
     pub v: u8,
@@ -441,7 +441,7 @@ pub struct RecoveryKeypair {
 }
 
 impl RecoveryKeypair {
-    /// Derive recovery keypair from 256-bit entropy (`docs/data-structures.md` §3.5).
+    /// Derive recovery keypair from 256-bit entropy.
     pub fn from_entropy(entropy: &[u8; 32]) -> Result<(Self, String), CoreError> {
         let mnemonic = Mnemonic::from_entropy_in(Language::English, entropy).map_err(|e| {
             CoreError::new(
@@ -650,7 +650,7 @@ pub fn seal_mnrs(
     Ok(out)
 }
 
-/// Safe Argon2id KDF parameter bounds (`docs/threat-model.md` §2.1 & WASM DoS protection).
+/// Safe Argon2id KDF parameter bounds (`docs/threat-model.md` & WASM DoS protection).
 pub const MIN_ARGON2_M_KIB: u32 = 19_456;
 pub const MAX_ARGON2_M_KIB: u32 = 262_144;
 pub const MIN_ARGON2_T: u32 = 1;
@@ -681,7 +681,7 @@ pub fn derive_passphrase_key(passphrase: &[u8], kdf: &KdfParamsV1) -> Result<Zer
     Ok(out)
 }
 
-/// Wrap VKEK with passphrase-derived key (`MNVH`, `docs/data-structures.md` §3.2 / §3.3).
+/// Wrap VKEK with passphrase-derived key (`MNVH`).
 pub fn encrypt_mnvh(
     vkek_kid: VkekKid,
     pass_key: &[u8; 32],
@@ -787,7 +787,7 @@ pub fn decrypt_pairing_ticket(
     rmp_serde::from_slice(&pt).map_err(|e| integrity_err(e.to_string()))
 }
 
-// ---------- R2 Archive Containers: MNA1 (ops) & MNKS (key snapshot) (`docs/data-structures.md` §3.7) ----------
+// ---------- R2 Archive Containers: MNA1 (ops) & MNKS (key snapshot) ----------
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ArchiveOpsHeaderV1 {
@@ -918,6 +918,33 @@ mod tests {
                     assert!(unpad256(&padded).is_err());
                 }
             }
+        }
+    }
+
+    #[test]
+    fn v1_aad_binds_the_original_author_and_pads_absent_keys() {
+        let mut g = MonotonicUlidGen::new();
+        let smk = SmkKid::from_ulid(g.next(1, [1; 10]));
+        let op = OpId::from_ulid(g.next(2, [2; 10]));
+        let key = KeyId::from_ulid(g.next(3, [3; 10]));
+        let author = DeviceId::parse("dev_mac00001").unwrap();
+        let entity = [4; 16];
+        assert_eq!(
+            aad_mnb1(&entity, op, key).as_slice(),
+            [b"MNB1\x01".as_slice(), &entity, op.as_bytes(), key.as_bytes()].concat()
+        );
+        for (id, bytes) in [(Some(key), *key.as_bytes()), (None, [0; 16])] {
+            assert_eq!(
+                aad_mns1(smk, op, &author, id),
+                [
+                    b"MNS1\x01".as_slice(),
+                    smk.as_bytes(),
+                    op.as_bytes(),
+                    b"dev_mac00001",
+                    &bytes
+                ]
+                .concat()
+            );
         }
     }
 

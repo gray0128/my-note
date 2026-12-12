@@ -1,9 +1,4 @@
 //! Mobile read-only state snapshot (`MNP1`, `#18 [M2-4]`) and tail-op incremental projection (`INV-SYNC-7`).
-//!
-//! SSOT references:
-//! - `docs/data-structures.md` §3.2 #7, §3.3 (exact `MNP1` AAD), §3.6
-//! - `docs/sync-protocol.md` §9
-//! - `docs/eval-framework.md` §2 `INV-SYNC-7`
 
 use crate::crypto::{
     compress_zstd, decompress_zstd, decrypt_mnb1, decrypt_mnr1, decrypt_mns1, peek_envelope_kid, KeyRecordV1,
@@ -14,6 +9,7 @@ use crate::fractional_index;
 use crate::hlc::Hlc;
 use crate::ids::{BlockId, BufferId, DeviceId, JournalEpoch, KeyId, OpId, SmkKid, SnapshotId};
 use crate::keys::KeyTableState;
+use crate::materialize::BlockDisplay;
 use crate::model::{
     BlockFieldHlc, BlockLeaf, BlockState, BufferFieldHlc, EntityType, InnerOpV1, LeafBody, MaterializedBlock,
     MaterializedBuffer, OpBodyV1,
@@ -38,7 +34,7 @@ fn integrity_err(msg: impl Into<String>) -> CoreError {
     )
 }
 
-/// Exact `MNP1` header AAD (`docs/data-structures.md` §3.3):
+/// Exact `MNP1` header AAD:
 /// `"MNP1" || ver || smk_kid(16B) || snapshot_id(16B) || covers_seq(i64 LE)`
 fn aad_mnp1_header(smk_kid: SmkKid, snapshot_id: SnapshotId, covers_seq: i64) -> [u8; 45] {
     let mut aad = [0u8; 45];
@@ -50,7 +46,7 @@ fn aad_mnp1_header(smk_kid: SmkKid, snapshot_id: SnapshotId, covers_seq: i64) ->
     aad
 }
 
-/// Exact `MNP1` body AAD (`docs/data-structures.md` §3.3):
+/// Exact `MNP1` body AAD:
 /// `"MNP1" || ver || smk_kid(16B) || hdr_blake3(32B)`
 fn aad_mnp1_body(smk_kid: SmkKid, hdr_blake3: &[u8; 32]) -> [u8; 53] {
     let mut aad = [0u8; 53];
@@ -277,7 +273,7 @@ pub fn decode_mnp1(
 }
 
 /// Build an `MNP1` mobile state snapshot from a bootstrapped desktop `EngineSnapshot`
-/// covering all ops with `server_seq <= covers_seq` (`docs/sync-protocol.md` §9.1).
+/// covering all ops with `server_seq <= covers_seq`.
 ///
 /// - Includes BOTH `Active` and `Trashed` non-`Shredded` buffers & blocks so tail Update-Wins
 ///   revivals and `trash restore` have complete metadata.
@@ -557,7 +553,7 @@ pub fn pack_state_snapshot(
 }
 
 /// Mobile read-only state reconstructed from `MNP1(covers_seq = k)` + tail ops `(k, head_seq]`
-/// + `/v1/keys` (`docs/sync-protocol.md` §9.2, `INV-SYNC-7`).
+/// + `/v1/keys` (`INV-SYNC-7`).
 ///
 /// Strictly read-only: holds NO outbox and NEVER generates write ops.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -685,7 +681,7 @@ impl MobileReadState {
         }
     }
 
-    /// Apply a single tail `MNS1` envelope (`sync-protocol.md` §9.2 #3).
+    /// Apply a single tail `MNS1` envelope.
     /// Handles out-of-order delivery, Update-Wins revival, and field LWW identically to desktop.
     pub fn apply_tail_envelope(
         &mut self,
@@ -1153,42 +1149,18 @@ impl MobileReadState {
         }
         leaves.sort_by(|a, b| (&b.hlc, b.op_id).cmp(&(&a.hlc, a.op_id)));
 
-        let live_leaves: Vec<&BlockLeaf> = leaves.iter().filter(|l| l.is_live()).collect();
-        let has_unshredded = self.entity_has_unshredded_key(&block_id.to_string());
-        let state = if !live_leaves.is_empty() {
-            BlockState::Active
-        } else if has_unshredded {
-            BlockState::Trashed
-        } else {
-            BlockState::Shredded
-        };
-
-        let has_locked_live = live_leaves.iter().any(|l| l.tier == Some(2));
-        let has_unlocked_live = live_leaves.iter().any(|l| l.tier == Some(1));
-        let is_locked = has_locked_live;
-        let has_unlocked_concurrent_version = has_locked_live && has_unlocked_live;
-        let display_op_id = if state == BlockState::Active {
-            let candidates = if is_locked {
-                live_leaves
-                    .iter()
-                    .copied()
-                    .filter(|l| l.tier == Some(2))
-                    .collect::<Vec<_>>()
-            } else {
-                live_leaves
-            };
-            candidates
-                .into_iter()
-                .max_by(|a, b| (&a.hlc, a.op_id).cmp(&(&b.hlc, b.op_id)))
-                .map(|l| l.op_id)
-        } else {
-            None
-        };
-        let deleted_at_ms = if state == BlockState::Active {
-            None
-        } else {
-            latest_tombstone_ms.or(Some(blk.updated_at_ms))
-        };
+        let BlockDisplay {
+            state,
+            is_locked,
+            has_unlocked_concurrent_version,
+            display_op_id,
+            deleted_at_ms,
+        } = BlockDisplay::from_newest_first(
+            &leaves,
+            self.entity_has_unshredded_key(&block_id.to_string()),
+            latest_tombstone_ms,
+            blk.updated_at_ms,
+        );
 
         let field_hlc = blk.field_hlc.clone();
         if field_hlc.buffer_id.wall_ms == 0 || blk.leaves.is_empty() {

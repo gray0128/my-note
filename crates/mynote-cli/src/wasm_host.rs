@@ -1,11 +1,5 @@
 //! Daemon & CLI zero-import `wasmi 2.0.3` Core WASM plugin host and lazy manifest registry (`M5-P2`, D10).
 //!
-//! SSOT references:
-//! - `docs/architecture-proposal.md` §5.7 & §7 (`M5-P2`)
-//! - `docs/data-structures.md` §2.3 (Core WASM 3-Export ABI v1) & §4.1 (`plugins` directory)
-//! - `docs/interface-contracts.md` §1 (`PLUGIN_*`), §2.3 (`mynote ext`), §3.2 (`/v1/local/plugins*`)
-//! - `docs/eval-framework.md` §5 (`INV-PLUGIN-ZERO-IMPORT`, `INV-PLUGIN-RESOURCE-BOUND`)
-//! - `docs/spikes/s-plugin-1-wasmi.md` (`std + validate + portable-dispatch`, `StoreLimits`, 0-byte sentinel)
 
 use mynote_core::error::{CoreError, ErrorCode};
 use mynote_core::plugin::{
@@ -44,7 +38,7 @@ fn execution_failed(msg: impl Into<String>) -> CoreError {
     CoreError::new(ErrorCode::PluginExecutionFailed, msg, EXEC_HINT)
 }
 
-/// Resolve the local plugin directory (`docs/data-structures.md` §4.1):
+/// Resolve the local plugin directory:
 /// 1. `MYNOTE_PLUGINS_DIR` environment variable override when set and non-empty;
 /// 2. Windows: `%LOCALAPPDATA%\mynote\plugins` (fallback `%USERPROFILE%\AppData\Local\mynote\plugins`);
 /// 3. Unix (`macOS` / `Linux`): `${XDG_CONFIG_HOME:-~/.config}/mynote/plugins`.
@@ -1464,7 +1458,7 @@ impl WasmPluginHost {
     }
 
     /// Auto-discover an installed `transform` plugin matching `(lang, action)`
-    /// (`docs/interface-contracts.md` §2.3 & §2.4: lower priority than built-in Layer 1,
+    /// (`docs/interface-contracts.md`: lower priority than built-in Layer 1,
     /// `wasm` preferred over `exec`, higher priority than legacy `formatters.toml`).
     pub fn try_run_matching_transform(
         &self,
