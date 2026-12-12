@@ -520,16 +520,6 @@ impl DaemonState {
             if let Some(dto) = updated_dto {
                 self.broadcast_clip_changed(vec![dto], Vec::new(), false);
             }
-            let notif = if target.kind == "image" {
-                format!(
-                    "Image copied from another device ({}x{})",
-                    target.width.unwrap_or(0),
-                    target.height.unwrap_or(0)
-                )
-            } else {
-                "Text copied from another device (run 'mynote clip undo' to revert)".to_string()
-            };
-            send_clip_notification("my-note clipboard", &notif);
         }
     }
 
