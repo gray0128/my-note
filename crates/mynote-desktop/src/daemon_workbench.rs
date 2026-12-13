@@ -5,12 +5,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{Editor, EditorState, InputEvent};
+use gpui_kit::component::input::{
+    Editor, EditorState, Input, InputContentType, InputEvent, InputState,
+};
 use gpui_kit::component::{VirtualListScrollHandle, v_virtual_list};
 use gpui_kit::{
-    App, Context, Entity, EntityInputHandler, InteractiveElement, IntoElement, ParentElement,
-    Pixels, Render, ScrollStrategy, SharedString, Size, StatefulInteractiveElement, Styled,
-    Subscription, Window, div, px, rgb, size,
+    App, AppContext, Context, Entity, EntityInputHandler, InteractiveElement, IntoElement,
+    ParentElement, Pixels, Render, ScrollStrategy, SharedString, Size, StatefulInteractiveElement,
+    Styled, Subscription, Window, div, px, rgb, size,
 };
 use mynote_core::error::{CoreError, ErrorCode};
 use mynote_core::plugin::PluginSlot;
@@ -32,12 +34,16 @@ use crate::sync_engine::{
 };
 use crate::tier2_plugin_host::{Tier2PluginOutcome, Tier2PluginRequest, Tier2PluginWorker};
 use crate::transport::{LocalDaemonClient, TransportError};
+use crate::vault_biometric::{
+    BiometricAuthError, BiometricAvailability, BiometricBackend, BiometricPassKeyRecord,
+    default_biometric_backend,
+};
 use crate::vault_runtime::{
     AtomicLockOutcome, VaultRuntime, extract_existing_key_material,
 };
 use crate::workbench_panels::{
     ActiveDrawer, ClipboardDrawerState, HistoryPanelState, SpaceDevicePanelState, TrashPanelState,
-    render_active_drawer,
+    VaultPanelState, render_active_drawer,
 };
 
 enum BgCommand {
@@ -101,6 +107,15 @@ enum BgCommand {
         is_locked: bool,
     },
     LoadTrash,
+    BiometricProbe,
+    BiometricUnlock {
+        auth_req_id: u64,
+        reason: String,
+    },
+    BiometricEnroll {
+        record: BiometricPassKeyRecord,
+    },
+    BiometricUnenroll,
     Shutdown,
 }
 
@@ -186,6 +201,20 @@ enum BgEvent {
         conn_gen: ConnectionGen,
         reason: String,
     },
+    BiometricStatus {
+        availability: BiometricAvailability,
+        enrolled: bool,
+    },
+    BiometricUnlockResult {
+        auth_req_id: u64,
+        result: Result<BiometricPassKeyRecord, BiometricAuthError>,
+    },
+    BiometricEnrollResult {
+        result: Result<(), BiometricAuthError>,
+    },
+    BiometricUnenrollResult {
+        result: Result<(), BiometricAuthError>,
+    },
     StatusNotice(String),
 }
 
@@ -193,10 +222,18 @@ struct BgBridge {
     cmd_tx: tokio::sync::mpsc::UnboundedSender<BgCommand>,
     evt_rx: std::sync::mpsc::Receiver<BgEvent>,
     _thread: std::thread::JoinHandle<()>,
+    vault_panel: VaultPanelState,
+    vault_passphrase_input: Entity<InputState>,
+    _vault_passphrase_sub: Subscription,
 }
 
 impl BgBridge {
-    fn spawn(data_dir: PathBuf) -> Self {
+    fn spawn_with_biometric(
+        data_dir: PathBuf,
+        biometric_backend: Arc<dyn BiometricBackend>,
+        vault_passphrase_input: Entity<InputState>,
+        vault_passphrase_sub: Subscription,
+    ) -> Self {
         let (cmd_tx, mut cmd_rx) = tokio::sync::mpsc::unbounded_channel::<BgCommand>();
         let (evt_tx, evt_rx) = std::sync::mpsc::channel::<BgEvent>();
         let thread = std::thread::Builder::new()
@@ -209,6 +246,7 @@ impl BgBridge {
                     .expect("build daemon transport tokio runtime");
 
                 rt.block_on(async move {
+                    let bio_dir = data_dir.clone();
                     let client = match LocalDaemonClient::new(&data_dir) {
                         Ok(c) => c,
                         Err(e) => {
@@ -661,6 +699,83 @@ impl BgBridge {
                                     }
                                 });
                             }
+                            BgCommand::BiometricProbe => {
+                                let backend = biometric_backend.clone();
+                                let dir = bio_dir.clone();
+                                let tx = evt_tx.clone();
+                                tokio::spawn(async move {
+                                    let res = tokio::task::spawn_blocking(move || {
+                                        let availability = backend.availability();
+                                        let enrolled = availability.available
+                                            && backend.is_enrolled(&dir);
+                                        (availability, enrolled)
+                                    })
+                                    .await;
+                                    if let Ok((availability, enrolled)) = res {
+                                        let _ = tx.send(BgEvent::BiometricStatus {
+                                            availability,
+                                            enrolled,
+                                        });
+                                    }
+                                });
+                            }
+                            BgCommand::BiometricUnlock {
+                                auth_req_id,
+                                reason,
+                            } => {
+                                let backend = biometric_backend.clone();
+                                let dir = bio_dir.clone();
+                                let tx = evt_tx.clone();
+                                tokio::spawn(async move {
+                                    let result = tokio::task::spawn_blocking(move || {
+                                        backend.authenticate_and_load(&dir, &reason)
+                                    })
+                                    .await
+                                    .unwrap_or_else(|e| {
+                                        Err(BiometricAuthError::AuthFailed(format!(
+                                            "生物识别任务异常中止：{e}"
+                                        )))
+                                    });
+                                    let _ = tx.send(BgEvent::BiometricUnlockResult {
+                                        auth_req_id,
+                                        result,
+                                    });
+                                });
+                            }
+                            BgCommand::BiometricEnroll { record } => {
+                                let backend = biometric_backend.clone();
+                                let dir = bio_dir.clone();
+                                let tx = evt_tx.clone();
+                                tokio::spawn(async move {
+                                    let result = tokio::task::spawn_blocking(move || {
+                                        backend.enroll(&dir, &record)
+                                    })
+                                    .await
+                                    .unwrap_or_else(|e| {
+                                        Err(BiometricAuthError::KeychainAccessDenied(format!(
+                                            "钥匙串写入任务异常中止：{e}"
+                                        )))
+                                    });
+                                    let _ = tx.send(BgEvent::BiometricEnrollResult { result });
+                                });
+                            }
+                            BgCommand::BiometricUnenroll => {
+                                let backend = biometric_backend.clone();
+                                let dir = bio_dir.clone();
+                                let tx = evt_tx.clone();
+                                tokio::spawn(async move {
+                                    let result = tokio::task::spawn_blocking(move || {
+                                        backend.unenroll(&dir)
+                                    })
+                                    .await
+                                    .unwrap_or_else(|e| {
+                                        Err(BiometricAuthError::KeychainAccessDenied(format!(
+                                            "钥匙串清理任务异常中止：{e}"
+                                        )))
+                                    });
+                                    let _ = tx.send(BgEvent::BiometricUnenrollResult { result });
+                                });
+                            }
                         }
                     }
                 });
@@ -671,6 +786,9 @@ impl BgBridge {
             cmd_tx,
             evt_rx,
             _thread: thread,
+            vault_panel: VaultPanelState::default(),
+            vault_passphrase_input,
+            _vault_passphrase_sub: vault_passphrase_sub,
         }
     }
 
@@ -718,11 +836,57 @@ pub struct DaemonWorkbenchView {
 
 impl DaemonWorkbenchView {
     pub fn new(data_dir: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let bridge = BgBridge::spawn(data_dir.clone());
+        Self::new_with_biometric_backend(data_dir, default_biometric_backend(), window, cx)
+    }
+
+    pub fn new_with_biometric_backend(
+        data_dir: PathBuf,
+        biometric_backend: Arc<dyn BiometricBackend>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let vault_passphrase_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .masked(true)
+                .placeholder("输入保险库口令...")
+        });
+        let vault_passphrase_sub = cx.subscribe_in(
+            &vault_passphrase_input,
+            window,
+            |this, input, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    let pass = Zeroizing::new(input.read(cx).value().to_string());
+                    if pass.is_empty() {
+                        return;
+                    }
+                    if this.vault.is_locked() {
+                        let enable_bio = this.bridge.vault_panel.enroll_on_passphrase_unlock;
+                        let _ = this.unlock_vault_with_passphrase_and_biometric(
+                            &pass,
+                            enable_bio,
+                            window,
+                            cx,
+                        );
+                    } else if this.bridge.vault_panel.availability.available
+                        && !this.bridge.vault_panel.enrolled
+                    {
+                        let _ = this.enroll_biometric_with_passphrase(&pass, window, cx);
+                    }
+                }
+            },
+        );
+
+        let bridge = BgBridge::spawn_with_biometric(
+            data_dir.clone(),
+            biometric_backend,
+            vault_passphrase_input,
+            vault_passphrase_sub,
+        );
         let sync = SyncEngine::new();
         bridge.send(BgCommand::ConnectAndBootstrap {
             conn_gen: sync.generation(),
         });
+        bridge.send(BgCommand::BiometricProbe);
 
         let poll_task = cx.spawn_in(window, async move |weak, cx| {
             loop {
@@ -917,10 +1081,147 @@ impl DaemonWorkbenchView {
         new_passphrase: &str,
         cx: &mut Context<Self>,
     ) -> Result<(), CoreError> {
-        let request = self.vault.build_change_passphrase_header(new_passphrase)?;
+        let (request, new_record) = self
+            .vault
+            .build_change_passphrase_header_with_pass_key(new_passphrase)?;
+        if self.bridge.vault_panel.enrolled && self.bridge.vault_panel.availability.available {
+            self.bridge.vault_panel.pending_rekey = Some(new_record);
+        }
         self.bridge.send(BgCommand::PutVaultHeader { request });
         cx.notify();
         Ok(())
+    }
+
+    pub fn biometric_availability(&self) -> &BiometricAvailability {
+        &self.bridge.vault_panel.availability
+    }
+
+    pub fn biometric_enrolled(&self) -> bool {
+        self.bridge.vault_panel.enrolled
+    }
+
+    pub fn vault_panel_open(&self) -> bool {
+        self.bridge.vault_panel.open
+    }
+
+    pub fn vault_panel_error(&self) -> Option<&str> {
+        self.bridge.vault_panel.error_message.as_deref()
+    }
+
+    pub fn open_vault_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.bridge.vault_panel.open = true;
+        self.bridge.vault_panel.error_message = None;
+        self.bridge.vault_panel.info_message = None;
+        self.bridge
+            .vault_passphrase_input
+            .update(cx, |state, cx| state.focus(window, cx));
+        cx.notify();
+    }
+
+    pub fn close_vault_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.bridge.vault_panel.open = false;
+        self.bridge.vault_panel.error_message = None;
+        self.bridge.vault_panel.info_message = None;
+        self.clear_vault_passphrase_input(window, cx);
+        cx.notify();
+    }
+
+    fn clear_vault_passphrase_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.bridge
+            .vault_passphrase_input
+            .update(cx, |state, cx| state.set_value("", window, cx));
+    }
+
+    /// Trigger macOS Touch ID / Owner Authentication unlock if Vault is locked and enrolled.
+    pub fn trigger_biometric_unlock(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.vault.is_locked()
+            || !self.vault.has_vault_header()
+            || !self.bridge.vault_panel.availability.available
+            || !self.bridge.vault_panel.enrolled
+            || self.bridge.vault_panel.auth_in_flight.is_some()
+        {
+            return false;
+        }
+        let auth_req_id = self.bridge.vault_panel.next_auth_req_id();
+        self.bridge.vault_panel.error_message = None;
+        self.bridge.vault_panel.info_message = Some("正在等待系统认证...".to_string());
+        self.status_note = SharedString::from(format!(
+            "正在请求{}...",
+            self.bridge.vault_panel.availability.unlock_label
+        ));
+        self.bridge.send(BgCommand::BiometricUnlock {
+            auth_req_id,
+            reason: "解锁 my-note 保险库".to_string(),
+        });
+        cx.notify();
+        true
+    }
+
+    /// Unlock the Tier 2 Vault using passphrase and optionally enroll biometric unlock.
+    pub fn unlock_vault_with_passphrase_and_biometric(
+        &mut self,
+        passphrase: &str,
+        enable_biometric: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<u64, CoreError> {
+        let (vault_gen, record) = match self.vault.unlock_with_passphrase_and_export_pass_key(passphrase)
+        {
+            Ok(v) => v,
+            Err(err) => {
+                self.bridge.vault_panel.error_message = Some(err.message().to_string());
+                self.bridge.vault_panel.info_message = None;
+                cx.notify();
+                return Err(err);
+            }
+        };
+        self.sync.set_vault_unlocked(true);
+        self.decrypt_all_loaded_locked_blocks(window, cx);
+        self.bridge.vault_panel.invalidate_in_flight_auth();
+        self.bridge.vault_panel.error_message = None;
+        self.bridge.vault_panel.info_message = None;
+        self.bridge.vault_panel.open = false;
+        self.clear_vault_passphrase_input(window, cx);
+        if enable_biometric && self.bridge.vault_panel.availability.available {
+            self.bridge.send(BgCommand::BiometricEnroll { record });
+        }
+        self.status_note = SharedString::from(format!("保险库已解锁（代次 #{vault_gen}）"));
+        cx.notify();
+        Ok(vault_gen)
+    }
+
+    /// Verify `passphrase` while unlocked and enroll biometric unlock in macOS Login Keychain.
+    pub fn enroll_biometric_with_passphrase(
+        &mut self,
+        passphrase: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), CoreError> {
+        let record = match self.vault.derive_verified_pass_key(passphrase) {
+            Ok(r) => r,
+            Err(err) => {
+                self.bridge.vault_panel.error_message = Some(err.message().to_string());
+                self.bridge.vault_panel.info_message = None;
+                cx.notify();
+                return Err(err);
+            }
+        };
+        self.bridge.vault_panel.error_message = None;
+        self.bridge.vault_panel.info_message = Some("正在写入钥匙串凭据...".to_string());
+        self.clear_vault_passphrase_input(window, cx);
+        self.bridge.send(BgCommand::BiometricEnroll { record });
+        cx.notify();
+        Ok(())
+    }
+
+    /// Remove stored `pass_key` from Login Keychain and disable biometric unlock.
+    pub fn disable_biometric_unlock(&mut self, cx: &mut Context<Self>) {
+        self.bridge.vault_panel.invalidate_in_flight_auth();
+        self.bridge.vault_panel.pending_rekey = None;
+        self.bridge.vault_panel.error_message = None;
+        self.bridge.vault_panel.info_message = Some("正在关闭触控 ID 解锁...".to_string());
+        self.bridge.send(BgCommand::BiometricUnenroll);
+        cx.notify();
     }
 
     /// Seal and submit a brand-new Tier 2 block inside the currently active buffer.
@@ -959,12 +1260,7 @@ impl DaemonWorkbenchView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<u64, CoreError> {
-        let vault_gen = self.vault.unlock_with_passphrase(passphrase)?;
-        self.sync.set_vault_unlocked(true);
-        self.decrypt_all_loaded_locked_blocks(window, cx);
-        self.status_note = SharedString::from(format!("保险库已解锁（代次 #{vault_gen}）"));
-        cx.notify();
-        Ok(vault_gen)
+        self.unlock_vault_with_passphrase_and_biometric(passphrase, false, window, cx)
     }
 
     /// Unlock the Tier 2 Vault offline using the 24-word unified recovery bundle.
@@ -1074,6 +1370,9 @@ impl DaemonWorkbenchView {
         self.search_hits.clear();
         self.history_panel.scrub_if_locked_block();
         self.devices_panel.clear_sensitive();
+        self.bridge.vault_panel.open = false;
+        self.bridge.vault_panel.clear_sensitive();
+        self.clear_vault_passphrase_input(window, cx);
         let _ = self.mermaid_cache.evict_all(Some(window), cx);
 
         // Step ④: Async commit of already-sealed ciphertexts to Daemon.
@@ -1241,6 +1540,24 @@ impl DaemonWorkbenchView {
             || self.editor_pool.contains_canary(canary, cx)
             || self.history_panel.contains_canary(canary)
             || self.search_hits.iter().any(|h| h.contains(canary))
+            || self
+                .bridge
+                .vault_passphrase_input
+                .read(cx)
+                .value()
+                .contains(canary)
+            || self
+                .bridge
+                .vault_panel
+                .error_message
+                .as_deref()
+                .is_some_and(|m| m.contains(canary))
+            || self
+                .bridge
+                .vault_panel
+                .info_message
+                .as_deref()
+                .is_some_and(|m| m.contains(canary))
             || self.status_note.as_str().contains(canary)
             || self
                 .alert_banner
@@ -1456,6 +1773,9 @@ impl DaemonWorkbenchView {
             }
             BgEvent::VaultHeaderPutOk { header } => {
                 self.vault.update_vault_header(header);
+                if let Some(record) = self.bridge.vault_panel.pending_rekey.take() {
+                    self.bridge.send(BgCommand::BiometricEnroll { record });
+                }
                 self.status_note = SharedString::from("VaultHeaderV1 已同步到本机 Daemon");
             }
             BgEvent::Tier2PluginDone { outcome } => {
@@ -1511,6 +1831,105 @@ impl DaemonWorkbenchView {
                     self.status_note = SharedString::from("Daemon 断线（草稿尚未保存到本机）");
                 }
             }
+            BgEvent::BiometricStatus {
+                availability,
+                enrolled,
+            } => {
+                self.bridge.vault_panel.availability = availability;
+                self.bridge.vault_panel.enrolled = enrolled;
+                if self.bridge.vault_panel.availability.available && !enrolled {
+                    self.bridge.vault_panel.enroll_on_passphrase_unlock = true;
+                }
+            }
+            BgEvent::BiometricUnlockResult {
+                auth_req_id,
+                result,
+            } => {
+                if self.bridge.vault_panel.auth_in_flight != Some(auth_req_id)
+                    || !self.vault.is_locked()
+                {
+                    // Stale callback after lock/reset or already unlocked; record drops & zeroizes.
+                    return;
+                }
+                self.bridge.vault_panel.auth_in_flight = None;
+                match result {
+                    Ok(record) => match self.vault.unlock_with_pass_key(&record) {
+                        Ok(vault_gen) => {
+                            self.sync.set_vault_unlocked(true);
+                            self.decrypt_all_loaded_locked_blocks(window, cx);
+                            self.bridge.vault_panel.open = false;
+                            self.bridge.vault_panel.error_message = None;
+                            self.bridge.vault_panel.info_message = None;
+                            self.clear_vault_passphrase_input(window, cx);
+                            self.status_note = SharedString::from(format!(
+                                "保险库已通过{}（代次 #{vault_gen}）",
+                                self.bridge.vault_panel.availability.unlock_label
+                            ));
+                        }
+                        Err(err) if err.code() == ErrorCode::AuthRequired => {
+                            self.bridge.send(BgCommand::BiometricUnenroll);
+                            self.bridge.vault_panel.enrolled = false;
+                            self.bridge.vault_panel.open = true;
+                            self.bridge.vault_panel.info_message = None;
+                            self.bridge.vault_panel.error_message = Some(
+                                "保险库口令已变更，已自动清除失效的指纹凭据，请输入新口令解锁"
+                                    .to_string(),
+                            );
+                            self.status_note =
+                                SharedString::from("指纹解锁凭据已失效，请使用口令解锁");
+                        }
+                        Err(err) => {
+                            self.bridge.vault_panel.open = true;
+                            self.bridge.vault_panel.info_message = None;
+                            self.bridge.vault_panel.error_message = Some(err.message().to_string());
+                        }
+                    },
+                    Err(err) => {
+                        match &err {
+                            BiometricAuthError::CorruptRecord | BiometricAuthError::NotEnrolled => {
+                                self.bridge.send(BgCommand::BiometricUnenroll);
+                                self.bridge.vault_panel.enrolled = false;
+                            }
+                            BiometricAuthError::Cancelled
+                            | BiometricAuthError::KeychainAccessDenied(_)
+                            | BiometricAuthError::AuthFailed(_)
+                            | BiometricAuthError::Unavailable(_) => {}
+                        }
+                        self.bridge.vault_panel.open = true;
+                        self.bridge.vault_panel.info_message = None;
+                        self.bridge.vault_panel.error_message =
+                            Some(format!("{err}，请使用保险库口令解锁"));
+                        self.status_note = SharedString::from(err.to_string());
+                    }
+                }
+            }
+            BgEvent::BiometricEnrollResult { result } => match result {
+                Ok(()) => {
+                    self.bridge.vault_panel.enrolled = true;
+                    self.bridge.vault_panel.error_message = None;
+                    self.bridge.vault_panel.info_message =
+                        Some("已启用触控 ID / 系统认证解锁".to_string());
+                    self.status_note = SharedString::from("已启用保险库触控 ID / 系统认证解锁");
+                }
+                Err(err) => {
+                    self.bridge.vault_panel.info_message = None;
+                    self.bridge.vault_panel.error_message = Some(err.to_string());
+                    self.status_note = SharedString::from(err.to_string());
+                }
+            },
+            BgEvent::BiometricUnenrollResult { result } => match result {
+                Ok(()) => {
+                    self.bridge.vault_panel.enrolled = false;
+                    self.bridge.vault_panel.info_message =
+                        Some("已关闭触控 ID / 系统认证解锁".to_string());
+                    self.status_note = SharedString::from("已关闭保险库触控 ID 解锁");
+                }
+                Err(err) => {
+                    self.bridge.vault_panel.info_message = None;
+                    self.bridge.vault_panel.error_message = Some(err.to_string());
+                    self.status_note = SharedString::from(err.to_string());
+                }
+            },
             BgEvent::StatusNotice(msg) => {
                 self.status_note = SharedString::from(msg);
             }
@@ -1594,6 +2013,7 @@ impl DaemonWorkbenchView {
         self.status_note = SharedString::from(format!("正在重连 Daemon（代次 #{}）...", new_gen.0));
         self.bridge
             .send(BgCommand::ConnectAndBootstrap { conn_gen: new_gen });
+        self.bridge.send(BgCommand::BiometricProbe);
         cx.notify();
     }
 
@@ -1921,17 +2341,50 @@ impl DaemonWorkbenchView {
 
             let body_h = (height_px - if conflict_bar.is_some() { 82.0 } else { 48.0 }).max(56.0);
             let body = if is_sealed_locked {
-                div()
+                let bio_ready = self.vault.has_vault_header()
+                    && self.bridge.vault_panel.availability.available
+                    && self.bridge.vault_panel.enrolled;
+                let bio_label = self.bridge.vault_panel.availability.unlock_label;
+                let bio_loading = self.bridge.vault_panel.auth_in_flight.is_some();
+                let mut locked_box = div()
                     .w_full()
                     .h(px(body_h))
                     .p_3()
-                    .text_sm()
-                    .text_color(rgb(0x64748b))
-                    .child(format!(
-                        "受保护块已锁定（提示：{}）。解锁保险库前禁止编辑、预览或触发插件。",
-                        entry.confirmed.public_hint.as_deref().unwrap_or("无公开提示")
-                    ))
-                    .into_any_element()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(rgb(0x64748b))
+                            .child(format!(
+                                "受保护块已锁定（提示：{}）。解锁保险库前禁止编辑、预览或触发插件。",
+                                entry.confirmed.public_hint.as_deref().unwrap_or("无公开提示")
+                            )),
+                    );
+                let mut actions = div().flex().items_center().gap_2();
+                if bio_ready {
+                    actions = actions.child(
+                        Button::new(("blk-bio-unlock", lid.0))
+                            .primary()
+                            .label(bio_label)
+                            .loading(bio_loading)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let _ = this.trigger_biometric_unlock(cx);
+                            })),
+                    );
+                }
+                actions = actions.child(
+                    Button::new(("blk-pass-unlock", lid.0))
+                        .ghost()
+                        .label(if bio_ready { "口令解锁" } else { "解锁保险库" })
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.open_vault_panel(window, cx);
+                        })),
+                );
+                locked_box = locked_box.child(actions);
+                locked_box.into_any_element()
             } else if view_mode == BlockViewMode::Preview {
                 div()
                     .w_full()
@@ -2036,6 +2489,212 @@ impl DaemonWorkbenchView {
             );
         }
         out
+    }
+
+    fn render_vault_panel(&self, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
+        let is_locked = self.vault.is_locked();
+        let has_header = self.vault.has_vault_header();
+        let avail = &self.bridge.vault_panel.availability;
+        let enrolled = self.bridge.vault_panel.enrolled;
+        let auth_loading = self.bridge.vault_panel.auth_in_flight.is_some();
+        let enroll_after = self.bridge.vault_panel.enroll_on_passphrase_unlock;
+
+        let mut panel = div()
+            .id("vault-biometric-panel")
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .px_4()
+            .py_3()
+            .bg(rgb(0xf8fafc))
+            .border_b_1()
+            .border_color(rgb(0xcbd5e1))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                            .text_color(rgb(0x0f172a))
+                            .child(if is_locked {
+                                "保险库解锁"
+                            } else {
+                                "保险库与触控 ID 设置"
+                            }),
+                    )
+                    .child(
+                        Button::new("vault-panel-close")
+                            .ghost()
+                            .label("关闭")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.close_vault_panel(window, cx);
+                            })),
+                    ),
+            );
+
+        if is_locked {
+            if !has_header {
+                panel = panel.child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(0x475569))
+                        .child("当前空间尚未初始化 VaultHeaderV1，创建首个受保护块时将初始化保险库。"),
+                );
+            } else {
+                let mut row = div().flex().flex_wrap().items_center().gap_2();
+                if avail.available && enrolled {
+                    row = row.child(
+                        Button::new("vault-panel-bio-unlock")
+                            .primary()
+                            .label(avail.unlock_label)
+                            .loading(auth_loading)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let _ = this.trigger_biometric_unlock(cx);
+                            })),
+                    );
+                }
+                row = row
+                    .child(
+                        div().w(px(280.0)).child(
+                            Input::new(&self.bridge.vault_passphrase_input)
+                                .mask_toggle()
+                                .content_type(InputContentType::Password),
+                        ),
+                    )
+                    .child(
+                        Button::new("vault-panel-pass-unlock")
+                            .primary()
+                            .label("口令解锁")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                let pass = Zeroizing::new(
+                                    this.bridge
+                                        .vault_passphrase_input
+                                        .read(cx)
+                                        .value()
+                                        .to_string(),
+                                );
+                                let enable_bio =
+                                    this.bridge.vault_panel.enroll_on_passphrase_unlock;
+                                let _ = this.unlock_vault_with_passphrase_and_biometric(
+                                    &pass, enable_bio, window, cx,
+                                );
+                            })),
+                    );
+                if avail.available && !enrolled {
+                    row = row.child(
+                        Button::new("vault-panel-enroll-toggle")
+                            .ghost()
+                            .label(if enroll_after {
+                                "[x] 解锁后启用触控 ID / 系统认证"
+                            } else {
+                                "[ ] 解锁后启用触控 ID / 系统认证"
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.bridge.vault_panel.enroll_on_passphrase_unlock =
+                                    !this.bridge.vault_panel.enroll_on_passphrase_unlock;
+                                cx.notify();
+                            })),
+                    );
+                }
+                panel = panel.child(row);
+                if !avail.available {
+                    if let Some(reason) = &avail.unavailable_reason {
+                        panel = panel.child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(0x64748b))
+                                .child(format!("系统生物识别/认证不可用：{reason}")),
+                        );
+                    }
+                }
+            }
+        } else {
+            let status_text = if !avail.available {
+                format!(
+                    "系统认证不可用（{}）",
+                    avail
+                        .unavailable_reason
+                        .as_deref()
+                        .unwrap_or("仅支持口令解锁")
+                )
+            } else if enrolled {
+                format!("{}：已启用（凭据保存在本机登录钥匙串）", avail.unlock_label)
+            } else {
+                format!("{}：未启用", avail.unlock_label)
+            };
+
+            let mut row = div().flex().flex_wrap().items_center().gap_2().child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(0x334155))
+                    .child(status_text),
+            );
+            if enrolled {
+                row = row.child(
+                    Button::new("vault-panel-bio-disable")
+                        .ghost()
+                        .label("关闭触控 ID 解锁")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.disable_biometric_unlock(cx);
+                        })),
+                );
+            } else if avail.available && has_header {
+                row = row
+                    .child(
+                        div().w(px(260.0)).child(
+                            Input::new(&self.bridge.vault_passphrase_input)
+                                .mask_toggle()
+                                .content_type(InputContentType::Password),
+                        ),
+                    )
+                    .child(
+                        Button::new("vault-panel-bio-enable")
+                            .primary()
+                            .label("验证口令并启用")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                let pass = Zeroizing::new(
+                                    this.bridge
+                                        .vault_passphrase_input
+                                        .read(cx)
+                                        .value()
+                                        .to_string(),
+                                );
+                                let _ = this.enroll_biometric_with_passphrase(&pass, window, cx);
+                            })),
+                    );
+            }
+            row = row.child(
+                Button::new("vault-panel-lock-now")
+                    .ghost()
+                    .label("锁定并清零")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        let _ = this.hide_or_lock_atomic(window, cx);
+                    })),
+            );
+            panel = panel.child(row);
+        }
+
+        if let Some(err) = &self.bridge.vault_panel.error_message {
+            panel = panel.child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(0xb91c1c))
+                    .child(err.clone()),
+            );
+        } else if let Some(info) = &self.bridge.vault_panel.info_message {
+            panel = panel.child(
+                div()
+                    .text_xs()
+                    .text_color(rgb(0x15803d))
+                    .child(info.clone()),
+            );
+        }
+
+        panel.into_any_element()
     }
 }
 
@@ -2155,20 +2814,53 @@ impl Render for DaemonWorkbenchView {
                                 this.open_drawer(ActiveDrawer::DevicesAndSpace, cx);
                             })),
                     )
+                    .children(
+                        (self.vault.is_locked()
+                            && self.vault.has_vault_header()
+                            && self.bridge.vault_panel.availability.available
+                            && self.bridge.vault_panel.enrolled)
+                            .then(|| {
+                                let label = self.bridge.vault_panel.availability.unlock_label;
+                                let loading = self.bridge.vault_panel.auth_in_flight.is_some();
+                                Button::new("vault-biometric-unlock")
+                                    .primary()
+                                    .label(label)
+                                    .loading(loading)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        let _ = this.trigger_biometric_unlock(cx);
+                                    }))
+                            }),
+                    )
                     .child(
                         Button::new("vault-lock")
                             .ghost()
                             .label(if self.vault.is_locked() {
-                                "保险库已锁定"
+                                "解锁保险库"
                             } else {
                                 "锁定并清零"
                             })
                             .on_click(cx.listener(|this, _, window, cx| {
                                 if !this.vault.is_locked() {
                                     let _ = this.hide_or_lock_atomic(window, cx);
+                                } else if this.bridge.vault_panel.open {
+                                    this.close_vault_panel(window, cx);
+                                } else {
+                                    this.open_vault_panel(window, cx);
                                 }
                             })),
                     )
+                    .children((!self.vault.is_locked()).then(|| {
+                        Button::new("vault-settings")
+                            .ghost()
+                            .label("保险库设置")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                if this.bridge.vault_panel.open {
+                                    this.close_vault_panel(window, cx);
+                                } else {
+                                    this.open_vault_panel(window, cx);
+                                }
+                            }))
+                    }))
                     .child(
                         Button::new("retry-daemon")
                             .ghost()
@@ -2230,6 +2922,10 @@ impl Render for DaemonWorkbenchView {
                             })),
                     ),
             );
+        }
+
+        if self.bridge.vault_panel.open {
+            root = root.child(self.render_vault_panel(cx));
         }
 
         let list = v_virtual_list(

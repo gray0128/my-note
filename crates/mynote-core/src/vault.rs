@@ -204,8 +204,78 @@ impl VaultSession {
         passphrase: &[u8],
         vault_header_bytes: &[u8],
     ) -> Result<u64, CoreError> {
+        let (gen, _, _) = self.unlock_with_passphrase_and_export_pass_key(passphrase, vault_header_bytes)?;
+        Ok(gen)
+    }
+
+    /// Unlock this session using the Vault passphrase and return `(generation, pass_key, kdf_salt)`
+    /// for biometric Keychain enrollment without storing the raw passphrase.
+    pub fn unlock_with_passphrase_and_export_pass_key(
+        &mut self,
+        passphrase: &[u8],
+        vault_header_bytes: &[u8],
+    ) -> Result<(u64, Zeroizing<[u8; 32]>, [u8; 16]), CoreError> {
         let header = Self::decode_header_bytes(vault_header_bytes)?;
-        let keys = unlock_vault_with_passphrase(passphrase, &header)?;
+        if header.v != 1 {
+            return Err(CoreError::new(
+                ErrorCode::IntegrityError,
+                format!("unsupported VaultHeaderV1 version {}", header.v),
+                "Upgrade mynote to read this Vault header",
+            ));
+        }
+        let pass_key = derive_passphrase_key(passphrase, &header.kdf)?;
+        let keys = unlock_vault_with_pass_key(&pass_key, &header)?;
+        if let Some(mut old) = self.keys.replace(keys) {
+            old.zeroize_all();
+        }
+        self.generation = self.generation.saturating_add(1);
+        Ok((self.generation, pass_key, header.kdf.salt))
+    }
+
+    /// Verify `passphrase` against `VaultHeaderV1` and return `(pass_key, kdf_salt)` without
+    /// altering session state.
+    pub fn derive_verified_pass_key_for_header_bytes(
+        passphrase: &[u8],
+        vault_header_bytes: &[u8],
+    ) -> Result<(Zeroizing<[u8; 32]>, [u8; 16]), CoreError> {
+        let header = Self::decode_header_bytes(vault_header_bytes)?;
+        if header.v != 1 {
+            return Err(CoreError::new(
+                ErrorCode::IntegrityError,
+                format!("unsupported VaultHeaderV1 version {}", header.v),
+                "Upgrade mynote to read this Vault header",
+            ));
+        }
+        let pass_key = derive_passphrase_key(passphrase, &header.kdf)?;
+        let mut keys = unlock_vault_with_pass_key(&pass_key, &header)?;
+        keys.zeroize_all();
+        Ok((pass_key, header.kdf.salt))
+    }
+
+    /// Unlock (or re-unlock) this session using a previously derived `pass_key` bound to
+    /// `expected_kdf_salt`; increments `generation` on success.
+    pub fn unlock_with_pass_key_bytes(
+        &mut self,
+        pass_key: &[u8; 32],
+        expected_kdf_salt: &[u8; 16],
+        vault_header_bytes: &[u8],
+    ) -> Result<u64, CoreError> {
+        let header = Self::decode_header_bytes(vault_header_bytes)?;
+        if header.v != 1 {
+            return Err(CoreError::new(
+                ErrorCode::IntegrityError,
+                format!("unsupported VaultHeaderV1 version {}", header.v),
+                "Upgrade mynote to read this Vault header",
+            ));
+        }
+        if header.kdf.salt != *expected_kdf_salt {
+            return Err(CoreError::new(
+                ErrorCode::AuthRequired,
+                "Vault KDF salt changed since biometric enrollment",
+                "Unlock with your current Vault passphrase and re-enable Touch ID",
+            ));
+        }
+        let keys = unlock_vault_with_pass_key(pass_key, &header)?;
         if let Some(mut old) = self.keys.replace(keys) {
             old.zeroize_all();
         }
@@ -304,9 +374,31 @@ impl VaultSession {
         retired_nonces: &[[u8; 24]],
         now_ms: u64,
     ) -> Result<(Vec<u8>, i64), CoreError> {
+        let (bytes, gen, _, _) = self.change_passphrase_bytes_with_pass_key(
+            current_header_bytes,
+            new_passphrase,
+            new_salt,
+            active_nonce,
+            retired_nonces,
+            now_ms,
+        )?;
+        Ok((bytes, gen))
+    }
+
+    /// Change Vault passphrase without changing VKEK and return
+    /// `(updated_header_bytes, gen, new_pass_key, new_salt)` for seamless biometric re-keying.
+    pub fn change_passphrase_bytes_with_pass_key(
+        &self,
+        current_header_bytes: &[u8],
+        new_passphrase: &[u8],
+        new_salt: [u8; 16],
+        active_nonce: [u8; 24],
+        retired_nonces: &[[u8; 24]],
+        now_ms: u64,
+    ) -> Result<(Vec<u8>, i64, Zeroizing<[u8; 32]>, [u8; 16]), CoreError> {
         let keys = self.require_keys()?;
         let cur = Self::decode_header_bytes(current_header_bytes)?;
-        let updated = change_vault_passphrase(
+        let (updated, new_pass_key) = change_vault_passphrase_with_pass_key(
             &cur,
             keys,
             new_passphrase,
@@ -323,7 +415,7 @@ impl VaultSession {
                 "Internal serialization error",
             )
         })?;
-        Ok((bytes, gen))
+        Ok((bytes, gen, new_pass_key, new_salt))
     }
 
     /// Encrypt a brand-new Tier 2 block (minting fresh `block_id` if `None`, fresh `op_id`,
@@ -485,9 +577,9 @@ pub fn create_vault_header(
     })
 }
 
-/// Unlock `VaultHeaderV1` using the Vault passphrase (Argon2id parameters read from header).
-pub fn unlock_vault_with_passphrase(
-    passphrase: &[u8],
+/// Unlock `VaultHeaderV1` using a pre-derived 32-byte `pass_key`.
+pub fn unlock_vault_with_pass_key(
+    pass_key: &[u8; 32],
     header: &VaultHeaderV1,
 ) -> Result<UnlockedVaultKeys, CoreError> {
     if header.v != 1 {
@@ -497,9 +589,8 @@ pub fn unlock_vault_with_passphrase(
             "Upgrade mynote to read this Vault header",
         ));
     }
-    let pass_key = derive_passphrase_key(passphrase, &header.kdf)?;
     let active_vkek =
-        decrypt_mnvh(header.vkek_kid, &pass_key, &header.kdf, &header.wrapped_vkek).map_err(|_| {
+        decrypt_mnvh(header.vkek_kid, pass_key, &header.kdf, &header.wrapped_vkek).map_err(|_| {
             CoreError::new(
                 ErrorCode::AuthRequired,
                 "incorrect Vault passphrase or corrupted VaultHeaderV1",
@@ -508,7 +599,7 @@ pub fn unlock_vault_with_passphrase(
         })?;
     let mut retired = Vec::with_capacity(header.retired.len());
     for r in &header.retired {
-        let rk = decrypt_mnvh(r.vkek_kid, &pass_key, &header.kdf, &r.wrapped_vkek).map_err(|_| {
+        let rk = decrypt_mnvh(r.vkek_kid, pass_key, &header.kdf, &r.wrapped_vkek).map_err(|_| {
             CoreError::new(
                 ErrorCode::IntegrityError,
                 format!("failed to decrypt retired VKEK {}", r.vkek_kid),
@@ -522,6 +613,22 @@ pub fn unlock_vault_with_passphrase(
         active_vkek,
         retired,
     })
+}
+
+/// Unlock `VaultHeaderV1` using the Vault passphrase (Argon2id parameters read from header).
+pub fn unlock_vault_with_passphrase(
+    passphrase: &[u8],
+    header: &VaultHeaderV1,
+) -> Result<UnlockedVaultKeys, CoreError> {
+    if header.v != 1 {
+        return Err(CoreError::new(
+            ErrorCode::IntegrityError,
+            format!("unsupported VaultHeaderV1 version {}", header.v),
+            "Upgrade mynote to read this Vault header",
+        ));
+    }
+    let pass_key = derive_passphrase_key(passphrase, &header.kdf)?;
+    unlock_vault_with_pass_key(&pass_key, header)
 }
 
 /// Unseal `VaultHeaderV1` offline using the 24-word unified recovery bundle (`RecoveryKeypair`).
@@ -576,6 +683,28 @@ pub fn change_vault_passphrase(
     retired_nonces: &[[u8; 24]],
     now_ms: i64,
 ) -> Result<VaultHeaderV1, CoreError> {
+    let (updated, _) = change_vault_passphrase_with_pass_key(
+        header,
+        keys,
+        new_passphrase,
+        new_salt,
+        active_nonce,
+        retired_nonces,
+        now_ms,
+    )?;
+    Ok(updated)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn change_vault_passphrase_with_pass_key(
+    header: &VaultHeaderV1,
+    keys: &UnlockedVaultKeys,
+    new_passphrase: &[u8],
+    new_salt: [u8; 16],
+    active_nonce: [u8; 24],
+    retired_nonces: &[[u8; 24]],
+    now_ms: i64,
+) -> Result<(VaultHeaderV1, Zeroizing<[u8; 32]>), CoreError> {
     if header.v != 1 {
         return Err(CoreError::new(
             ErrorCode::IntegrityError,
@@ -627,15 +756,18 @@ pub fn change_vault_passphrase(
             retired_at_ms: r.retired_at_ms,
         });
     }
-    Ok(VaultHeaderV1 {
-        v: 1,
-        vkek_kid: header.vkek_kid,
-        kdf,
-        wrapped_vkek,
-        sealed_vkek: header.sealed_vkek.clone(),
-        retired: new_retired,
-        updated_at_ms: now_ms.max(header.updated_at_ms.saturating_add(1)),
-    })
+    Ok((
+        VaultHeaderV1 {
+            v: 1,
+            vkek_kid: header.vkek_kid,
+            kdf,
+            wrapped_vkek,
+            sealed_vkek: header.sealed_vkek.clone(),
+            retired: new_retired,
+            updated_at_ms: now_ms.max(header.updated_at_ms.saturating_add(1)),
+        },
+        pass_key,
+    ))
 }
 
 /// Rotate VKEK to a new generation, retiring the previous VKEK and pruning retired entries older than `T_SNAP_MS`.
@@ -1257,5 +1389,166 @@ mod tests {
                 .code(),
             ErrorCode::BlockLocked
         );
+    }
+
+    #[test]
+    fn pass_key_unlock_export_salt_binding_and_rotation_rekey() {
+        let (kp, _) = RecoveryKeypair::from_entropy(&[0x71u8; 32]).unwrap();
+        let mut g = MonotonicUlidGen::new();
+        let kid1 = VkekKid::from_ulid(g.next(1_795_522_100_000, [1; 10]));
+        let kid2 = VkekKid::from_ulid(g.next(1_795_522_100_100, [2; 10]));
+
+        let hdr_v1 = create_vault_header(
+            b"pass-bio-v1",
+            &kp.recovery_pk,
+            kid1,
+            &[0xA1; 32],
+            [0x11; 16],
+            [0x12; 24],
+            [0x13; 32],
+            [0x14; 24],
+            1_795_522_100_000,
+        )
+        .unwrap();
+        let u1 = unlock_vault_with_passphrase(b"pass-bio-v1", &hdr_v1).unwrap();
+        let hdr_v2 = rotate_vault_vkek(
+            &hdr_v1,
+            &u1,
+            b"pass-bio-v1",
+            &kp.recovery_pk,
+            kid2,
+            &[0xB2; 32],
+            [0x21; 16],
+            [0x22; 24],
+            [0x23; 24],
+            &[],
+            [0x24; 32],
+            [0x25; 24],
+            1_795_522_100_100,
+        )
+        .unwrap();
+        let hdr_bytes = rmp_serde::to_vec_named(&hdr_v2).unwrap();
+
+        // Wrong passphrase cannot derive a verified pass_key.
+        assert_eq!(
+            VaultSession::derive_verified_pass_key_for_header_bytes(b"wrong-pass", &hdr_bytes)
+                .err()
+                .unwrap()
+                .code(),
+            ErrorCode::AuthRequired
+        );
+
+        let mut sess = VaultSession::locked();
+        let (gen_pw, pass_key, salt) = sess
+            .unlock_with_passphrase_and_export_pass_key(b"pass-bio-v1", &hdr_bytes)
+            .unwrap();
+        assert_eq!(gen_pw, 1);
+        assert_eq!(salt, [0x21; 16]);
+
+        let (verified_pk, verified_salt) =
+            VaultSession::derive_verified_pass_key_for_header_bytes(b"pass-bio-v1", &hdr_bytes).unwrap();
+        assert_eq!(*verified_pk, *pass_key);
+        assert_eq!(verified_salt, salt);
+
+        // Encrypt blocks under active & retired VKEK, then lock.
+        let op_active = sess
+            .encrypt_new_block(
+                None,
+                "active-secret",
+                1_795_522_100_200,
+                NewOrRekeyEntropy {
+                    block_rand: [1; 10],
+                    op_rand: [2; 10],
+                    key_rand: [3; 10],
+                    bdek: [0xC1; 32],
+                    mnw1_nonce: [4; 24],
+                    mnb1_nonce: [5; 24],
+                },
+            )
+            .unwrap();
+        let retired_key_id = KeyId::from_ulid(g.next(1_795_522_100_250, [6; 10]));
+        let retired_block_id = BlockId::from_ulid(g.next(1_795_522_100_251, [7; 10]));
+        let retired_op_id = OpId::from_ulid(g.next(1_795_522_100_252, [8; 10]));
+        let retired_bdek = [0xD2; 32];
+        let retired_mnw1 =
+            crate::crypto::encrypt_mnw1(kid1, &[0xA1; 32], retired_key_id, retired_block_id, &retired_bdek, [9; 24])
+                .unwrap();
+        let retired_mnb1 = crate::crypto::encrypt_mnb1(
+            retired_block_id.as_bytes(),
+            retired_op_id,
+            retired_key_id,
+            &retired_bdek,
+            "retired-secret",
+            [10; 24],
+        )
+        .unwrap();
+
+        assert_eq!(sess.lock_and_zeroize(), 2);
+
+        // Wrong pass_key fails with AuthRequired.
+        let bad_key = [0xFFu8; 32];
+        assert_eq!(
+            sess.unlock_with_pass_key_bytes(&bad_key, &salt, &hdr_bytes)
+                .unwrap_err()
+                .code(),
+            ErrorCode::AuthRequired
+        );
+        assert!(sess.is_locked());
+
+        // Valid pass_key + salt unlocks and decrypts both active and retired VKEK blocks.
+        let gen_bio = sess
+            .unlock_with_pass_key_bytes(&pass_key, &salt, &hdr_bytes)
+            .unwrap();
+        assert_eq!(gen_bio, 3);
+        assert_eq!(
+            sess.decrypt_block(
+                op_active.block_id,
+                op_active.op_id,
+                op_active.key_id,
+                &op_active.mnb1,
+                op_active.mnw1.as_ref().unwrap(),
+            )
+            .unwrap()
+            .as_str(),
+            "active-secret"
+        );
+        assert_eq!(
+            sess.decrypt_block(
+                retired_block_id,
+                retired_op_id,
+                retired_key_id,
+                &retired_mnb1,
+                &retired_mnw1,
+            )
+            .unwrap()
+            .as_str(),
+            "retired-secret"
+        );
+
+        // Changing passphrase changes kdf.salt; old (pass_key, salt) fails with AuthRequired,
+        // and new (new_pass_key, new_salt) succeeds.
+        let (hdr_v3_bytes, _, new_pass_key, new_salt) = sess
+            .change_passphrase_bytes_with_pass_key(
+                &hdr_bytes,
+                b"pass-bio-v2",
+                [0x99; 16],
+                [0x98; 24],
+                &[[0x97; 24]],
+                1_795_522_100_300,
+            )
+            .unwrap();
+        assert_ne!(new_salt, salt);
+        assert_eq!(sess.lock_and_zeroize(), 4);
+
+        assert_eq!(
+            sess.unlock_with_pass_key_bytes(&pass_key, &salt, &hdr_v3_bytes)
+                .unwrap_err()
+                .code(),
+            ErrorCode::AuthRequired
+        );
+        let gen_new = sess
+            .unlock_with_pass_key_bytes(&new_pass_key, &new_salt, &hdr_v3_bytes)
+            .unwrap();
+        assert_eq!(gen_new, 5);
     }
 }

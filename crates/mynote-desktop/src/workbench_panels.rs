@@ -13,6 +13,7 @@ use crate::protocol::{
     ClipItemDto, ClipListResponse, ClipWatchConfigDto, DeviceActionPrepareResponse,
     HistoryEntryDto, TrashActionPrepareResponse, TrashItemDto,
 };
+use crate::vault_biometric::{BiometricAvailability, BiometricPassKeyRecord};
 use crate::word_diff::{DiffKind, InlineWordDiff, compute_inline_word_diff};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -203,6 +204,65 @@ impl SpaceDevicePanelState {
 }
 
 impl Drop for SpaceDevicePanelState {
+    fn drop(&mut self) {
+        self.clear_sensitive();
+    }
+}
+
+/// Interactive Vault unlock & macOS biometric (Touch ID / Owner Auth) panel state.
+#[derive(Clone, Debug)]
+pub struct VaultPanelState {
+    pub open: bool,
+    pub availability: BiometricAvailability,
+    pub enrolled: bool,
+    pub enroll_on_passphrase_unlock: bool,
+    pub auth_in_flight: Option<u64>,
+    pub auth_req_seq: u64,
+    pub pending_rekey: Option<BiometricPassKeyRecord>,
+    pub error_message: Option<String>,
+    pub info_message: Option<String>,
+}
+
+impl Default for VaultPanelState {
+    fn default() -> Self {
+        Self {
+            open: false,
+            availability: BiometricAvailability::default(),
+            enrolled: false,
+            enroll_on_passphrase_unlock: false,
+            auth_in_flight: None,
+            auth_req_seq: 0,
+            pending_rekey: None,
+            error_message: None,
+            info_message: None,
+        }
+    }
+}
+
+impl VaultPanelState {
+    pub fn next_auth_req_id(&mut self) -> u64 {
+        self.auth_req_seq = self.auth_req_seq.saturating_add(1);
+        self.auth_in_flight = Some(self.auth_req_seq);
+        self.auth_req_seq
+    }
+
+    pub fn invalidate_in_flight_auth(&mut self) {
+        self.auth_req_seq = self.auth_req_seq.saturating_add(1);
+        self.auth_in_flight = None;
+    }
+
+    /// Zeroize transient rekey material and invalidate any in-flight biometric callback.
+    pub fn clear_sensitive(&mut self) {
+        self.invalidate_in_flight_auth();
+        if let Some(mut rec) = self.pending_rekey.take() {
+            rec.zeroize();
+        }
+        self.error_message = None;
+        self.info_message = None;
+    }
+}
+
+impl Drop for VaultPanelState {
     fn drop(&mut self) {
         self.clear_sensitive();
     }

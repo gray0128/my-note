@@ -11,6 +11,7 @@ pub mod protocol;
 pub mod sync_engine;
 pub mod tier2_plugin_host;
 pub mod transport;
+pub mod vault_biometric;
 pub mod vault_runtime;
 pub mod vim;
 pub mod word_diff;

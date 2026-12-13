@@ -16,6 +16,7 @@ use crate::protocol::{
     BlockDto, BlockVersionDto, CreateBlockRequest, LockBlockRequest, PatchBlockRequest,
     PutVaultHeaderRequest, ResolveBlockRequest, Tier2RekeyPayload, VaultHeaderDto,
 };
+use crate::vault_biometric::BiometricPassKeyRecord;
 
 fn now_ms() -> u64 {
     SystemTime::now()
@@ -210,6 +211,16 @@ impl VaultRuntime {
         &self,
         new_passphrase: &str,
     ) -> Result<PutVaultHeaderRequest, CoreError> {
+        let (req, _) = self.build_change_passphrase_header_with_pass_key(new_passphrase)?;
+        Ok(req)
+    }
+
+    /// Change Vault passphrase without changing VKEK and return `(request, new_pass_key_record)`
+    /// for seamless biometric re-enrollment.
+    pub fn build_change_passphrase_header_with_pass_key(
+        &self,
+        new_passphrase: &str,
+    ) -> Result<(PutVaultHeaderRequest, BiometricPassKeyRecord), CoreError> {
         let cur_hdr = self.vault_header.as_ref().ok_or_else(|| {
             CoreError::new(
                 ErrorCode::NotFound,
@@ -229,18 +240,22 @@ impl VaultRuntime {
         for _ in 0..parsed.retired.len() {
             retired_nonces.push(fill_random::<24>()?);
         }
-        let (bytes, header_gen) = self.session.change_passphrase_bytes(
-            &cur_bytes,
-            new_passphrase.as_bytes(),
-            fill_random::<16>()?,
-            fill_random::<24>()?,
-            &retired_nonces,
-            now_ms(),
-        )?;
-        Ok(PutVaultHeaderRequest {
-            header_gen,
-            blob_b64: B64.encode(bytes),
-        })
+        let (bytes, header_gen, new_pass_key, new_salt) =
+            self.session.change_passphrase_bytes_with_pass_key(
+                &cur_bytes,
+                new_passphrase.as_bytes(),
+                fill_random::<16>()?,
+                fill_random::<24>()?,
+                &retired_nonces,
+                now_ms(),
+            )?;
+        Ok((
+            PutVaultHeaderRequest {
+                header_gen,
+                blob_b64: B64.encode(bytes),
+            },
+            BiometricPassKeyRecord::new(new_salt, new_pass_key),
+        ))
     }
 
     /// Unlock the session with the Vault passphrase; returns new session generation.
@@ -248,6 +263,46 @@ impl VaultRuntime {
         let header_bytes = self.decode_current_header_bytes()?;
         self.session
             .unlock_with_passphrase_bytes(passphrase.as_bytes(), &header_bytes)
+    }
+
+    /// Unlock the session with the Vault passphrase and export `(generation, pass_key_record)`
+    /// for optional macOS Keychain biometric enrollment.
+    pub fn unlock_with_passphrase_and_export_pass_key(
+        &mut self,
+        passphrase: &str,
+    ) -> Result<(u64, BiometricPassKeyRecord), CoreError> {
+        let header_bytes = self.decode_current_header_bytes()?;
+        let (vault_gen, pass_key, salt) = self
+            .session
+            .unlock_with_passphrase_and_export_pass_key(passphrase.as_bytes(), &header_bytes)?;
+        Ok((vault_gen, BiometricPassKeyRecord::new(salt, pass_key)))
+    }
+
+    /// Verify `passphrase` against the current `VaultHeaderV1` and derive a `BiometricPassKeyRecord`
+    /// without altering the unlocked session state.
+    pub fn derive_verified_pass_key(
+        &self,
+        passphrase: &str,
+    ) -> Result<BiometricPassKeyRecord, CoreError> {
+        let header_bytes = self.decode_current_header_bytes()?;
+        let (pass_key, salt) = VaultSession::derive_verified_pass_key_for_header_bytes(
+            passphrase.as_bytes(),
+            &header_bytes,
+        )?;
+        Ok(BiometricPassKeyRecord::new(salt, pass_key))
+    }
+
+    /// Unlock the session using a Keychain-stored `BiometricPassKeyRecord` bound to `kdf_salt`.
+    pub fn unlock_with_pass_key(
+        &mut self,
+        record: &BiometricPassKeyRecord,
+    ) -> Result<u64, CoreError> {
+        let header_bytes = self.decode_current_header_bytes()?;
+        self.session.unlock_with_pass_key_bytes(
+            &record.pass_key,
+            &record.kdf_salt,
+            &header_bytes,
+        )
     }
 
     /// Unlock the session offline using the 24-word unified recovery bundle.
