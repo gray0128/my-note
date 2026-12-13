@@ -24,6 +24,7 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 oxmaid = "0.4.0"
 resvg = { version = "0.51.0", default-features = false, features = ["text", "system-fonts", "memmap-fonts"] }
 base64 = "0.22.1"
+blake3 = "1.8.7"
 futures-util = "0.3"
 getrandom = "0.4"
 mynote-core = { path = "../../crates/mynote-core" }

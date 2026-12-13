@@ -852,6 +852,7 @@ impl SyncEngine {
                     header: vault_header,
                 });
             }
+            LocalWsFrame::ClipChanged { .. } => {}
             LocalWsFrame::SyncStatus {
                 state,
                 last_seq,

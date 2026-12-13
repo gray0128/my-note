@@ -13,12 +13,17 @@ use tokio_tungstenite::tungstenite::Message;
 
 use crate::local_ipc_client::{self, IpcError};
 use crate::protocol::{
-    ApiEnvelope, ApiErrorBody, BlockDto, BlockedTier2OpDto, BootstrapResponse, BufferDto,
-    CreateBlockRequest, DeleteBlockRequest, LocalWsFrame, LockBlockRequest, PatchBlockRequest,
-    PluginDiscoveryReportDto, PutVaultHeaderRequest, ResolveBlockRequest, SessionCookie,
-    Tier2RekeyPayload, TrashActionCommitRequest, TrashActionPrepareRequest,
-    TrashActionPrepareResponse, TrashTier2BlobDto, UnlockBlockRequest, VaultHeaderDto,
-    VaultHeaderResponse, extract_session_cookie,
+    ApiEnvelope, ApiErrorBody, ApplyClipResponse, BlockDto, BlockHistoryContentDto,
+    BlockedTier2OpDto, BootstrapResponse, BufferDto, ClipListResponse, ClipWatchConfigDto,
+    CreateBlockRequest, DeleteBlockRequest, DeviceActionCommitRequest, DeviceActionPrepareRequest,
+    DeviceActionPrepareResponse, HistoryEntryDto, InvokeTier1PluginRequest, LocalWsFrame,
+    LockBlockRequest, PatchBlockRequest, PatchClipWatchRequest, PluginDiscoveryReportDto,
+    PostClipRequest, PromoteClipRequest, PromoteClipResponse, PutPluginOptionsRequest,
+    PutVaultHeaderRequest, ResolveBlockRequest, RevertBlockRequest, SessionCookie,
+    SpaceClaimRequest, SpaceCreateRequest, SpaceRecoverRequest, Tier2RekeyPayload,
+    TrashActionCommitRequest, TrashActionPrepareRequest, TrashActionPrepareResponse, TrashItemDto,
+    TrashTier2BlobDto, UndoClipResponse, UnlockBlockRequest, VaultHeaderDto, VaultHeaderResponse,
+    extract_session_cookie,
 };
 
 #[derive(Debug, Clone)]
@@ -491,6 +496,243 @@ impl LocalDaemonClient {
 
     pub async fn list_plugins(&self) -> Result<PluginDiscoveryReportDto, TransportError> {
         self.get_json("/v1/local/plugins").await
+    }
+
+    pub async fn get_plugin_options(
+        &self,
+        plugin_id: &str,
+    ) -> Result<serde_json::Value, TransportError> {
+        let encoded =
+            url::form_urlencoded::byte_serialize(plugin_id.as_bytes()).collect::<String>();
+        self.get_json(&format!("/v1/local/plugins/{encoded}/options"))
+            .await
+    }
+
+    pub async fn put_plugin_options(
+        &self,
+        plugin_id: &str,
+        req: &PutPluginOptionsRequest,
+    ) -> Result<serde_json::Value, TransportError> {
+        let encoded =
+            url::form_urlencoded::byte_serialize(plugin_id.as_bytes()).collect::<String>();
+        self.request_json_once(
+            Method::PUT,
+            &format!("/v1/local/plugins/{encoded}/options"),
+            Some(req),
+        )
+        .await
+    }
+
+    pub async fn invoke_tier1_plugin(
+        &self,
+        plugin_id: &str,
+        req: &InvokeTier1PluginRequest,
+    ) -> Result<serde_json::Value, TransportError> {
+        let encoded =
+            url::form_urlencoded::byte_serialize(plugin_id.as_bytes()).collect::<String>();
+        self.request_json_once(
+            Method::POST,
+            &format!("/v1/local/plugins/{encoded}/invoke"),
+            Some(req),
+        )
+        .await
+    }
+
+    // ---------- Stage D: Clipboard, Block History, Trash, Devices & Space ----------
+
+    pub async fn list_clips(
+        &self,
+        limit: Option<usize>,
+        before_id: Option<&str>,
+        kind: Option<&str>,
+        query: Option<&str>,
+    ) -> Result<ClipListResponse, TransportError> {
+        let encoded = {
+            let mut qs = url::form_urlencoded::Serializer::new(String::new());
+            if let Some(lim) = limit {
+                qs.append_pair("limit", &lim.to_string());
+            }
+            if let Some(b) = before_id.filter(|s| !s.is_empty()) {
+                qs.append_pair("before_id", b);
+            }
+            if let Some(k) = kind.filter(|s| !s.is_empty()) {
+                qs.append_pair("kind", k);
+            }
+            if let Some(q) = query.filter(|s| !s.is_empty()) {
+                qs.append_pair("q", q);
+            }
+            qs.finish()
+        };
+        let path = if encoded.is_empty() {
+            "/v1/local/clip".to_string()
+        } else {
+            format!("/v1/local/clip?{encoded}")
+        };
+        self.get_json(&path).await
+    }
+
+    pub async fn post_clip(
+        &self,
+        req: &PostClipRequest,
+    ) -> Result<serde_json::Value, TransportError> {
+        if req.kind == "image" {
+            let mime = req.mime.as_deref().unwrap_or("");
+            mynote_core::clip::validate_clip_image_mime(mime).map_err(|e| TransportError::Api {
+                status: 400,
+                body: ApiErrorBody {
+                    code: e.code().as_str().to_string(),
+                    message: e.message().to_string(),
+                    hint: Some(e.hint().to_string()),
+                    retryable: Some(false),
+                    details: None,
+                },
+            })?;
+        }
+        self.request_json_once(Method::POST, "/v1/local/clip", Some(req))
+            .await
+    }
+
+    pub async fn delete_clip(&self, clip_id: &str) -> Result<serde_json::Value, TransportError> {
+        let encoded = url::form_urlencoded::byte_serialize(clip_id.as_bytes()).collect::<String>();
+        self.request_json_once::<(), serde_json::Value>(
+            Method::DELETE,
+            &format!("/v1/local/clip/{encoded}"),
+            None,
+        )
+        .await
+    }
+
+    pub async fn apply_clip(&self, clip_id: &str) -> Result<ApplyClipResponse, TransportError> {
+        let encoded = url::form_urlencoded::byte_serialize(clip_id.as_bytes()).collect::<String>();
+        self.request_json_once::<(), ApplyClipResponse>(
+            Method::POST,
+            &format!("/v1/local/clip/{encoded}/apply"),
+            None,
+        )
+        .await
+    }
+
+    pub async fn undo_clip(&self) -> Result<UndoClipResponse, TransportError> {
+        self.request_json_once::<(), UndoClipResponse>(Method::POST, "/v1/local/clip/undo", None)
+            .await
+    }
+
+    pub async fn promote_clip(
+        &self,
+        clip_id: &str,
+        req: &PromoteClipRequest,
+    ) -> Result<PromoteClipResponse, TransportError> {
+        let encoded = url::form_urlencoded::byte_serialize(clip_id.as_bytes()).collect::<String>();
+        self.request_json_once(
+            Method::POST,
+            &format!("/v1/local/clip/{encoded}/promote"),
+            Some(req),
+        )
+        .await
+    }
+
+    pub async fn patch_clip_watch(
+        &self,
+        req: &PatchClipWatchRequest,
+    ) -> Result<ClipWatchConfigDto, TransportError> {
+        self.request_json_once(Method::PATCH, "/v1/local/clip/watch", Some(req))
+            .await
+    }
+
+    pub async fn block_history(
+        &self,
+        block_id: &str,
+        limit: Option<usize>,
+    ) -> Result<Vec<HistoryEntryDto>, TransportError> {
+        let encoded = url::form_urlencoded::byte_serialize(block_id.as_bytes()).collect::<String>();
+        let path = match limit {
+            Some(l) => format!("/v1/local/blocks/{encoded}/history?limit={l}"),
+            None => format!("/v1/local/blocks/{encoded}/history"),
+        };
+        self.get_json(&path).await
+    }
+
+    pub async fn block_history_op(
+        &self,
+        block_id: &str,
+        op_id: &str,
+    ) -> Result<BlockHistoryContentDto, TransportError> {
+        let b = url::form_urlencoded::byte_serialize(block_id.as_bytes()).collect::<String>();
+        let o = url::form_urlencoded::byte_serialize(op_id.as_bytes()).collect::<String>();
+        self.get_json(&format!("/v1/local/blocks/{b}/history/{o}"))
+            .await
+    }
+
+    pub async fn revert_block(
+        &self,
+        block_id: &str,
+        req: &RevertBlockRequest,
+    ) -> Result<BlockDto, TransportError> {
+        let encoded = url::form_urlencoded::byte_serialize(block_id.as_bytes()).collect::<String>();
+        self.request_json_once(
+            Method::POST,
+            &format!("/v1/local/blocks/{encoded}/revert"),
+            Some(req),
+        )
+        .await
+    }
+
+    pub async fn list_trash(&self) -> Result<Vec<TrashItemDto>, TransportError> {
+        self.get_json("/v1/local/trash").await
+    }
+
+    pub async fn restore_trash_tier1(&self, block_id: &str) -> Result<BlockDto, TransportError> {
+        let encoded = url::form_urlencoded::byte_serialize(block_id.as_bytes()).collect::<String>();
+        self.request_json_once::<(), BlockDto>(
+            Method::POST,
+            &format!("/v1/local/trash/{encoded}/restore"),
+            None,
+        )
+        .await
+    }
+
+    pub async fn list_devices(&self) -> Result<serde_json::Value, TransportError> {
+        self.get_json("/v1/local/devices").await
+    }
+
+    pub async fn prepare_device_action(
+        &self,
+        req: &DeviceActionPrepareRequest,
+    ) -> Result<DeviceActionPrepareResponse, TransportError> {
+        self.request_json_once(Method::POST, "/v1/local/devices/actions/prepare", Some(req))
+            .await
+    }
+
+    pub async fn commit_device_action(
+        &self,
+        req: &DeviceActionCommitRequest,
+    ) -> Result<serde_json::Value, TransportError> {
+        self.request_json_once(Method::POST, "/v1/local/devices/actions/commit", Some(req))
+            .await
+    }
+
+    pub async fn space_create(
+        &self,
+        req: &SpaceCreateRequest,
+    ) -> Result<serde_json::Value, TransportError> {
+        self.request_json_once(Method::POST, "/v1/local/space/create", Some(req))
+            .await
+    }
+
+    pub async fn space_claim(
+        &self,
+        req: &SpaceClaimRequest,
+    ) -> Result<serde_json::Value, TransportError> {
+        self.request_json_once(Method::POST, "/v1/local/space/claim", Some(req))
+            .await
+    }
+
+    pub async fn space_recover(
+        &self,
+        req: &SpaceRecoverRequest,
+    ) -> Result<serde_json::Value, TransportError> {
+        self.request_json_once(Method::POST, "/v1/local/space/recover", Some(req))
+            .await
     }
 
     /// Fetch verified Tier 2 `.wasm` bytes from `GET /v1/local/plugins/{id}/module.wasm`.

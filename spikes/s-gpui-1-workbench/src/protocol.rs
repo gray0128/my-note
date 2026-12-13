@@ -499,6 +499,304 @@ pub struct PluginDiscoveryReportDto {
     pub plugins: Vec<PluginSummaryDto>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClipItemDto {
+    pub clip_id: String,
+    #[serde(default)]
+    pub clip_kid: String,
+    #[serde(default)]
+    pub device_id: String,
+    pub kind: String,
+    pub mime: String,
+    #[serde(default)]
+    pub source_mode: String,
+    #[serde(default)]
+    pub created_at_ms: i64,
+    #[serde(default)]
+    pub expires_at_ms: i64,
+    #[serde(default)]
+    pub text_preview: Option<String>,
+    #[serde(default)]
+    pub has_blob: bool,
+    #[serde(default)]
+    pub blob_bytes: Option<i64>,
+    #[serde(default)]
+    pub blob_sha256: Option<String>,
+    #[serde(default)]
+    pub width: Option<u32>,
+    #[serde(default)]
+    pub height: Option<u32>,
+    #[serde(default)]
+    pub thumb_mime: Option<String>,
+    #[serde(default)]
+    pub thumb_data_url: Option<String>,
+    #[serde(default)]
+    pub cached_locally: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClipWatchConfigDto {
+    #[serde(default)]
+    pub watch_enabled: bool,
+    #[serde(default)]
+    pub watch_paused: bool,
+    #[serde(default)]
+    pub auto_apply_mirror: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+pub struct ClipListResponse {
+    #[serde(default)]
+    pub items: Vec<ClipItemDto>,
+    #[serde(default)]
+    pub has_more: bool,
+    #[serde(default)]
+    pub total_count: usize,
+    #[serde(default)]
+    pub local_blob_bytes: u64,
+    #[serde(default)]
+    pub local_blob_files: usize,
+    #[serde(default)]
+    pub uncached_blob_items: usize,
+    #[serde(default)]
+    pub has_undo: bool,
+    #[serde(default)]
+    pub watch_enabled: bool,
+    #[serde(default)]
+    pub watch_paused: bool,
+    #[serde(default)]
+    pub auto_apply_mirror: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct PostClipRequest {
+    pub kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(default)]
+    pub ephemeral: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mime: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub data_b64: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct PatchClipWatchRequest {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub paused: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auto_apply_mirror: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct PromoteClipRequest {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub buffer_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lang: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct PromoteClipResponse {
+    pub block: BlockDto,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct ApplyClipResponse {
+    pub applied: bool,
+    pub clip_id: String,
+    #[serde(default)]
+    pub has_undo: bool,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct UndoClipResponse {
+    pub restored: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HistoryEntryDto {
+    pub op_id: String,
+    pub op_type: String,
+    #[serde(default)]
+    pub hlc: String,
+    #[serde(default)]
+    pub device_id: String,
+    #[serde(default)]
+    pub actor: String,
+    #[serde(default)]
+    pub content_available: bool,
+    #[serde(default)]
+    pub has_content: bool,
+    #[serde(default)]
+    pub is_locked: bool,
+    #[serde(default)]
+    pub shredded: bool,
+    #[serde(default)]
+    pub key_id: Option<String>,
+    #[serde(default)]
+    pub created_at_ms: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BlockHistoryContentDto {
+    pub block_id: String,
+    pub op_id: String,
+    #[serde(default)]
+    pub op_type: String,
+    #[serde(default)]
+    pub hlc: String,
+    #[serde(default)]
+    pub device_id: String,
+    #[serde(default)]
+    pub actor: String,
+    #[serde(default)]
+    pub created_at_ms: i64,
+    #[serde(default)]
+    pub is_locked: bool,
+    #[serde(default)]
+    pub key_id: String,
+    #[serde(default)]
+    pub lang: Option<String>,
+    #[serde(default)]
+    pub content: Option<String>,
+    #[serde(default)]
+    pub mnb1_b64: Option<String>,
+    #[serde(default)]
+    pub mnw1_b64: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct RevertBlockRequest {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub to_op_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub undo_actor: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expected_heads: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub op_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub key_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mnb1_b64: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mnw1_b64: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrashItemDto {
+    pub id: String,
+    pub buffer_id: String,
+    #[serde(default)]
+    pub buffer_name: String,
+    #[serde(default)]
+    pub is_locked: bool,
+    #[serde(default)]
+    pub preview: Option<String>,
+    #[serde(default)]
+    pub deleted_at_ms: i64,
+    #[serde(default)]
+    pub deleted_by_device: String,
+    #[serde(default)]
+    pub actor: String,
+    #[serde(default)]
+    pub shred_not_before_ms: Option<i64>,
+    #[serde(default)]
+    pub shred_state: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct DeviceActionPrepareRequest {
+    pub action: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub device_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub device_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(default)]
+    pub confirm_self: bool,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct DeviceActionPrepareResponse {
+    pub confirm_nonce: String,
+    #[serde(default)]
+    pub expires_in_ms: i64,
+    #[serde(default)]
+    pub expires_at_ms: i64,
+    #[serde(default)]
+    pub summary: serde_json::Value,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct DeviceActionCommitRequest {
+    pub confirm_nonce: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct SpaceCreateRequest {
+    pub confirm_nonce: String,
+    pub invite_code: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub device_name: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct SpaceClaimRequest {
+    pub confirm_nonce: String,
+    pub pairing_code: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct SpaceRecoverRequest {
+    pub confirm_nonce: String,
+    pub space_locator: String,
+    pub recovery_words: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub device_name: Option<String>,
+    #[serde(default)]
+    pub revoke_existing: bool,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct PutPluginOptionsRequest {
+    #[serde(default)]
+    pub values: std::collections::BTreeMap<String, serde_json::Value>,
+    #[serde(default)]
+    pub secrets: std::collections::BTreeMap<String, String>,
+    #[serde(default)]
+    pub unset: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct InvokeTier1PluginRequest {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub slot: Option<mynote_core::plugin::PluginSlot>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub action: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub block_id: Option<String>,
+    #[serde(default)]
+    pub expected_heads: Vec<String>,
+    #[serde(default)]
+    pub args: std::collections::BTreeMap<String, serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub content: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lang: Option<String>,
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct DeleteBlockRequest {
     pub expected_heads: Vec<String>,
@@ -526,6 +824,20 @@ pub enum LocalWsFrame {
         pending_confirm_count: usize,
         #[serde(default)]
         next_shred_ms: Option<i64>,
+    },
+    ClipChanged {
+        #[serde(default)]
+        upserted: Vec<ClipItemDto>,
+        #[serde(default)]
+        deleted_ids: Vec<String>,
+        #[serde(default)]
+        cleared: bool,
+        #[serde(default)]
+        watch_enabled: bool,
+        #[serde(default)]
+        watch_paused: bool,
+        #[serde(default)]
+        auto_apply_mirror: String,
     },
     VaultHeaderChanged {
         vault_header: VaultHeaderDto,

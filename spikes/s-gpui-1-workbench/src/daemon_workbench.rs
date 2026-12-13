@@ -20,10 +20,12 @@ use crate::corpus::{BlockId, BlockRecord, BlockViewMode};
 use crate::editor_pool::{DEFAULT_EDITOR_LRU_CAPACITY, EditorPool};
 use crate::markdown::{MarkdownSecurityAudit, build_safe_markdown_view};
 use crate::mermaid::MermaidTextureCache;
+use crate::platform_shell::{DesktopPlatformPolicy, LifecycleDecision, evaluate_window_close};
 use crate::plugin_view::render_declarative_plugin_result;
 use crate::protocol::{
-    BlockDto, BootstrapResponse, CreateBlockRequest, LocalWsFrame, PatchBlockRequest,
-    PutVaultHeaderRequest, ResolveBlockRequest, VaultHeaderDto,
+    BlockDto, BootstrapResponse, ClipListResponse, CreateBlockRequest, HistoryEntryDto,
+    LocalWsFrame, PatchBlockRequest, PutVaultHeaderRequest, ResolveBlockRequest, TrashItemDto,
+    VaultHeaderDto,
 };
 use crate::sync_engine::{
     ConflictState, ConnectionGen, ExitGuard, SaveDispatch, SyncEffect, SyncEngine,
@@ -32,6 +34,10 @@ use crate::tier2_plugin_host::{Tier2PluginOutcome, Tier2PluginRequest, Tier2Plug
 use crate::transport::{LocalDaemonClient, TransportError};
 use crate::vault_runtime::{
     AtomicLockOutcome, VaultRuntime, extract_existing_key_material,
+};
+use crate::workbench_panels::{
+    ActiveDrawer, ClipboardDrawerState, HistoryPanelState, SpaceDevicePanelState, TrashPanelState,
+    render_active_drawer,
 };
 
 enum BgCommand {
@@ -84,6 +90,17 @@ enum BgCommand {
         content: Zeroizing<String>,
         lang: String,
     },
+    LoadClipboard {
+        before_id: Option<String>,
+        kind: Option<String>,
+        query: Option<String>,
+        append: bool,
+    },
+    LoadBlockHistory {
+        block_id: String,
+        is_locked: bool,
+    },
+    LoadTrash,
     Shutdown,
 }
 
@@ -139,6 +156,18 @@ enum BgEvent {
         block_id: String,
         plugin_id: String,
         message: String,
+    },
+    ClipboardPageOk {
+        page: ClipListResponse,
+        append: bool,
+    },
+    BlockHistoryOk {
+        block_id: String,
+        is_locked: bool,
+        entries: Vec<HistoryEntryDto>,
+    },
+    TrashListOk {
+        items: Vec<TrashItemDto>,
     },
     MismatchLatestBlock {
         conn_gen: ConnectionGen,
@@ -564,6 +593,74 @@ impl BgBridge {
                                     }
                                 });
                             }
+                            BgCommand::LoadClipboard {
+                                before_id,
+                                kind,
+                                query,
+                                append,
+                            } => {
+                                let c = client.clone();
+                                let tx = evt_tx.clone();
+                                tokio::spawn(async move {
+                                    match c
+                                        .list_clips(
+                                            Some(50),
+                                            before_id.as_deref(),
+                                            kind.as_deref(),
+                                            query.as_deref(),
+                                        )
+                                        .await
+                                    {
+                                        Ok(page) => {
+                                            let _ = tx.send(BgEvent::ClipboardPageOk { page, append });
+                                        }
+                                        Err(err) => {
+                                            let _ = tx.send(BgEvent::StatusNotice(format!(
+                                                "拉取剪贴板失败：{err}"
+                                            )));
+                                        }
+                                    }
+                                });
+                            }
+                            BgCommand::LoadBlockHistory {
+                                block_id,
+                                is_locked,
+                            } => {
+                                let c = client.clone();
+                                let tx = evt_tx.clone();
+                                tokio::spawn(async move {
+                                    match c.block_history(&block_id, Some(50)).await {
+                                        Ok(entries) => {
+                                            let _ = tx.send(BgEvent::BlockHistoryOk {
+                                                block_id,
+                                                is_locked,
+                                                entries,
+                                            });
+                                        }
+                                        Err(err) => {
+                                            let _ = tx.send(BgEvent::StatusNotice(format!(
+                                                "拉取块历史失败：{err}"
+                                            )));
+                                        }
+                                    }
+                                });
+                            }
+                            BgCommand::LoadTrash => {
+                                let c = client.clone();
+                                let tx = evt_tx.clone();
+                                tokio::spawn(async move {
+                                    match c.list_trash().await {
+                                        Ok(items) => {
+                                            let _ = tx.send(BgEvent::TrashListOk { items });
+                                        }
+                                        Err(err) => {
+                                            let _ = tx.send(BgEvent::StatusNotice(format!(
+                                                "拉取回收站失败：{err}"
+                                            )));
+                                        }
+                                    }
+                                });
+                            }
                         }
                     }
                 });
@@ -600,6 +697,12 @@ pub struct DaemonWorkbenchView {
     alert_banner: Option<SharedString>,
     status_note: SharedString,
     search_hits: Vec<String>,
+    active_drawer: ActiveDrawer,
+    clipboard_drawer: ClipboardDrawerState,
+    history_panel: HistoryPanelState,
+    trash_panel: TrashPanelState,
+    devices_panel: SpaceDevicePanelState,
+    platform_policy: DesktopPlatformPolicy,
     id_map: HashMap<String, BlockId>,
     reverse_id_map: HashMap<BlockId, String>,
     next_local_id: u64,
@@ -648,6 +751,12 @@ impl DaemonWorkbenchView {
             alert_banner: None,
             status_note: SharedString::from("正在经 IPC 连接本机 Daemon..."),
             search_hits: Vec::new(),
+            active_drawer: ActiveDrawer::None,
+            clipboard_drawer: ClipboardDrawerState::default(),
+            history_panel: HistoryPanelState::default(),
+            trash_panel: TrashPanelState::default(),
+            devices_panel: SpaceDevicePanelState::default(),
+            platform_policy: DesktopPlatformPolicy::detect_current(),
             id_map: HashMap::new(),
             reverse_id_map: HashMap::new(),
             next_local_id: 1,
@@ -668,6 +777,96 @@ impl DaemonWorkbenchView {
 
     pub fn vault_runtime(&self) -> &VaultRuntime {
         &self.vault
+    }
+
+    pub fn platform_policy(&self) -> &DesktopPlatformPolicy {
+        &self.platform_policy
+    }
+
+    pub fn active_drawer(&self) -> ActiveDrawer {
+        self.active_drawer
+    }
+
+    pub fn clipboard_drawer(&self) -> &ClipboardDrawerState {
+        &self.clipboard_drawer
+    }
+
+    pub fn clipboard_drawer_mut(&mut self) -> &mut ClipboardDrawerState {
+        &mut self.clipboard_drawer
+    }
+
+    pub fn history_panel(&self) -> &HistoryPanelState {
+        &self.history_panel
+    }
+
+    pub fn history_panel_mut(&mut self) -> &mut HistoryPanelState {
+        &mut self.history_panel
+    }
+
+    pub fn trash_panel(&self) -> &TrashPanelState {
+        &self.trash_panel
+    }
+
+    pub fn trash_panel_mut(&mut self) -> &mut TrashPanelState {
+        &mut self.trash_panel
+    }
+
+    pub fn devices_panel(&self) -> &SpaceDevicePanelState {
+        &self.devices_panel
+    }
+
+    pub fn devices_panel_mut(&mut self) -> &mut SpaceDevicePanelState {
+        &mut self.devices_panel
+    }
+
+    pub fn open_drawer(&mut self, drawer: ActiveDrawer, cx: &mut Context<Self>) {
+        self.active_drawer = if self.active_drawer == drawer {
+            ActiveDrawer::None
+        } else {
+            drawer
+        };
+        match self.active_drawer {
+            ActiveDrawer::Clipboard => {
+                self.bridge.send(BgCommand::LoadClipboard {
+                    before_id: None,
+                    kind: self.clipboard_drawer.filter_kind.clone(),
+                    query: (!self.clipboard_drawer.search_query.is_empty())
+                        .then(|| self.clipboard_drawer.search_query.clone()),
+                    append: false,
+                });
+            }
+            ActiveDrawer::History => {
+                if let Some(bid) = self.focused_block_id.clone() {
+                    let is_locked = self.sync.block(&bid).map(|b| b.is_locked()).unwrap_or(false);
+                    self.bridge.send(BgCommand::LoadBlockHistory {
+                        block_id: bid,
+                        is_locked,
+                    });
+                }
+            }
+            ActiveDrawer::Trash => {
+                self.bridge.send(BgCommand::LoadTrash);
+            }
+            ActiveDrawer::DevicesAndSpace | ActiveDrawer::None => {}
+        }
+        cx.notify();
+    }
+
+    /// Evaluate window hide vs. process quit lifecycle transition (`docs/gpui-desktop.md`).
+    pub fn handle_window_close_request(
+        &mut self,
+        quit_requested: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> LifecycleDecision {
+        if !quit_requested {
+            self.flush_dirty_blocks();
+            if !self.vault.is_locked() {
+                let _ = self.hide_or_lock_atomic(window, cx);
+            }
+            return LifecycleDecision::HideWindowAndKeepResident;
+        }
+        evaluate_window_close(true, self.exit_guard())
     }
 
     pub fn exit_guard(&self) -> ExitGuard {
@@ -873,6 +1072,8 @@ impl DaemonWorkbenchView {
             self.view_modes.remove(&bid);
         }
         self.search_hits.clear();
+        self.history_panel.scrub_if_locked_block();
+        self.devices_panel.clear_sensitive();
         let _ = self.mermaid_cache.evict_all(Some(window), cx);
 
         // Step ④: Async commit of already-sealed ciphertexts to Daemon.
@@ -1038,6 +1239,7 @@ impl DaemonWorkbenchView {
         self.vault.contains_canary_in_reachable_state(canary)
             || self.sync.contains_canary_in_reachable_state(canary)
             || self.editor_pool.contains_canary(canary, cx)
+            || self.history_panel.contains_canary(canary)
             || self.search_hits.iter().any(|h| h.contains(canary))
             || self.status_note.as_str().contains(canary)
             || self
@@ -1273,6 +1475,21 @@ impl DaemonWorkbenchView {
                         "Tier 2 插件 {plugin_id} ({block_id}) 执行失败：{message}"
                     ));
                 }
+            }
+            BgEvent::ClipboardPageOk { page, append } => {
+                self.clipboard_drawer.apply_page(page, append);
+            }
+            BgEvent::BlockHistoryOk {
+                block_id,
+                is_locked,
+                entries,
+            } => {
+                self.history_panel.block_id = Some(block_id);
+                self.history_panel.is_locked_block = is_locked;
+                self.history_panel.entries = entries;
+            }
+            BgEvent::TrashListOk { items } => {
+                self.trash_panel.items = items;
             }
             BgEvent::ResolveOk { conn_gen, resolved } => {
                 let id = resolved.id.clone();
@@ -1881,7 +2098,7 @@ impl Render for DaemonWorkbenchView {
                             .text_sm()
                             .font_weight(gpui_kit::FontWeight::SEMIBOLD)
                             .text_color(rgb(0x0f172a))
-                            .child("my-note GPUI 阶段 C · 保险库与 Tier 2 插件"),
+                            .child("my-note GPUI 全工作台"),
                     )
                     .children(buffers.into_iter().enumerate().map(|(ix, buf)| {
                         let is_active = active_buf.as_deref() == Some(buf.id.as_str());
@@ -1904,6 +2121,38 @@ impl Render for DaemonWorkbenchView {
                             .label("新建块")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.create_new_block(cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("drawer-clip")
+                            .ghost()
+                            .label("剪贴板")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.open_drawer(ActiveDrawer::Clipboard, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("drawer-history")
+                            .ghost()
+                            .label("历史")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.open_drawer(ActiveDrawer::History, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("drawer-trash")
+                            .ghost()
+                            .label("回收站")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.open_drawer(ActiveDrawer::Trash, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("drawer-devices")
+                            .ghost()
+                            .label("设备/空间")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.open_drawer(ActiveDrawer::DevicesAndSpace, cx);
                             })),
                     )
                     .child(
@@ -2022,10 +2271,21 @@ impl Render for DaemonWorkbenchView {
                 exit_label
             ));
 
+        let mut workspace = div().flex_1().w_full().flex().min_h_0().child(list);
+        if let Some(drawer) = render_active_drawer(
+            self.active_drawer,
+            &self.clipboard_drawer,
+            &self.history_panel,
+            &self.trash_panel,
+            &self.devices_panel,
+        ) {
+            workspace = workspace.child(drawer);
+        }
+
         // Keep ScrollStrategy imported for future jump-to-block focus calls.
         let _ = ScrollStrategy::Nearest;
 
-        root.child(list).child(status_bar)
+        root.child(workspace).child(status_bar)
     }
 }
 
