@@ -12,14 +12,18 @@ permissions:
 jobs:
   immutable-verifier-guard:
     name: Enforce Immutable Verifier Rule (evals/)
-    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
+      - name: Skip PR-only evals/ diff check on push events
+        if: github.event_name != 'pull_request'
+        run: echo "Non-PR event (${{ github.event_name }}); evals/ PR diff guard passes without skipping downstream CI jobs."
       - uses: actions/checkout@v4
+        if: github.event_name == 'pull_request'
         with:
           fetch-depth: 0
       - name: Check evals/ modification rules
+        if: github.event_name == 'pull_request'
         shell: bash
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
@@ -44,7 +48,6 @@ jobs:
   web-checks:
     name: WASM + Desktop Web UI + Mobile Read-Only PWA
     needs: [immutable-verifier-guard]
-    if: always() && (github.event_name != 'pull_request' || needs.immutable-verifier-guard.result == 'success')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
