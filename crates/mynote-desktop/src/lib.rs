@@ -2,7 +2,7 @@ pub mod bench;
 pub mod corpus;
 pub mod daemon_workbench;
 pub mod editor_pool;
-pub mod local_ipc_client;
+pub use mynote_ipc_client as local_ipc_client;
 pub mod markdown;
 pub mod mermaid;
 pub mod platform_shell;

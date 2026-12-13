@@ -3,7 +3,7 @@ import ael.ref
 import ael.impl
 
 # ==============================================================================
-# 1. Components & Dependency Topology (13 Components, Zero Cycles)
+# 1. Components & Dependency Topology (15 Components, Zero Cycles)
 # ==============================================================================
 
 ael.Component("core") {
@@ -16,7 +16,9 @@ ael.Component("core") {
     ]
     forbids = [
         ael.Forbid(ref.component("store")) { reason = "mynote-core must compile to wasm32-unknown-unknown without SQLite or OS credential dependencies." }
+        ael.Forbid(ref.component("ipc_client")) { reason = "Pure Sans-I/O kernel has zero OS socket or pipe transport dependencies." }
         ael.Forbid(ref.component("cli_daemon")) { reason = "Domain kernel never imports CLI, HTTP, IPC, or subprocess hosts." }
+        ael.Forbid(ref.component("desktop_gpui")) { reason = "Domain kernel never depends on native GUI crates." }
         ael.Forbid(ref.component("wasm_bridge")) { reason = "wasm-bindgen wrappers sit above the pure Rust domain kernel." }
         ael.Forbid(ref.component("web_shared")) { reason = "Rust domain kernel has no TypeScript dependencies." }
         ael.Forbid(ref.component("plugin_worker_sandbox")) { reason = "Rust domain kernel is independent of browser Worker harnesses." }
@@ -45,6 +47,38 @@ impl.Bind(ref.component("core")) {
         impl.symbol("KeyTableState")
         impl.symbol("MobileReadState")
         impl.symbol("PluginManifestV1")
+        impl.symbol("VaultSession")
+    ]
+}
+
+ael.Component("ipc_client") {
+    runtime = "in_process_rust_ipc_client"
+    title = "Minimal storage-free LocalIpc client (Ping & OpenTicket)"
+    statement = "Minimal cross-platform LocalIpc client shared by mynote-cli and mynote-desktop providing deterministic 0600 UDS / Windows Named Pipe resolution, strict SEC-05 ticket URL validation, and Ping / OpenTicket calls without storage or server dependencies."
+    uses = [
+        ael.Use(ref.component("core")) { purpose = "Share core error and domain invariants without pulling storage or runtime servers." }
+    ]
+    forbids = [
+        ael.Forbid(ref.component("store")) { reason = "Minimal IPC client must never link SQLite, LocalStore, or OS credential stores." }
+        ael.Forbid(ref.component("cli_daemon")) { reason = "Client transport sits below the CLI and daemon server." }
+        ael.Forbid(ref.component("desktop_gpui")) { reason = "Minimal IPC client carries zero GUI dependencies." }
+        ael.Forbid(ref.component("wasm_bridge")) { reason = "Native IPC transport never links wasm-bindgen bindings." }
+        ael.Forbid(ref.component("desktop_web")) { reason = "Rust IPC client never depends on web assets." }
+        ael.Forbid(ref.component("mobile_pwa")) { reason = "Native IPC client never depends on Mobile PWA code." }
+        ael.Forbid(ref.component("cloud_relay")) { reason = "Local IPC client stays independent of Cloudflare Worker modules." }
+    ]
+    preserves = [
+        ref.invariant("localhost_sec05_and_local_ipc_isolation")
+    ]
+}
+impl.Bind(ref.component("ipc_client")) {
+    owns = [impl.glob("crates/mynote-ipc-client/**")]
+    code = [
+        impl.symbol("socket_path_for")
+        impl.symbol("pipe_name_for")
+        impl.symbol("ValidatedTicketUrl")
+        impl.symbol("ping")
+        impl.symbol("open_ticket")
     ]
 }
 
@@ -57,6 +91,7 @@ ael.Component("store") {
     ]
     forbids = [
         ael.Forbid(ref.component("cli_daemon")) { reason = "Storage layer sits below CLI dispatch, localhost HTTP handlers, and IPC servers." }
+        ael.Forbid(ref.component("desktop_gpui")) { reason = "Storage layer never links GUI crates and mynote-desktop must never open SQLite directly." }
         ael.Forbid(ref.component("wasm_bridge")) { reason = "Native desktop storage never links wasm-bindgen bindings." }
         ael.Forbid(ref.component("desktop_web")) { reason = "Rust storage never depends on frontend bundles." }
         ael.Forbid(ref.component("mobile_pwa")) { reason = "Desktop SQLite storage never depends on Mobile PWA code." }
@@ -94,9 +129,11 @@ ael.Component("cli_daemon") {
     ]
     uses = [
         ael.Use(ref.component("core")) { purpose = "Run Sans-I/O sync steps, formatters, SemVer checks, and plugin manifest/result validators." }
+        ael.Use(ref.component("ipc_client")) { purpose = "Reuse canonical UDS and Windows Named Pipe path resolution without duplication." }
         ael.Use(ref.component("store")) { purpose = "Execute serialized single-writer SQLite mutations, FTS queries, backups, and OS credential operations." }
     ]
     forbids = [
+        ael.Forbid(ref.component("desktop_gpui")) { reason = "Headless CLI and resident Daemon stay permanently isolated in a separate process with zero GUI dependencies and zero VKEK exposure." }
         ael.Forbid(ref.component("wasm_bridge")) { reason = "Daemon never embeds WasmVaultSession or holds Tier 2 VKEK in native process memory." }
         ael.Forbid(ref.component("desktop_web")) { reason = "Daemon embeds built static assets only and never imports TypeScript sources." }
         ael.Forbid(ref.component("mobile_pwa")) { reason = "Desktop binary never depends on Mobile PWA sources." }
@@ -123,6 +160,45 @@ impl.Bind(ref.component("cli_daemon")) {
     ]
 }
 
+ael.Component("desktop_gpui") {
+    runtime = "native_gpui_desktop_process"
+    title = "Native GPUI desktop workbench with process-isolated Vault and Tier 2 wasmi sandbox"
+    statement = "Dedicated native GPUI desktop binary physically isolated from the headless CLI/Daemon process, connecting strictly over LocalIpc + SEC-05 localhost HTTP/WS, sharing mynote-core VaultSession and in-memory Layer 1 formatting, enforcing the 4-step synchronous hide/lock atomic sequence, and executing Tier 2 WASM plugins on a dedicated zero-import <=16 MiB wasmi thread."
+    consumes = [
+        ref.interface("local_daemon_http_ws_ipc")
+        ref.interface("core_wasm_plugin_abi")
+    ]
+    uses = [
+        ael.Use(ref.component("core")) { purpose = "Reuse Sans-I/O VaultSession, Layer 1 formatting, clipboard MIME whitelist, and PluginResult contracts." }
+        ael.Use(ref.component("ipc_client")) { purpose = "Perform Ping and OpenTicket handshakes without linking daemon server or storage code." }
+    ]
+    forbids = [
+        ael.Forbid(ref.component("store")) { reason = "mynote-desktop must never open SQLite directly or share address space with LocalStore." }
+        ael.Forbid(ref.component("cli_daemon")) { reason = "mynote-desktop stays permanently isolated from Daemon HTTP server and exec plugin host." }
+        ael.Forbid(ref.component("wasm_bridge")) { reason = "Native GPUI binary uses mynote-core directly rather than browser wasm-bindgen wrappers." }
+        ael.Forbid(ref.component("desktop_web")) { reason = "Native GPUI workbench has zero TypeScript or CodeMirror dependencies." }
+        ael.Forbid(ref.component("mobile_pwa")) { reason = "Native desktop workbench stays independent of Mobile PWA bundles." }
+        ael.Forbid(ref.component("cloud_relay")) { reason = "Desktop UI communicates exclusively with local Daemon and never starts a second cloud sync loop." }
+        ael.Forbid(ref.component("wasm_plugins")) { reason = "Desktop client fetches verified .wasm bytes from Daemon and runs them inside bounded wasmi rather than linking guest crates." }
+        ael.Forbid(ref.component("exec_plugins")) { reason = "Desktop client never executes external OS subprocess plugins." }
+    ]
+    preserves = [
+        ref.invariant("daemon_zero_tier2_plaintext")
+        ref.invariant("localhost_sec05_and_local_ipc_isolation")
+        ref.invariant("zero_import_wasm_and_tier2_exec_ban")
+    ]
+}
+impl.Bind(ref.component("desktop_gpui")) {
+    owns = [impl.glob("crates/mynote-desktop/**")]
+    code = [
+        impl.symbol("DaemonWorkbenchView")
+        impl.symbol("VaultRuntime")
+        impl.symbol("Tier2PluginWorker")
+        impl.symbol("SyncEngine")
+        impl.symbol("DesktopPlatformPolicy")
+    ]
+}
+
 ael.Component("wasm_bridge") {
     runtime = "wasm32_bindgen_linear_memory"
     title = "Opaque Rust WASM cryptographic and sync boundary"
@@ -134,6 +210,7 @@ ael.Component("wasm_bridge") {
     forbids = [
         ael.Forbid(ref.component("store")) { reason = "Browser WASM cannot link native rusqlite or OS credential APIs." }
         ael.Forbid(ref.component("cli_daemon")) { reason = "Browser WASM cannot link native daemon or subprocess code." }
+        ael.Forbid(ref.component("desktop_gpui")) { reason = "Browser WASM cannot link native GPUI desktop crates." }
         ael.Forbid(ref.component("cloud_relay")) { reason = "Browser WASM stays independent of Worker runtime code." }
         ael.Forbid(ref.component("wasm_plugins")) { reason = "Host crypto WASM never links guest plugin crates." }
     ]
@@ -872,10 +949,11 @@ impl.Bind(ref.invariant("epoch_union_and_pull_only_watermark")) {
 ael.Invariant("daemon_zero_tier2_plaintext") {
     category = "security"
     title = "Zero VKEK or Tier 2 plaintext in daemon, SQLite, FTS5, mirror, or external processes (SEC-03)"
-    statement = "Resident daemon and SQLite store never hold VKEK or unlocked Tier 2 plaintext; unlocked Vault blocks format strictly in-memory via WASM Layer 1 and run Tier 2 WASM plugins exclusively inside the dedicated browser Web Worker."
+    statement = "Resident daemon and SQLite store never hold VKEK or unlocked Tier 2 plaintext; unlocked Vault blocks format strictly in-memory inside the client process (mynote-desktop or browser WASM Layer 1) and run Tier 2 WASM plugins exclusively inside the dedicated client-side zero-import wasmi thread or browser Web Worker."
     scope = [
         ref.component("store")
         ref.component("cli_daemon")
+        ref.component("desktop_gpui")
         ref.component("wasm_bridge")
         ref.component("plugin_worker_sandbox")
         ref.component("desktop_web")
@@ -885,6 +963,7 @@ impl.Bind(ref.invariant("daemon_zero_tier2_plaintext")) {
     verified_by = [
         impl.symbol("locked_block_has_zero_plaintext_in_fts_and_mirror_and_multi_leaf_merge_works")
         impl.symbol("wasm_vault_session_roundtrip_passwd_recovery_and_zeroize")
+        impl.file("crates/mynote-desktop/tests/stage_c.rs")
         impl.file("tests/e2e/test_m2_sec03_desktop_chromium.py")
     ]
 }
@@ -907,12 +986,13 @@ ael.Invariant("localhost_sec05_and_local_ipc_isolation") {
     category = "security"
     title = "SEC-05 sole localhost:<port> origin guard and owner-only LocalIpc (SEC-WIN-PIPE)"
     statement = "Daemon HTTP/WS accepts only Host localhost:<port> (rejecting 127.0.0.1 and [::1]), strict Origin, and single-use UDS/pipe ticket session cookies; LocalIpc enforces 0600 UDS or Windows first_pipe_instance + Owner-only SDDL + reject_remote_clients."
-    scope = [ref.component("cli_daemon")]
+    scope = [ref.component("cli_daemon"), ref.component("ipc_client"), ref.component("desktop_gpui")]
 }
 impl.Bind(ref.invariant("localhost_sec05_and_local_ipc_isolation")) {
     verified_by = [
         impl.file("crates/mynote-cli/tests/daemon_and_sync.rs")
         impl.file("crates/mynote-cli/tests/sec_win_pipe.rs")
+        impl.file("crates/mynote-desktop/tests/stage_b.rs")
     ]
 }
 
@@ -955,10 +1035,11 @@ impl.Bind(ref.invariant("clipboard_physical_isolation")) {
 ael.Invariant("zero_import_wasm_and_tier2_exec_ban") {
     category = "security"
     title = "Zero-import WASM dual-host verification, locked-block exec refusal, and no cloud plugin sync (SEC-10)"
-    statement = "Both wasmi and browser Web Worker reject WASM modules with any import and cap memory at 16 MiB; PluginRuntime::Exec cannot represent tier2_capable=true and returns 423/exit 5 with 0 spawns on locked blocks; .bat/.cmd launchers and cloud-synced executable plugins are forbidden."
+    statement = "Both wasmi (daemon Tier 1 and desktop_gpui dedicated Tier 2 thread) and browser Web Worker reject WASM modules with any import and cap memory at 16 MiB; PluginRuntime::Exec cannot represent tier2_capable=true and returns 423/exit 5 with 0 spawns on locked blocks; .bat/.cmd launchers and cloud-synced executable plugins are forbidden."
     scope = [
         ref.component("core")
         ref.component("cli_daemon")
+        ref.component("desktop_gpui")
         ref.component("plugin_worker_sandbox")
         ref.component("wasm_plugins")
         ref.component("exec_plugins")
@@ -970,6 +1051,7 @@ impl.Bind(ref.invariant("zero_import_wasm_and_tier2_exec_ban")) {
         impl.symbol("path_traversal_absolute_paths_and_batch_scripts_are_rejected")
         impl.file("crates/mynote-cli/tests/m5_p2_wasm_plugins.rs")
         impl.file("crates/mynote-cli/tests/m5_p4_exec_and_reactor.rs")
+        impl.file("crates/mynote-desktop/tests/stage_c.rs")
         impl.file("tests/e2e/test_m5_sec10_plugins.py")
     ]
 }
@@ -1106,4 +1188,15 @@ ael.Decision("d11_controlled_accountless_multitenancy") {
         "space_first_r2_prefix_or_8d_clip_rule" = "Placing space_id before R2 category breaks shared static lifecycle prefixes, and shortening clip orphan cleanup to 8d silently deletes primary-space 30d blobs (F-MT-05)."
     }
     governs = [ref.component("core"), ref.component("store"), ref.component("cloud_relay"), ref.component("cloud_admin")]
+}
+
+ael.Decision("d14_gpui_desktop_two_process_isolation_and_parallel_rollout") {
+    title = "Two-process GPUI desktop workbench with shared core VaultSession and parallel --web fallback (D14)"
+    statement = "mynote-desktop runs as an independent native GPUI binary physically isolated from the headless mynote CLI/Daemon process, sharing mynote-core::vault::VaultSession and mynote-ipc-client, executing the 4-step synchronous hide/lock atomic sequence and dedicated-thread zero-import wasmi Tier 2 plugins; mynote open defaults to mynote-desktop while retaining mynote open --web during the parallel observation release cycle."
+    rationale = "Eliminates WebContent browser memory overhead and unifies macOS/Windows/Linux desktop UX without merging GUI dependencies into the headless CLI, without exposing VKEK to Daemon/exec hosts, and without impacting Mobile Read-Only PWA."
+    rejected_alternatives = {
+        "merge_gui_into_cli_single_binary" = "Merging GPUI into mynote-cli would pull graphics toolchains into headless CLI installs and place unlocked VKEK in the same address space as SQLite and exec plugin parents."
+        "delete_desktop_web_before_observation_cycle" = "Removing desktop_web and EmbeddedWebAssets before one stable parallel release cycle removes the zero-migration mynote open --web fallback path."
+    }
+    governs = [ref.component("core"), ref.component("ipc_client"), ref.component("cli_daemon"), ref.component("desktop_gpui")]
 }

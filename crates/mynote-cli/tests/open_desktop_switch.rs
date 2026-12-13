@@ -1,0 +1,156 @@
+use mynote_cli::daemon::{start_daemon, DaemonConfig};
+use std::fs;
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+
+fn temp_dir(tag: &str) -> PathBuf {
+    let id = NEXT_ID.fetch_add(1, Ordering::SeqCst);
+    let p = PathBuf::from("/tmp").join(format!("mn-open-{tag}-{}-{id}", std::process::id()));
+    let _ = fs::remove_dir_all(&p);
+    fs::create_dir_all(&p).unwrap();
+    p
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn mynote_open_defaults_to_mynote_desktop_and_supports_explicit_web_fallback() {
+    let data_dir = temp_dir("switch");
+    let home = data_dir.join("home");
+    fs::create_dir_all(&home).unwrap();
+
+    let daemon = start_daemon(DaemonConfig {
+        data_dir: data_dir.clone(),
+        port: 0,
+        enable_cloud_sync: false,
+    })
+    .await
+    .expect("start isolated daemon");
+
+    let mynote_bin = env!("CARGO_BIN_EXE_mynote");
+
+    // Create a cross-platform stub launcher recording invocation arguments.
+    let stamp_file = data_dir.join("launched_args.txt");
+    #[cfg(unix)]
+    let stub_bin = {
+        use std::os::unix::fs::PermissionsExt;
+        let p = data_dir.join("fake-mynote-desktop.sh");
+        fs::write(
+            &p,
+            format!("#!/bin/sh\nprintf '%s\n' \"$@\" > \"{}\"\n", stamp_file.display()),
+        )
+        .unwrap();
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+        p
+    };
+    #[cfg(windows)]
+    let stub_bin = {
+        let p = data_dir.join("fake-mynote-desktop.cmd");
+        fs::write(&p, format!("@echo %* > \"{}\"\r\n", stamp_file.display())).unwrap();
+        p
+    };
+
+    // 1. Default `mynote open --json` reports `mode = "desktop"` when desktop binary is present.
+    let out_json = Command::new(mynote_bin)
+        .args(["open", "--json"])
+        .env("MYNOTE_DATA_DIR", &data_dir)
+        .env("MYNOTE_DESKTOP_BIN", &stub_bin)
+        .env("MYNOTE_KEYCHAIN", "file")
+        .env("HOME", &home)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .unwrap();
+    assert!(
+        out_json.status.success(),
+        "mynote open --json failed: {}",
+        String::from_utf8_lossy(&out_json.stderr)
+    );
+    let parsed: serde_json::Value = serde_json::from_slice(&out_json.stdout).unwrap();
+    assert_eq!(parsed["ok"], true);
+    assert_eq!(parsed["data"]["status"], "opened");
+    assert_eq!(parsed["data"]["mode"], "desktop");
+    assert_eq!(parsed["data"]["port"], daemon.port);
+    assert!(parsed["data"]["url"].as_str().unwrap().starts_with(&format!(
+        "http://localhost:{}/v1/local/auth/exchange?ticket=",
+        daemon.port
+    )));
+
+    // 2. Default `mynote open` (Human mode) spawns `mynote-desktop --daemon-dir <dir> --activate`.
+    let out_human = Command::new(mynote_bin)
+        .args(["open"])
+        .env("MYNOTE_DATA_DIR", &data_dir)
+        .env("MYNOTE_DESKTOP_BIN", &stub_bin)
+        .env("MYNOTE_KEYCHAIN", "file")
+        .env("HOME", &home)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .unwrap();
+    assert!(
+        out_human.status.success(),
+        "mynote open human failed: {}",
+        String::from_utf8_lossy(&out_human.stderr)
+    );
+    // Wait briefly for detached child script to finish writing stamp file.
+    for _ in 0..40 {
+        if stamp_file.is_file() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let recorded = fs::read_to_string(&stamp_file).expect("desktop binary stub was spawned");
+    assert!(
+        recorded.contains("--daemon-dir"),
+        "missing --daemon-dir in {recorded:?}"
+    );
+    assert!(
+        recorded.contains(&data_dir.display().to_string()),
+        "missing data_dir in {recorded:?}"
+    );
+    assert!(
+        recorded.contains("--activate"),
+        "missing --activate in {recorded:?}"
+    );
+
+    // 3. Explicit `mynote open --web` MUST bypass `mynote-desktop` and report `mode = "web"`.
+    let _ = fs::remove_file(&stamp_file);
+    let out_web = Command::new(mynote_bin)
+        .args(["open", "--web", "--json"])
+        .env("MYNOTE_DATA_DIR", &data_dir)
+        .env("MYNOTE_DESKTOP_BIN", &stub_bin)
+        .env("MYNOTE_NO_BROWSER", "1")
+        .env("MYNOTE_KEYCHAIN", "file")
+        .env("HOME", &home)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .unwrap();
+    assert!(out_web.status.success());
+    let parsed_web: serde_json::Value = serde_json::from_slice(&out_web.stdout).unwrap();
+    assert_eq!(parsed_web["data"]["mode"], "web");
+    assert!(parsed_web["data"]["desktop_bin"].is_null());
+    assert!(!stamp_file.exists(), "--web must NEVER spawn desktop binary");
+
+    // 4. When desktop binary is unavailable, `mynote open --json` degrades cleanly to `web_fallback`.
+    let missing_bin = data_dir.join("does-not-exist-desktop");
+    let out_fb = Command::new(mynote_bin)
+        .args(["open", "--json"])
+        .env("MYNOTE_DATA_DIR", &data_dir)
+        .env("MYNOTE_DESKTOP_BIN", &missing_bin)
+        .env("MYNOTE_NO_BROWSER", "1")
+        .env("MYNOTE_KEYCHAIN", "file")
+        .env("HOME", &home)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .unwrap();
+    assert!(out_fb.status.success());
+    let parsed_fb: serde_json::Value = serde_json::from_slice(&out_fb.stdout).unwrap();
+    assert_eq!(parsed_fb["data"]["mode"], "web_fallback");
+
+    daemon.shutdown();
+    let _ = fs::remove_dir_all(&data_dir);
+}

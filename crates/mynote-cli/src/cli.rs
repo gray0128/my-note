@@ -148,8 +148,8 @@ pub enum Commands {
     /// Run the local desktop HTTP/WS/UDS daemon with embedded Web UI and background sync
     Daemon(DaemonArgs),
 
-    /// Open the local desktop UI
-    Open,
+    /// Open the local desktop UI (native GPUI workbench by default; pass `--web` for browser fallback)
+    Open(OpenArgs),
 
     /// Inspect CLI, running daemon, and cloud relay version status
     Version,
@@ -159,6 +159,13 @@ pub enum Commands {
         /// Topic name (agent, formatting, conflict, locking, upgrade) or subcommand name
         topic: Option<String>,
     },
+}
+
+#[derive(Debug, Default, Args)]
+pub struct OpenArgs {
+    /// Open the legacy localhost browser Web UI instead of the native GPUI desktop client
+    #[arg(long)]
+    pub web: bool,
 }
 
 #[derive(Debug, Args)]

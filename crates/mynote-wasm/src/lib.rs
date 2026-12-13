@@ -20,8 +20,8 @@ use mynote_core::clip::{
 };
 #[cfg(feature = "pwa")]
 use mynote_core::crypto::{
-    decrypt_mnb1, decrypt_mnr1, decrypt_mns1, decrypt_pairing_ticket, peek_envelope_kid,
-    MAGIC_MNR1, MAGIC_MNS1,
+    decrypt_mnb1, decrypt_mnr1, decrypt_mns1, decrypt_pairing_ticket, peek_envelope_kid, MAGIC_MNR1,
+    MAGIC_MNS1,
 };
 use mynote_core::error::CoreError;
 pub use mynote_core::error::ErrorCode;
@@ -36,12 +36,12 @@ use mynote_core::model::{BlockState, KeyRecordRow, LeafBody, ShredMarkRow};
 use mynote_core::snapshot::{decode_mnp1, MobileReadState, SnapshotLeafBody};
 #[cfg(feature = "pwa")]
 use mynote_core::sync::RemoteEnvelopeRow;
+use mynote_core::vault::VaultSession;
 #[cfg(feature = "desktop")]
 use mynote_core::vault::{
     detect_secret_pattern as core_detect_secret, NewOrRekeyEntropy, Tier2SealedOp, UpdateEntropy,
     VaultHeaderInitEntropy,
 };
-use mynote_core::vault::VaultSession;
 #[cfg(any(feature = "desktop", feature = "pwa"))]
 use serde::Deserialize;
 #[cfg(feature = "pwa")]
@@ -209,16 +209,14 @@ impl From<Tier2SealedOp> for Tier2EncryptedOp {
 impl WasmVaultSession {
     /// Native-testable unlock with passphrase.
     pub fn unlock_passphrase_inner(passphrase: &str, vault_header_bytes: &[u8]) -> Result<Self, CoreError> {
-        let session =
-            VaultSession::from_passphrase_header_bytes(passphrase.as_bytes(), vault_header_bytes)?;
+        let session = VaultSession::from_passphrase_header_bytes(passphrase.as_bytes(), vault_header_bytes)?;
         Ok(Self { session })
     }
 
     /// Native-testable unlock with 24-word unified recovery bundle (desktop only).
     #[cfg(feature = "desktop")]
     pub fn unlock_recovery_inner(recovery_words: &str, vault_header_bytes: &[u8]) -> Result<Self, CoreError> {
-        let session =
-            VaultSession::from_recovery_words_header_bytes(recovery_words, vault_header_bytes)?;
+        let session = VaultSession::from_recovery_words_header_bytes(recovery_words, vault_header_bytes)?;
         Ok(Self { session })
     }
 
@@ -311,7 +309,9 @@ impl WasmVaultSession {
             Some(bid) if require_existing_block_id => {
                 self.session.rekey_block(bid, content, now_ms(), entropy)?
             }
-            other => self.session.encrypt_new_block(other, content, now_ms(), entropy)?,
+            other => self
+                .session
+                .encrypt_new_block(other, content, now_ms(), entropy)?,
         };
         Ok(sealed.into())
     }
@@ -366,9 +366,7 @@ impl WasmVaultSession {
         let block_id = BlockId::parse(entity_id)?;
         let op_id = OpId::parse(op_id_str)?;
         let key_id = KeyId::parse(key_id_str)?;
-        let content = self
-            .session
-            .decrypt_block(block_id, op_id, key_id, mnb1, mnw1)?;
+        let content = self.session.decrypt_block(block_id, op_id, key_id, mnb1, mnw1)?;
         Ok(DecryptedBlockPayload {
             content: content.as_str().to_string(),
         })
@@ -1543,8 +1541,7 @@ mod tests {
             },
         )
         .unwrap();
-        let mut core_sess =
-            VaultSession::from_passphrase_header_bytes(b"bidir-pass-1", &core_hdr).unwrap();
+        let mut core_sess = VaultSession::from_passphrase_header_bytes(b"bidir-pass-1", &core_hdr).unwrap();
         let core_new = core_sess
             .encrypt_new_block(
                 None,
@@ -1575,8 +1572,7 @@ mod tests {
             )
             .unwrap();
 
-        let mut wasm_sess =
-            WasmVaultSession::unlock_passphrase_inner("bidir-pass-1", &core_hdr).unwrap();
+        let mut wasm_sess = WasmVaultSession::unlock_passphrase_inner("bidir-pass-1", &core_hdr).unwrap();
         assert_eq!(
             wasm_sess
                 .decrypt_block_inner(
@@ -1640,10 +1636,8 @@ mod tests {
         let (wasm_hdr2, _) = wasm_sess
             .change_passphrase_inner(&core_hdr, "bidir-pass-2")
             .unwrap();
-        let core_sess2 =
-            VaultSession::from_passphrase_header_bytes(b"bidir-pass-2", &wasm_hdr2).unwrap();
-        let core_rec =
-            VaultSession::from_recovery_words_header_bytes(&words, &wasm_hdr2).unwrap();
+        let core_sess2 = VaultSession::from_passphrase_header_bytes(b"bidir-pass-2", &wasm_hdr2).unwrap();
+        let core_rec = VaultSession::from_recovery_words_header_bytes(&words, &wasm_hdr2).unwrap();
         for s in [&core_sess2, &core_rec] {
             assert_eq!(
                 s.decrypt_block(

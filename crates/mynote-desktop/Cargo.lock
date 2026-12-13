@@ -4739,7 +4739,7 @@ checksum = "743fb55ba31b18fb1ecef6bdc9aa2743314978ac084044301a7eee33fb99a20d"
 
 [[package]]
 name = "mynote-core"
-version = "0.6.8"
+version = "0.7.0"
 dependencies = [
  "argon2",
  "base64 0.22.1",
@@ -4765,6 +4765,44 @@ dependencies = [
  "uuid",
  "x25519-dalek",
  "zeroize",
+]
+
+[[package]]
+name = "mynote-desktop"
+version = "0.7.0"
+dependencies = [
+ "base64 0.22.1",
+ "blake3",
+ "futures-util",
+ "getrandom 0.4.4",
+ "gpui-kit",
+ "image",
+ "mynote-core",
+ "mynote-ipc-client",
+ "oxmaid",
+ "reqwest",
+ "resvg 0.51.0",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tokio",
+ "tokio-tungstenite",
+ "url",
+ "wasmi",
+ "zeroize",
+]
+
+[[package]]
+name = "mynote-ipc-client"
+version = "0.7.0"
+dependencies = [
+ "blake3",
+ "mynote-core",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "url",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -6803,30 +6841,6 @@ name = "ryu"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f"
-
-[[package]]
-name = "s-gpui-1-workbench"
-version = "0.1.0"
-dependencies = [
- "base64 0.22.1",
- "blake3",
- "futures-util",
- "getrandom 0.4.4",
- "gpui-kit",
- "image",
- "mynote-core",
- "oxmaid",
- "reqwest",
- "resvg 0.51.0",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "tokio",
- "tokio-tungstenite",
- "url",
- "wasmi",
- "zeroize",
-]
 
 [[package]]
 name = "same-file"

@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/mynote-core",
+    "crates/mynote-ipc-client",
     "crates/mynote-wasm",
     "crates/mynote-store",
     "crates/mynote-cli",
@@ -16,14 +17,14 @@ exclude = [
     "spikes/s-plugin-1-wasmi/guest-calc",
     "spikes/s-win-1-platform",
     "spikes/s-mt-1-multi-tenant/rust-ed25519",
-    "spikes/s-gpui-1-workbench",
+    "crates/mynote-desktop",
     "plugins/calc",
     "plugins/json-inspect",
     "plugins/dev-toolkit",
 ]
 
 [workspace.package]
-version = "0.6.8"
+version = "0.7.0"
 edition = "2021"
 license = "MIT"
 

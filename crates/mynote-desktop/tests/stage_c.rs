@@ -14,18 +14,18 @@ use mynote_core::error::ErrorCode;
 use mynote_core::plugin::{DeclarativeView, PluginResult, PluginSlot};
 use zeroize::Zeroizing;
 
-use s_gpui_1_workbench::daemon_workbench::DaemonWorkbenchView;
-use s_gpui_1_workbench::local_ipc_client;
-use s_gpui_1_workbench::protocol::{
+use mynote_desktop::daemon_workbench::DaemonWorkbenchView;
+use mynote_desktop::local_ipc_client;
+use mynote_desktop::protocol::{
     CreateBlockRequest, TrashActionCommitRequest, TrashActionPrepareRequest,
 };
-use s_gpui_1_workbench::sync_engine::ExitGuard;
-use s_gpui_1_workbench::tier2_plugin_host::{
+use mynote_desktop::sync_engine::ExitGuard;
+use mynote_desktop::tier2_plugin_host::{
     TIER2_MAX_MEMORY_BYTES, Tier2PluginOutcome, Tier2PluginRequest, Tier2PluginWorker,
     execute_tier2_wasm_sync,
 };
-use s_gpui_1_workbench::transport::{LocalDaemonClient, TransportError};
-use s_gpui_1_workbench::vault_runtime::{
+use mynote_desktop::transport::{LocalDaemonClient, TransportError};
+use mynote_desktop::vault_runtime::{
     DirtyTier2Snapshot, VaultRuntime, extract_existing_key_material,
 };
 
@@ -641,7 +641,7 @@ fn stage_c_encryption_failure_rejects_mutation_and_still_zeroizes_on_lock() {
     let req = vault
         .build_init_vault_header("fail-inject-pass", &kp.recovery_pk)
         .unwrap();
-    vault.update_vault_header(s_gpui_1_workbench::protocol::VaultHeaderDto {
+    vault.update_vault_header(mynote_desktop::protocol::VaultHeaderDto {
         header_gen: req.header_gen,
         blob_b64: req.blob_b64,
         updated_at_ms: req.header_gen,

@@ -23,6 +23,7 @@ getrandom.workspace = true
 image.workspace = true
 mime_guess.workspace = true
 mynote-core = { path = "../mynote-core" }
+mynote-ipc-client = { path = "../mynote-ipc-client" }
 mynote-store = { path = "../mynote-store" }
 qrcode.workspace = true
 reqwest.workspace = true

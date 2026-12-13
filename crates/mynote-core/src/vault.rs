@@ -4,8 +4,8 @@
 
 use crate::crypto::{
     decrypt_mnb1, decrypt_mnvh, decrypt_mnw1, derive_passphrase_key, encrypt_mnb1, encrypt_mnvh,
-    encrypt_mnw1, peek_envelope_kid, seal_mnrs, KdfParamsV1, RecoveryKeypair, RetiredVkekV1,
-    VaultHeaderV1, MAGIC_MNW1, MNRS_KIND_VKEK,
+    encrypt_mnw1, peek_envelope_kid, seal_mnrs, KdfParamsV1, RecoveryKeypair, RetiredVkekV1, VaultHeaderV1,
+    MAGIC_MNW1, MNRS_KIND_VKEK,
 };
 use crate::error::{CoreError, ErrorCode};
 use crate::ids::{BlockId, KeyId, MonotonicUlidGen, OpId, Ulid, VkekKid};
@@ -336,8 +336,8 @@ impl VaultSession {
         entropy: NewOrRekeyEntropy,
     ) -> Result<Tier2SealedOp, CoreError> {
         let ts = now_ms.max(1);
-        let block_id = existing_block_id
-            .unwrap_or_else(|| BlockId::from_ulid(Ulid::from_parts(ts, entropy.block_rand)));
+        let block_id =
+            existing_block_id.unwrap_or_else(|| BlockId::from_ulid(Ulid::from_parts(ts, entropy.block_rand)));
         self.seal_with_fresh_bdek(block_id, content, ts, entropy)
     }
 

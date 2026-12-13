@@ -14,25 +14,25 @@ use gpui_kit::{AppContext, Entity, TestAppContext, px, size};
 use mynote_core::crypto::RecoveryKeypair;
 use mynote_core::plugin::PluginSlot;
 
-use s_gpui_1_workbench::daemon_workbench::DaemonWorkbenchView;
-use s_gpui_1_workbench::local_ipc_client;
-use s_gpui_1_workbench::platform_shell::{
+use mynote_desktop::daemon_workbench::DaemonWorkbenchView;
+use mynote_desktop::local_ipc_client;
+use mynote_desktop::platform_shell::{
     DesktopOs, DesktopPlatformPolicy, HotkeyCapability, LifecycleDecision, evaluate_window_close,
     render_linux_desktop_entry, render_macos_activation_spec, windows_activation_pipe_name,
 };
 #[cfg(unix)]
-use s_gpui_1_workbench::platform_shell::SingleInstanceActivator;
-use s_gpui_1_workbench::protocol::{
+use mynote_desktop::platform_shell::SingleInstanceActivator;
+use mynote_desktop::protocol::{
     ClipItemDto, ClipListResponse, CreateBlockRequest, DeviceActionPrepareRequest,
     InvokeTier1PluginRequest, PatchBlockRequest, PatchClipWatchRequest, PostClipRequest,
     PromoteClipRequest, PutPluginOptionsRequest, RevertBlockRequest, SpaceCreateRequest,
     TrashActionCommitRequest, TrashActionPrepareRequest,
 };
-use s_gpui_1_workbench::sync_engine::ExitGuard;
-use s_gpui_1_workbench::transport::{LocalDaemonClient, TransportError};
-use s_gpui_1_workbench::vault_runtime::{VaultRuntime, extract_existing_key_material};
-use s_gpui_1_workbench::word_diff::{DiffKind, compute_inline_word_diff};
-use s_gpui_1_workbench::workbench_panels::{ActiveDrawer, ClipboardDrawerState, HistoryPanelState};
+use mynote_desktop::sync_engine::ExitGuard;
+use mynote_desktop::transport::{LocalDaemonClient, TransportError};
+use mynote_desktop::vault_runtime::{VaultRuntime, extract_existing_key_material};
+use mynote_desktop::word_diff::{DiffKind, compute_inline_word_diff};
+use mynote_desktop::workbench_panels::{ActiveDrawer, ClipboardDrawerState, HistoryPanelState};
 
 // Valid 1x1 transparent PNG bytes.
 const TINY_PNG_BYTES: &[u8] = &[

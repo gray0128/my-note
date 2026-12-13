@@ -6,17 +6,17 @@ use gpui_kit::base::Root;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{AppContext, Entity, TestAppContext, px, size};
 
-use s_gpui_1_workbench::daemon_workbench::DaemonWorkbenchView;
-use s_gpui_1_workbench::local_ipc_client::{self, IpcError};
-use s_gpui_1_workbench::protocol::{
+use mynote_desktop::daemon_workbench::DaemonWorkbenchView;
+use mynote_desktop::local_ipc_client::{self, IpcError};
+use mynote_desktop::protocol::{
     BlockDto, BlockVersionDto, BootstrapResponse, BufferDto, CreateBlockRequest, LocalWsFrame,
     PatchBlockRequest, ResolveBlockRequest, SessionCookie, SyncStatusDto, ValidatedTicketUrl,
     extract_session_cookie,
 };
-use s_gpui_1_workbench::sync_engine::{
+use mynote_desktop::sync_engine::{
     ConflictState, ConnectionGen, ExitGuard, SyncEffect, SyncEngine,
 };
-use s_gpui_1_workbench::transport::{LocalDaemonClient, TransportError};
+use mynote_desktop::transport::{LocalDaemonClient, TransportError};
 
 fn sample_block(id: &str, buf: &str, heads: &[&str], content: &str, has_conflict: bool) -> BlockDto {
     let versions = heads

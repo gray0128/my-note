@@ -1,7 +1,7 @@
 use std::fmt;
 
+pub use mynote_ipc_client::ValidatedTicketUrl;
 use serde::{Deserialize, Serialize};
-use url::Url;
 
 pub const SESSION_COOKIE_NAME: &str = "mynote_local_session";
 
@@ -34,91 +34,6 @@ impl fmt::Debug for SessionCookie {
 impl fmt::Display for SessionCookie {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("[REDACTED]")
-    }
-}
-
-/// Strictly validated one-time ticket exchange URL returned by IPC `OpenTicket`.
-///
-/// Enforces `SEC-05`: `http` scheme, `localhost` host only (rejects `127.0.0.1` / `[::1]`),
-/// explicit port, exact `/v1/local/auth/exchange` path, and non-empty `ticket` parameter.
-#[derive(Clone, PartialEq, Eq)]
-pub struct ValidatedTicketUrl {
-    port: u16,
-    ticket: String,
-    raw_url: String,
-}
-
-impl ValidatedTicketUrl {
-    pub fn parse(raw: &str) -> Result<Self, String> {
-        let parsed = Url::parse(raw.trim()).map_err(|_| "无效的票据 URL 格式".to_string())?;
-        if parsed.scheme() != "http" {
-            return Err(format!("票据 URL 仅允许 http 协议，收到 {}", parsed.scheme()));
-        }
-        // Strict host check: MUST be literal `localhost`, never `127.0.0.1` or `[::1]`.
-        if parsed.host_str() != Some("localhost") {
-            return Err("票据 URL 主机必须严格为 localhost".to_string());
-        }
-        let Some(port) = parsed.port() else {
-            return Err("票据 URL 缺少显式端口".to_string());
-        };
-        if parsed.path() != "/v1/local/auth/exchange" {
-            return Err(format!(
-                "票据 URL 路径非法（仅允许 /v1/local/auth/exchange，收到 {}）",
-                parsed.path()
-            ));
-        }
-        if parsed.username() != "" || parsed.password().is_some() {
-            return Err("票据 URL 禁止包含 userinfo".to_string());
-        }
-        let ticket = parsed
-            .query_pairs()
-            .find_map(|(k, v)| (k == "ticket" && !v.trim().is_empty()).then(|| v.into_owned()))
-            .ok_or_else(|| "票据 URL 缺少 ticket 参数".to_string())?;
-
-        Ok(Self {
-            port,
-            ticket,
-            raw_url: format!("http://localhost:{port}/v1/local/auth/exchange?ticket={}", parsed.query_pairs().find(|(k, _)| k == "ticket").unwrap().1),
-        })
-    }
-
-    pub fn port(&self) -> u16 {
-        self.port
-    }
-
-    pub fn host_header(&self) -> String {
-        format!("localhost:{}", self.port)
-    }
-
-    pub fn origin_header(&self) -> String {
-        format!("http://localhost:{}", self.port)
-    }
-
-    pub fn exchange_url(&self) -> &str {
-        &self.raw_url
-    }
-
-    pub fn ticket_len(&self) -> usize {
-        self.ticket.len()
-    }
-}
-
-impl fmt::Debug for ValidatedTicketUrl {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("ValidatedTicketUrl")
-            .field("port", &self.port)
-            .field("ticket", &"[REDACTED]")
-            .finish()
-    }
-}
-
-impl fmt::Display for ValidatedTicketUrl {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "http://localhost:{}/v1/local/auth/exchange?ticket=[REDACTED]",
-            self.port
-        )
     }
 }
 

@@ -45,6 +45,9 @@
     },
     "invariant.daemon_zero_tier2_plaintext": {
       "verifier_files": {
+        "crates/mynote-desktop/tests/stage_c.rs": {
+          "content_hash": "c20f6f05a03ffdaab5a2318d21298ef4be5cb5eb087c4553aaf248796a3a2ee2"
+        },
         "tests/e2e/test_m2_sec03_desktop_chromium.py": {
           "content_hash": "7756ebe26ab840d4f5bbc2997f3fce848a791bd812eb4734112c559246882c84"
         }
@@ -131,6 +134,9 @@
         },
         "crates/mynote-cli/tests/sec_win_pipe.rs": {
           "content_hash": "d37a72f575430363702d4d729c3a8e78de86ae0dd91f0eb96a263aba43f6ac1d"
+        },
+        "crates/mynote-desktop/tests/stage_b.rs": {
+          "content_hash": "edcc3ac0c04a03278910a87943009787729f3eea26c2864f07a2d414278d9275"
         }
       }
     },
@@ -196,6 +202,9 @@
         },
         "crates/mynote-cli/tests/m5_p4_exec_and_reactor.rs": {
           "content_hash": "e1a44904664993a022d10171ece9500feac5ead0f042345e38d00a4a5b812d31"
+        },
+        "crates/mynote-desktop/tests/stage_c.rs": {
+          "content_hash": "c20f6f05a03ffdaab5a2318d21298ef4be5cb5eb087c4553aaf248796a3a2ee2"
         },
         "tests/e2e/test_m5_sec10_plugins.py": {
           "content_hash": "49ce6ffe5a5c4e0cf8bc851bcebbf23d67a1c661da0c2ff926b790270dd2ed07"
@@ -297,6 +306,34 @@
         "crates::mynote-core::src::sync::step": {
           "file": "crates/mynote-core/src/sync.rs",
           "signature_hash": "3c42b5e2ccb1a7e3697c67bd4ef1ee68f5c9edc8f402f565e594bfd94be36b79"
+        },
+        "crates::mynote-core::src::vault::VaultSession": {
+          "file": "crates/mynote-core/src/vault.rs",
+          "signature_hash": "d65e7c3812160e9f06397fba70e258aa895271b4a41c0a2e7d3636300adf4a29"
+        }
+      }
+    },
+    "component.desktop_gpui": {
+      "signatures": {
+        "crates::mynote-desktop::src::daemon_workbench::DaemonWorkbenchView": {
+          "file": "crates/mynote-desktop/src/daemon_workbench.rs",
+          "signature_hash": "2f97a5053fac66f41797b7f8d03fd15d2ba1f23860d61a27d3937fcca1bf3e9e"
+        },
+        "crates::mynote-desktop::src::platform_shell::DesktopPlatformPolicy": {
+          "file": "crates/mynote-desktop/src/platform_shell.rs",
+          "signature_hash": "62d0d3a2532b84f657c80406fd27e4276f8e95a283ce2bb24299fbd27b7a3540"
+        },
+        "crates::mynote-desktop::src::sync_engine::SyncEngine": {
+          "file": "crates/mynote-desktop/src/sync_engine.rs",
+          "signature_hash": "e61216891b553dea0ac1c7846cd088f234947548edaa1c54b3f6c69c569e5b44"
+        },
+        "crates::mynote-desktop::src::tier2_plugin_host::Tier2PluginWorker": {
+          "file": "crates/mynote-desktop/src/tier2_plugin_host.rs",
+          "signature_hash": "ddad354b54c29f6bc3460f743b24adea8c089119e969ab96baf594d8c36b2cd9"
+        },
+        "crates::mynote-desktop::src::vault_runtime::VaultRuntime": {
+          "file": "crates/mynote-desktop/src/vault_runtime.rs",
+          "signature_hash": "6bd99e34952e0bc1b2e41b92a169a7d5ca09af5bd419b20aa150247a72b4d6c3"
         }
       }
     },
@@ -317,6 +354,30 @@
         "plugins::query-runner::main::resolve_readonly_sqlite_uri": {
           "file": "plugins/query-runner/main.py",
           "signature_hash": "1918dbf94052204f0ef469b432728c7c873942266b63acce2d572e65f5572aad"
+        }
+      }
+    },
+    "component.ipc_client": {
+      "signatures": {
+        "crates::mynote-ipc-client::src::lib::ValidatedTicketUrl": {
+          "file": "crates/mynote-ipc-client/src/lib.rs",
+          "signature_hash": "e6492ca7820ec2e22fbf9566b6b5edba20f2fbd19bce00c91b8e85effd718745"
+        },
+        "crates::mynote-ipc-client::src::lib::open_ticket": {
+          "file": "crates/mynote-ipc-client/src/lib.rs",
+          "signature_hash": "b3a946cf8bc17c11c524d84633fba18c414d07703d2e2dddd4c91b040128386d"
+        },
+        "crates::mynote-ipc-client::src::lib::ping": {
+          "file": "crates/mynote-ipc-client/src/lib.rs",
+          "signature_hash": "45380d485a0c2d0e77ef6819dccf403fa21e847437a8a7394966dccd55bdd9d2"
+        },
+        "crates::mynote-ipc-client::src::lib::pipe_name_for": {
+          "file": "crates/mynote-ipc-client/src/lib.rs",
+          "signature_hash": "69a7c322029a0c09db3f893cc34a1b04fef65c5acb849e67b87ff8d30df3c4ca"
+        },
+        "crates::mynote-ipc-client::src::lib::socket_path_for": {
+          "file": "crates/mynote-ipc-client/src/lib.rs",
+          "signature_hash": "d342b38abaa317bada09422090bb2ccc1552cb07242481ad3d015cfa4f94c13e"
         }
       }
     },

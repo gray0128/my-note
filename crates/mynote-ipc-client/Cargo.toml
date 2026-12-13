@@ -1,0 +1,17 @@
+[package]
+name = "mynote-ipc-client"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Minimal storage-free LocalIpc client (Ping & OpenTicket) shared by mynote-cli and mynote-desktop"
+
+[dependencies]
+blake3.workspace = true
+mynote-core = { path = "../mynote-core", default-features = false }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+url.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true

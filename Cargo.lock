@@ -1431,7 +1431,7 @@ dependencies = [
 
 [[package]]
 name = "mynote-cli"
-version = "0.6.8"
+version = "0.7.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -1443,6 +1443,7 @@ dependencies = [
  "image",
  "mime_guess",
  "mynote-core",
+ "mynote-ipc-client",
  "mynote-store",
  "objc2",
  "objc2-app-kit",
@@ -1466,7 +1467,7 @@ dependencies = [
 
 [[package]]
 name = "mynote-core"
-version = "0.6.8"
+version = "0.7.0"
 dependencies = [
  "argon2",
  "base64 0.22.1",
@@ -1497,8 +1498,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "mynote-ipc-client"
+version = "0.7.0"
+dependencies = [
+ "blake3",
+ "mynote-core",
+ "serde",
+ "serde_json",
+ "sha2",
+ "url",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "mynote-store"
-version = "0.6.8"
+version = "0.7.0"
 dependencies = [
  "base64 0.22.1",
  "blake3",
@@ -1515,7 +1529,7 @@ dependencies = [
 
 [[package]]
 name = "mynote-wasm"
-version = "0.6.8"
+version = "0.7.0"
 dependencies = [
  "base64 0.22.1",
  "getrandom 0.4.3",

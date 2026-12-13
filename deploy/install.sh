@@ -448,6 +448,15 @@ chmod 755 "$BIN_TMP"
 mv -f "$BIN_TMP" "$TARGET_BIN"
 printf 'Installed %s\n' "$TARGET_BIN"
 
+if [ -f "${STAGE_DIR}/mynote-desktop" ] && [ -s "${STAGE_DIR}/mynote-desktop" ]; then
+  DESKTOP_BIN="${BIN_DIR}/mynote-desktop"
+  DESKTOP_TMP="${BIN_DIR}/.mynote-desktop.new.$$"
+  cp "${STAGE_DIR}/mynote-desktop" "$DESKTOP_TMP"
+  chmod 755 "$DESKTOP_TMP"
+  mv -f "$DESKTOP_TMP" "$DESKTOP_BIN"
+  printf 'Installed %s\n' "$DESKTOP_BIN"
+fi
+
 # Refresh ONLY already-installed official plugins; never force-install unchosen plugins
 # and never touch plugin_options.json.
 PLUGINS_ROOT="${CONFIG_DIR}/mynote/plugins"

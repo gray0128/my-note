@@ -742,8 +742,8 @@ fn execute(cli: Cli, mode: OutputMode, started: Instant) -> i32 {
         Commands::Daemon(args) => {
             return handle_daemon(args, data_dir, mode, started, quiet);
         }
-        Commands::Open => {
-            return handle_open(&data_dir, mode, started, quiet);
+        Commands::Open(args) => {
+            return handle_open(args, &data_dir, mode, started, quiet);
         }
         Commands::Watch(args) => {
             return handle_watch(args, &data_dir, mode, started, quiet);
@@ -840,7 +840,7 @@ fn execute(cli: Cli, mode: OutputMode, started: Instant) -> i32 {
         | Commands::Restore(_)
         | Commands::Vault { .. }
         | Commands::Daemon(_)
-        | Commands::Open
+        | Commands::Open(_)
         | Commands::Watch(_)
         | Commands::Ext { .. } => {
             unreachable!("handled prior to opening store")
@@ -957,20 +957,115 @@ fn handle_version(data_dir: &Path, mode: OutputMode, started: Instant) -> i32 {
     0
 }
 
-fn handle_open(data_dir: &Path, mode: OutputMode, started: Instant, quiet: bool) -> i32 {
+/// Locate an installed `mynote-desktop` native binary:
+/// 1. Explicit `MYNOTE_DESKTOP_BIN` override (when set and non-empty);
+/// 2. Sibling binary beside the currently running `mynote` executable;
+/// 3. Executable on `PATH`.
+pub fn resolve_desktop_binary() -> Option<PathBuf> {
+    if let Ok(explicit) = std::env::var("MYNOTE_DESKTOP_BIN") {
+        let trimmed = explicit.trim();
+        if !trimmed.is_empty() {
+            let p = PathBuf::from(trimmed);
+            return p.is_file().then_some(p);
+        }
+    }
+    let bin_name = if cfg!(windows) {
+        "mynote-desktop.exe"
+    } else {
+        "mynote-desktop"
+    };
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let sibling = dir.join(bin_name);
+            if sibling.is_file() {
+                return Some(sibling);
+            }
+        }
+    }
+    if let Some(paths) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&paths) {
+            let candidate = dir.join(bin_name);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+fn spawn_desktop_client(desktop_bin: &Path, data_dir: &Path) -> Result<(), CoreError> {
+    let mut cmd = std::process::Command::new(desktop_bin);
+    cmd.arg("--daemon-dir")
+        .arg(data_dir)
+        .arg("--activate")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    cmd.spawn().map(|_| ()).map_err(|e| {
+        CoreError::new(
+            ErrorCode::InvalidArgument,
+            format!(
+                "failed launching native desktop binary '{}': {e}",
+                desktop_bin.display()
+            ),
+            "Retry with 'mynote open --web' or verify mynote-desktop installation",
+        )
+    })
+}
+
+fn handle_open(
+    args: &crate::cli::OpenArgs,
+    data_dir: &Path,
+    mode: OutputMode,
+    started: Instant,
+    quiet: bool,
+) -> i32 {
+    let force_web = args.web
+        || std::env::var("MYNOTE_OPEN_WEB")
+            .map(|v| matches!(v.trim(), "1" | "true" | "TRUE" | "yes"))
+            .unwrap_or(false);
+
     match try_send_ipc(data_dir, &LocalIpcRequest::OpenTicket, Duration::from_secs(3)) {
         Ok(Some(resp)) if resp.ok => {
             let url = resp.url.unwrap_or_default();
             let port = resp.port.unwrap_or(19876);
+            let desktop_bin = if force_web { None } else { resolve_desktop_binary() };
+            let launch_mode = if desktop_bin.is_some() {
+                "desktop"
+            } else if force_web {
+                "web"
+            } else {
+                "web_fallback"
+            };
+
             if mode == OutputMode::Human && std::env::var("MYNOTE_NO_BROWSER").is_err() {
-                let _ = open_local_browser_url(&url);
+                if let Some(bin) = &desktop_bin {
+                    if let Err(err) = spawn_desktop_client(bin, data_dir) {
+                        return emit_error(&err, mode, empty_meta(started), quiet);
+                    }
+                } else {
+                    let _ = open_local_browser_url(&url);
+                }
             }
+
             match mode {
                 OutputMode::Json | OutputMode::Jsonl => emit_json(
-                    serde_json::json!({ "status": "opened", "url": url, "port": port }),
+                    serde_json::json!({
+                        "status": "opened",
+                        "mode": launch_mode,
+                        "desktop_bin": desktop_bin.as_ref().map(|p| p.display().to_string()),
+                        "url": url,
+                        "port": port,
+                    }),
                     empty_meta(started),
                 ),
-                OutputMode::Human => println!("{url}"),
+                OutputMode::Human => {
+                    if let Some(bin) = &desktop_bin {
+                        println!("mynote-desktop ({})", bin.display());
+                    } else {
+                        println!("{url}");
+                    }
+                }
             }
             0
         }

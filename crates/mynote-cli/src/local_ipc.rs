@@ -10,7 +10,7 @@
 
 use mynote_core::error::{CoreError, ErrorCode};
 use serde::{Deserialize, Serialize};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
 /// Canonical SDDL specified by D9 / `SEC-WIN-PIPE`: Protected DACL (`D:P`) granting
@@ -35,140 +35,8 @@ pub const FORBIDDEN_DACL_TRUSTEES: &[&str] = &[
 ];
 
 #[cfg(unix)]
-pub fn current_uid() -> u32 {
-    use std::os::unix::fs::MetadataExt;
-    if let Ok(uid_s) = std::env::var("UID") {
-        if let Ok(u) = uid_s.parse::<u32>() {
-            return u;
-        }
-    }
-    if let Ok(meta) = std::fs::metadata("/proc/self") {
-        return meta.uid();
-    }
-    if let Some(home) = std::env::var_os("HOME") {
-        if let Ok(meta) = std::fs::metadata(home) {
-            return meta.uid();
-        }
-    }
-    0
-}
-
-pub fn socket_path_for(data_dir: &Path) -> PathBuf {
-    // Keep socket inside explicit / test data dirs for hermetic multi-instance isolation.
-    let s = data_dir.to_string_lossy();
-    let is_custom = std::env::var("MYNOTE_DATA_DIR").is_ok()
-        || s.starts_with("/tmp/")
-        || s.contains("/.tmp")
-        || data_dir.starts_with(std::env::temp_dir());
-    let candidate = if !is_custom {
-        #[cfg(target_os = "linux")]
-        {
-            if let Ok(xdg_rt) = std::env::var("XDG_RUNTIME_DIR") {
-                if !xdg_rt.trim().is_empty() {
-                    PathBuf::from(xdg_rt).join("mynote").join("daemon.sock")
-                } else {
-                    data_dir.join("daemon.sock")
-                }
-            } else {
-                data_dir.join("daemon.sock")
-            }
-        }
-        #[cfg(target_os = "macos")]
-        {
-            data_dir.join("run").join("daemon.sock")
-        }
-        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-        {
-            data_dir.join("daemon.sock")
-        }
-    } else {
-        data_dir.join("daemon.sock")
-    };
-
-    // macOS sockaddr_un.sun_path is strictly 104 bytes (Linux 108); deterministically hash long paths
-    // into a UID-scoped private directory (`0700`) so deep data dirs never hit ENAMETOOLONG or /tmp squatting.
-    if candidate.as_os_str().len() >= 96 {
-        use sha2::{Digest, Sha256};
-        let mut h = Sha256::new();
-        h.update(data_dir.to_string_lossy().as_bytes());
-        let digest = h.finalize();
-        let hex: String = digest[..8].iter().map(|b| format!("{b:02x}")).collect();
-        #[cfg(unix)]
-        {
-            if let Ok(xdg_rt) = std::env::var("XDG_RUNTIME_DIR") {
-                let xdg = xdg_rt.trim();
-                if !xdg.is_empty() && xdg.len() < 64 {
-                    return PathBuf::from(xdg).join("mn").join(format!("{hex}.sock"));
-                }
-            }
-            return PathBuf::from("/tmp")
-                .join(format!("mn-{}", current_uid()))
-                .join(format!("{hex}.sock"));
-        }
-        #[cfg(not(unix))]
-        {
-            return std::env::temp_dir().join(format!("mn-{hex}.sock"));
-        }
-    }
-    candidate
-}
-
-/// Resolve `data_dir` to a normalized canonical string even when `data_dir` itself has not been
-/// created yet (resolving 8.3 short paths such as `RUNNER~1` via the nearest existing ancestor).
-pub fn canonical_data_dir_key(data_dir: &Path) -> String {
-    let abs = if data_dir.is_absolute() {
-        data_dir.to_path_buf()
-    } else {
-        std::env::current_dir()
-            .map(|cwd| cwd.join(data_dir))
-            .unwrap_or_else(|_| data_dir.to_path_buf())
-    };
-
-    let resolved = if let Ok(canon) = std::fs::canonicalize(&abs) {
-        canon
-    } else {
-        let mut cur = abs.as_path();
-        let mut tail_parts = Vec::new();
-        let mut base_canon = None;
-        while let Some(parent) = cur.parent() {
-            if let Some(name) = cur.file_name() {
-                tail_parts.push(name.to_os_string());
-            }
-            if let Ok(c) = std::fs::canonicalize(parent) {
-                base_canon = Some(c);
-                break;
-            }
-            cur = parent;
-        }
-        if let Some(mut base) = base_canon {
-            for part in tail_parts.into_iter().rev() {
-                base.push(part);
-            }
-            base
-        } else {
-            abs
-        }
-    };
-
-    let raw = resolved.to_string_lossy();
-    let stripped = raw.strip_prefix(r"\\?\").unwrap_or(&raw);
-    let trimmed = stripped.trim_end_matches(['/', '\\']);
-    #[cfg(windows)]
-    {
-        trimmed.replace('/', "\\").to_ascii_lowercase()
-    }
-    #[cfg(not(windows))]
-    {
-        trimmed.to_string()
-    }
-}
-
-/// Compute the deterministic Windows Named Pipe path `\\.\pipe\mynote-<blake3_16(canonical_data_dir)>`.
-pub fn pipe_name_for(data_dir: &Path) -> String {
-    let key = canonical_data_dir_key(data_dir);
-    let hash = blake3::hash(key.as_bytes());
-    format!(r"\\.\pipe\mynote-{}", &hash.to_hex()[..16])
-}
+pub use mynote_ipc_client::current_uid;
+pub use mynote_ipc_client::{canonical_data_dir_key, pipe_name_for, socket_path_for};
 
 /// Parsed view of an SDDL string's DACL section (`D:<dacl_flags>(ace1)(ace2)...`).
 #[derive(Clone, Debug, PartialEq, Eq)]

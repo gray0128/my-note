@@ -6,13 +6,13 @@ use gpui_kit::{
     WindowHandle, px, size,
 };
 
-use s_gpui_1_workbench::corpus::{BlockId, CorpusKind};
-use s_gpui_1_workbench::markdown::is_blocked_image_uri;
-use s_gpui_1_workbench::mermaid::{
+use mynote_desktop::corpus::{BlockId, CorpusKind};
+use mynote_desktop::markdown::is_blocked_image_uri;
+use mynote_desktop::mermaid::{
     MermaidTextureCache, rasterize_svg_to_render_image, render_mermaid_svg,
 };
-use s_gpui_1_workbench::vim::{VimCommand, VimMode, VimState};
-use s_gpui_1_workbench::workbench::WorkbenchView;
+use mynote_desktop::vim::{VimCommand, VimMode, VimState};
+use mynote_desktop::workbench::WorkbenchView;
 
 fn open_workbench(
     cx: &mut TestAppContext,

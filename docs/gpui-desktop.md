@@ -1,6 +1,6 @@
 # GPUI 桌面客户端提案
 
-状态为 Proposed。目标是用原生 GPUI 工作台在 macOS、Windows 和 Linux 全量替代现有桌面 Web 与 macOS Swift 壳，终局退役桌面端 CodeMirror 构建链与 Daemon 内嵌静态资源。验证与过渡期间，现有 `mynote open`、手机只读 PWA、CLI、云端协议和数据目录保持不变。在完成全功能验收并另行批准更新 AEL 契约前，本文不改变已接受的 [架构决策](architecture-proposal.md)。
+状态为 Parallel Rollout（阶段 E 并行回退期，已获授权注册 `.ael/system.k` 组件 `ipc_client` 与 `desktop_gpui`）。目标是用原生 GPUI 工作台在 macOS、Windows 和 Linux 全量替代现有桌面 Web 与 macOS Swift 壳，经历完整发布周期观察零回退阻塞后退役桌面端 CodeMirror 构建链与 Daemon 内嵌静态资源。并行回退期内，`mynote open` 默认优先启动 `mynote-desktop` 并保留 `mynote open --web` 显式回退，手机只读 PWA、CLI、云端协议和数据目录保持不变。
 
 ## 目标收益与路线取舍
 
@@ -16,9 +16,9 @@
 
 ## 进程与模块边界
 
-先在 `spikes/` 建立独立 Rust 验证工程，使用独立 `Cargo.lock`（适配 `gpui-kit` 所需的 Rust 2024 Edition）、隔离数据目录和合成笔记，并在根 `Cargo.toml` 的 `[workspace].exclude` 中显式排除以遵守 `ARCH-03` 隔离门禁。通过阶段 A 验证后再提议纳入工作区为独立二进制 crate `mynote-desktop`，同步申报 AEL 组件所有权与依赖约束。
+已完成阶段 A–D 验证并正式晋升为独立二进制工程 [mynote-desktop](../crates/mynote-desktop/Cargo.toml)（保持独立 `Cargo.lock` 与 `rust-toolchain.toml` 适配 `gpui-kit` 所需的 Rust 2024 Edition，并在根 `Cargo.toml` 的 `[workspace].exclude` 中显式排除，保护无头 CLI 零 GUI 依赖与 CI 工具链独立），同步在 `.ael/system.k` 注册 `component.desktop_gpui` 与 `component.ipc_client` 的所有权及禁止依赖约束。
 
-`mynote-desktop` 永久保持与 `mynote` CLI/Daemon 的双进程物理隔离：禁止将 GUI 合并进 `mynote-cli` 单二进制（保护无头 CLI 零图形依赖与编译体积），禁止直接打开 SQLite 或内嵌 `LocalStore`，防止解锁后的 VKEK 与 Daemon 及 `exec` 插件父进程共享地址空间。正式接入前从 [本地 IPC](../crates/mynote-cli/src/local_ipc.rs) 抽离无存储依赖的最小客户端模块（仅含 `socket_path_for`、`pipe_name_for` 及 `Ping`、`OpenTicket` 调用），避免链接服务端实现或复制平台传输代码。
+`mynote-desktop` 永久保持与 `mynote` CLI/Daemon 的双进程物理隔离：禁止将 GUI 合并进 `mynote-cli` 单二进制（保护无头 CLI 零图形依赖与编译体积），禁止直接打开 SQLite 或内嵌 `LocalStore`，防止解锁后的 VKEK 与 Daemon 及 `exec` 插件父进程共享地址空间。无存储依赖的最小 IPC 客户端已抽离至 [mynote-ipc-client](../crates/mynote-ipc-client/src/lib.rs)（仅含 `socket_path_for`、`pipe_name_for`、`ValidatedTicketUrl` 及 `ping`、`open_ticket`），由 `mynote-cli` 与 `mynote-desktop` 共用。
 
 | 模块 | 唯一负责的状态 | 约束 |
 | --- | --- | --- |

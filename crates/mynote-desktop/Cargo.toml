@@ -1,8 +1,8 @@
 [workspace]
 
 [package]
-name = "s-gpui-1-workbench"
-version = "0.1.0"
+name = "mynote-desktop"
+version = "0.7.0"
 edition = "2024"
 license = "MIT"
 publish = false
@@ -27,7 +27,8 @@ base64 = "0.22.1"
 blake3 = "1.8.7"
 futures-util = "0.3"
 getrandom = "0.4"
-mynote-core = { path = "../../crates/mynote-core" }
+mynote-core = { path = "../mynote-core" }
+mynote-ipc-client = { path = "../mynote-ipc-client" }
 reqwest = { version = "0.12", default-features = false, features = ["json"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"

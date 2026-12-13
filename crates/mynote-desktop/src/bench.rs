@@ -170,7 +170,7 @@ pub fn run_headless_bench(samples: usize) -> StageABenchReport {
 }
 
 pub fn print_report(report: &StageABenchReport) {
-    println!("=== s-gpui-1-workbench Stage A Headless Probe ===");
+    println!("=== mynote-desktop Stage A Headless Probe ===");
     println!("platform : {}", report.platform);
     println!("commit   : {}", report.commit);
     if let Some(rss) = report.rss_kib {
