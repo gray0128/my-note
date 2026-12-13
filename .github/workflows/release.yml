@@ -90,7 +90,7 @@ jobs:
     name: Build & Verify (${{ matrix.target }})
     needs: [build-web]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 40
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -117,10 +117,27 @@ jobs:
           path: web/dist
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - name: Build stripped release binary (mynote)
+      - name: Install Linux native GUI build dependencies for mynote-desktop
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config cmake clang \
+            libfontconfig1-dev libfreetype-dev \
+            libxkbcommon-dev libxkbcommon-x11-dev \
+            libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+            libwayland-dev libx11-dev libvulkan-dev
+      - name: Install Rust 1.100.1 toolchain for mynote-desktop (GPUI / Edition 2024)
+        shell: bash
+        run: rustup toolchain install 1.100.1 --profile minimal
+      - name: Build stripped release binaries (mynote + mynote-desktop)
         if: runner.os != 'Windows'
         shell: bash
-        run: cargo build --release --locked --bin mynote
+        run: |
+          cargo build --release --locked --bin mynote
+          (cd crates/mynote-desktop && cargo build --release --locked --bin mynote-desktop)
+          ./crates/mynote-desktop/target/release/mynote-desktop --help
       - name: Verify release binary against frozen CLI golden suite (G01-G11)
         if: runner.os != 'Windows'
         shell: bash
@@ -136,6 +153,7 @@ jobs:
           STAGE="dist/mynote-${TARGET}"
           mkdir -p "$STAGE/skill" "$STAGE/deploy/launchd" "$STAGE/deploy/systemd" "$STAGE/deploy/hyprland" "$STAGE/deploy/ios-shortcuts" "$STAGE/plugins"
           install -m 755 target/release/mynote "$STAGE/mynote"
+          install -m 755 crates/mynote-desktop/target/release/mynote-desktop "$STAGE/mynote-desktop"
           install -m 755 deploy/install.sh "$STAGE/deploy/install.sh"
           install -m 644 skill/SKILL.md "$STAGE/skill/SKILL.md"
           install -m 644 deploy/launchd/com.mynote.daemon.plist "$STAGE/deploy/launchd/com.mynote.daemon.plist"
@@ -174,15 +192,27 @@ jobs:
           name: bundle-${{ matrix.target }}
           path: dist/mynote-${{ matrix.target }}.tar.gz
           retention-days: 1
-      - name: Build stripped release binary (mynote.exe)
+      - name: Build stripped release binaries (mynote.exe + mynote-desktop.exe)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           cargo build --release --locked --bin mynote
-          if ($LASTEXITCODE -ne 0) { throw "cargo build --release failed ($LASTEXITCODE)" }
+          if ($LASTEXITCODE -ne 0) { throw "cargo build --release mynote failed ($LASTEXITCODE)" }
           $exe = Get-Item -LiteralPath 'target/release/mynote.exe'
           Write-Host ("Built target/release/mynote.exe ({0} bytes / {1:N2} MiB)" -f $exe.Length, ($exe.Length / 1MB))
+
+          Push-Location 'crates/mynote-desktop'
+          try {
+            cargo build --release --locked --bin mynote-desktop
+            if ($LASTEXITCODE -ne 0) { throw "cargo build --release mynote-desktop failed ($LASTEXITCODE)" }
+          } finally {
+            Pop-Location
+          }
+          $deskExe = Get-Item -LiteralPath 'crates/mynote-desktop/target/release/mynote-desktop.exe'
+          Write-Host ("Built crates/mynote-desktop/target/release/mynote-desktop.exe ({0} bytes / {1:N2} MiB)" -f $deskExe.Length, ($deskExe.Length / 1MB))
+          & $deskExe.FullName --help | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "mynote-desktop.exe --help failed ($LASTEXITCODE)" }
       - name: Verify release binary offline CLI JSON smoke check (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -246,6 +276,7 @@ jobs:
           }
           New-Item -ItemType Directory -Path "$stage/skill", "$stage/deploy/windows", "$stage/deploy/ios-shortcuts", "$stage/plugins" -Force | Out-Null
           Copy-Item -LiteralPath 'target/release/mynote.exe' -Destination "$stage/mynote.exe" -Force
+          Copy-Item -LiteralPath 'crates/mynote-desktop/target/release/mynote-desktop.exe' -Destination "$stage/mynote-desktop.exe" -Force
           Copy-Item -LiteralPath 'skill/SKILL.md' -Destination "$stage/skill/SKILL.md" -Force
           Copy-Item -Path 'deploy/windows/*' -Destination "$stage/deploy/windows/" -Recurse -Force
           Copy-Item -Path 'deploy/ios-shortcuts/*' -Destination "$stage/deploy/ios-shortcuts/" -Recurse -Force

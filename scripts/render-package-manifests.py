@@ -165,6 +165,7 @@ class Mynote < Formula
   def install
     stage_root = File.exist?("mynote") ? "." : (Dir["mynote-*"].first || ".")
     bin.install "#{{stage_root}}/mynote"
+    bin.install "#{{stage_root}}/mynote-desktop" if File.exist?("#{{stage_root}}/mynote-desktop")
     pkgshare.install "#{{stage_root}}/skill" if Dir.exist?("#{{stage_root}}/skill")
     pkgshare.install "#{{stage_root}}/deploy" if Dir.exist?("#{{stage_root}}/deploy")
     pkgshare.install "#{{stage_root}}/plugins" if Dir.exist?("#{{stage_root}}/plugins")
@@ -262,6 +263,9 @@ package() {{
 
   local _stage="${{srcdir}}/mynote-${{_target}}"
   install -Dm755 "${{_stage}}/mynote" "${{pkgdir}}/usr/bin/mynote"
+  if [ -f "${{_stage}}/mynote-desktop" ]; then
+    install -Dm755 "${{_stage}}/mynote-desktop" "${{pkgdir}}/usr/bin/mynote-desktop"
+  fi
   install -Dm644 "${{_stage}}/deploy/systemd/mynote-daemon.service" "${{pkgdir}}/usr/lib/systemd/user/mynote-daemon.service"
   install -Dm644 "${{_stage}}/deploy/hyprland/mynote.conf" "${{pkgdir}}/usr/share/mynote/hyprland/mynote.conf"
   install -Dm644 "${{_stage}}/skill/SKILL.md" "${{pkgdir}}/usr/share/mynote/skill/SKILL.md"

@@ -357,6 +357,15 @@ try {
     Move-Item -LiteralPath $tmpTargetExe -Destination $targetExe -Force
     Write-Host "Installed '$targetExe'."
 
+    $stagedDesktopExe = Join-Path $stageDir 'mynote-desktop.exe'
+    if ((Test-Path -LiteralPath $stagedDesktopExe -PathType Leaf) -and ((Get-Item -LiteralPath $stagedDesktopExe).Length -gt 0)) {
+        $targetDesktopExe = Join-Path $resolvedInstallDir 'mynote-desktop.exe'
+        $tmpDesktopExe = Join-Path $resolvedInstallDir ("mynote-desktop.new." + $PID + ".exe")
+        Copy-Item -LiteralPath $stagedDesktopExe -Destination $tmpDesktopExe -Force
+        Move-Item -LiteralPath $tmpDesktopExe -Destination $targetDesktopExe -Force
+        Write-Host "Installed '$targetDesktopExe'."
+    }
+
     # Refresh ONLY already-installed official plugins; preserve plugin_options.json and never force-install unchosen plugins.
     $pluginsRoot = Join-Path $resolvedDataDir 'plugins'
     $stagedPluginsRoot = Join-Path $stageDir 'plugins'
