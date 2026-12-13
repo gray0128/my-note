@@ -1,0 +1,645 @@
+use std::fmt;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use futures_util::StreamExt;
+use reqwest::header::{COOKIE, HOST, HeaderMap, HeaderValue, ORIGIN, SET_COOKIE};
+use reqwest::{Method, StatusCode, redirect};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::Message;
+
+use crate::local_ipc_client::{self, IpcError};
+use crate::protocol::{
+    ApiEnvelope, ApiErrorBody, BlockDto, BlockedTier2OpDto, BootstrapResponse, BufferDto,
+    CreateBlockRequest, DeleteBlockRequest, LocalWsFrame, LockBlockRequest, PatchBlockRequest,
+    PluginDiscoveryReportDto, PutVaultHeaderRequest, ResolveBlockRequest, SessionCookie,
+    Tier2RekeyPayload, TrashActionCommitRequest, TrashActionPrepareRequest,
+    TrashActionPrepareResponse, TrashTier2BlobDto, UnlockBlockRequest, VaultHeaderDto,
+    VaultHeaderResponse, extract_session_cookie,
+};
+
+#[derive(Debug, Clone)]
+pub enum TransportError {
+    DaemonUnavailable(String),
+    RedirectRefused { status: u16 },
+    Unauthorized,
+    Forbidden { code: String, message: String },
+    HeadMismatch(ApiErrorBody),
+    Api { status: u16, body: ApiErrorBody },
+    Network(String),
+    Protocol(String),
+}
+
+impl fmt::Display for TransportError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::DaemonUnavailable(msg) => write!(f, "{msg}"),
+            Self::RedirectRefused { status } => {
+                write!(f, "拒绝未预期的 HTTP {status} 重定向")
+            }
+            Self::Unauthorized => write!(f, "本地会话已失效 (HTTP 401)，需要重新经 IPC 取票"),
+            Self::Forbidden { code, message } => write!(f, "SEC-05 拒绝访问 [{code}]：{message}"),
+            Self::HeadMismatch(body) => write!(f, "版本冲突 [{}]: {}", body.code, body.message),
+            Self::Api { status, body } => {
+                write!(f, "Daemon API 错误 HTTP {status} [{}]: {}", body.code, body.message)
+            }
+            Self::Network(msg) => write!(f, "本机传输失败：{msg}"),
+            Self::Protocol(msg) => write!(f, "协议解析失败：{msg}"),
+        }
+    }
+}
+
+impl std::error::Error for TransportError {}
+
+impl From<IpcError> for TransportError {
+    fn from(value: IpcError) -> Self {
+        match value {
+            IpcError::DaemonUnavailable { .. } => Self::DaemonUnavailable(value.to_string()),
+            other => Self::Protocol(other.to_string()),
+        }
+    }
+}
+
+#[derive(Clone)]
+struct SessionState {
+    port: u16,
+    cookie: SessionCookie,
+}
+
+/// Optional wire audit hook capturing `(method, path, serialized_body)` for canary verification.
+pub type WireAuditObserver = Arc<dyn Fn(&str, &str, &str) + Send + Sync>;
+
+/// SEC-05 compliant local HTTP + WebSocket client for `mynote` Daemon.
+///
+/// Hard security invariants:
+/// - Global `redirect::Policy::none()`.
+/// - Ticket exchange ONLY accepts `HTTP 303 See Other` and reads `mynote_local_session`
+///   from `Set-Cookie` without following `Location: /`.
+/// - All other `/v1/local/*` endpoints reject ANY `3xx` as `RedirectRefused`.
+/// - Every request sends explicit `Host: localhost:<port>`; every non-GET request and
+///   `/v1/local/ws` handshake sends explicit `Origin: http://localhost:<port>`.
+#[derive(Clone)]
+pub struct LocalDaemonClient {
+    data_dir: PathBuf,
+    http: reqwest::Client,
+    session: Arc<Mutex<Option<SessionState>>>,
+    wire_observer: Option<WireAuditObserver>,
+}
+
+impl LocalDaemonClient {
+    pub fn new(data_dir: impl AsRef<Path>) -> Result<Self, TransportError> {
+        let http = reqwest::Client::builder()
+            .redirect(redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(3))
+            .timeout(Duration::from_secs(10))
+            .no_proxy()
+            .build()
+            .map_err(|e| TransportError::Network(format!("初始化 HTTP 客户端失败: {e}")))?;
+
+        Ok(Self {
+            data_dir: data_dir.as_ref().to_path_buf(),
+            http,
+            session: Arc::new(Mutex::new(None)),
+            wire_observer: None,
+        })
+    }
+
+    pub fn with_wire_observer(mut self, observer: WireAuditObserver) -> Self {
+        self.wire_observer = Some(observer);
+        self
+    }
+
+    pub fn data_dir(&self) -> &Path {
+        &self.data_dir
+    }
+
+    pub fn current_port(&self) -> Option<u16> {
+        self.session.lock().unwrap().as_ref().map(|s| s.port)
+    }
+
+    /// Drop in-memory session cookie (used by tests to simulate 401 re-authentication).
+    pub fn invalidate_session_for_test(&self, bad_cookie: Option<SessionCookie>) {
+        let mut guard = self.session.lock().unwrap();
+        if let (Some(state), Some(cookie)) = (guard.as_mut(), bad_cookie) {
+            state.cookie = cookie;
+        } else {
+            *guard = None;
+        }
+    }
+
+    /// Perform IPC `Ping` + `OpenTicket` + SEC-05 `HTTP 303` cookie exchange.
+    pub async fn authenticate(&self) -> Result<u16, TransportError> {
+        let dir = self.data_dir.clone();
+        let ticket = tokio::task::spawn_blocking(move || {
+            let _ping = local_ipc_client::ping(&dir)?;
+            local_ipc_client::open_ticket(&dir)
+        })
+        .await
+        .map_err(|e| TransportError::Network(format!("IPC 线程异常: {e}")))??;
+
+        let port = ticket.port();
+        let host_hv = HeaderValue::from_str(&ticket.host_header())
+            .map_err(|e| TransportError::Protocol(format!("非法 Host 头: {e}")))?;
+
+        let resp = self
+            .http
+            .get(ticket.exchange_url())
+            .header(HOST, host_hv)
+            .send()
+            .await
+            .map_err(|_| TransportError::Network("票据兑换请求连接失败".to_string()))?;
+
+        if resp.status() != StatusCode::SEE_OTHER {
+            return Err(TransportError::Protocol(format!(
+                "票据兑换端点预期 HTTP 303，实际收到 HTTP {}",
+                resp.status().as_u16()
+            )));
+        }
+
+        let cookie = extract_session_cookie(
+            resp.headers()
+                .get_all(SET_COOKIE)
+                .iter()
+                .filter_map(|v| v.to_str().ok()),
+        )
+        .ok_or_else(|| {
+            TransportError::Protocol("票据兑换 303 响应缺少 mynote_local_session Cookie".to_string())
+        })?;
+
+        *self.session.lock().unwrap() = Some(SessionState { port, cookie });
+        Ok(port)
+    }
+
+    fn require_session(&self) -> Result<SessionState, TransportError> {
+        self.session
+            .lock()
+            .unwrap()
+            .clone()
+            .ok_or(TransportError::Unauthorized)
+    }
+
+    async fn request_json_once<B, T>(
+        &self,
+        method: Method,
+        path_and_query: &str,
+        body: Option<&B>,
+    ) -> Result<T, TransportError>
+    where
+        B: Serialize + ?Sized,
+        T: DeserializeOwned,
+    {
+        let sess = self.require_session()?;
+        let url = format!("http://localhost:{}{}", sess.port, path_and_query);
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            HOST,
+            HeaderValue::from_str(&format!("localhost:{}", sess.port))
+                .map_err(|e| TransportError::Protocol(e.to_string()))?,
+        );
+        headers.insert(
+            COOKIE,
+            HeaderValue::from_str(&sess.cookie.header_value())
+                .map_err(|e| TransportError::Protocol(e.to_string()))?,
+        );
+        if method != Method::GET {
+            headers.insert(
+                ORIGIN,
+                HeaderValue::from_str(&format!("http://localhost:{}", sess.port))
+                    .map_err(|e| TransportError::Protocol(e.to_string()))?,
+            );
+        }
+
+        let method_name = method.as_str().to_string();
+        let mut req = self.http.request(method, &url).headers(headers);
+        let body_json = if let Some(payload) = body {
+            let serialized = serde_json::to_string(payload)
+                .map_err(|e| TransportError::Protocol(format!("序列化请求体失败: {e}")))?;
+            req = req
+                .header(reqwest::header::CONTENT_TYPE, "application/json")
+                .body(serialized.clone());
+            serialized
+        } else {
+            String::new()
+        };
+        if let Some(obs) = &self.wire_observer {
+            obs(&method_name, path_and_query, &body_json);
+        }
+
+        let resp = req
+            .send()
+            .await
+            .map_err(|e| TransportError::Network(format!("本地 HTTP 请求失败: {e}")))?;
+        let status = resp.status();
+
+        // Any 3xx on non-exchange `/v1/local/*` endpoints MUST be refused.
+        if status.is_redirection() {
+            return Err(TransportError::RedirectRefused {
+                status: status.as_u16(),
+            });
+        }
+
+        let text = resp
+            .text()
+            .await
+            .map_err(|e| TransportError::Network(format!("读取响应正文失败: {e}")))?;
+
+        if status == StatusCode::UNAUTHORIZED {
+            return Err(TransportError::Unauthorized);
+        }
+
+        let parsed_env: Result<ApiEnvelope<T>, _> = serde_json::from_str(&text);
+        if !status.is_success() {
+            let err_body = parsed_env
+                .ok()
+                .and_then(|env| env.error)
+                .unwrap_or_else(|| ApiErrorBody {
+                    code: format!("HTTP_{}", status.as_u16()),
+                    message: format!("HTTP {}", status.as_u16()),
+                    hint: None,
+                    retryable: None,
+                    details: None,
+                });
+            if status == StatusCode::FORBIDDEN {
+                return Err(TransportError::Forbidden {
+                    code: err_body.code,
+                    message: err_body.message,
+                });
+            }
+            if err_body.code == "HEAD_MISMATCH" || status == StatusCode::CONFLICT {
+                return Err(TransportError::HeadMismatch(err_body));
+            }
+            return Err(TransportError::Api {
+                status: status.as_u16(),
+                body: err_body,
+            });
+        }
+
+        let env = parsed_env.map_err(|e| {
+            TransportError::Protocol(format!("解析 Daemon JSON 信封失败: {e}"))
+        })?;
+        if !env.ok {
+            let err_body = env.error.unwrap_or_else(|| ApiErrorBody {
+                code: "INVALID_RESPONSE".to_string(),
+                message: "Daemon 返回 ok=false".to_string(),
+                hint: None,
+                retryable: None,
+                details: None,
+            });
+            return Err(TransportError::Api {
+                status: status.as_u16(),
+                body: err_body,
+            });
+        }
+        env.data
+            .ok_or_else(|| TransportError::Protocol("Daemon 返回 ok=true 但缺少 data".to_string()))
+    }
+
+    /// Execute an idempotent GET with automatic one-shot IPC re-auth on HTTP 401.
+    async fn get_json<T: DeserializeOwned>(&self, path_and_query: &str) -> Result<T, TransportError> {
+        match self
+            .request_json_once::<(), T>(Method::GET, path_and_query, None)
+            .await
+        {
+            Err(TransportError::Unauthorized) => {
+                self.authenticate().await?;
+                self.request_json_once::<(), T>(Method::GET, path_and_query, None)
+                    .await
+            }
+            other => other,
+        }
+    }
+
+    pub async fn bootstrap(&self) -> Result<BootstrapResponse, TransportError> {
+        self.get_json("/v1/local/bootstrap").await
+    }
+
+    pub async fn list_blocks(&self, buffer_id: &str) -> Result<Vec<BlockDto>, TransportError> {
+        let encoded = url::form_urlencoded::byte_serialize(buffer_id.as_bytes()).collect::<String>();
+        self.get_json(&format!("/v1/local/blocks?buffer_id={encoded}"))
+            .await
+    }
+
+    pub async fn create_block(&self, req: &CreateBlockRequest) -> Result<BlockDto, TransportError> {
+        // Never blindly replay a non-idempotent POST on 401; re-auth must be handled explicitly.
+        self.request_json_once(Method::POST, "/v1/local/blocks", Some(req))
+            .await
+    }
+
+    pub async fn patch_block(
+        &self,
+        block_id: &str,
+        req: &PatchBlockRequest,
+    ) -> Result<BlockDto, TransportError> {
+        let encoded = url::form_urlencoded::byte_serialize(block_id.as_bytes()).collect::<String>();
+        match self
+            .request_json_once(Method::PATCH, &format!("/v1/local/blocks/{encoded}"), Some(req))
+            .await
+        {
+            // PATCH carries `expected_heads` (CAS), so re-authenticating once on 401 is safe.
+            Err(TransportError::Unauthorized) => {
+                self.authenticate().await?;
+                self.request_json_once(
+                    Method::PATCH,
+                    &format!("/v1/local/blocks/{encoded}"),
+                    Some(req),
+                )
+                .await
+            }
+            other => other,
+        }
+    }
+
+    pub async fn resolve_block(
+        &self,
+        block_id: &str,
+        req: &ResolveBlockRequest,
+    ) -> Result<BlockDto, TransportError> {
+        let encoded = url::form_urlencoded::byte_serialize(block_id.as_bytes()).collect::<String>();
+        self.request_json_once(
+            Method::POST,
+            &format!("/v1/local/blocks/{encoded}/resolve"),
+            Some(req),
+        )
+        .await
+    }
+
+    pub async fn delete_block(
+        &self,
+        block_id: &str,
+        expected_heads: Vec<String>,
+    ) -> Result<serde_json::Value, TransportError> {
+        let encoded = url::form_urlencoded::byte_serialize(block_id.as_bytes()).collect::<String>();
+        let body = DeleteBlockRequest { expected_heads };
+        self.request_json_once(
+            Method::DELETE,
+            &format!("/v1/local/blocks/{encoded}"),
+            Some(&body),
+        )
+        .await
+    }
+
+    pub async fn create_buffer(&self, name: &str) -> Result<BufferDto, TransportError> {
+        let body = serde_json::json!({ "name": name });
+        self.request_json_once(Method::POST, "/v1/local/buffers", Some(&body))
+            .await
+    }
+
+    pub async fn get_block(&self, block_id: &str) -> Result<BlockDto, TransportError> {
+        let encoded = url::form_urlencoded::byte_serialize(block_id.as_bytes()).collect::<String>();
+        self.get_json(&format!("/v1/local/blocks/{encoded}")).await
+    }
+
+    pub async fn get_vault_header(&self) -> Result<VaultHeaderResponse, TransportError> {
+        self.get_json("/v1/local/vault/header").await
+    }
+
+    pub async fn put_vault_header(
+        &self,
+        req: &PutVaultHeaderRequest,
+    ) -> Result<VaultHeaderDto, TransportError> {
+        self.request_json_once(Method::PUT, "/v1/local/vault/header", Some(req))
+            .await
+    }
+
+    pub async fn lock_block(
+        &self,
+        block_id: &str,
+        req: &LockBlockRequest,
+    ) -> Result<BlockDto, TransportError> {
+        let encoded = url::form_urlencoded::byte_serialize(block_id.as_bytes()).collect::<String>();
+        self.request_json_once(
+            Method::POST,
+            &format!("/v1/local/blocks/{encoded}/lock"),
+            Some(req),
+        )
+        .await
+    }
+
+    pub async fn unlock_block(
+        &self,
+        block_id: &str,
+        req: &UnlockBlockRequest,
+    ) -> Result<BlockDto, TransportError> {
+        let encoded = url::form_urlencoded::byte_serialize(block_id.as_bytes()).collect::<String>();
+        self.request_json_once(
+            Method::POST,
+            &format!("/v1/local/blocks/{encoded}/unlock"),
+            Some(req),
+        )
+        .await
+    }
+
+    pub async fn get_trash_tier2_blob(
+        &self,
+        block_id: &str,
+    ) -> Result<TrashTier2BlobDto, TransportError> {
+        let encoded = url::form_urlencoded::byte_serialize(block_id.as_bytes()).collect::<String>();
+        self.get_json(&format!("/v1/local/trash/{encoded}/tier2-blob"))
+            .await
+    }
+
+    pub async fn restore_trash_tier2(
+        &self,
+        block_id: &str,
+        req: &Tier2RekeyPayload,
+    ) -> Result<BlockDto, TransportError> {
+        let encoded = url::form_urlencoded::byte_serialize(block_id.as_bytes()).collect::<String>();
+        self.request_json_once(
+            Method::POST,
+            &format!("/v1/local/trash/{encoded}/restore"),
+            Some(req),
+        )
+        .await
+    }
+
+    pub async fn prepare_trash_action(
+        &self,
+        req: &TrashActionPrepareRequest,
+    ) -> Result<TrashActionPrepareResponse, TransportError> {
+        self.request_json_once(Method::POST, "/v1/local/trash/actions/prepare", Some(req))
+            .await
+    }
+
+    pub async fn commit_trash_action(
+        &self,
+        req: &TrashActionCommitRequest,
+    ) -> Result<serde_json::Value, TransportError> {
+        self.request_json_once(Method::POST, "/v1/local/trash/actions/commit", Some(req))
+            .await
+    }
+
+    pub async fn list_blocked_ops(&self) -> Result<Vec<BlockedTier2OpDto>, TransportError> {
+        self.get_json("/v1/local/blocked-ops").await
+    }
+
+    pub async fn rekey_blocked_op(
+        &self,
+        op_id: &str,
+        req: &Tier2RekeyPayload,
+    ) -> Result<BlockDto, TransportError> {
+        let encoded = url::form_urlencoded::byte_serialize(op_id.as_bytes()).collect::<String>();
+        self.request_json_once(
+            Method::POST,
+            &format!("/v1/local/blocked-ops/{encoded}/rekey"),
+            Some(req),
+        )
+        .await
+    }
+
+    pub async fn list_plugins(&self) -> Result<PluginDiscoveryReportDto, TransportError> {
+        self.get_json("/v1/local/plugins").await
+    }
+
+    /// Fetch verified Tier 2 `.wasm` bytes from `GET /v1/local/plugins/{id}/module.wasm`.
+    /// Enforces SEC-05 `Host`, `Cookie`, and zero-redirect policy.
+    pub async fn fetch_plugin_wasm(&self, plugin_id: &str) -> Result<Vec<u8>, TransportError> {
+        let encoded = url::form_urlencoded::byte_serialize(plugin_id.as_bytes()).collect::<String>();
+        let path = format!("/v1/local/plugins/{encoded}/module.wasm");
+        match self.get_bytes_once(&path).await {
+            Err(TransportError::Unauthorized) => {
+                self.authenticate().await?;
+                self.get_bytes_once(&path).await
+            }
+            other => other,
+        }
+    }
+
+    async fn get_bytes_once(&self, path: &str) -> Result<Vec<u8>, TransportError> {
+        let sess = self.require_session()?;
+        let url = format!("http://localhost:{}{}", sess.port, path);
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            HOST,
+            HeaderValue::from_str(&format!("localhost:{}", sess.port))
+                .map_err(|e| TransportError::Protocol(e.to_string()))?,
+        );
+        headers.insert(
+            COOKIE,
+            HeaderValue::from_str(&sess.cookie.header_value())
+                .map_err(|e| TransportError::Protocol(e.to_string()))?,
+        );
+        if let Some(obs) = &self.wire_observer {
+            obs("GET", path, "");
+        }
+
+        let resp = self
+            .http
+            .get(&url)
+            .headers(headers)
+            .send()
+            .await
+            .map_err(|e| TransportError::Network(format!("拉取插件 WASM 失败: {e}")))?;
+        let status = resp.status();
+        if status.is_redirection() {
+            return Err(TransportError::RedirectRefused {
+                status: status.as_u16(),
+            });
+        }
+        if status == StatusCode::UNAUTHORIZED {
+            return Err(TransportError::Unauthorized);
+        }
+        if !status.is_success() {
+            let text = resp.text().await.unwrap_or_default();
+            let err_body = serde_json::from_str::<ApiEnvelope<serde_json::Value>>(&text)
+                .ok()
+                .and_then(|e| e.error)
+                .unwrap_or_else(|| ApiErrorBody {
+                    code: format!("HTTP_{}", status.as_u16()),
+                    message: format!("HTTP {}", status.as_u16()),
+                    hint: None,
+                    retryable: None,
+                    details: None,
+                });
+            if status == StatusCode::FORBIDDEN {
+                return Err(TransportError::Forbidden {
+                    code: err_body.code,
+                    message: err_body.message,
+                });
+            }
+            return Err(TransportError::Api {
+                status: status.as_u16(),
+                body: err_body,
+            });
+        }
+        let bytes = resp
+            .bytes()
+            .await
+            .map_err(|e| TransportError::Network(format!("读取 WASM 二进制失败: {e}")))?;
+        Ok(bytes.to_vec())
+    }
+
+    /// Raw probe used only by negative security tests (verifies Daemon rejects Tier 2 format/invoke).
+    pub async fn post_raw_json(
+        &self,
+        path: &str,
+        body: &serde_json::Value,
+    ) -> Result<serde_json::Value, TransportError> {
+        self.request_json_once(Method::POST, path, Some(body)).await
+    }
+
+    /// Connect to `/v1/local/ws` with strict SEC-05 `Host`, `Origin`, and `Cookie` headers.
+    pub async fn connect_ws(
+        &self,
+    ) -> Result<
+        tokio_tungstenite::WebSocketStream<
+            tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+        >,
+        TransportError,
+    > {
+        let sess = self.require_session()?;
+        let ws_url = format!("ws://localhost:{}/v1/local/ws", sess.port);
+        let mut req = ws_url
+            .into_client_request()
+            .map_err(|e| TransportError::Protocol(format!("构造 WS 请求失败: {e}")))?;
+        let headers = req.headers_mut();
+        headers.insert(
+            HOST,
+            HeaderValue::from_str(&format!("localhost:{}", sess.port))
+                .map_err(|e| TransportError::Protocol(e.to_string()))?,
+        );
+        headers.insert(
+            ORIGIN,
+            HeaderValue::from_str(&format!("http://localhost:{}", sess.port))
+                .map_err(|e| TransportError::Protocol(e.to_string()))?,
+        );
+        headers.insert(
+            COOKIE,
+            HeaderValue::from_str(&sess.cookie.header_value())
+                .map_err(|e| TransportError::Protocol(e.to_string()))?,
+        );
+
+        let (stream, _resp) = tokio_tungstenite::connect_async(req)
+            .await
+            .map_err(|e| TransportError::Network(format!("WS 握手失败: {e}")))?;
+        Ok(stream)
+    }
+
+    /// Read the next decoded `LocalWsFrame` from an open WS stream (`None` means closed).
+    pub async fn next_ws_frame(
+        stream: &mut tokio_tungstenite::WebSocketStream<
+            tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+        >,
+    ) -> Option<Result<LocalWsFrame, TransportError>> {
+        while let Some(msg_res) = stream.next().await {
+            match msg_res {
+                Ok(Message::Text(txt)) => {
+                    return Some(
+                        serde_json::from_str::<LocalWsFrame>(txt.as_ref()).map_err(|e| {
+                            TransportError::Protocol(format!("解析 WS 帧失败: {e}"))
+                        }),
+                    );
+                }
+                Ok(Message::Close(_)) => return None,
+                Ok(Message::Ping(_)) | Ok(Message::Pong(_)) | Ok(Message::Binary(_)) => continue,
+                Ok(Message::Frame(_)) => continue,
+                Err(e) => {
+                    return Some(Err(TransportError::Network(format!("WS 读取中断: {e}"))));
+                }
+            }
+        }
+        None
+    }
+}

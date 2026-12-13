@@ -1,0 +1,15 @@
+pub mod bench;
+pub mod corpus;
+pub mod daemon_workbench;
+pub mod editor_pool;
+pub mod local_ipc_client;
+pub mod markdown;
+pub mod mermaid;
+pub mod plugin_view;
+pub mod protocol;
+pub mod sync_engine;
+pub mod tier2_plugin_host;
+pub mod transport;
+pub mod vault_runtime;
+pub mod vim;
+pub mod workbench;

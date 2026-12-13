@@ -18,13 +18,11 @@ use mynote_core::clip::{decode_clip_key_material, unwrap_clip_key_material_with_
 use mynote_core::clip::{
     decrypt_mnc1_blob, decrypt_mnc1_meta_json, encrypt_mnc1_blob, encrypt_mnc1_meta_json,
 };
-use mynote_core::crypto::{decrypt_mnb1, VaultHeaderV1};
 #[cfg(feature = "pwa")]
 use mynote_core::crypto::{
-    decrypt_mnr1, decrypt_mns1, decrypt_pairing_ticket, peek_envelope_kid, MAGIC_MNR1, MAGIC_MNS1,
+    decrypt_mnb1, decrypt_mnr1, decrypt_mns1, decrypt_pairing_ticket, peek_envelope_kid,
+    MAGIC_MNR1, MAGIC_MNS1,
 };
-#[cfg(feature = "desktop")]
-use mynote_core::crypto::{encrypt_mnb1, RecoveryKeypair};
 use mynote_core::error::CoreError;
 pub use mynote_core::error::ErrorCode;
 #[cfg(feature = "desktop")]
@@ -32,8 +30,6 @@ use mynote_core::format::format_snippet as core_format_snippet;
 #[cfg(feature = "pwa")]
 use mynote_core::ids::SmkKid;
 use mynote_core::ids::{BlockId, ClipId, ClipKid, DeviceId, KeyId, OpId};
-#[cfg(feature = "desktop")]
-use mynote_core::ids::{MonotonicUlidGen, Ulid, VkekKid};
 #[cfg(feature = "pwa")]
 use mynote_core::model::{BlockState, KeyRecordRow, LeafBody, ShredMarkRow};
 #[cfg(feature = "pwa")]
@@ -42,10 +38,10 @@ use mynote_core::snapshot::{decode_mnp1, MobileReadState, SnapshotLeafBody};
 use mynote_core::sync::RemoteEnvelopeRow;
 #[cfg(feature = "desktop")]
 use mynote_core::vault::{
-    change_vault_passphrase, create_vault_header, detect_secret_pattern as core_detect_secret,
-    unseal_vault_with_recovery,
+    detect_secret_pattern as core_detect_secret, NewOrRekeyEntropy, Tier2SealedOp, UpdateEntropy,
+    VaultHeaderInitEntropy,
 };
-use mynote_core::vault::{unlock_vault_with_passphrase, UnlockedVaultKeys};
+use mynote_core::vault::VaultSession;
 #[cfg(any(feature = "desktop", feature = "pwa"))]
 use serde::Deserialize;
 #[cfg(feature = "pwa")]
@@ -190,57 +186,40 @@ impl Drop for DecryptedBlockPayload {
 }
 
 /// Opaque Tier 2 Vault session holding `VKEK` strictly in Rust WASM linear memory (`Zeroizing<[u8; 32]>`).
+/// Delegates all F-01 `op_id` pre-binding & envelope orchestration to the shared Sans-I/O
+/// `mynote_core::vault::VaultSession` state machine.
 #[wasm_bindgen]
 pub struct WasmVaultSession {
-    keys: Option<UnlockedVaultKeys>,
-    #[cfg(feature = "desktop")]
-    ulid_gen: MonotonicUlidGen,
+    session: VaultSession,
+}
+
+#[cfg(feature = "desktop")]
+impl From<Tier2SealedOp> for Tier2EncryptedOp {
+    fn from(sealed: Tier2SealedOp) -> Self {
+        Self {
+            op_id: sealed.op_id.to_string(),
+            block_id: sealed.block_id.to_string(),
+            key_id: sealed.key_id.to_string(),
+            mnb1: sealed.mnb1,
+            mnw1: sealed.mnw1,
+        }
+    }
 }
 
 impl WasmVaultSession {
-    fn require_keys(&self) -> Result<&UnlockedVaultKeys, CoreError> {
-        self.keys.as_ref().ok_or_else(|| {
-            CoreError::new(
-                ErrorCode::BlockLocked,
-                "Vault session is locked or zeroized",
-                "Unlock the Vault with your passphrase before accessing Tier 2 blocks",
-            )
-        })
-    }
-
     /// Native-testable unlock with passphrase.
     pub fn unlock_passphrase_inner(passphrase: &str, vault_header_bytes: &[u8]) -> Result<Self, CoreError> {
-        let header: VaultHeaderV1 = rmp_serde::from_slice(vault_header_bytes).map_err(|e| {
-            CoreError::new(
-                ErrorCode::IntegrityError,
-                format!("corrupt VaultHeaderV1: {e}"),
-                "Sync the latest VaultHeaderV1 from the server",
-            )
-        })?;
-        let keys = unlock_vault_with_passphrase(passphrase.as_bytes(), &header)?;
-        Ok(Self {
-            keys: Some(keys),
-            #[cfg(feature = "desktop")]
-            ulid_gen: MonotonicUlidGen::new(),
-        })
+        let session =
+            VaultSession::from_passphrase_header_bytes(passphrase.as_bytes(), vault_header_bytes)?;
+        Ok(Self { session })
     }
 
     /// Native-testable unlock with 24-word unified recovery bundle (desktop only).
     #[cfg(feature = "desktop")]
     pub fn unlock_recovery_inner(recovery_words: &str, vault_header_bytes: &[u8]) -> Result<Self, CoreError> {
-        let header: VaultHeaderV1 = rmp_serde::from_slice(vault_header_bytes).map_err(|e| {
-            CoreError::new(
-                ErrorCode::IntegrityError,
-                format!("corrupt VaultHeaderV1: {e}"),
-                "Sync the latest VaultHeaderV1 from the server",
-            )
-        })?;
-        let kp = RecoveryKeypair::from_mnemonic_words(recovery_words)?;
-        let keys = unseal_vault_with_recovery(&kp, &header)?;
-        Ok(Self {
-            keys: Some(keys),
-            ulid_gen: MonotonicUlidGen::new(),
-        })
+        let session =
+            VaultSession::from_recovery_words_header_bytes(recovery_words, vault_header_bytes)?;
+        Ok(Self { session })
     }
 
     /// Native-testable `VaultHeaderV1` initializer (desktop only).
@@ -258,30 +237,19 @@ impl WasmVaultSession {
         }
         let mut recovery_pk = [0u8; 32];
         recovery_pk.copy_from_slice(recovery_pk_bytes);
-        let now = now_ms();
-        let vkek_kid = VkekKid::from_ulid(Ulid::from_parts(now, fill_random::<10>()?));
-        let vkek = Zeroizing::new(fill_random::<32>()?);
-        let eph_sk = Zeroizing::new(fill_random::<32>()?);
-        let header = create_vault_header(
+        VaultSession::create_header_bytes(
             passphrase.as_bytes(),
             &recovery_pk,
-            vkek_kid,
-            &vkek,
-            fill_random::<16>()?,
-            fill_random::<24>()?,
-            *eph_sk,
-            fill_random::<24>()?,
-            now as i64,
-        )?;
-        let gen = header.updated_at_ms;
-        let bytes = rmp_serde::to_vec_named(&header).map_err(|e| {
-            CoreError::new(
-                ErrorCode::IntegrityError,
-                format!("failed encoding VaultHeaderV1: {e}"),
-                "Internal serialization error",
-            )
-        })?;
-        Ok((bytes, gen))
+            now_ms(),
+            VaultHeaderInitEntropy {
+                vkek_rand: fill_random::<10>()?,
+                vkek: fill_random::<32>()?,
+                kdf_salt: fill_random::<16>()?,
+                mnvh_nonce: fill_random::<24>()?,
+                mnrs_eph_sk: fill_random::<32>()?,
+                mnrs_nonce: fill_random::<24>()?,
+            },
+        )
     }
 
     #[cfg(feature = "desktop")]
@@ -290,36 +258,19 @@ impl WasmVaultSession {
         current_header_bytes: &[u8],
         new_passphrase: &str,
     ) -> Result<(Vec<u8>, i64), CoreError> {
-        let keys = self.require_keys()?;
-        let cur: VaultHeaderV1 = rmp_serde::from_slice(current_header_bytes).map_err(|e| {
-            CoreError::new(
-                ErrorCode::IntegrityError,
-                format!("corrupt VaultHeaderV1: {e}"),
-                "Sync the latest VaultHeaderV1",
-            )
-        })?;
+        let cur = VaultSession::decode_header_bytes(current_header_bytes)?;
         let mut retired_nonces = Vec::with_capacity(cur.retired.len());
         for _ in 0..cur.retired.len() {
             retired_nonces.push(fill_random::<24>()?);
         }
-        let updated = change_vault_passphrase(
-            &cur,
-            keys,
+        self.session.change_passphrase_bytes(
+            current_header_bytes,
             new_passphrase.as_bytes(),
             fill_random::<16>()?,
             fill_random::<24>()?,
             &retired_nonces,
-            now_ms() as i64,
-        )?;
-        let gen = updated.updated_at_ms;
-        let bytes = rmp_serde::to_vec_named(&updated).map_err(|e| {
-            CoreError::new(
-                ErrorCode::IntegrityError,
-                format!("failed encoding updated VaultHeaderV1: {e}"),
-                "Internal serialization error",
-            )
-        })?;
-        Ok((bytes, gen))
+            now_ms(),
+        )
     }
 
     #[cfg(feature = "desktop")]
@@ -337,9 +288,8 @@ impl WasmVaultSession {
                 "Pass valid OpContextJson",
             )
         })?;
-        let now = now_ms();
-        let block_id = match ctx.block_id {
-            Some(ref s) if !s.is_empty() => BlockId::parse(s)?,
+        let existing_block_id = match ctx.block_id {
+            Some(ref s) if !s.is_empty() => Some(BlockId::parse(s)?),
             _ if require_existing_block_id => {
                 return Err(CoreError::new(
                     ErrorCode::InvalidArgument,
@@ -347,30 +297,23 @@ impl WasmVaultSession {
                     "Pass block_id in OpContextJson",
                 ));
             }
-            _ => BlockId::from_ulid(Ulid::from_parts(now, fill_random::<10>()?)),
+            _ => None,
         };
-        let op_id = OpId::from_ulid(self.ulid_gen.next(now, fill_random::<10>()?));
-        let key_id = KeyId::from_ulid(Ulid::from_parts(now, fill_random::<10>()?));
-        let bdek = Zeroizing::new(fill_random::<32>()?);
-        let mnw1 = {
-            let keys = self.require_keys()?;
-            keys.wrap_bdek(key_id, block_id, &bdek, fill_random::<24>()?)?
+        let entropy = NewOrRekeyEntropy {
+            block_rand: fill_random::<10>()?,
+            op_rand: fill_random::<10>()?,
+            key_rand: fill_random::<10>()?,
+            bdek: fill_random::<32>()?,
+            mnw1_nonce: fill_random::<24>()?,
+            mnb1_nonce: fill_random::<24>()?,
         };
-        let mnb1 = encrypt_mnb1(
-            block_id.as_bytes(),
-            op_id,
-            key_id,
-            &bdek,
-            content,
-            fill_random::<24>()?,
-        )?;
-        Ok(Tier2EncryptedOp {
-            op_id: op_id.to_string(),
-            block_id: block_id.to_string(),
-            key_id: key_id.to_string(),
-            mnb1,
-            mnw1: Some(mnw1),
-        })
+        let sealed = match existing_block_id {
+            Some(bid) if require_existing_block_id => {
+                self.session.rekey_block(bid, content, now_ms(), entropy)?
+            }
+            other => self.session.encrypt_new_block(other, content, now_ms(), entropy)?,
+        };
+        Ok(sealed.into())
     }
 
     #[cfg(feature = "desktop")]
@@ -398,27 +341,18 @@ impl WasmVaultSession {
         })?;
         let block_id = BlockId::parse(&blk_str)?;
         let key_id = KeyId::parse(key_id_str)?;
-        let bdek = {
-            let keys = self.require_keys()?;
-            keys.unwrap_bdek(key_id, block_id, mnw1)?
-        };
-        let now = now_ms();
-        let op_id = OpId::from_ulid(self.ulid_gen.next(now, fill_random::<10>()?));
-        let mnb1 = encrypt_mnb1(
-            block_id.as_bytes(),
-            op_id,
+        let sealed = self.session.encrypt_update(
+            block_id,
             key_id,
-            &bdek,
+            mnw1,
             content,
-            fill_random::<24>()?,
+            now_ms(),
+            UpdateEntropy {
+                op_rand: fill_random::<10>()?,
+                mnb1_nonce: fill_random::<24>()?,
+            },
         )?;
-        Ok(Tier2EncryptedOp {
-            op_id: op_id.to_string(),
-            block_id: block_id.to_string(),
-            key_id: key_id.to_string(),
-            mnb1,
-            mnw1: None,
-        })
+        Ok(sealed.into())
     }
 
     pub fn decrypt_block_inner(
@@ -429,13 +363,15 @@ impl WasmVaultSession {
         mnb1: &[u8],
         mnw1: &[u8],
     ) -> Result<DecryptedBlockPayload, CoreError> {
-        let keys = self.require_keys()?;
         let block_id = BlockId::parse(entity_id)?;
         let op_id = OpId::parse(op_id_str)?;
         let key_id = KeyId::parse(key_id_str)?;
-        let bdek = keys.unwrap_bdek(key_id, block_id, mnw1)?;
-        let content = decrypt_mnb1(block_id.as_bytes(), op_id, key_id, &bdek, mnb1)?;
-        Ok(DecryptedBlockPayload { content })
+        let content = self
+            .session
+            .decrypt_block(block_id, op_id, key_id, mnb1, mnw1)?;
+        Ok(DecryptedBlockPayload {
+            content: content.as_str().to_string(),
+        })
     }
 }
 
@@ -533,14 +469,12 @@ impl WasmVaultSession {
 
     #[wasm_bindgen(js_name = isLocked)]
     pub fn is_locked(&self) -> bool {
-        self.keys.is_none()
+        self.session.is_locked()
     }
 
     #[wasm_bindgen(js_name = lockAndZeroize)]
     pub fn lock_and_zeroize(&mut self) {
-        if let Some(mut k) = self.keys.take() {
-            k.zeroize_all();
-        }
+        self.session.lock_and_zeroize();
     }
 }
 
@@ -1517,10 +1451,10 @@ mod tests {
     use super::*;
     use mynote_core::crypto::{
         encrypt_mnb1, encrypt_mnr1, encrypt_mns1, encrypt_pairing_ticket, KeyRecordV1, PairingPayloadV1,
-        SmkGenerationBytes,
+        RecoveryKeypair, SmkGenerationBytes,
     };
     use mynote_core::hlc::Hlc;
-    use mynote_core::ids::{BufferId, JournalEpoch, SnapshotId};
+    use mynote_core::ids::{BufferId, JournalEpoch, MonotonicUlidGen, SnapshotId};
     use mynote_core::model::{EntityType, InnerOpV1, OpBodyV1, OpType};
     use mynote_core::snapshot::pack_state_snapshot;
     use mynote_core::sync::{EngineSnapshot, LocalOpRecord};
@@ -1588,6 +1522,142 @@ mod tests {
         assert!(sess
             .decrypt_block_inner(&upd.block_id(), &upd.op_id(), &upd.key_id(), &upd.mnb1(), &mnw1)
             .is_err());
+    }
+
+    #[test]
+    fn bidirectional_vector_compatibility_between_core_vault_session_and_wasm_vault_session() {
+        let (kp, words) = RecoveryKeypair::from_entropy(&[0x73; 32]).unwrap();
+
+        // Direction 1: core::VaultSession creates header + encrypts new/update/rekey -> WasmVaultSession reads & continues.
+        let (core_hdr, _) = VaultSession::create_header_bytes(
+            b"bidir-pass-1",
+            &kp.recovery_pk,
+            1_795_523_000_000,
+            VaultHeaderInitEntropy {
+                vkek_rand: [1; 10],
+                vkek: [0x99; 32],
+                kdf_salt: [2; 16],
+                mnvh_nonce: [3; 24],
+                mnrs_eph_sk: [4; 32],
+                mnrs_nonce: [5; 24],
+            },
+        )
+        .unwrap();
+        let mut core_sess =
+            VaultSession::from_passphrase_header_bytes(b"bidir-pass-1", &core_hdr).unwrap();
+        let core_new = core_sess
+            .encrypt_new_block(
+                None,
+                "CREATED_IN_CORE_DESKTOP",
+                1_795_523_000_010,
+                NewOrRekeyEntropy {
+                    block_rand: [6; 10],
+                    op_rand: [7; 10],
+                    key_rand: [8; 10],
+                    bdek: [0x44; 32],
+                    mnw1_nonce: [9; 24],
+                    mnb1_nonce: [10; 24],
+                },
+            )
+            .unwrap();
+        let core_mnw1 = core_new.mnw1.as_ref().unwrap();
+        let core_upd = core_sess
+            .encrypt_update(
+                core_new.block_id,
+                core_new.key_id,
+                core_mnw1,
+                "UPDATED_IN_CORE_DESKTOP",
+                1_795_523_000_020,
+                UpdateEntropy {
+                    op_rand: [11; 10],
+                    mnb1_nonce: [12; 24],
+                },
+            )
+            .unwrap();
+
+        let mut wasm_sess =
+            WasmVaultSession::unlock_passphrase_inner("bidir-pass-1", &core_hdr).unwrap();
+        assert_eq!(
+            wasm_sess
+                .decrypt_block_inner(
+                    &core_new.block_id.to_string(),
+                    &core_new.op_id.to_string(),
+                    &core_new.key_id.to_string(),
+                    &core_new.mnb1,
+                    core_mnw1,
+                )
+                .unwrap()
+                .content(),
+            "CREATED_IN_CORE_DESKTOP"
+        );
+        assert_eq!(
+            wasm_sess
+                .decrypt_block_inner(
+                    &core_upd.block_id.to_string(),
+                    &core_upd.op_id.to_string(),
+                    &core_upd.key_id.to_string(),
+                    &core_upd.mnb1,
+                    core_mnw1,
+                )
+                .unwrap()
+                .content(),
+            "UPDATED_IN_CORE_DESKTOP"
+        );
+
+        // Direction 2: WasmVaultSession updates & rekeys -> core::VaultSession decrypts both & verifies F-01 AAD.
+        let wasm_upd = wasm_sess
+            .encrypt_update_inner(
+                &format!(r#"{{"block_id":"{}"}}"#, core_new.block_id),
+                &core_new.key_id.to_string(),
+                core_mnw1,
+                "UPDATED_IN_WASM_BROWSER",
+                "markdown",
+            )
+            .unwrap();
+        assert!(wasm_upd.mnw1().is_none());
+        let dec_from_wasm = core_sess
+            .decrypt_block(
+                BlockId::parse(&wasm_upd.block_id()).unwrap(),
+                OpId::parse(&wasm_upd.op_id()).unwrap(),
+                KeyId::parse(&wasm_upd.key_id()).unwrap(),
+                &wasm_upd.mnb1(),
+                core_mnw1,
+            )
+            .unwrap();
+        assert_eq!(dec_from_wasm.as_str(), "UPDATED_IN_WASM_BROWSER");
+
+        let wasm_rekey = wasm_sess
+            .encrypt_new_or_rekey_inner(
+                &format!(r#"{{"block_id":"{}"}}"#, core_new.block_id),
+                "REKEYED_IN_WASM_BROWSER",
+                "markdown",
+                true,
+            )
+            .unwrap();
+        let wasm_rekey_mnw1 = wasm_rekey.mnw1().expect("rekey emits MNW1");
+
+        // Wasm changes passphrase -> core unlocks with both new passphrase and 24-word recovery.
+        let (wasm_hdr2, _) = wasm_sess
+            .change_passphrase_inner(&core_hdr, "bidir-pass-2")
+            .unwrap();
+        let core_sess2 =
+            VaultSession::from_passphrase_header_bytes(b"bidir-pass-2", &wasm_hdr2).unwrap();
+        let core_rec =
+            VaultSession::from_recovery_words_header_bytes(&words, &wasm_hdr2).unwrap();
+        for s in [&core_sess2, &core_rec] {
+            assert_eq!(
+                s.decrypt_block(
+                    BlockId::parse(&wasm_rekey.block_id()).unwrap(),
+                    OpId::parse(&wasm_rekey.op_id()).unwrap(),
+                    KeyId::parse(&wasm_rekey.key_id()).unwrap(),
+                    &wasm_rekey.mnb1(),
+                    &wasm_rekey_mnw1,
+                )
+                .unwrap()
+                .as_str(),
+                "REKEYED_IN_WASM_BROWSER"
+            );
+        }
     }
 
     #[test]

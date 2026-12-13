@@ -16,6 +16,7 @@ exclude = [
     "spikes/s-plugin-1-wasmi/guest-calc",
     "spikes/s-win-1-platform",
     "spikes/s-mt-1-multi-tenant/rust-ed25519",
+    "spikes/s-gpui-1-workbench",
     "plugins/calc",
     "plugins/json-inspect",
     "plugins/dev-toolkit",

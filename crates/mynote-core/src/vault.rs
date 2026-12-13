@@ -3,11 +3,12 @@
 //!
 
 use crate::crypto::{
-    decrypt_mnvh, decrypt_mnw1, derive_passphrase_key, encrypt_mnvh, encrypt_mnw1, peek_envelope_kid,
-    seal_mnrs, KdfParamsV1, RecoveryKeypair, RetiredVkekV1, VaultHeaderV1, MAGIC_MNW1, MNRS_KIND_VKEK,
+    decrypt_mnb1, decrypt_mnvh, decrypt_mnw1, derive_passphrase_key, encrypt_mnb1, encrypt_mnvh,
+    encrypt_mnw1, peek_envelope_kid, seal_mnrs, KdfParamsV1, RecoveryKeypair, RetiredVkekV1,
+    VaultHeaderV1, MAGIC_MNW1, MNRS_KIND_VKEK,
 };
 use crate::error::{CoreError, ErrorCode};
-use crate::ids::{BlockId, KeyId, VkekKid};
+use crate::ids::{BlockId, KeyId, MonotonicUlidGen, OpId, Ulid, VkekKid};
 use zeroize::{Zeroize, Zeroizing};
 
 /// Default trash/shred grace period: 7 days.
@@ -78,6 +79,365 @@ impl UnlockedVaultKeys {
 impl Drop for UnlockedVaultKeys {
     fn drop(&mut self) {
         self.zeroize_all();
+    }
+}
+
+/// Caller-supplied CSPRNG material for initializing a new `VaultHeaderV1` (Sans-I/O, `ARCH-02`).
+/// All secret key fields are deterministically zeroized on drop.
+pub struct VaultHeaderInitEntropy {
+    pub vkek_rand: [u8; 10],
+    pub vkek: [u8; 32],
+    pub kdf_salt: [u8; 16],
+    pub mnvh_nonce: [u8; 24],
+    pub mnrs_eph_sk: [u8; 32],
+    pub mnrs_nonce: [u8; 24],
+}
+
+impl Drop for VaultHeaderInitEntropy {
+    fn drop(&mut self) {
+        self.vkek_rand.zeroize();
+        self.vkek.zeroize();
+        self.mnrs_eph_sk.zeroize();
+    }
+}
+
+/// Caller-supplied CSPRNG material for minting a new Tier 2 block or rekeying an existing block.
+/// The newly minted `bdek` is deterministically zeroized on drop.
+pub struct NewOrRekeyEntropy {
+    pub block_rand: [u8; 10],
+    pub op_rand: [u8; 10],
+    pub key_rand: [u8; 10],
+    pub bdek: [u8; 32],
+    pub mnw1_nonce: [u8; 24],
+    pub mnb1_nonce: [u8; 24],
+}
+
+impl Drop for NewOrRekeyEntropy {
+    fn drop(&mut self) {
+        self.bdek.zeroize();
+    }
+}
+
+/// Caller-supplied CSPRNG material for updating an existing Tier 2 block under the same `key_id`.
+pub struct UpdateEntropy {
+    pub op_rand: [u8; 10],
+    pub mnb1_nonce: [u8; 24],
+}
+
+/// Result of sealing a Tier 2 block payload with F-01 pre-bound `op_id` AAD.
+/// Daemon reuses `op_id` and `key_id` verbatim when wrapping outer `MNS1` / `MNR1`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Tier2SealedOp {
+    pub op_id: OpId,
+    pub block_id: BlockId,
+    pub key_id: KeyId,
+    pub mnb1: Vec<u8>,
+    pub mnw1: Option<Vec<u8>>,
+}
+
+/// Shared Sans-I/O Tier 2 Vault session state machine (`mynote-wasm` & `mynote-desktop`).
+///
+/// Hard invariants:
+/// - Holds `UnlockedVaultKeys` strictly in memory and deterministically zeroizes them on lock/drop.
+/// - Mints monotonic `op_id` via `MonotonicUlidGen` BEFORE encrypting `MNB1` so `MNB1` AAD binds
+///   the exact `op_id` that Daemon reuses verbatim for outer `MNS1` (F-01).
+/// - Monotonically increments `generation` on every unlock and lock transition so stale async
+///   decryption or Tier 2 plugin results can never backfill UI state after a lock.
+/// - Zero I/O / wall-clock / OS-RNG calls inside `mynote-core` (`ARCH-02`): callers inject `now_ms`
+///   and random slices explicitly.
+pub struct VaultSession {
+    keys: Option<UnlockedVaultKeys>,
+    ulid_gen: MonotonicUlidGen,
+    generation: u64,
+}
+
+impl Default for VaultSession {
+    fn default() -> Self {
+        Self::locked()
+    }
+}
+
+impl VaultSession {
+    /// Construct a locked session starting at generation 0.
+    pub fn locked() -> Self {
+        Self {
+            keys: None,
+            ulid_gen: MonotonicUlidGen::new(),
+            generation: 0,
+        }
+    }
+
+    /// Parse a MessagePack-encoded `VaultHeaderV1`.
+    pub fn decode_header_bytes(vault_header_bytes: &[u8]) -> Result<VaultHeaderV1, CoreError> {
+        rmp_serde::from_slice(vault_header_bytes).map_err(|e| {
+            CoreError::new(
+                ErrorCode::IntegrityError,
+                format!("corrupt VaultHeaderV1: {e}"),
+                "Sync the latest VaultHeaderV1 from the server",
+            )
+        })
+    }
+
+    /// Create an unlocked session from passphrase + MessagePack `VaultHeaderV1` bytes.
+    pub fn from_passphrase_header_bytes(
+        passphrase: &[u8],
+        vault_header_bytes: &[u8],
+    ) -> Result<Self, CoreError> {
+        let mut sess = Self::locked();
+        sess.unlock_with_passphrase_bytes(passphrase, vault_header_bytes)?;
+        Ok(sess)
+    }
+
+    /// Create an unlocked session from 24-word recovery mnemonic + MessagePack `VaultHeaderV1` bytes.
+    pub fn from_recovery_words_header_bytes(
+        recovery_words: &str,
+        vault_header_bytes: &[u8],
+    ) -> Result<Self, CoreError> {
+        let mut sess = Self::locked();
+        sess.unlock_with_recovery_bytes(recovery_words, vault_header_bytes)?;
+        Ok(sess)
+    }
+
+    /// Unlock (or re-unlock) this session using the Vault passphrase; increments `generation` on success.
+    pub fn unlock_with_passphrase_bytes(
+        &mut self,
+        passphrase: &[u8],
+        vault_header_bytes: &[u8],
+    ) -> Result<u64, CoreError> {
+        let header = Self::decode_header_bytes(vault_header_bytes)?;
+        let keys = unlock_vault_with_passphrase(passphrase, &header)?;
+        if let Some(mut old) = self.keys.replace(keys) {
+            old.zeroize_all();
+        }
+        self.generation = self.generation.saturating_add(1);
+        Ok(self.generation)
+    }
+
+    /// Unlock (or re-unlock) this session using the 24-word unified recovery bundle; increments `generation` on success.
+    pub fn unlock_with_recovery_bytes(
+        &mut self,
+        recovery_words: &str,
+        vault_header_bytes: &[u8],
+    ) -> Result<u64, CoreError> {
+        let header = Self::decode_header_bytes(vault_header_bytes)?;
+        let kp = RecoveryKeypair::from_mnemonic_words(recovery_words)?;
+        let keys = unseal_vault_with_recovery(&kp, &header)?;
+        if let Some(mut old) = self.keys.replace(keys) {
+            old.zeroize_all();
+        }
+        self.generation = self.generation.saturating_add(1);
+        Ok(self.generation)
+    }
+
+    pub fn is_locked(&self) -> bool {
+        self.keys.is_none()
+    }
+
+    /// Current monotonically increasing session generation.
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// Active VKEK generation ID when unlocked.
+    pub fn active_vkek_kid(&self) -> Option<VkekKid> {
+        self.keys.as_ref().map(|k| k.active_kid)
+    }
+
+    fn require_keys(&self) -> Result<&UnlockedVaultKeys, CoreError> {
+        self.keys.as_ref().ok_or_else(|| {
+            CoreError::new(
+                ErrorCode::BlockLocked,
+                "Vault session is locked or zeroized",
+                "Unlock the Vault with your passphrase before accessing Tier 2 blocks",
+            )
+        })
+    }
+
+    /// Deterministically zeroize all held VKEK material and increment `generation` so any
+    /// in-flight async decryption or plugin results from previous generations are invalidated.
+    pub fn lock_and_zeroize(&mut self) -> u64 {
+        if let Some(mut k) = self.keys.take() {
+            k.zeroize_all();
+        }
+        self.generation = self.generation.saturating_add(1);
+        self.generation
+    }
+
+    /// Initialize a new MessagePack-encoded `VaultHeaderV1` and return `(header_bytes, gen)`.
+    pub fn create_header_bytes(
+        passphrase: &[u8],
+        recovery_pk: &[u8; 32],
+        now_ms: u64,
+        entropy: VaultHeaderInitEntropy,
+    ) -> Result<(Vec<u8>, i64), CoreError> {
+        let ts = now_ms.max(1);
+        let vkek_kid = VkekKid::from_ulid(Ulid::from_parts(ts, entropy.vkek_rand));
+        let header = create_vault_header(
+            passphrase,
+            recovery_pk,
+            vkek_kid,
+            &entropy.vkek,
+            entropy.kdf_salt,
+            entropy.mnvh_nonce,
+            entropy.mnrs_eph_sk,
+            entropy.mnrs_nonce,
+            ts as i64,
+        )?;
+        let gen = header.updated_at_ms;
+        let bytes = rmp_serde::to_vec_named(&header).map_err(|e| {
+            CoreError::new(
+                ErrorCode::IntegrityError,
+                format!("failed encoding VaultHeaderV1: {e}"),
+                "Internal serialization error",
+            )
+        })?;
+        Ok((bytes, gen))
+    }
+
+    /// Change Vault passphrase without changing VKEK; returns `(updated_header_bytes, gen)`.
+    pub fn change_passphrase_bytes(
+        &self,
+        current_header_bytes: &[u8],
+        new_passphrase: &[u8],
+        new_salt: [u8; 16],
+        active_nonce: [u8; 24],
+        retired_nonces: &[[u8; 24]],
+        now_ms: u64,
+    ) -> Result<(Vec<u8>, i64), CoreError> {
+        let keys = self.require_keys()?;
+        let cur = Self::decode_header_bytes(current_header_bytes)?;
+        let updated = change_vault_passphrase(
+            &cur,
+            keys,
+            new_passphrase,
+            new_salt,
+            active_nonce,
+            retired_nonces,
+            now_ms.max(1) as i64,
+        )?;
+        let gen = updated.updated_at_ms;
+        let bytes = rmp_serde::to_vec_named(&updated).map_err(|e| {
+            CoreError::new(
+                ErrorCode::IntegrityError,
+                format!("failed encoding updated VaultHeaderV1: {e}"),
+                "Internal serialization error",
+            )
+        })?;
+        Ok((bytes, gen))
+    }
+
+    /// Encrypt a brand-new Tier 2 block (minting fresh `block_id` if `None`, fresh `op_id`,
+    /// fresh `key_id`, fresh `BDEK`, `MNW1`, and F-01 AAD-bound `MNB1`).
+    pub fn encrypt_new_block(
+        &mut self,
+        existing_block_id: Option<BlockId>,
+        content: &str,
+        now_ms: u64,
+        entropy: NewOrRekeyEntropy,
+    ) -> Result<Tier2SealedOp, CoreError> {
+        let ts = now_ms.max(1);
+        let block_id = existing_block_id
+            .unwrap_or_else(|| BlockId::from_ulid(Ulid::from_parts(ts, entropy.block_rand)));
+        self.seal_with_fresh_bdek(block_id, content, ts, entropy)
+    }
+
+    /// Mint a fresh `BDEK` + `MNW1` + F-01 AAD-bound `MNB1` for an existing `block_id`
+    /// (used for `/lock`, multi-leaf `/resolve`, trash restore, `/blocked-ops/:op_id/rekey`,
+    /// and `purge_history` shred confirmation).
+    pub fn rekey_block(
+        &mut self,
+        block_id: BlockId,
+        content: &str,
+        now_ms: u64,
+        entropy: NewOrRekeyEntropy,
+    ) -> Result<Tier2SealedOp, CoreError> {
+        self.seal_with_fresh_bdek(block_id, content, now_ms.max(1), entropy)
+    }
+
+    fn seal_with_fresh_bdek(
+        &mut self,
+        block_id: BlockId,
+        content: &str,
+        ts: u64,
+        entropy: NewOrRekeyEntropy,
+    ) -> Result<Tier2SealedOp, CoreError> {
+        // Validate unlocked before advancing monotonic ULID state so failed calls leave state clean.
+        let _ = self.require_keys()?;
+        let key_id = KeyId::from_ulid(Ulid::from_parts(ts, entropy.key_rand));
+        let op_id = OpId::from_ulid(self.ulid_gen.next(ts, entropy.op_rand));
+        let mnw1 = {
+            let keys = self.require_keys()?;
+            keys.wrap_bdek(key_id, block_id, &entropy.bdek, entropy.mnw1_nonce)?
+        };
+        let mnb1 = encrypt_mnb1(
+            block_id.as_bytes(),
+            op_id,
+            key_id,
+            &entropy.bdek,
+            content,
+            entropy.mnb1_nonce,
+        )?;
+        Ok(Tier2SealedOp {
+            op_id,
+            block_id,
+            key_id,
+            mnb1,
+            mnw1: Some(mnw1),
+        })
+    }
+
+    /// Encrypt a same-key update to an existing Tier 2 block: unwraps `BDEK` from `mnw1`,
+    /// mints monotonic `op_id`, and returns `MNB1` with `mnw1: None`.
+    pub fn encrypt_update(
+        &mut self,
+        block_id: BlockId,
+        key_id: KeyId,
+        mnw1: &[u8],
+        content: &str,
+        now_ms: u64,
+        entropy: UpdateEntropy,
+    ) -> Result<Tier2SealedOp, CoreError> {
+        let bdek = {
+            let keys = self.require_keys()?;
+            keys.unwrap_bdek(key_id, block_id, mnw1)?
+        };
+        let op_id = OpId::from_ulid(self.ulid_gen.next(now_ms.max(1), entropy.op_rand));
+        let mnb1 = encrypt_mnb1(
+            block_id.as_bytes(),
+            op_id,
+            key_id,
+            &bdek,
+            content,
+            entropy.mnb1_nonce,
+        )?;
+        Ok(Tier2SealedOp {
+            op_id,
+            block_id,
+            key_id,
+            mnb1,
+            mnw1: None,
+        })
+    }
+
+    /// Unwrap `MNW1` using active/retired VKEK and decrypt `MNB1` with F-01 AAD verification.
+    pub fn decrypt_block(
+        &self,
+        block_id: BlockId,
+        op_id: OpId,
+        key_id: KeyId,
+        mnb1: &[u8],
+        mnw1: &[u8],
+    ) -> Result<Zeroizing<String>, CoreError> {
+        let keys = self.require_keys()?;
+        let bdek = keys.unwrap_bdek(key_id, block_id, mnw1)?;
+        let content = decrypt_mnb1(block_id.as_bytes(), op_id, key_id, &bdek, mnb1)?;
+        Ok(Zeroizing::new(content))
+    }
+}
+
+impl Drop for VaultSession {
+    fn drop(&mut self) {
+        self.lock_and_zeroize();
     }
 }
 
@@ -750,5 +1110,152 @@ mod tests {
         assert!(u4.retired.iter().any(|(k, v)| *k == kid1 && **v == vkek1));
         assert!(u4.retired.iter().any(|(k, v)| *k == kid2 && **v == vkek2));
         hdr1.updated_at_ms = 0; // silence unused mut if needed
+    }
+
+    #[test]
+    fn vault_session_f01_aad_monotonic_op_id_generations_and_zeroize() {
+        let (kp, words) = RecoveryKeypair::from_entropy(&[0x61u8; 32]).unwrap();
+        let (hdr1, gen1) = VaultSession::create_header_bytes(
+            b"core-session-pass",
+            &kp.recovery_pk,
+            1_795_522_000_000,
+            VaultHeaderInitEntropy {
+                vkek_rand: [1; 10],
+                vkek: [0xA1; 32],
+                kdf_salt: [2; 16],
+                mnvh_nonce: [3; 24],
+                mnrs_eph_sk: [4; 32],
+                mnrs_nonce: [5; 24],
+            },
+        )
+        .unwrap();
+        assert_eq!(gen1, 1_795_522_000_000);
+
+        let mut sess = VaultSession::locked();
+        assert!(sess.is_locked());
+        assert_eq!(sess.generation(), 0);
+        assert_eq!(
+            sess.encrypt_new_block(
+                None,
+                "blocked-while-locked",
+                1_795_522_000_001,
+                NewOrRekeyEntropy {
+                    block_rand: [1; 10],
+                    op_rand: [2; 10],
+                    key_rand: [3; 10],
+                    bdek: [0x10; 32],
+                    mnw1_nonce: [4; 24],
+                    mnb1_nonce: [5; 24],
+                },
+            )
+            .unwrap_err()
+            .code(),
+            ErrorCode::BlockLocked
+        );
+
+        let g_unlock = sess
+            .unlock_with_passphrase_bytes(b"core-session-pass", &hdr1)
+            .unwrap();
+        assert_eq!(g_unlock, 1);
+        assert!(!sess.is_locked());
+
+        // Same timestamp two consecutive ops MUST produce strictly increasing OpId (MonotonicUlidGen).
+        let op1 = sess
+            .encrypt_new_block(
+                None,
+                "FIRST_SECRET",
+                1_795_522_000_100,
+                NewOrRekeyEntropy {
+                    block_rand: [10; 10],
+                    op_rand: [11; 10],
+                    key_rand: [12; 10],
+                    bdek: [0x22; 32],
+                    mnw1_nonce: [13; 24],
+                    mnb1_nonce: [14; 24],
+                },
+            )
+            .unwrap();
+        let mnw1 = op1.mnw1.as_ref().expect("new block mints MNW1");
+        let op2 = sess
+            .encrypt_update(
+                op1.block_id,
+                op1.key_id,
+                mnw1,
+                "SECOND_SECRET",
+                1_795_522_000_100, // exact same ms!
+                UpdateEntropy {
+                    op_rand: [11; 10],
+                    mnb1_nonce: [15; 24],
+                },
+            )
+            .unwrap();
+        assert!(op2.op_id > op1.op_id, "MonotonicUlidGen must advance op_id");
+        assert!(op2.mnw1.is_none());
+
+        // F-01 AAD pre-binding: decrypting op2's mnb1 with op1's op_id MUST fail with IntegrityError.
+        assert_eq!(
+            sess.decrypt_block(op2.block_id, op1.op_id, op2.key_id, &op2.mnb1, mnw1)
+                .unwrap_err()
+                .code(),
+            ErrorCode::IntegrityError
+        );
+        assert_eq!(
+            sess.decrypt_block(op2.block_id, op2.op_id, op2.key_id, &op2.mnb1, mnw1)
+                .unwrap()
+                .as_str(),
+            "SECOND_SECRET"
+        );
+
+        // Rekey mints fresh key_id + MNW1 and still decrypts cleanly.
+        let op3 = sess
+            .rekey_block(
+                op1.block_id,
+                "REKEYED_SECRET",
+                1_795_522_000_200,
+                NewOrRekeyEntropy {
+                    block_rand: [0; 10],
+                    op_rand: [21; 10],
+                    key_rand: [22; 10],
+                    bdek: [0x33; 32],
+                    mnw1_nonce: [23; 24],
+                    mnb1_nonce: [24; 24],
+                },
+            )
+            .unwrap();
+        assert_ne!(op3.key_id, op1.key_id);
+        let mnw3 = op3.mnw1.as_ref().expect("rekey mints fresh MNW1");
+
+        // Change passphrase and verify recovery + new passphrase sessions both decrypt op3.
+        let (hdr2, gen2) = sess
+            .change_passphrase_bytes(
+                &hdr1,
+                b"core-session-pass-v2",
+                [30; 16],
+                [31; 24],
+                &[],
+                1_795_522_000_300,
+            )
+            .unwrap();
+        assert!(gen2 > gen1);
+
+        let rec_sess = VaultSession::from_recovery_words_header_bytes(&words, &hdr2).unwrap();
+        assert_eq!(
+            rec_sess
+                .decrypt_block(op3.block_id, op3.op_id, op3.key_id, &op3.mnb1, mnw3)
+                .unwrap()
+                .as_str(),
+            "REKEYED_SECRET"
+        );
+
+        // lock_and_zeroize increments generation and rejects all crypto immediately.
+        let g_lock = sess.lock_and_zeroize();
+        assert_eq!(g_lock, 2);
+        assert!(sess.is_locked());
+        assert_eq!(
+            sess.decrypt_block(op3.block_id, op3.op_id, op3.key_id, &op3.mnb1, mnw3)
+                .unwrap_err()
+                .code(),
+            ErrorCode::BlockLocked
+        );
     }
 }
