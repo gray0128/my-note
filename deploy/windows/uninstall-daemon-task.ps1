@@ -166,6 +166,25 @@ foreach ($proc in $cimProcs) {
                 break
             }
         }
+    } elseif ($pName -ieq 'mynote-desktop.exe') {
+        foreach ($b in $targetBins) {
+            if (-not [string]::IsNullOrWhiteSpace($b)) {
+                $desktopSibling = Join-Path (Split-Path -Parent $b) 'mynote-desktop.exe'
+                if ([string]::Equals($exePath, $desktopSibling, [System.StringComparison]::OrdinalIgnoreCase)) {
+                    $matched = $true
+                    break
+                }
+            }
+        }
+        if (-not $matched) {
+            foreach ($d in $targetDataDirs) {
+                if ([string]::IsNullOrWhiteSpace($d)) { continue }
+                if ($cmdLine.IndexOf($d, [System.StringComparison]::OrdinalIgnoreCase) -ge 0 -or (-not [string]::IsNullOrWhiteSpace($defaultDataDir) -and [string]::Equals($d, $defaultDataDir, [System.StringComparison]::OrdinalIgnoreCase) -and ($cmdLine -notmatch '--data-dir|--daemon-dir'))) {
+                    $matched = $true
+                    break
+                }
+            }
+        }
     } elseif ($pName -ieq 'mynote.exe') {
         $isDaemonCmd = ($cmdLine -match '(^|\s|"|'')daemon(\s|$)')
         if ($isDaemonCmd) {
@@ -223,6 +242,10 @@ foreach ($targetPid in $pidsToStop) {
 foreach ($b in $targetBins) {
     if (-not [string]::IsNullOrWhiteSpace($b)) {
         Wait-ExclusiveFileReady -FilePath $b
+        $desktopSibling = Join-Path (Split-Path -Parent $b) 'mynote-desktop.exe'
+        if (Test-Path -LiteralPath $desktopSibling -PathType Leaf) {
+            Wait-ExclusiveFileReady -FilePath $desktopSibling
+        }
     }
 }
 foreach ($d in $targetDataDirs) {
@@ -269,6 +292,15 @@ if ($null -ne $existingTask) {
     } catch {
         try { Disable-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue | Out-Null } catch {}
         throw "Stopped running '$TaskName' daemon and removed runner files, but unregistering Scheduled Task '$TaskName' requires an elevated PowerShell session: $($_.Exception.Message)"
+    }
+}
+
+if ([string]::Equals($TaskName, 'MyNoteDaemon', [System.StringComparison]::Ordinal) -and -not [string]::IsNullOrWhiteSpace($env:APPDATA)) {
+    $lnkPath = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\MyNote.lnk'
+    if (Test-Path -LiteralPath $lnkPath -PathType Leaf) {
+        Remove-Item -LiteralPath $lnkPath -Force -ErrorAction SilentlyContinue
+        Write-Host "Removed Start Menu shortcut '$lnkPath'."
+        $removedAny = $true
     }
 }
 

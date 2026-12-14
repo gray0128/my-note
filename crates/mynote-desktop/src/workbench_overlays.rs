@@ -1,0 +1,2852 @@
+//! Overlay, modal, find bar, appearance popover, onboarding, and Vault dialog state & renderers.
+//!
+//! All surfaces use [`EditorialPalette::from_cx`] and [`crate::i18n::t`] (zero raw RGB hexes,
+//! zero raw emojis, zero developer jargon) and never depend on `gpui_kit::base::Root` so both
+//! desktop windows (`gpui_kit::open_window`) and headless `#[gpui_kit::test]` suites render
+//! deterministically.
+
+use std::rc::Rc;
+
+use gpui_kit::assets::IconName;
+use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
+use gpui_kit::component::checkbox::Checkbox;
+use gpui_kit::component::input::{Input, InputContentType, InputState};
+use gpui_kit::component::kbd::Kbd;
+use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::switch::Switch;
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::{
+    AnyElement, App, Entity, FontWeight, InteractiveElement, IntoElement, MouseButton,
+    ParentElement, StatefulInteractiveElement, Styled, Window, div, px,
+};
+use mynote_core::plugin::PluginSlot;
+
+use crate::actions::format_shortcut;
+use crate::buffer_match::{match_buffer_name, split_highlight_segments};
+use crate::i18n::{format_count, format_placeholders, t};
+use crate::platform_shell::HotkeyPreset;
+use crate::prefs::{DesktopPrefs, Locale, ThemePreference};
+use crate::protocol::{BlockedTier2OpDto, BufferDto};
+use crate::sync_engine::UpgradeGateState;
+use crate::theme::{EditorialPalette, tnum_features};
+use crate::vault_biometric::BiometricAvailability;
+use crate::workbench_panels::{PluginCatalogItem, VaultPanelState};
+
+/// Canonical ordered languages supported by the GPUI scratchpad block header & tree-sitter pool.
+pub const SUPPORTED_LANGUAGES: &[(&str, &str)] = &[
+    ("markdown", "Markdown"),
+    ("text", "Plain Text"),
+    ("rust", "Rust"),
+    ("typescript", "TypeScript"),
+    ("javascript", "JavaScript"),
+    ("python", "Python"),
+    ("json", "JSON"),
+    ("sql", "SQL"),
+    ("bash", "Shell / Bash"),
+    ("yaml", "YAML"),
+    ("toml", "TOML"),
+    ("html", "HTML"),
+    ("css", "CSS"),
+    ("go", "Go"),
+    ("mermaid", "Mermaid"),
+    ("calc", "Calc"),
+];
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum VaultDialogTab {
+    #[default]
+    UnlockOrStatus,
+    Recovery,
+    Passphrase,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum ActiveModal {
+    #[default]
+    None,
+    CommandPalette,
+    BufferSwitcher,
+    Shortcuts,
+    PluginsManager,
+    DevicesAndSpace,
+    AppearancePopover,
+    VaultDialog,
+    NewBuffer,
+    RenameBuffer {
+        buffer_id: String,
+        current_name: String,
+    },
+    ConfirmDeleteBuffer {
+        buffer_id: String,
+        name: String,
+        block_count: usize,
+    },
+    LanguagePicker {
+        block_id: String,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CommandPaletteAction {
+    NewBlock,
+    NewBuffer,
+    OpenBufferSwitcher,
+    ToggleFindBar,
+    ToggleSidebar,
+    ToggleClipboard,
+    OpenHistory,
+    OpenTrash,
+    OpenDevices,
+    OpenPlugins,
+    OpenShortcuts,
+    ToggleVault,
+    FormatFocusedBlock,
+    CopyFocusedBlock,
+    CycleViewMode,
+    OpenLanguagePicker,
+    TriggerSyncNow,
+    SwitchTheme(ThemePreference),
+    ToggleLocale,
+    ToggleVimMode,
+    InvokePlugin {
+        plugin_id: String,
+        slot: PluginSlot,
+        action_id: String,
+        requires_vault: bool,
+    },
+}
+
+#[derive(Clone, Debug)]
+pub struct CommandPaletteEntry {
+    pub id: String,
+    pub group: String,
+    pub title: String,
+    pub subtitle: Option<String>,
+    pub shortcut: Option<String>,
+    pub badge: Option<String>,
+    pub disabled_reason: Option<String>,
+    pub action: CommandPaletteAction,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct CommandPaletteState {
+    pub query: String,
+    pub selected_index: usize,
+    pub entries: Vec<CommandPaletteEntry>,
+}
+
+impl CommandPaletteState {
+    pub fn filtered_entries(&self) -> Vec<(usize, &CommandPaletteEntry)> {
+        let q = self.query.trim();
+        let mut ranked: Vec<(u32, usize, &CommandPaletteEntry)> = self
+            .entries
+            .iter()
+            .enumerate()
+            .filter_map(|(ix, entry)| {
+                if q.is_empty() {
+                    return Some((1000u32.saturating_sub(ix as u32), ix, entry));
+                }
+                let title_m = match_buffer_name(&entry.title, q);
+                let group_m = match_buffer_name(&entry.group, q);
+                let sub_m = entry
+                    .subtitle
+                    .as_deref()
+                    .and_then(|s| match_buffer_name(s, q));
+                let best = [
+                    title_m.map(|m| m.score + 50),
+                    sub_m.map(|m| m.score + 10),
+                    group_m.map(|m| m.score),
+                ]
+                .into_iter()
+                .flatten()
+                .max()?;
+                Some((best, ix, entry))
+            })
+            .collect();
+        if !q.is_empty() {
+            ranked.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        }
+        ranked.into_iter().map(|(_, ix, entry)| (ix, entry)).collect()
+    }
+
+    pub fn clamp_selection(&mut self) {
+        let filtered = self.filtered_entries();
+        let len = filtered.len();
+        if len == 0 {
+            self.selected_index = 0;
+            return;
+        }
+        if self.selected_index >= len
+            || filtered[self.selected_index].1.disabled_reason.is_some()
+        {
+            self.selected_index = filtered
+                .iter()
+                .position(|(_, e)| e.disabled_reason.is_none())
+                .unwrap_or(0);
+        }
+    }
+
+    pub fn step_selection(&mut self, dir: isize) {
+        let filtered = self.filtered_entries();
+        let len = filtered.len();
+        if len == 0 {
+            self.selected_index = 0;
+            return;
+        }
+        let mut idx = self.selected_index.min(len - 1);
+        for _ in 0..len {
+            idx = if dir >= 0 {
+                (idx + 1) % len
+            } else if idx == 0 {
+                len - 1
+            } else {
+                idx - 1
+            };
+            if filtered[idx].1.disabled_reason.is_none() {
+                self.selected_index = idx;
+                return;
+            }
+        }
+        self.selected_index = idx;
+    }
+}
+
+pub fn build_command_palette_entries(
+    locale: Locale,
+    focused_lang: Option<&str>,
+    focused_block_locked: bool,
+    vault_unlocked: bool,
+    catalog: &[PluginCatalogItem],
+) -> Vec<CommandPaletteEntry> {
+    let s = t(locale);
+    let entries = vec![
+        CommandPaletteEntry {
+            id: "cmd-new-block".into(),
+            group: s.cmd_group_builtin.into(),
+            title: s.topbar_new_block.into(),
+            subtitle: None,
+            shortcut: Some(format_shortcut("Mod+Enter")),
+            badge: None,
+            disabled_reason: None,
+            action: CommandPaletteAction::NewBlock,
+        },
+        CommandPaletteEntry {
+            id: "cmd-new-buffer".into(),
+            group: s.cmd_group_builtin.into(),
+            title: if locale == Locale::ZhCn {
+                "新建笔记本"
+            } else {
+                "New Notebook"
+            }
+            .into(),
+            subtitle: None,
+            shortcut: Some(format_shortcut("Mod+N")),
+            badge: None,
+            disabled_reason: None,
+            action: CommandPaletteAction::NewBuffer,
+        },
+        CommandPaletteEntry {
+            id: "cmd-switch-buffer".into(),
+            group: s.cmd_group_builtin.into(),
+            title: s.shortcuts_item_switch_buffer.into(),
+            subtitle: None,
+            shortcut: Some(format_shortcut("Mod+P")),
+            badge: None,
+            disabled_reason: None,
+            action: CommandPaletteAction::OpenBufferSwitcher,
+        },
+        CommandPaletteEntry {
+            id: "cmd-find".into(),
+            group: s.cmd_group_builtin.into(),
+            title: s.topbar_find.into(),
+            subtitle: None,
+            shortcut: Some(format_shortcut("Mod+F")),
+            badge: None,
+            disabled_reason: None,
+            action: CommandPaletteAction::ToggleFindBar,
+        },
+        CommandPaletteEntry {
+            id: "cmd-sidebar".into(),
+            group: s.cmd_group_builtin.into(),
+            title: if locale == Locale::ZhCn {
+                "显示 / 隐藏侧边栏"
+            } else {
+                "Toggle Sidebar"
+            }
+            .into(),
+            subtitle: None,
+            shortcut: Some(format_shortcut("Mod+B")),
+            badge: None,
+            disabled_reason: None,
+            action: CommandPaletteAction::ToggleSidebar,
+        },
+        CommandPaletteEntry {
+            id: "cmd-clip".into(),
+            group: s.cmd_group_builtin.into(),
+            title: s.clip_title.into(),
+            subtitle: None,
+            shortcut: Some(format_shortcut("Mod+\\")),
+            badge: None,
+            disabled_reason: None,
+            action: CommandPaletteAction::ToggleClipboard,
+        },
+        CommandPaletteEntry {
+            id: "cmd-history".into(),
+            group: s.cmd_group_builtin.into(),
+            title: s.block_history.into(),
+            subtitle: None,
+            shortcut: None,
+            badge: None,
+            disabled_reason: None,
+            action: CommandPaletteAction::OpenHistory,
+        },
+        CommandPaletteEntry {
+            id: "cmd-trash".into(),
+            group: s.cmd_group_builtin.into(),
+            title: s.trash_title.into(),
+            subtitle: None,
+            shortcut: None,
+            badge: None,
+            disabled_reason: None,
+            action: CommandPaletteAction::OpenTrash,
+        },
+        CommandPaletteEntry {
+            id: "cmd-devices".into(),
+            group: s.cmd_group_builtin.into(),
+            title: s.devices_title.into(),
+            subtitle: None,
+            shortcut: None,
+            badge: None,
+            disabled_reason: None,
+            action: CommandPaletteAction::OpenDevices,
+        },
+        CommandPaletteEntry {
+            id: "cmd-plugins".into(),
+            group: s.cmd_group_builtin.into(),
+            title: s.plugins_title.into(),
+            subtitle: None,
+            shortcut: None,
+            badge: None,
+            disabled_reason: None,
+            action: CommandPaletteAction::OpenPlugins,
+        },
+        CommandPaletteEntry {
+            id: "cmd-vault".into(),
+            group: s.cmd_group_builtin.into(),
+            title: if vault_unlocked {
+                s.vault_lock_now_btn.into()
+            } else {
+                s.vault_unlock_action.into()
+            },
+            subtitle: None,
+            shortcut: Some(format_shortcut("Mod+Shift+L")),
+            badge: None,
+            disabled_reason: None,
+            action: CommandPaletteAction::ToggleVault,
+        },
+        CommandPaletteEntry {
+            id: "cmd-format".into(),
+            group: s.cmd_group_builtin.into(),
+            title: s.block_format.into(),
+            subtitle: None,
+            shortcut: Some(format_shortcut("Mod+Shift+F")),
+            badge: None,
+            disabled_reason: None,
+            action: CommandPaletteAction::FormatFocusedBlock,
+        },
+        CommandPaletteEntry {
+            id: "cmd-copy-block".into(),
+            group: s.cmd_group_builtin.into(),
+            title: s.block_copy.into(),
+            subtitle: None,
+            shortcut: Some(format_shortcut("Mod+Shift+C")),
+            badge: None,
+            disabled_reason: None,
+            action: CommandPaletteAction::CopyFocusedBlock,
+        },
+        CommandPaletteEntry {
+            id: "cmd-cycle-view".into(),
+            group: s.cmd_group_builtin.into(),
+            title: s.shortcuts_item_toggle_markdown.into(),
+            subtitle: None,
+            shortcut: Some(format_shortcut("Mod+E")),
+            badge: None,
+            disabled_reason: None,
+            action: CommandPaletteAction::CycleViewMode,
+        },
+        CommandPaletteEntry {
+            id: "cmd-lang-picker".into(),
+            group: s.cmd_group_builtin.into(),
+            title: s.block_lang_label.into(),
+            subtitle: None,
+            shortcut: Some(format_shortcut("Mod+L")),
+            badge: None,
+            disabled_reason: None,
+            action: CommandPaletteAction::OpenLanguagePicker,
+        },
+        CommandPaletteEntry {
+            id: "cmd-sync-now".into(),
+            group: s.cmd_group_builtin.into(),
+            title: s.devices_sync_now.into(),
+            subtitle: None,
+            shortcut: None,
+            badge: None,
+            disabled_reason: None,
+            action: CommandPaletteAction::TriggerSyncNow,
+        },
+        CommandPaletteEntry {
+            id: "cmd-theme-system".into(),
+            group: s.cmd_group_builtin.into(),
+            title: format!("{} · {}", s.theme_label, s.theme_system),
+            subtitle: None,
+            shortcut: None,
+            badge: None,
+            disabled_reason: None,
+            action: CommandPaletteAction::SwitchTheme(ThemePreference::System),
+        },
+        CommandPaletteEntry {
+            id: "cmd-theme-light".into(),
+            group: s.cmd_group_builtin.into(),
+            title: format!("{} · {}", s.theme_label, s.theme_light),
+            subtitle: None,
+            shortcut: None,
+            badge: None,
+            disabled_reason: None,
+            action: CommandPaletteAction::SwitchTheme(ThemePreference::Light),
+        },
+        CommandPaletteEntry {
+            id: "cmd-theme-dark".into(),
+            group: s.cmd_group_builtin.into(),
+            title: format!("{} · {}", s.theme_label, s.theme_dark),
+            subtitle: None,
+            shortcut: None,
+            badge: None,
+            disabled_reason: None,
+            action: CommandPaletteAction::SwitchTheme(ThemePreference::Dark),
+        },
+        CommandPaletteEntry {
+            id: "cmd-locale".into(),
+            group: s.cmd_group_builtin.into(),
+            title: s.lang_switch_label.into(),
+            subtitle: None,
+            shortcut: None,
+            badge: None,
+            disabled_reason: None,
+            action: CommandPaletteAction::ToggleLocale,
+        },
+        CommandPaletteEntry {
+            id: "cmd-vim".into(),
+            group: s.cmd_group_builtin.into(),
+            title: s.topbar_vim.into(),
+            subtitle: None,
+            shortcut: None,
+            badge: None,
+            disabled_reason: None,
+            action: CommandPaletteAction::ToggleVimMode,
+        },
+        CommandPaletteEntry {
+            id: "cmd-shortcuts".into(),
+            group: s.cmd_group_builtin.into(),
+            title: s.topbar_shortcuts.into(),
+            subtitle: None,
+            shortcut: Some(format_shortcut("Mod+/")),
+            badge: None,
+            disabled_reason: None,
+            action: CommandPaletteAction::OpenShortcuts,
+        },
+    ];
+
+    let is_zh = locale == Locale::ZhCn;
+    // Rank plugin actions by focused block language affinity and place them FIRST
+    // (matching Web's Command Palette where plugin actions appear immediately above the fold).
+    let mut plugin_entries: Vec<(bool, bool, CommandPaletteEntry)> = Vec::new();
+    for item in catalog {
+        let is_exec = item.summary.runtime.eq_ignore_ascii_case("exec");
+        let is_tier2 = item.summary.tier2_capable && !is_exec;
+        let badge = if is_tier2 {
+            s.plugins_runtime_vault_safe.to_string()
+        } else if is_exec {
+            s.plugins_runtime_local_tool.to_string()
+        } else {
+            s.plugins_runtime_standard_sandbox.to_string()
+        };
+        let (loc_name, loc_desc) = crate::workbench_panels::localized_plugin_title_and_desc(
+            &item.summary.id,
+            &item.summary.name,
+            item.summary.description.as_deref(),
+            is_zh,
+        );
+        for act in &item.actions {
+            let lang_affinity = focused_lang.is_some_and(|l| {
+                act.languages.is_empty()
+                    || act
+                        .languages
+                        .iter()
+                        .any(|candidate| candidate.eq_ignore_ascii_case(l))
+            });
+            let disabled_reason = if focused_block_locked {
+                if !vault_unlocked {
+                    Some(s.vault_locked.to_string())
+                } else if !is_tier2 {
+                    Some(s.plugins_runtime_standard_sandbox.to_string())
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            let is_enabled = disabled_reason.is_none();
+            plugin_entries.push((
+                is_enabled,
+                lang_affinity,
+                CommandPaletteEntry {
+                    id: format!("plugin-{}-{}", item.summary.id, act.action_id),
+                    group: s.cmd_group_plugins.into(),
+                    title: format!("{loc_name} · {}", act.title),
+                    subtitle: loc_desc.clone(),
+                    shortcut: None,
+                    badge: Some(badge.clone()),
+                    disabled_reason,
+                    action: CommandPaletteAction::InvokePlugin {
+                        plugin_id: item.summary.id.clone(),
+                        slot: act.slot,
+                        action_id: act.action_id.clone(),
+                        requires_vault: is_tier2,
+                    },
+                },
+            ));
+        }
+    }
+    plugin_entries.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+    let mut final_entries: Vec<CommandPaletteEntry> =
+        plugin_entries.into_iter().map(|(_, _, entry)| entry).collect();
+    final_entries.extend(entries);
+    final_entries
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct BufferSwitcherState {
+    pub query: String,
+    pub selected_index: usize,
+}
+
+impl BufferSwitcherState {
+    pub fn rank_buffers<'a>(&self, buffers: &'a [BufferDto]) -> Vec<(usize, &'a BufferDto)> {
+        let q = self.query.trim();
+        let mut matches: Vec<(u32, usize, &'a BufferDto)> = buffers
+            .iter()
+            .enumerate()
+            .filter_map(|(ix, buf)| {
+                if q.is_empty() {
+                    return Some((1000u32.saturating_sub(ix as u32), ix, buf));
+                }
+                match_buffer_name(&buf.name, q).map(|m| (m.score, ix, buf))
+            })
+            .collect();
+        if !q.is_empty() {
+            matches.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        }
+        matches.into_iter().map(|(_, ix, buf)| (ix, buf)).collect()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FindMatch {
+    pub block_id: String,
+    pub byte_start: usize,
+    pub byte_end: usize,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct FindBarState {
+    pub open: bool,
+    pub replace_open: bool,
+    pub case_sensitive: bool,
+    pub query: String,
+    pub replace_text: String,
+    pub matches: Vec<FindMatch>,
+    pub current_idx: usize,
+    pub has_jumped: bool,
+}
+
+impl FindBarState {
+    /// Scrub search queries and cached byte-offsets when Vault locks.
+    pub fn scrub_on_vault_lock(&mut self) {
+        self.query.clear();
+        self.replace_text.clear();
+        self.matches.clear();
+        self.current_idx = 0;
+        self.has_jumped = false;
+        self.open = false;
+        self.replace_open = false;
+    }
+
+    pub fn recompute<'a>(&mut self, blocks: impl IntoIterator<Item = (&'a str, &'a str)>) {
+        self.matches.clear();
+        self.has_jumped = false;
+        let needle = self.query.as_str();
+        if needle.is_empty() {
+            self.current_idx = 0;
+            return;
+        }
+        if self.case_sensitive {
+            for (bid, text) in blocks {
+                let mut start = 0;
+                while let Some(pos) = text[start..].find(needle) {
+                    let abs = start + pos;
+                    self.matches.push(FindMatch {
+                        block_id: bid.to_string(),
+                        byte_start: abs,
+                        byte_end: abs + needle.len(),
+                    });
+                    start = abs + needle.len().max(1);
+                }
+            }
+        } else {
+            let needle_lower = needle.to_lowercase();
+            for (bid, text) in blocks {
+                // Build a char-aligned map from lowered byte indices back to original byte indices
+                // so multi-byte case expansions (e.g. 'İ' -> "i\u{307}") never slice mid-char.
+                let mut text_lower = String::with_capacity(text.len());
+                let mut orig_start_by_lower_byte: Vec<usize> = Vec::with_capacity(text.len() + 1);
+                let mut orig_end_by_lower_byte: Vec<usize> = Vec::with_capacity(text.len() + 1);
+                for (orig_idx, ch) in text.char_indices() {
+                    let orig_end = orig_idx + ch.len_utf8();
+                    for lch in ch.to_lowercase() {
+                        let start_len = text_lower.len();
+                        text_lower.push(lch);
+                        for _ in start_len..text_lower.len() {
+                            orig_start_by_lower_byte.push(orig_idx);
+                            orig_end_by_lower_byte.push(orig_end);
+                        }
+                    }
+                }
+                let mut start = 0;
+                while let Some(pos) = text_lower[start..].find(&needle_lower) {
+                    let abs = start + pos;
+                    let end = abs + needle_lower.len();
+                    if abs < orig_start_by_lower_byte.len()
+                        && end > abs
+                        && end <= orig_end_by_lower_byte.len()
+                    {
+                        let orig_start = orig_start_by_lower_byte[abs];
+                        let orig_end = orig_end_by_lower_byte[end - 1];
+                        self.matches.push(FindMatch {
+                            block_id: bid.to_string(),
+                            byte_start: orig_start,
+                            byte_end: orig_end,
+                        });
+                    }
+                    let step = needle_lower.len().max(1);
+                    let mut next = abs + step;
+                    while next < text_lower.len() && !text_lower.is_char_boundary(next) {
+                        next += 1;
+                    }
+                    start = next;
+                    if start >= text_lower.len() {
+                        break;
+                    }
+                }
+            }
+        }
+        if self.matches.is_empty() {
+            self.current_idx = 0;
+        } else if self.current_idx >= self.matches.len() {
+            self.current_idx = 0;
+        }
+    }
+
+    pub fn step_next(&mut self) -> Option<&FindMatch> {
+        if self.matches.is_empty() {
+            return None;
+        }
+        if !self.has_jumped {
+            self.has_jumped = true;
+            if self.current_idx >= self.matches.len() {
+                self.current_idx = 0;
+            }
+            return self.matches.get(self.current_idx);
+        }
+        self.current_idx = (self.current_idx + 1) % self.matches.len();
+        self.matches.get(self.current_idx)
+    }
+
+    pub fn step_prev(&mut self) -> Option<&FindMatch> {
+        if self.matches.is_empty() {
+            return None;
+        }
+        if !self.has_jumped {
+            self.has_jumped = true;
+            self.current_idx = self.matches.len() - 1;
+            return self.matches.get(self.current_idx);
+        }
+        self.current_idx = if self.current_idx == 0 {
+            self.matches.len() - 1
+        } else {
+            self.current_idx - 1
+        };
+        self.matches.get(self.current_idx)
+    }
+}
+
+#[derive(Clone, Default)]
+pub struct CommandPaletteActions {
+    pub query_input: Option<Entity<InputState>>,
+    pub plugin_count: usize,
+    pub on_open_plugins: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
+    pub on_execute: Option<Rc<dyn Fn(CommandPaletteAction, &mut Window, &mut App)>>,
+    pub on_close: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
+}
+
+#[derive(Clone, Default)]
+pub struct BufferSwitcherActions {
+    pub query_input: Option<Entity<InputState>>,
+    pub on_select_buffer: Option<Rc<dyn Fn(String, &mut Window, &mut App)>>,
+    pub on_create_buffer: Option<Rc<dyn Fn(String, &mut Window, &mut App)>>,
+    pub on_rename_buffer: Option<Rc<dyn Fn(String, String, &mut Window, &mut App)>>,
+    pub on_move_buffer: Option<Rc<dyn Fn(String, isize, &mut Window, &mut App)>>,
+    pub on_delete_buffer: Option<Rc<dyn Fn(String, String, usize, &mut Window, &mut App)>>,
+    pub on_close: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
+}
+
+#[derive(Clone, Default)]
+pub struct FindBarActions {
+    pub find_input: Option<Entity<InputState>>,
+    pub replace_input: Option<Entity<InputState>>,
+    pub on_prev: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
+    pub on_next: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
+    pub on_toggle_case: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
+    pub on_toggle_replace: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
+    pub on_replace_all: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
+    pub on_close: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
+}
+
+#[derive(Clone, Default)]
+pub struct VaultDialogActions {
+    pub passphrase_input: Option<Entity<InputState>>,
+    pub new_passphrase_input: Option<Entity<InputState>>,
+    pub confirm_passphrase_input: Option<Entity<InputState>>,
+    pub recovery_words_input: Option<Entity<InputState>>,
+    pub on_select_tab: Option<Rc<dyn Fn(VaultDialogTab, &mut Window, &mut App)>>,
+    pub on_biometric_unlock: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
+    pub on_passphrase_unlock: Option<Rc<dyn Fn(bool, &mut Window, &mut App)>>,
+    pub on_toggle_enroll_checkbox: Option<Rc<dyn Fn(bool, &mut Window, &mut App)>>,
+    pub on_init_vault: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
+    pub on_change_passphrase: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
+    pub on_recover_with_words: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
+    pub on_enroll_biometric: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
+    pub on_disable_biometric: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
+    pub on_lock_now: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
+    pub on_rekey_blocked_ops: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
+    pub on_close: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
+}
+
+#[derive(Clone, Default)]
+pub struct AppearancePopoverActions {
+    pub on_set_theme: Option<Rc<dyn Fn(ThemePreference, &mut Window, &mut App)>>,
+    pub on_set_locale: Option<Rc<dyn Fn(Locale, &mut Window, &mut App)>>,
+    pub on_toggle_vim: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
+    pub on_set_hotkey: Option<Rc<dyn Fn(HotkeyPreset, &mut Window, &mut App)>>,
+    pub on_toggle_hide_dock: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
+    pub on_toggle_diagnostics: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
+    pub on_open_shortcuts: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
+    pub on_open_plugins: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
+    pub on_open_devices: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
+    pub on_close: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
+}
+
+#[derive(Clone, Default)]
+pub struct OnboardingActions {
+    pub on_start_local: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
+    pub on_open_pair: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
+    pub on_open_recover: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
+    pub on_retry_connect: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
+}
+
+pub fn render_modal_backdrop(
+    id: &'static str,
+    width_px: f32,
+    on_close: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
+    content: AnyElement,
+    cx: &App,
+) -> AnyElement {
+    let pal = EditorialPalette::from_cx(cx);
+    let close_bg = on_close.clone();
+    div()
+        .id(id)
+        .absolute()
+        .inset_0()
+        .flex()
+        .items_start()
+        .justify_center()
+        .pt(px(64.0))
+        .px_6()
+        .bg(cx.theme().overlay)
+        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+            if let Some(ref cb) = close_bg {
+                cb(window, cx);
+            }
+        })
+        .child(
+            div()
+                .w_full()
+                .max_w(px(width_px))
+                .rounded(px(10.0))
+                .bg(pal.bg_card)
+                .border_1()
+                .border_color(pal.border)
+                .shadow_md()
+                .overflow_hidden()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                    cx.stop_propagation();
+                })
+                .child(content),
+        )
+        .into_any_element()
+}
+
+pub fn render_command_palette_modal(
+    state: &CommandPaletteState,
+    locale: Locale,
+    actions: CommandPaletteActions,
+    cx: &App,
+) -> AnyElement {
+    let pal = EditorialPalette::from_cx(cx);
+    let s = t(locale);
+    let filtered = state.filtered_entries();
+
+    let mut body = div().flex().flex_col().w_full();
+
+    // Header search row
+    let open_plugins_cb = actions.on_open_plugins.clone();
+    let plugin_count = actions.plugin_count;
+    let search_row = div()
+        .flex()
+        .items_center()
+        .gap_2()
+        .px_3()
+        .py_2()
+        .border_b_1()
+        .border_color(pal.border_subtle)
+        .child(
+            div()
+                .text_sm()
+                .text_color(pal.text_muted)
+                .child(IconName::Search),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .when_some(actions.query_input.clone(), |el, input| {
+                    el.child(Input::new(&input).appearance(false).cleanable(true))
+                })
+                .when(actions.query_input.is_none(), |el| {
+                    el.child(
+                        div()
+                            .text_sm()
+                            .text_color(pal.text_muted)
+                            .child(s.cmd_filter_placeholder),
+                    )
+                }),
+        )
+        .when_some(open_plugins_cb, |el, cb| {
+            let label = if locale == Locale::ZhCn {
+                format!("插件管理 ({plugin_count})")
+            } else {
+                format!("Plugins ({plugin_count})")
+            };
+            el.child(
+                Button::new("cmd-open-plugins")
+                    .ghost()
+                    .xsmall()
+                    .label(label)
+                    .on_click(move |_, window, cx| {
+                        cb(window, cx);
+                    }),
+            )
+        })
+        .child(Kbd::label("Esc"));
+    body = body.child(search_row);
+
+    let mut list = div()
+        .id("command-palette-scroll")
+        .flex()
+        .flex_col()
+        .max_h(px(400.0))
+        .overflow_y_scrollbar()
+        .p_2()
+        .pr_3()
+        .gap(px(2.0));
+
+    let q_trimmed = state.query.trim();
+    if filtered.is_empty() {
+        list = list.child(
+            div()
+                .px_3()
+                .py_6()
+                .text_sm()
+                .text_color(pal.text_muted)
+                .child(s.cmd_empty_filter),
+        );
+    } else {
+        let mut last_group: Option<&str> = None;
+        for (pos, (_orig_ix, entry)) in filtered.into_iter().enumerate() {
+            if last_group != Some(entry.group.as_str()) {
+                last_group = Some(entry.group.as_str());
+                list = list.child(
+                    div()
+                        .px_2()
+                        .pt_2()
+                        .pb_1()
+                        .text_xs()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(pal.text_muted)
+                        .child(entry.group.clone()),
+                );
+            }
+            let selected = pos == state.selected_index;
+            let disabled = entry.disabled_reason.is_some();
+            let act_clone = entry.action.clone();
+            let on_exec = actions.on_execute.clone();
+            let is_vault_safe_badge = entry
+                .badge
+                .as_deref()
+                .is_some_and(|b| b == s.plugins_runtime_vault_safe);
+
+            let title_segments = if q_trimmed.is_empty() {
+                vec![crate::buffer_match::HighlightSegment {
+                    text: entry.title.clone(),
+                    highlighted: false,
+                }]
+            } else if let Some(m) = match_buffer_name(&entry.title, q_trimmed) {
+                split_highlight_segments(&entry.title, &m.ranges)
+            } else {
+                vec![crate::buffer_match::HighlightSegment {
+                    text: entry.title.clone(),
+                    highlighted: false,
+                }]
+            };
+            let mut title_el = div().flex().items_center().min_w_0();
+            for seg in title_segments {
+                title_el = title_el.child(
+                    div()
+                        .text_sm()
+                        .font_weight(if seg.highlighted || selected {
+                            FontWeight::SEMIBOLD
+                        } else {
+                            FontWeight::NORMAL
+                        })
+                        .text_color(if disabled {
+                            pal.text_muted
+                        } else if seg.highlighted {
+                            pal.accent
+                        } else {
+                            pal.text
+                        })
+                        .child(seg.text),
+                );
+            }
+
+            let row = div()
+                .id(("cmd-row", pos))
+                .w_full()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_3()
+                .px_3()
+                .py(px(7.0))
+                .rounded(px(6.0))
+                .bg(if selected {
+                    pal.bg_active
+                } else {
+                    pal.bg_card
+                })
+                .when(!disabled, |el| {
+                    el.cursor_pointer().hover(|h| h.bg(pal.bg_hover)).on_click(
+                        move |_, window, cx| {
+                            if let Some(ref cb) = on_exec {
+                                cb(act_clone.clone(), window, cx);
+                            }
+                        },
+                    )
+                })
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .min_w_0()
+                                .child(title_el)
+                                .when_some(entry.badge.clone(), |el, badge| {
+                                    el.child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .px(px(6.0))
+                                            .py(px(1.0))
+                                            .rounded(px(4.0))
+                                            .bg(if is_vault_safe_badge {
+                                                pal.amber_soft
+                                            } else {
+                                                pal.bg_inset
+                                            })
+                                            .text_xs()
+                                            .text_color(if is_vault_safe_badge {
+                                                pal.amber
+                                            } else {
+                                                pal.text_muted
+                                            })
+                                            .child(badge),
+                                    )
+                                })
+                                .when_some(entry.disabled_reason.clone(), |el, reason| {
+                                    el.child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .text_xs()
+                                            .text_color(pal.amber)
+                                            .child(format!("· {reason}")),
+                                    )
+                                }),
+                        )
+                        .when_some(entry.subtitle.clone(), |el, sub| {
+                            el.child(
+                                div()
+                                    .w_full()
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .whitespace_nowrap()
+                                    .text_xs()
+                                    .text_color(pal.text_muted)
+                                    .child(sub),
+                            )
+                        }),
+                )
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .when_some(entry.shortcut.clone(), |el, sc| {
+                            el.child(Kbd::label(sc))
+                        }),
+                );
+            list = list.child(row);
+        }
+    }
+
+    body = body.child(list).child(
+        div()
+            .w_full()
+            .flex()
+            .items_center()
+            .justify_between()
+            .px_3()
+            .py_1p5()
+            .border_t_1()
+            .border_color(pal.border_subtle)
+            .bg(pal.bg_elev)
+            .text_xs()
+            .text_color(pal.text_muted)
+            .child(if locale == Locale::ZhCn {
+                "↑↓ 选择 · ↵ 执行 · Esc 关闭"
+            } else {
+                "↑↓ Select · ↵ Run · Esc Close"
+            }),
+    );
+    render_modal_backdrop(
+        "modal-command-palette",
+        600.0,
+        actions.on_close,
+        body.into_any_element(),
+        cx,
+    )
+}
+
+pub fn render_buffer_switcher_modal(
+    state: &BufferSwitcherState,
+    buffers: &[BufferDto],
+    active_buffer_id: Option<&str>,
+    locale: Locale,
+    actions: BufferSwitcherActions,
+    cx: &App,
+) -> AnyElement {
+    let pal = EditorialPalette::from_cx(cx);
+    let s = t(locale);
+    let ranked = state.rank_buffers(buffers);
+    let total_buffers = buffers.len();
+
+    let mut body = div().flex().flex_col().w_full();
+
+    // Search header
+    body = body.child(
+        div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .px_3()
+            .py_2()
+            .border_b_1()
+            .border_color(pal.border_subtle)
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(pal.text_muted)
+                    .child(IconName::BookOpen),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .when_some(actions.query_input.clone(), |el, input| {
+                        el.child(Input::new(&input).appearance(false).cleanable(true))
+                    })
+                    .when(actions.query_input.is_none(), |el| {
+                        el.child(
+                            div()
+                                .text_sm()
+                                .text_color(pal.text_muted)
+                                .child(s.sidebar_filter_placeholder),
+                        )
+                    }),
+            )
+            .child(Kbd::label("Esc")),
+    );
+
+    let mut list = div()
+        .id("buffer-switcher-scroll")
+        .flex()
+        .flex_col()
+        .max_h(px(360.0))
+        .overflow_y_scrollbar()
+        .p_2()
+        .gap(px(2.0));
+
+    let q_trimmed = state.query.trim();
+    if ranked.is_empty() && q_trimmed.is_empty() {
+        list = list.child(
+            div()
+                .px_3()
+                .py_6()
+                .text_sm()
+                .text_color(pal.text_muted)
+                .child(s.sidebar_empty_filter),
+        );
+    } else {
+        for (pos, (_ix, buf)) in ranked.iter().enumerate() {
+            let is_active = active_buffer_id == Some(buf.id.as_str());
+            let selected = pos == state.selected_index;
+            let segments = if q_trimmed.is_empty() {
+                vec![crate::buffer_match::HighlightSegment {
+                    text: buf.name.clone(),
+                    highlighted: false,
+                }]
+            } else if let Some(m) = match_buffer_name(&buf.name, q_trimmed) {
+                split_highlight_segments(&buf.name, &m.ranges)
+            } else {
+                vec![crate::buffer_match::HighlightSegment {
+                    text: buf.name.clone(),
+                    highlighted: false,
+                }]
+            };
+            let count = buf.block_count.unwrap_or(0);
+            let count_label = if count == 1 {
+                s.sidebar_block_count_one.to_string()
+            } else {
+                format_count(s.sidebar_block_count, count)
+            };
+
+            let bid_select = buf.id.clone();
+            let bid_rename = buf.id.clone();
+            let name_rename = buf.name.clone();
+            let bid_up = buf.id.clone();
+            let bid_dn = buf.id.clone();
+            let bid_del = buf.id.clone();
+            let name_del = buf.name.clone();
+            let on_select = actions.on_select_buffer.clone();
+            let on_rename = actions.on_rename_buffer.clone();
+            let on_move_up = actions.on_move_buffer.clone();
+            let on_move_dn = actions.on_move_buffer.clone();
+            let on_del = actions.on_delete_buffer.clone();
+            let can_reorder = q_trimmed.is_empty() && total_buffers > 1;
+            let is_first = pos == 0;
+            let is_last = pos + 1 >= ranked.len();
+
+            let mut name_row = div().flex().items_center().min_w_0();
+            for seg in segments {
+                name_row = name_row.child(
+                    div()
+                        .text_sm()
+                        .font_weight(if seg.highlighted || is_active {
+                            FontWeight::SEMIBOLD
+                        } else {
+                            FontWeight::NORMAL
+                        })
+                        .text_color(if seg.highlighted {
+                            pal.accent
+                        } else {
+                            pal.text
+                        })
+                        .child(seg.text),
+                );
+            }
+
+            let row = div()
+                .id(("buf-switch-row", pos))
+                .w_full()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .px_3()
+                .py(px(7.0))
+                .rounded(px(6.0))
+                .cursor_pointer()
+                .bg(if selected {
+                    pal.bg_active
+                } else {
+                    pal.bg_card
+                })
+                .hover(|h| h.bg(pal.bg_hover))
+                .on_click(move |_, window, cx| {
+                    if let Some(ref cb) = on_select {
+                        cb(bid_select.clone(), window, cx);
+                    }
+                })
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .min_w_0()
+                        .child(name_row)
+                        .when(is_active, |el| {
+                            el.child(
+                                div()
+                                    .px(px(6.0))
+                                    .py(px(1.0))
+                                    .rounded(px(4.0))
+                                    .bg(pal.bg_inset)
+                                    .text_xs()
+                                    .text_color(pal.accent)
+                                    .child(s.sidebar_current),
+                            )
+                        }),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(pal.text_muted)
+                                .font_features(tnum_features())
+                                .child(count_label),
+                        )
+                        .when(can_reorder, |el| {
+                            el.child(
+                                Button::new(("buf-sw-up", pos))
+                                    .ghost()
+                                    .xsmall()
+                                    .disabled(is_first)
+                                    .icon(IconName::ArrowUp)
+                                    .on_click(move |_, window, cx| {
+                                        cx.stop_propagation();
+                                        if let Some(ref cb) = on_move_up {
+                                            cb(bid_up.clone(), -1, window, cx);
+                                        }
+                                    }),
+                            )
+                            .child(
+                                Button::new(("buf-sw-dn", pos))
+                                    .ghost()
+                                    .xsmall()
+                                    .disabled(is_last)
+                                    .icon(IconName::ArrowDown)
+                                    .on_click(move |_, window, cx| {
+                                        cx.stop_propagation();
+                                        if let Some(ref cb) = on_move_dn {
+                                            cb(bid_dn.clone(), 1, window, cx);
+                                        }
+                                    }),
+                            )
+                        })
+                        .child(
+                            Button::new(("buf-sw-rename", pos))
+                                .ghost()
+                                .xsmall()
+                                .icon(IconName::SquarePen)
+                                .on_click(move |_, window, cx| {
+                                    cx.stop_propagation();
+                                    if let Some(ref cb) = on_rename {
+                                        cb(
+                                            bid_rename.clone(),
+                                            name_rename.clone(),
+                                            window,
+                                            cx,
+                                        );
+                                    }
+                                }),
+                        )
+                        .when(total_buffers > 1, |el| {
+                            el.child(
+                                Button::new(("buf-sw-del", pos))
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(IconName::Trash)
+                                    .on_click(move |_, window, cx| {
+                                        cx.stop_propagation();
+                                        if let Some(ref cb) = on_del {
+                                            cb(
+                                                bid_del.clone(),
+                                                name_del.clone(),
+                                                count,
+                                                window,
+                                                cx,
+                                            );
+                                        }
+                                    }),
+                            )
+                        }),
+                );
+            list = list.child(row);
+        }
+    }
+
+    let show_create_row =
+        !q_trimmed.is_empty() && !buffers.iter().any(|b| b.name.eq_ignore_ascii_case(q_trimmed));
+    if show_create_row {
+        let create_name = q_trimmed.to_string();
+        let on_create = actions.on_create_buffer.clone();
+        let create_label = format_placeholders(s.sidebar_create_inline, &[("name", q_trimmed)]);
+        let create_selected = state.selected_index == ranked.len();
+        list = list.child(
+            div()
+                .id("buf-switch-inline-create")
+                .mt_1()
+                .px_3()
+                .py(px(7.0))
+                .rounded(px(6.0))
+                .bg(if create_selected {
+                    pal.bg_active
+                } else {
+                    pal.bg_card
+                })
+                .border_1()
+                .border_color(if create_selected {
+                    pal.border_focus
+                } else {
+                    pal.border_subtle
+                })
+                .cursor_pointer()
+                .hover(|h| h.bg(pal.bg_hover))
+                .on_click(move |_, window, cx| {
+                    if let Some(ref cb) = on_create {
+                        cb(create_name.clone(), window, cx);
+                    }
+                })
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .text_sm()
+                        .text_color(pal.accent)
+                        .child(IconName::Plus)
+                        .child(create_label),
+                ),
+        );
+    }
+
+    body = body.child(list).child(
+        div()
+            .w_full()
+            .flex()
+            .items_center()
+            .justify_between()
+            .px_3()
+            .py_1p5()
+            .border_t_1()
+            .border_color(pal.border_subtle)
+            .bg(pal.bg_elev)
+            .text_xs()
+            .text_color(pal.text_muted)
+            .font_features(tnum_features())
+            .child(if locale == Locale::ZhCn {
+                format!("共 {total_buffers} 个笔记本")
+            } else {
+                format!("{total_buffers} notebooks")
+            })
+            .child(if locale == Locale::ZhCn {
+                "↑↓ 选择 · ⌥↑↓ 排序 · F2 重命名 · ↵ 切换"
+            } else {
+                "↑↓ Select · ⌥↑↓ Reorder · F2 Rename · ↵ Switch"
+            }),
+    );
+    render_modal_backdrop(
+        "modal-buffer-switcher",
+        540.0,
+        actions.on_close,
+        body.into_any_element(),
+        cx,
+    )
+}
+
+pub fn render_find_bar(
+    state: &FindBarState,
+    locale: Locale,
+    actions: FindBarActions,
+    cx: &App,
+) -> AnyElement {
+    let pal = EditorialPalette::from_cx(cx);
+    let s = t(locale);
+    let count_text = if state.query.is_empty() {
+        String::new()
+    } else if state.matches.is_empty() {
+        format_count(s.find_matches, 0)
+    } else {
+        format!("{} / {}", state.current_idx + 1, state.matches.len())
+    };
+
+    let on_prev = actions.on_prev.clone();
+    let on_next = actions.on_next.clone();
+    let on_case = actions.on_toggle_case.clone();
+    let on_toggle_rep = actions.on_toggle_replace.clone();
+    let on_rep_all = actions.on_replace_all.clone();
+    let on_close = actions.on_close.clone();
+
+    let mut bar = div()
+        .id("workbench-find-bar")
+        .key_context("FindBar")
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .px_4()
+        .py_2()
+        .bg(pal.bg_elev)
+        .border_b_1()
+        .border_color(pal.border_subtle);
+
+    let find_row = div()
+        .w_full()
+        .max_w(px(960.0))
+        .mx_auto()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap_2()
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(220.0))
+                .when_some(actions.find_input.clone(), |el, input| {
+                    el.child(Input::new(&input).small().cleanable(true))
+                })
+                .when(actions.find_input.is_none(), |el| {
+                    el.child(
+                        div()
+                            .text_xs()
+                            .text_color(pal.text_muted)
+                            .child(s.find_placeholder),
+                    )
+                }),
+        )
+        .when(!count_text.is_empty(), |el| {
+            el.child(
+                div()
+                    .text_xs()
+                    .text_color(pal.text_muted)
+                    .font_features(tnum_features())
+                    .child(count_text),
+            )
+        })
+        .child(
+            Button::new("find-case-toggle")
+                .with_variant(if state.case_sensitive {
+                    ButtonVariant::Secondary
+                } else {
+                    ButtonVariant::Ghost
+                })
+                .xsmall()
+                .label("Aa")
+                .on_click(move |_, window, cx| {
+                    if let Some(ref cb) = on_case {
+                        cb(window, cx);
+                    }
+                }),
+        )
+        .child(
+            Button::new("find-prev-btn")
+                .ghost()
+                .xsmall()
+                .icon(IconName::ArrowUp)
+                .on_click(move |_, window, cx| {
+                    if let Some(ref cb) = on_prev {
+                        cb(window, cx);
+                    }
+                }),
+        )
+        .child(
+            Button::new("find-next-btn")
+                .ghost()
+                .xsmall()
+                .icon(IconName::ArrowDown)
+                .on_click(move |_, window, cx| {
+                    if let Some(ref cb) = on_next {
+                        cb(window, cx);
+                    }
+                }),
+        )
+        .child(
+            Button::new("find-toggle-replace")
+                .with_variant(if state.replace_open {
+                    ButtonVariant::Secondary
+                } else {
+                    ButtonVariant::Ghost
+                })
+                .xsmall()
+                .label(if locale == Locale::ZhCn {
+                    "替换"
+                } else {
+                    "Replace"
+                })
+                .on_click(move |_, window, cx| {
+                    if let Some(ref cb) = on_toggle_rep {
+                        cb(window, cx);
+                    }
+                }),
+        )
+        .child(
+            Button::new("find-close-btn")
+                .ghost()
+                .xsmall()
+                .icon(IconName::X)
+                .on_click(move |_, window, cx| {
+                    if let Some(ref cb) = on_close {
+                        cb(window, cx);
+                    }
+                }),
+        );
+    bar = bar.child(find_row);
+
+    if state.replace_open {
+        let replace_row = div()
+            .w_full()
+            .max_w(px(960.0))
+            .mx_auto()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(220.0))
+                    .when_some(actions.replace_input.clone(), |el, input| {
+                        el.child(Input::new(&input).small().cleanable(true))
+                    }),
+            )
+            .child(
+                Button::new("find-replace-all-btn")
+                    .small()
+                    .primary()
+                    .label(s.find_replace_all)
+                    .disabled(state.matches.is_empty())
+                    .on_click(move |_, window, cx| {
+                        if let Some(ref cb) = on_rep_all {
+                            cb(window, cx);
+                        }
+                    }),
+            );
+        bar = bar.child(replace_row);
+    }
+
+    bar.into_any_element()
+}
+
+pub fn render_shortcuts_modal(
+    locale: Locale,
+    on_close: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
+    cx: &App,
+) -> AnyElement {
+    let pal = EditorialPalette::from_cx(cx);
+    let s = t(locale);
+
+    let row = |label: &'static str, chord: &'static str| {
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_4()
+            .py(px(5.0))
+            .child(div().text_sm().text_color(pal.text_secondary).child(label))
+            .child(Kbd::label(format_shortcut(chord)))
+    };
+
+    let section = |title: &'static str, rows: Vec<(&'static str, &'static str)>| {
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                div()
+                    .pb_1()
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(pal.text_muted)
+                    .child(title),
+            )
+            .children(rows.into_iter().map(|(l, c)| row(l, c)))
+    };
+
+    let close_btn = on_close.clone();
+    let content = div()
+        .flex()
+        .flex_col()
+        .gap_4()
+        .p_5()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .text_base()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(pal.text)
+                        .child(IconName::Keyboard)
+                        .child(s.shortcuts_modal_title),
+                )
+                .child(
+                    Button::new("shortcuts-close")
+                        .ghost()
+                        .xsmall()
+                        .icon(IconName::X)
+                        .on_click(move |_, window, cx| {
+                            if let Some(ref cb) = close_btn {
+                                cb(window, cx);
+                            }
+                        }),
+                ),
+        )
+        .child(
+            div()
+                .grid()
+                .grid_cols(2)
+                .gap_6()
+                .child(section(
+                    s.shortcuts_group_blocks,
+                    vec![
+                        (s.shortcuts_item_new_block, "Mod+Enter"),
+                        (s.shortcuts_item_switch_block, "Mod+Alt+Up/Down"),
+                        (s.shortcuts_item_move_block, "Mod+Alt+Shift+Up/Down"),
+                        (s.shortcuts_item_focus_lang, "Mod+L"),
+                        (s.shortcuts_item_toggle_markdown, "Mod+E"),
+                        (s.shortcuts_item_format_block, "Mod+Shift+F"),
+                        (s.shortcuts_item_copy_block, "Mod+Shift+C"),
+                    ],
+                ))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_5()
+                        .child(section(
+                            s.shortcuts_group_navigation,
+                            vec![
+                                (s.shortcuts_item_command_palette, "Mod+K"),
+                                (s.shortcuts_item_switch_buffer, "Mod+P"),
+                                (
+                                    if locale == Locale::ZhCn {
+                                        "切换上/下一个笔记本"
+                                    } else {
+                                        "Previous / Next notebook"
+                                    },
+                                    "Mod+[/]",
+                                ),
+                                (
+                                    if locale == Locale::ZhCn {
+                                        "折叠 / 展开侧边栏"
+                                    } else {
+                                        "Toggle sidebar"
+                                    },
+                                    "Mod+B",
+                                ),
+                                (s.shortcuts_item_find, "Mod+F"),
+                                (s.shortcuts_item_toggle_clip, "Mod+\\"),
+                                (s.shortcuts_item_show_shortcuts, "Mod+/"),
+                                (s.shortcuts_item_close, "Esc"),
+                            ],
+                        ))
+                        .child(section(
+                            s.shortcuts_group_vault,
+                            vec![(s.shortcuts_item_lock_vault, "Mod+Shift+L")],
+                        )),
+                ),
+        )
+        .child(
+            div()
+                .pt_2()
+                .border_t_1()
+                .border_color(pal.border_subtle)
+                .flex()
+                .items_center()
+                .justify_end()
+                .gap_1p5()
+                .text_xs()
+                .text_color(pal.text_muted)
+                .child(Kbd::label("Esc"))
+                .child(s.shortcuts_item_close),
+        );
+
+    render_modal_backdrop(
+        "modal-shortcuts",
+        680.0,
+        on_close,
+        content.into_any_element(),
+        cx,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn render_vault_dialog(
+    is_locked: bool,
+    has_header: bool,
+    active_tab: VaultDialogTab,
+    vault_panel: &VaultPanelState,
+    blocked_ops: &[BlockedTier2OpDto],
+    locale: Locale,
+    actions: VaultDialogActions,
+    cx: &App,
+) -> AnyElement {
+    let pal = EditorialPalette::from_cx(cx);
+    let s = t(locale);
+    let avail: &BiometricAvailability = &vault_panel.availability;
+    let enrolled = vault_panel.enrolled;
+    let auth_loading = vault_panel.auth_in_flight.is_some();
+
+    let close_top = actions.on_close.clone();
+    let mut box_col = div().flex().flex_col().gap_3().p_5();
+
+    box_col = box_col.child(
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .text_base()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(pal.text)
+                    .child(if is_locked {
+                        IconName::Lock
+                    } else {
+                        IconName::LockOpen
+                    })
+                    .child(if !has_header {
+                        s.vault_init_title
+                    } else if is_locked {
+                        s.vault_unlock_title
+                    } else {
+                        s.vault_unlocked_title
+                    }),
+            )
+            .child(
+                Button::new("vault-dlg-close")
+                    .ghost()
+                    .xsmall()
+                    .icon(IconName::X)
+                    .on_click(move |_, window, cx| {
+                        if let Some(ref cb) = close_top {
+                            cb(window, cx);
+                        }
+                    }),
+            ),
+    );
+
+    if has_header {
+        let on_tab_1 = actions.on_select_tab.clone();
+        let on_tab_2 = actions.on_select_tab.clone();
+        let on_tab_3 = actions.on_select_tab.clone();
+        box_col = box_col.child(
+            div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .pb_2()
+                .border_b_1()
+                .border_color(pal.border_subtle)
+                .child(
+                    Button::new("vault-tab-main")
+                        .with_variant(if active_tab == VaultDialogTab::UnlockOrStatus {
+                            ButtonVariant::Secondary
+                        } else {
+                            ButtonVariant::Ghost
+                        })
+                        .xsmall()
+                        .label(s.vault_tab_unlock)
+                        .on_click(move |_, window, cx| {
+                            if let Some(ref cb) = on_tab_1 {
+                                cb(VaultDialogTab::UnlockOrStatus, window, cx);
+                            }
+                        }),
+                )
+                .child(
+                    Button::new("vault-tab-recover")
+                        .with_variant(if active_tab == VaultDialogTab::Recovery {
+                            ButtonVariant::Secondary
+                        } else {
+                            ButtonVariant::Ghost
+                        })
+                        .xsmall()
+                        .label(s.vault_forgot_btn)
+                        .on_click(move |_, window, cx| {
+                            if let Some(ref cb) = on_tab_2 {
+                                cb(VaultDialogTab::Recovery, window, cx);
+                            }
+                        }),
+                )
+                .when(!is_locked, |el| {
+                    el.child(
+                        Button::new("vault-tab-pass")
+                            .with_variant(if active_tab == VaultDialogTab::Passphrase {
+                                ButtonVariant::Secondary
+                            } else {
+                                ButtonVariant::Ghost
+                            })
+                            .xsmall()
+                            .label(s.vault_tab_change_pass)
+                            .on_click(move |_, window, cx| {
+                                if let Some(ref cb) = on_tab_3 {
+                                    cb(VaultDialogTab::Passphrase, window, cx);
+                                }
+                            }),
+                    )
+                }),
+        );
+    }
+
+    if !blocked_ops.is_empty() {
+        let on_rekey = actions.on_rekey_blocked_ops.clone();
+        box_col = box_col.child(
+            div()
+                .p_3()
+                .rounded(px(6.0))
+                .bg(pal.amber_soft)
+                .border_1()
+                .border_color(pal.amber.opacity(0.4))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(pal.amber)
+                        .child(s.alert_needs_vault_rekey),
+                )
+                .when(!is_locked, |el| {
+                    el.child(
+                        Button::new("vault-rekey-rescue")
+                            .xsmall()
+                            .primary()
+                            .label(s.alert_unlock_rekey)
+                            .on_click(move |_, window, cx| {
+                                if let Some(ref cb) = on_rekey {
+                                    cb(window, cx);
+                                }
+                            }),
+                    )
+                }),
+        );
+    }
+
+    if !has_header {
+        let on_init = actions.on_init_vault.clone();
+        box_col = box_col
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(pal.text_secondary)
+                    .child(s.vault_init_note),
+            )
+            .when_some(actions.passphrase_input.clone(), |el, input| {
+                el.child(
+                    Input::new(&input)
+                        .mask_toggle()
+                        .content_type(InputContentType::Password),
+                )
+            })
+            .when_some(actions.confirm_passphrase_input.clone(), |el, input| {
+                el.child(
+                    Input::new(&input)
+                        .mask_toggle()
+                        .content_type(InputContentType::Password),
+                )
+            })
+            .child(
+                div().flex().justify_end().child(
+                    Button::new("vault-init-submit")
+                        .primary()
+                        .label(s.vault_init_submit)
+                        .on_click(move |_, window, cx| {
+                            if let Some(ref cb) = on_init {
+                                cb(window, cx);
+                            }
+                        }),
+                ),
+            );
+    } else {
+        match active_tab {
+            VaultDialogTab::UnlockOrStatus => {
+                if is_locked {
+                    let on_bio = actions.on_biometric_unlock.clone();
+                    let on_pass = actions.on_passphrase_unlock.clone();
+                    let on_toggle_enroll = actions.on_toggle_enroll_checkbox.clone();
+                    let enroll_after = vault_panel.enroll_on_passphrase_unlock;
+
+                    box_col = box_col.child(
+                        div()
+                            .text_xs()
+                            .text_color(pal.text_secondary)
+                            .child(s.vault_unlock_note),
+                    );
+
+                    if avail.available && enrolled {
+                        box_col = box_col.child(
+                            Button::new("vault-dlg-bio-unlock")
+                                .primary()
+                                .icon(IconName::ShieldCheck)
+                                .label(avail.unlock_label)
+                                .loading(auth_loading)
+                                .on_click(move |_, window, cx| {
+                                    if let Some(ref cb) = on_bio {
+                                        cb(window, cx);
+                                    }
+                                }),
+                        );
+                    }
+
+                    box_col = box_col.when_some(actions.passphrase_input.clone(), |el, input| {
+                        el.child(
+                            Input::new(&input)
+                                .mask_toggle()
+                                .content_type(InputContentType::Password),
+                        )
+                    });
+
+                    if avail.available && !enrolled {
+                        box_col = box_col.child(
+                            Checkbox::new("vault-dlg-enroll-check")
+                                .checked(enroll_after)
+                                .label(s.vault_touch_id_enable)
+                                .on_click(move |checked, window, cx| {
+                                    if let Some(ref cb) = on_toggle_enroll {
+                                        cb(*checked, window, cx);
+                                    }
+                                }),
+                        );
+                    }
+
+                    box_col = box_col.child(
+                        div().flex().justify_end().gap_2().child(
+                            Button::new("vault-dlg-pass-unlock")
+                                .primary()
+                                .label(s.vault_unlock_submit)
+                                .on_click(move |_, window, cx| {
+                                    if let Some(ref cb) = on_pass {
+                                        cb(enroll_after, window, cx);
+                                    }
+                                }),
+                        ),
+                    );
+                } else {
+                    let on_lock = actions.on_lock_now.clone();
+                    let on_disable_bio = actions.on_disable_biometric.clone();
+                    let on_enroll_bio = actions.on_enroll_biometric.clone();
+
+                    box_col = box_col.child(
+                        div()
+                            .text_xs()
+                            .text_color(pal.text_secondary)
+                            .child(s.vault_unlocked_note),
+                    );
+
+                    if avail.available {
+                        if enrolled {
+                            box_col = box_col.child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .p_2()
+                                    .rounded(px(6.0))
+                                    .bg(pal.bg_inset)
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap_2()
+                                            .text_xs()
+                                            .text_color(pal.green)
+                                            .child(IconName::ShieldCheck)
+                                            .child(s.vault_touch_id_enabled),
+                                    )
+                                    .child(
+                                        Button::new("vault-dlg-bio-disable")
+                                            .ghost()
+                                            .xsmall()
+                                            .label(s.vault_touch_id_disable)
+                                            .on_click(move |_, window, cx| {
+                                                if let Some(ref cb) = on_disable_bio {
+                                                    cb(window, cx);
+                                                }
+                                            }),
+                                    ),
+                            );
+                        } else {
+                            box_col = box_col
+                                .when_some(actions.passphrase_input.clone(), |el, input| {
+                                    el.child(
+                                        Input::new(&input)
+                                            .mask_toggle()
+                                            .content_type(InputContentType::Password),
+                                    )
+                                })
+                                .child(
+                                    Button::new("vault-dlg-bio-enable")
+                                        .small()
+                                        .label(s.vault_touch_id_enable)
+                                        .on_click(move |_, window, cx| {
+                                            if let Some(ref cb) = on_enroll_bio {
+                                                cb(window, cx);
+                                            }
+                                        }),
+                                );
+                        }
+                    }
+
+                    box_col = box_col.child(
+                        div().flex().justify_end().child(
+                            Button::new("vault-dlg-lock-now")
+                                .danger()
+                                .label(s.vault_lock_now_btn)
+                                .on_click(move |_, window, cx| {
+                                    if let Some(ref cb) = on_lock {
+                                        cb(window, cx);
+                                    }
+                                }),
+                        ),
+                    );
+                }
+            }
+            VaultDialogTab::Recovery => {
+                let on_recover = actions.on_recover_with_words.clone();
+                box_col = box_col
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(pal.text_secondary)
+                            .child(s.vault_recover_note),
+                    )
+                    .when_some(actions.recovery_words_input.clone(), |el, input| {
+                        el.child(Input::new(&input))
+                    })
+                    .child(
+                        div().flex().justify_end().child(
+                            Button::new("vault-dlg-recover-submit")
+                                .primary()
+                                .label(s.vault_recover_submit)
+                                .on_click(move |_, window, cx| {
+                                    if let Some(ref cb) = on_recover {
+                                        cb(window, cx);
+                                    }
+                                }),
+                        ),
+                    );
+            }
+            VaultDialogTab::Passphrase => {
+                let on_change = actions.on_change_passphrase.clone();
+                box_col = box_col
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(pal.text_secondary)
+                            .child(s.vault_change_pass_note),
+                    )
+                    .when_some(actions.new_passphrase_input.clone(), |el, input| {
+                        el.child(
+                            Input::new(&input)
+                                .mask_toggle()
+                                .content_type(InputContentType::Password),
+                        )
+                    })
+                    .when_some(actions.confirm_passphrase_input.clone(), |el, input| {
+                        el.child(
+                            Input::new(&input)
+                                .mask_toggle()
+                                .content_type(InputContentType::Password),
+                        )
+                    })
+                    .child(
+                        div().flex().justify_end().child(
+                            Button::new("vault-dlg-change-pass")
+                                .primary()
+                                .label(s.vault_update_pass_btn)
+                                .on_click(move |_, window, cx| {
+                                    if let Some(ref cb) = on_change {
+                                        cb(window, cx);
+                                    }
+                                }),
+                        ),
+                    );
+            }
+        }
+    }
+
+    if let Some(err) = &vault_panel.error_message {
+        box_col = box_col.child(div().text_xs().text_color(pal.red).child(err.clone()));
+    } else if let Some(info) = &vault_panel.info_message {
+        box_col = box_col.child(div().text_xs().text_color(pal.green).child(info.clone()));
+    }
+
+    render_modal_backdrop(
+        "modal-vault-dialog",
+        460.0,
+        actions.on_close,
+        box_col.into_any_element(),
+        cx,
+    )
+}
+
+pub fn render_fresh_onboarding_view(
+    data_dir: &str,
+    locale: Locale,
+    actions: OnboardingActions,
+    cx: &App,
+) -> AnyElement {
+    let pal = EditorialPalette::from_cx(cx);
+    let s = t(locale);
+    let on_local = actions.on_start_local.clone();
+    let on_pair = actions.on_open_pair.clone();
+    let on_recover = actions.on_open_recover.clone();
+    let on_retry = actions.on_retry_connect.clone();
+
+    div()
+        .w_full()
+        .flex_1()
+        .flex()
+        .items_center()
+        .justify_center()
+        .p_6()
+        .child(
+            div()
+                .w_full()
+                .max_w(px(620.0))
+                .flex()
+                .flex_col()
+                .gap_4()
+                .p_6()
+                .rounded(px(12.0))
+                .bg(pal.bg_card)
+                .border_1()
+                .border_color(pal.border)
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_lg()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(pal.text)
+                                .child(s.onboard_title),
+                        )
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(pal.text_secondary)
+                                .child(s.onboard_subtitle),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(pal.text_muted)
+                                .child(data_dir.to_string()),
+                        ),
+                )
+                .child(
+                    div()
+                        .p_4()
+                        .rounded(px(8.0))
+                        .bg(pal.bg_elev)
+                        .border_1()
+                        .border_color(pal.border_subtle)
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(pal.text)
+                                .child(s.onboard_local_only_title),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(pal.text_secondary)
+                                .child(s.onboard_local_only_body),
+                        )
+                        .child(
+                            div().flex().items_center().gap_2().child(
+                                Button::new("onboard-start-local")
+                                    .primary()
+                                    .label(s.onboard_local_only_btn)
+                                    .on_click(move |_, window, cx| {
+                                        if let Some(ref cb) = on_local {
+                                            cb(window, cx);
+                                        }
+                                    }),
+                            ),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    Button::new("onboard-open-pair")
+                                        .ghost()
+                                        .label(s.onboard_tab_join)
+                                        .on_click(move |_, window, cx| {
+                                            if let Some(ref cb) = on_pair {
+                                                cb(window, cx);
+                                            }
+                                        }),
+                                )
+                                .child(
+                                    Button::new("onboard-open-recover")
+                                        .ghost()
+                                        .label(s.onboard_tab_recover)
+                                        .on_click(move |_, window, cx| {
+                                            if let Some(ref cb) = on_recover {
+                                                cb(window, cx);
+                                            }
+                                        }),
+                                ),
+                        )
+                        .child(
+                            Button::new("onboard-retry")
+                                .ghost()
+                                .xsmall()
+                                .icon(IconName::RefreshCw)
+                                .on_click(move |_, window, cx| {
+                                    if let Some(ref cb) = on_retry {
+                                        cb(window, cx);
+                                    }
+                                }),
+                        ),
+                ),
+        )
+        .into_any_element()
+}
+
+pub fn render_upgrade_gate_banner(
+    gate: &UpgradeGateState,
+    locale: Locale,
+    on_copy_cmd: Option<Rc<dyn Fn(String, &mut Window, &mut App)>>,
+    cx: &App,
+) -> AnyElement {
+    let pal = EditorialPalette::from_cx(cx);
+    let s = t(locale);
+    let cmd_str = "brew upgrade mynote || cargo install mynote-cli".to_string();
+    let msg = match gate.min_client_version.as_deref() {
+        Some(min) => format_placeholders(s.sync_upgrade_body, &[("min", min)]),
+        None => s.sync_upgrade_body_no_min.to_string(),
+    };
+    let copy_cmd = cmd_str.clone();
+    div()
+        .w_full()
+        .px_4()
+        .py_2()
+        .bg(pal.red_soft)
+        .border_b_1()
+        .border_color(pal.red.opacity(0.45))
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap_3()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .text_xs()
+                .text_color(pal.red)
+                .child(IconName::TriangleAlert)
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(s.sync_upgrade_required_title),
+                )
+                .child(msg),
+        )
+        .child(
+            Button::new("upgrade-copy-cmd")
+                .xsmall()
+                .label(s.sync_copy_upgrade_cmd)
+                .on_click(move |_, window, cx| {
+                    if let Some(ref cb) = on_copy_cmd {
+                        cb(copy_cmd.clone(), window, cx);
+                    }
+                }),
+        )
+        .into_any_element()
+}
+
+pub fn render_appearance_popover(
+    prefs: &DesktopPrefs,
+    actions: AppearancePopoverActions,
+    cx: &App,
+) -> AnyElement {
+    let pal = EditorialPalette::from_cx(cx);
+    let s = t(prefs.locale);
+
+    let on_sys = actions.on_set_theme.clone();
+    let on_light = actions.on_set_theme.clone();
+    let on_dark = actions.on_set_theme.clone();
+    let on_zh = actions.on_set_locale.clone();
+    let on_en = actions.on_set_locale.clone();
+    let on_vim = actions.on_toggle_vim.clone();
+    let on_dock = actions.on_toggle_hide_dock.clone();
+    let _ = (
+        &actions.on_toggle_diagnostics,
+        &actions.on_open_shortcuts,
+        &actions.on_open_plugins,
+        &actions.on_open_devices,
+    );
+    let on_close = actions.on_close.clone();
+    let close_bg = actions.on_close.clone();
+
+    let body = div()
+        .flex()
+        .flex_col()
+        .gap_3()
+        .p_4()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .text_sm()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(pal.text)
+                        .child(if prefs.locale == Locale::ZhCn {
+                            "偏好设置"
+                        } else {
+                            "Preferences"
+                        }),
+                )
+                .child(
+                    Button::new("pop-close")
+                        .ghost()
+                        .xsmall()
+                        .icon(IconName::X)
+                        .on_click(move |_, window, cx| {
+                            if let Some(ref cb) = on_close {
+                                cb(window, cx);
+                            }
+                        }),
+                ),
+        )
+        // Theme segmented row
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_1()
+                .child(
+                    Button::new("theme-sys")
+                        .with_variant(if prefs.theme == ThemePreference::System {
+                            ButtonVariant::Primary
+                        } else {
+                            ButtonVariant::Secondary
+                        })
+                        .xsmall()
+                        .icon(IconName::Monitor)
+                        .label(s.theme_system)
+                        .on_click(move |_, window, cx| {
+                            if let Some(ref cb) = on_sys {
+                                cb(ThemePreference::System, window, cx);
+                            }
+                        }),
+                )
+                .child(
+                    Button::new("theme-light")
+                        .with_variant(if prefs.theme == ThemePreference::Light {
+                            ButtonVariant::Primary
+                        } else {
+                            ButtonVariant::Secondary
+                        })
+                        .xsmall()
+                        .icon(IconName::Sun)
+                        .label(s.theme_light)
+                        .on_click(move |_, window, cx| {
+                            if let Some(ref cb) = on_light {
+                                cb(ThemePreference::Light, window, cx);
+                            }
+                        }),
+                )
+                .child(
+                    Button::new("theme-dark")
+                        .with_variant(if prefs.theme == ThemePreference::Dark {
+                            ButtonVariant::Primary
+                        } else {
+                            ButtonVariant::Secondary
+                        })
+                        .xsmall()
+                        .icon(IconName::Moon)
+                        .label(s.theme_dark)
+                        .on_click(move |_, window, cx| {
+                            if let Some(ref cb) = on_dark {
+                                cb(ThemePreference::Dark, window, cx);
+                            }
+                        }),
+                ),
+        )
+        // Language row
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(div().text_xs().text_color(pal.text_secondary).child(s.lang_label))
+                .child(
+                    div()
+                        .flex()
+                        .gap_1()
+                        .child(
+                            Button::new("locale-zh")
+                                .with_variant(if prefs.locale == Locale::ZhCn {
+                                    ButtonVariant::Primary
+                                } else {
+                                    ButtonVariant::Secondary
+                                })
+                                .xsmall()
+                                .label("中文")
+                                .on_click(move |_, window, cx| {
+                                    if let Some(ref cb) = on_zh {
+                                        cb(Locale::ZhCn, window, cx);
+                                    }
+                                }),
+                        )
+                        .child(
+                            Button::new("locale-en")
+                                .with_variant(if prefs.locale == Locale::En {
+                                    ButtonVariant::Primary
+                                } else {
+                                    ButtonVariant::Secondary
+                                })
+                                .xsmall()
+                                .label("English")
+                                .on_click(move |_, window, cx| {
+                                    if let Some(ref cb) = on_en {
+                                        cb(Locale::En, window, cx);
+                                    }
+                                }),
+                        ),
+                ),
+        )
+        // Vim mode
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(pal.text_secondary)
+                        .child(s.topbar_vim),
+                )
+                .child(
+                    Switch::new("prefs-vim-switch")
+                        .checked(prefs.vim_enabled)
+                        .on_click(move |_, window, cx| {
+                            if let Some(ref cb) = on_vim {
+                                cb(window, cx);
+                            }
+                        }),
+                ),
+        )
+        // macOS-only Global hotkey preset & Dock visibility (hidden on Linux/Windows so zero dead controls)
+        .when(cfg!(target_os = "macos"), |el| {
+            el.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(pal.text_secondary)
+                            .child(if prefs.locale == Locale::ZhCn {
+                                "全局呼出热键"
+                            } else {
+                                "Global Hotkey"
+                            }),
+                    )
+                    .child(
+                        div().flex().flex_wrap().gap_1().children(
+                            HotkeyPreset::all_macos()
+                                .into_iter()
+                                .enumerate()
+                                .map(|(ix, preset)| {
+                                    let on_hk = actions.on_set_hotkey.clone();
+                                    Button::new(("hk-preset", ix))
+                                        .with_variant(if prefs.hotkey_preset == preset {
+                                            ButtonVariant::Primary
+                                        } else {
+                                            ButtonVariant::Secondary
+                                        })
+                                        .xsmall()
+                                        .label(preset.macos_label())
+                                        .on_click(move |_, window, cx| {
+                                            if let Some(ref cb) = on_hk {
+                                                cb(preset, window, cx);
+                                            }
+                                        })
+                                }),
+                        ),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(pal.text_secondary)
+                            .child(if prefs.locale == Locale::ZhCn {
+                                "隐藏 Dock 图标（仅保留菜单栏）"
+                            } else {
+                                "Hide Dock icon (Menu bar only)"
+                            }),
+                    )
+                    .child(
+                        Switch::new("prefs-dock-switch")
+                            .checked(prefs.hide_dock_icon)
+                            .on_click(move |_, window, cx| {
+                                if let Some(ref cb) = on_dock {
+                                    cb(window, cx);
+                                }
+                            }),
+                    ),
+            )
+        });
+
+    // Top-right anchored popover directly beneath the toolbar button (no heavy backdrop wash)
+    div()
+        .id("modal-appearance-popover")
+        .absolute()
+        .inset_0()
+        .flex()
+        .items_start()
+        .justify_end()
+        .pt(px(44.0))
+        .pr_3()
+        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+            if let Some(ref cb) = close_bg {
+                cb(window, cx);
+            }
+        })
+        .child(
+            div()
+                .w(px(320.0))
+                .rounded(px(10.0))
+                .bg(pal.bg_card)
+                .border_1()
+                .border_color(pal.border)
+                .shadow_md()
+                .overflow_hidden()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                    cx.stop_propagation();
+                })
+                .child(body),
+        )
+        .into_any_element()
+}
+
+pub fn render_buffer_name_modal(
+    is_rename: bool,
+    input: &Entity<InputState>,
+    locale: Locale,
+    on_submit: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
+    on_close: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
+    cx: &App,
+) -> AnyElement {
+    let pal = EditorialPalette::from_cx(cx);
+    let s = t(locale);
+    let close_top = on_close.clone();
+    let close_cancel = on_close.clone();
+    let title = if is_rename {
+        s.sidebar_rename
+    } else {
+        s.sidebar_create
+    };
+    let prompt = if is_rename {
+        s.sidebar_rename_prompt
+    } else {
+        s.sidebar_new_placeholder
+    };
+
+    let body = div()
+        .flex()
+        .flex_col()
+        .gap_3()
+        .p_5()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .text_sm()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(pal.text)
+                        .child(title),
+                )
+                .child(
+                    Button::new("buf-name-close")
+                        .ghost()
+                        .xsmall()
+                        .icon(IconName::X)
+                        .on_click(move |_, window, cx| {
+                            if let Some(ref cb) = close_top {
+                                cb(window, cx);
+                            }
+                        }),
+                ),
+        )
+        .child(div().text_xs().text_color(pal.text_secondary).child(prompt))
+        .child(Input::new(input).cleanable(true))
+        .child(
+            div()
+                .flex()
+                .justify_end()
+                .gap_2()
+                .child(
+                    Button::new("buf-name-cancel")
+                        .ghost()
+                        .label(s.common_cancel)
+                        .on_click(move |_, window, cx| {
+                            if let Some(ref cb) = close_cancel {
+                                cb(window, cx);
+                            }
+                        }),
+                )
+                .child(
+                    Button::new("buf-name-submit")
+                        .primary()
+                        .label(s.common_save)
+                        .on_click(move |_, window, cx| {
+                            if let Some(ref cb) = on_submit {
+                                cb(window, cx);
+                            }
+                        }),
+                ),
+        );
+
+    render_modal_backdrop(
+        "modal-buffer-name",
+        400.0,
+        on_close,
+        body.into_any_element(),
+        cx,
+    )
+}
+
+pub fn render_confirm_delete_buffer_modal(
+    name: &str,
+    block_count: usize,
+    locale: Locale,
+    on_confirm: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
+    on_close: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
+    cx: &App,
+) -> AnyElement {
+    let pal = EditorialPalette::from_cx(cx);
+    let s = t(locale);
+    let title = format_placeholders(s.sidebar_delete_dialog_title, &[("name", name)]);
+    let count_str = block_count.to_string();
+    let desc = if block_count > 0 {
+        format_placeholders(
+            s.sidebar_delete_dialog_body_with_blocks,
+            &[("name", name), ("count", &count_str)],
+        )
+    } else {
+        format_placeholders(s.sidebar_delete_dialog_body_empty, &[("name", name)])
+    };
+    let close_cancel = on_close.clone();
+
+    let body = div()
+        .flex()
+        .flex_col()
+        .gap_3()
+        .p_5()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .text_base()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(pal.text)
+                .child(IconName::TriangleAlert)
+                .child(title),
+        )
+        .child(div().text_sm().text_color(pal.text_secondary).child(desc))
+        .child(
+            div()
+                .flex()
+                .justify_end()
+                .gap_2()
+                .child(
+                    Button::new("del-buf-cancel")
+                        .ghost()
+                        .label(s.common_cancel)
+                        .on_click(move |_, window, cx| {
+                            if let Some(ref cb) = close_cancel {
+                                cb(window, cx);
+                            }
+                        }),
+                )
+                .child(
+                    Button::new("del-buf-confirm")
+                        .danger()
+                        .label(s.sidebar_delete_dialog_confirm)
+                        .on_click(move |_, window, cx| {
+                            if let Some(ref cb) = on_confirm {
+                                cb(window, cx);
+                            }
+                        }),
+                ),
+        );
+
+    render_modal_backdrop(
+        "modal-confirm-delete-buffer",
+        440.0,
+        on_close,
+        body.into_any_element(),
+        cx,
+    )
+}
+
+pub fn render_language_picker_modal(
+    current_lang: &str,
+    locale: Locale,
+    on_select: Option<Rc<dyn Fn(&'static str, &mut Window, &mut App)>>,
+    on_close: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
+    cx: &App,
+) -> AnyElement {
+    let pal = EditorialPalette::from_cx(cx);
+    let s = t(locale);
+    let close_top = on_close.clone();
+
+    let body = div()
+        .flex()
+        .flex_col()
+        .gap_3()
+        .p_4()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .text_sm()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(pal.text)
+                        .child(IconName::Code)
+                        .child(s.block_lang_label),
+                )
+                .child(
+                    Button::new("lang-pick-close")
+                        .ghost()
+                        .xsmall()
+                        .icon(IconName::X)
+                        .on_click(move |_, window, cx| {
+                            if let Some(ref cb) = close_top {
+                                cb(window, cx);
+                            }
+                        }),
+                ),
+        )
+        .child(
+            div().grid().grid_cols(3).gap_2().children(
+                SUPPORTED_LANGUAGES.iter().enumerate().map(|(ix, (id, label))| {
+                    let active = current_lang.eq_ignore_ascii_case(id);
+                    let on_sel = on_select.clone();
+                    let lang_id = *id;
+                    Button::new(("lang-opt", ix))
+                        .with_variant(if active {
+                            ButtonVariant::Primary
+                        } else {
+                            ButtonVariant::Secondary
+                        })
+                        .small()
+                        .label(*label)
+                        .on_click(move |_, window, cx| {
+                            if let Some(ref cb) = on_sel {
+                                cb(lang_id, window, cx);
+                            }
+                        })
+                }),
+            ),
+        );
+
+    render_modal_backdrop(
+        "modal-language-picker",
+        420.0,
+        on_close,
+        body.into_any_element(),
+        cx,
+    )
+}

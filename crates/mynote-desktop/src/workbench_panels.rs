@@ -1,20 +1,48 @@
-//! Full-workbench Stage D drawer & modal state models and GPUI renderers:
+//! Full-workbench Stage D drawer & modal state models and interactive GPUI panels:
 //! - Physically isolated Clipboard drawer (pagination, search, strict bitmap MIME whitelist,
-//!   push, apply, undo, promote, watch toggles)
-//! - Single-block History timeline with inline word-level diff & Tier 1 / Tier 2 revert
-//! - Trash restore & two-phase `prepare` -> `confirm_nonce` -> `commit` shred confirmation
-//! - Space & Devices management (`prepare` -> `confirm_nonce` -> `commit`, invite create,
-//!   pairing claim, 24-word recovery with `Zeroizing`)
+//!   decoded `RenderImage` thumbnails & lightbox, quota meter, push, apply/copy, undo, promote, watch toggles)
+//! - Single-block History timeline with line-preserving monospace word-level diff & Tier 1 / Tier 2 revert
+//! - Trash restore & two-phase `prepare` -> `confirm_nonce` -> `commit` shred confirmation (`AlertDialog`)
+//! - Space & Devices management (3-tab onboarding, QR/Devices/Two-Phase Revoke, 24-word recovery with `Zeroizing`)
+//! - Plugins manager (catalog, typed options, redacted secrets, 3-step interactive scenario 试玩)
 
-use gpui_kit::{AnyElement, IntoElement, ParentElement, Styled, div, px, rgb};
+use std::collections::{BTreeMap, VecDeque};
+use std::fmt;
+use std::rc::Rc;
+use std::sync::{Arc, Mutex};
+
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as B64;
+use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
+use gpui_kit::component::checkbox::Checkbox;
+use gpui_kit::component::dialog::AlertDialog;
+use gpui_kit::component::empty::{Empty, EmptyDescription, EmptyHeader, EmptyTitle};
+use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::kbd::Kbd;
+use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::switch::Switch;
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::{
+    AnyElement, App, ClipboardItem, Entity, FontFeatures, FontWeight, Hsla, InteractiveElement,
+    IntoElement, ParentElement, RenderImage, RenderOnce, SharedString,
+    StatefulInteractiveElement, Styled, Window, div, img, px,
+};
+use image::{Frame, RgbaImage};
+use mynote_core::plugin::{PluginResult, PluginSlot};
 use zeroize::{Zeroize, Zeroizing};
 
+use crate::markdown::MarkdownSecurityAudit;
+use crate::mermaid::{MermaidTextureCache, rasterize_svg_to_render_image};
+use crate::plugin_view::{render_declarative_plugin_result, render_inline_word_diff_lines};
 use crate::protocol::{
-    ClipItemDto, ClipListResponse, ClipWatchConfigDto, DeviceActionPrepareResponse,
-    HistoryEntryDto, TrashActionPrepareResponse, TrashItemDto,
+    ClipItemDto, ClipListResponse, ClipWatchConfigDto, CloudClipQuotaDto,
+    DeviceActionPrepareResponse, DeviceInfoDto, HistoryEntryDto, PluginDiagnosticDto,
+    PluginDiscoveryReportDto, PluginSummaryDto, ReactorPluginStatsDto, SpaceQuotaDto,
+    TrashActionPrepareResponse, TrashItemDto,
 };
 use crate::vault_biometric::{BiometricAvailability, BiometricPassKeyRecord};
-use crate::word_diff::{DiffKind, InlineWordDiff, compute_inline_word_diff};
+use crate::word_diff::{InlineWordDiff, compute_inline_word_diff};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ActiveDrawer {
@@ -25,8 +53,296 @@ pub enum ActiveDrawer {
     DevicesAndSpace,
 }
 
+#[derive(Clone)]
+struct PanelPalette {
+    bg_elev: Hsla,
+    bg_card: Hsla,
+    bg_inset: Hsla,
+    bg_hover: Hsla,
+    bg_active: Hsla,
+    border: Hsla,
+    border_subtle: Hsla,
+    border_focus: Hsla,
+    text: Hsla,
+    text_secondary: Hsla,
+    text_muted: Hsla,
+    accent: Hsla,
+    green: Hsla,
+    green_soft: Hsla,
+    amber: Hsla,
+    amber_soft: Hsla,
+    red: Hsla,
+    red_soft: Hsla,
+    image_outline: Hsla,
+    mono_font: SharedString,
+}
+
+impl PanelPalette {
+    fn from_cx(cx: &App) -> Self {
+        let ep = crate::theme::EditorialPalette::from_cx(cx);
+        Self {
+            bg_elev: ep.bg_elev,
+            bg_card: ep.bg_card,
+            bg_inset: ep.bg_inset,
+            bg_hover: ep.bg_hover,
+            bg_active: ep.bg_active,
+            border: ep.border,
+            border_subtle: ep.border_subtle,
+            border_focus: ep.border_focus,
+            text: ep.text,
+            text_secondary: ep.text_secondary,
+            text_muted: ep.text_muted,
+            accent: ep.accent,
+            green: ep.green,
+            green_soft: ep.green_soft,
+            amber: ep.amber,
+            amber_soft: ep.amber_soft,
+            red: ep.red,
+            red_soft: ep.red_soft,
+            image_outline: ep.text.opacity(0.10),
+            mono_font: cx.theme().mono_font_family.clone(),
+        }
+    }
+}
+
+fn format_relative_time_ms(ts_ms: i64, is_zh: bool) -> String {
+    if ts_ms <= 0 {
+        return if is_zh { "未知时间" } else { "Unknown" }.to_string();
+    }
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
+    let diff_secs = ((now_ms - ts_ms) / 1000).max(0);
+    if diff_secs < 60 {
+        if is_zh { "刚刚".to_string() } else { "just now".to_string() }
+    } else if diff_secs < 3600 {
+        let mins = diff_secs / 60;
+        if is_zh {
+            format!("{mins} 分钟前")
+        } else {
+            format!("{mins}m ago")
+        }
+    } else if diff_secs < 86_400 {
+        let hrs = diff_secs / 3600;
+        if is_zh {
+            format!("{hrs} 小时前")
+        } else {
+            format!("{hrs}h ago")
+        }
+    } else {
+        let days = diff_secs / 86_400;
+        if is_zh {
+            format!("{days} 天前")
+        } else {
+            format!("{days}d ago")
+        }
+    }
+}
+
+fn format_date_time_ms(ts_ms: i64) -> String {
+    if ts_ms <= 0 {
+        return "-".to_string();
+    }
+    // Convert Unix ms to calendar YYYY-MM-DD HH:MM (UTC+8/UTC fallback without extra chrono dep).
+    let secs = (ts_ms / 1000).max(0);
+    let days = secs / 86_400;
+    let rem = secs % 86_400;
+    let hh = rem / 3600;
+    let mm = (rem % 3600) / 60;
+    // Civil date from days since 1970-01-01 (Howard Hinnant algorithm).
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = y + i64::from(m <= 2);
+    format!("{year:04}-{m:02}-{d:02} {hh:02}:{mm:02}")
+}
+
+fn localize_op_type(op_type: &str, is_zh: bool) -> String {
+    match op_type.to_ascii_lowercase().as_str() {
+        "create" | "block_create" => if is_zh { "创建" } else { "Created" }.to_string(),
+        "patch" | "edit" | "update" | "block_patch" => if is_zh { "编辑" } else { "Edited" }.to_string(),
+        "move" | "block_move" => if is_zh { "移动" } else { "Moved" }.to_string(),
+        "lang" | "set_lang" => if is_zh { "切换语言" } else { "Language" }.to_string(),
+        "lock" | "encrypt" => if is_zh { "移入保险库" } else { "Locked" }.to_string(),
+        "unlock" | "decrypt" => if is_zh { "移出保险库" } else { "Unlocked" }.to_string(),
+        "restore" => if is_zh { "恢复" } else { "Restored" }.to_string(),
+        "revert" => if is_zh { "回退版本" } else { "Reverted" }.to_string(),
+        "delete" | "trash" => if is_zh { "移入回收站" } else { "Trashed" }.to_string(),
+        other => other.to_string(),
+    }
+}
+
+fn localize_clip_source(source_mode: &str, is_zh: bool) -> &'static str {
+    match source_mode.to_ascii_lowercase().as_str() {
+        "auto" | "watch" => if is_zh { "自动" } else { "Auto" },
+        "manual" | "push" => if is_zh { "手动" } else { "Manual" },
+        "ephemeral" | "handoff" => if is_zh { "瞬时直推" } else { "Ephemeral" },
+        _ => if is_zh { "同步" } else { "Synced" },
+    }
+}
+
+fn tnum_features() -> FontFeatures {
+    FontFeatures(Arc::new(vec![("tnum".to_string(), 1)]))
+}
+
+fn is_svg_bytes_prefix(raw_bytes: &[u8]) -> bool {
+    let head = &raw_bytes[..raw_bytes.len().min(512)];
+    let lower = String::from_utf8_lossy(head).trim_start().to_ascii_lowercase();
+    lower.starts_with("<svg") || (lower.starts_with("<?xml") && lower.contains("<svg"))
+}
+
+fn decode_bgra_render_image(raw_bytes: &[u8]) -> Option<(Arc<RenderImage>, u32, u32)> {
+    if raw_bytes.is_empty() || is_svg_bytes_prefix(raw_bytes) {
+        return None;
+    }
+    let dyn_img = image::load_from_memory(raw_bytes).ok()?;
+    let rgba = dyn_img.to_rgba8();
+    let width = rgba.width();
+    let height = rgba.height();
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let mut bgra = rgba.into_raw();
+    for chunk in bgra.chunks_exact_mut(4) {
+        chunk.swap(0, 2);
+    }
+    let bgra_img = RgbaImage::from_raw(width, height, bgra)?;
+    let render_image = Arc::new(RenderImage::new(vec![Frame::new(bgra_img)]));
+    Some((render_image, width, height))
+}
+
+/// Decode full-resolution clipboard bitmap bytes (`image/{png,jpeg,webp,gif}`) into a GPUI
+/// BGRA `RenderImage`. Rejects SVG and non-whitelisted MIME types.
+pub fn decode_safe_clip_image_bytes(
+    mime: &str,
+    raw_bytes: &[u8],
+) -> Option<(Arc<RenderImage>, u32, u32)> {
+    let base_mime = mime.split(';').next().unwrap_or("").trim();
+    mynote_core::clip::validate_clip_image_mime(base_mime).ok()?;
+    decode_bgra_render_image(raw_bytes)
+}
+
+/// Decode a strict-bitmap `data:image/{png,jpeg,webp,gif};base64,...` thumbnail into GPUI
+/// BGRA `RenderImage`. Rejects SVG and unknown/corrupt payloads.
+pub fn decode_safe_clip_thumbnail(data_url: &str) -> Option<(Arc<RenderImage>, u32, u32)> {
+    let trimmed = data_url.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    let prefix_len = if lower.starts_with("data:image/png;base64,") {
+        "data:image/png;base64,".len()
+    } else if lower.starts_with("data:image/jpeg;base64,") {
+        "data:image/jpeg;base64,".len()
+    } else if lower.starts_with("data:image/webp;base64,") {
+        "data:image/webp;base64,".len()
+    } else if lower.starts_with("data:image/gif;base64,") {
+        "data:image/gif;base64,".len()
+    } else {
+        return None;
+    };
+
+    let b64_payload = trimmed.get(prefix_len..)?.trim();
+    let raw_bytes = B64.decode(b64_payload).ok()?;
+    decode_bgra_render_image(&raw_bytes)
+}
+
+const MAX_FULL_CLIP_IMAGES_CACHED: usize = 8;
+
+#[derive(Clone, Default)]
+pub struct ClipFullImageCache {
+    inner: Arc<Mutex<(BTreeMap<String, (Arc<RenderImage>, u32, u32)>, VecDeque<String>)>>,
+}
+
+impl fmt::Debug for ClipFullImageCache {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let len = self.inner.lock().map(|g| g.0.len()).unwrap_or(0);
+        f.debug_struct("ClipFullImageCache")
+            .field("entries", &len)
+            .finish()
+    }
+}
+
+impl ClipFullImageCache {
+    pub fn get(&self, clip_id: &str) -> Option<(Arc<RenderImage>, u32, u32)> {
+        let mut guard = self.inner.lock().ok()?;
+        let val = guard.0.get(clip_id).cloned()?;
+        guard.1.retain(|id| id != clip_id);
+        guard.1.push_back(clip_id.to_string());
+        Some(val)
+    }
+
+    pub fn insert(&self, clip_id: String, image: Arc<RenderImage>, width: u32, height: u32) {
+        if let Ok(mut guard) = self.inner.lock() {
+            guard.0.insert(clip_id.clone(), (image, width, height));
+            guard.1.retain(|id| id != &clip_id);
+            guard.1.push_back(clip_id);
+            while guard.1.len() > MAX_FULL_CLIP_IMAGES_CACHED {
+                if let Some(evicted) = guard.1.pop_front() {
+                    guard.0.remove(&evicted);
+                }
+            }
+        }
+    }
+
+    pub fn clear(&self) {
+        if let Ok(mut guard) = self.inner.lock() {
+            guard.0.clear();
+            guard.1.clear();
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+pub struct ClipThumbnailCache {
+    inner: Arc<Mutex<BTreeMap<String, Option<(Arc<RenderImage>, u32, u32)>>>>,
+}
+
+impl fmt::Debug for ClipThumbnailCache {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let len = self.inner.lock().map(|g| g.len()).unwrap_or(0);
+        f.debug_struct("ClipThumbnailCache")
+            .field("entries", &len)
+            .finish()
+    }
+}
+
+impl ClipThumbnailCache {
+    pub fn get_or_decode(
+        &self,
+        clip_id: &str,
+        data_url: Option<&str>,
+    ) -> Option<(Arc<RenderImage>, u32, u32)> {
+        let url = data_url?;
+        if let Ok(guard) = self.inner.lock() {
+            if let Some(cached) = guard.get(clip_id) {
+                return cached.clone();
+            }
+        }
+        let decoded = decode_safe_clip_thumbnail(url);
+        if let Ok(mut guard) = self.inner.lock() {
+            if guard.len() > 256 {
+                guard.clear();
+            }
+            guard.insert(clip_id.to_string(), decoded.clone());
+        }
+        decoded
+    }
+
+    pub fn clear(&self) {
+        if let Ok(mut guard) = self.inner.lock() {
+            guard.clear();
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct ClipboardDrawerState {
+    pub locale: crate::prefs::Locale,
     pub items: Vec<ClipItemDto>,
     pub has_more: bool,
     pub total_count: usize,
@@ -35,6 +351,15 @@ pub struct ClipboardDrawerState {
     pub has_undo: bool,
     pub watch: ClipWatchConfigDto,
     pub rejected_svg_count: u64,
+    pub local_blob_bytes: u64,
+    pub local_blob_files: usize,
+    pub uncached_blob_items: usize,
+    pub cloud_quota: Option<CloudClipQuotaDto>,
+    pub lightbox_clip_id: Option<String>,
+    pub lightbox_loading: bool,
+    pub lightbox_error: Option<String>,
+    pub thumb_cache: ClipThumbnailCache,
+    pub full_image_cache: ClipFullImageCache,
 }
 
 impl ClipboardDrawerState {
@@ -63,11 +388,18 @@ impl ClipboardDrawerState {
                 }
             }
         } else {
+            self.thumb_cache.clear();
             self.items = safe_items;
         }
         self.has_more = page.has_more;
         self.total_count = page.total_count;
         self.has_undo = page.has_undo;
+        self.local_blob_bytes = page.local_blob_bytes;
+        self.local_blob_files = page.local_blob_files;
+        self.uncached_blob_items = page.uncached_blob_items;
+        if page.cloud_quota.is_some() {
+            self.cloud_quota = page.cloud_quota;
+        }
         self.watch = ClipWatchConfigDto {
             watch_enabled: page.watch_enabled,
             watch_paused: page.watch_paused,
@@ -84,8 +416,26 @@ impl ClipboardDrawerState {
     }
 }
 
+#[derive(Clone, Default)]
+pub struct ClipboardPanelActions {
+    pub on_search_change: Option<Rc<dyn Fn(String, &mut Window, &mut App)>>,
+    pub on_filter_kind: Option<Rc<dyn Fn(Option<String>, &mut Window, &mut App)>>,
+    pub on_load_more: Option<Rc<dyn Fn(String, &mut Window, &mut App)>>,
+    pub on_promote: Option<Rc<dyn Fn(String, &mut Window, &mut App)>>,
+    pub on_apply_copy: Option<Rc<dyn Fn(String, &mut Window, &mut App)>>,
+    pub on_delete: Option<Rc<dyn Fn(String, &mut Window, &mut App)>>,
+    pub on_undo: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
+    pub on_toggle_watch_enabled: Option<Rc<dyn Fn(bool, &mut Window, &mut App)>>,
+    pub on_toggle_watch_paused: Option<Rc<dyn Fn(bool, &mut Window, &mut App)>>,
+    pub on_open_lightbox: Option<Rc<dyn Fn(Option<String>, &mut Window, &mut App)>>,
+    pub on_refresh: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
+    pub on_close: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
+    pub search_input: Option<Entity<InputState>>,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct HistoryPanelState {
+    pub locale: crate::prefs::Locale,
     pub block_id: Option<String>,
     pub is_locked_block: bool,
     pub entries: Vec<HistoryEntryDto>,
@@ -137,6 +487,14 @@ impl HistoryPanelState {
     }
 }
 
+#[derive(Clone, Default)]
+pub struct HistoryPanelActions {
+    pub on_select_op: Option<Rc<dyn Fn(String, &mut Window, &mut App)>>,
+    pub on_revert_to_op: Option<Rc<dyn Fn(String, &mut Window, &mut App)>>,
+    pub on_refresh: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
+    pub on_close: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
+}
+
 #[derive(Clone, Debug)]
 pub struct PendingTrashConfirmation {
     pub action: String,
@@ -147,8 +505,11 @@ pub struct PendingTrashConfirmation {
 
 #[derive(Clone, Debug, Default)]
 pub struct TrashPanelState {
+    pub locale: crate::prefs::Locale,
     pub items: Vec<TrashItemDto>,
     pub pending_confirm: Option<PendingTrashConfirmation>,
+    pub pending_confirm_count: usize,
+    pub next_shred_ms: Option<i64>,
 }
 
 impl TrashPanelState {
@@ -170,6 +531,24 @@ impl TrashPanelState {
     }
 }
 
+#[derive(Clone, Default)]
+pub struct TrashPanelActions {
+    pub on_restore: Option<Rc<dyn Fn(String, bool, &mut Window, &mut App)>>,
+    pub on_prepare_shred: Option<Rc<dyn Fn(String, Vec<String>, &mut Window, &mut App)>>,
+    pub on_commit_pending: Option<Rc<dyn Fn(PendingTrashConfirmation, &mut Window, &mut App)>>,
+    pub on_cancel_pending: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
+    pub on_refresh: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
+    pub on_close: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SpaceOnboardTab {
+    #[default]
+    Create,
+    Claim,
+    Recover,
+}
+
 #[derive(Clone, Debug)]
 pub struct PendingDeviceConfirmation {
     pub action: String,
@@ -179,12 +558,22 @@ pub struct PendingDeviceConfirmation {
 
 #[derive(Clone, Debug, Default)]
 pub struct SpaceDevicePanelState {
+    pub locale: crate::prefs::Locale,
+    pub loading: bool,
+    pub show_revoked: bool,
     pub devices_json: Option<serde_json::Value>,
     pub unclaimed_fresh: bool,
     pub space_id: Option<String>,
     pub space_locator: Option<String>,
     pub pending_confirm: Option<PendingDeviceConfirmation>,
     pub transient_recovery_words: Option<Zeroizing<String>>,
+    pub active_onboard_tab: SpaceOnboardTab,
+    pub active_qr_svg: Option<Zeroizing<String>>,
+    pub active_pairing_code: Option<Zeroizing<String>>,
+    pub sync_url: Option<String>,
+    pub space_quota: Option<SpaceQuotaDto>,
+    pub revoke_reason: String,
+    pub revoke_confirm_self: bool,
 }
 
 impl SpaceDevicePanelState {
@@ -196,9 +585,34 @@ impl SpaceDevicePanelState {
         });
     }
 
+    pub fn parsed_devices(&self) -> Vec<DeviceInfoDto> {
+        let Some(ref val) = self.devices_json else {
+            return Vec::new();
+        };
+        if let Some(arr) = val.get("devices").and_then(|v| v.as_array()) {
+            return arr
+                .iter()
+                .filter_map(|item| serde_json::from_value::<DeviceInfoDto>(item.clone()).ok())
+                .collect();
+        }
+        if let Some(arr) = val.as_array() {
+            return arr
+                .iter()
+                .filter_map(|item| serde_json::from_value::<DeviceInfoDto>(item.clone()).ok())
+                .collect();
+        }
+        Vec::new()
+    }
+
     pub fn clear_sensitive(&mut self) {
         if let Some(mut words) = self.transient_recovery_words.take() {
             words.zeroize();
+        }
+        if let Some(mut qr) = self.active_qr_svg.take() {
+            qr.zeroize();
+        }
+        if let Some(mut code) = self.active_pairing_code.take() {
+            code.zeroize();
         }
     }
 }
@@ -207,6 +621,32 @@ impl Drop for SpaceDevicePanelState {
     fn drop(&mut self) {
         self.clear_sensitive();
     }
+}
+
+#[derive(Clone, Default)]
+pub struct DevicesPanelActions {
+    pub on_select_onboard_tab: Option<Rc<dyn Fn(SpaceOnboardTab, &mut Window, &mut App)>>,
+    pub on_prepare_space_create: Option<Rc<dyn Fn(String, Option<String>, &mut Window, &mut App)>>,
+    pub on_prepare_space_claim: Option<Rc<dyn Fn(String, &mut Window, &mut App)>>,
+    pub on_prepare_space_recover:
+        Option<Rc<dyn Fn(String, String, Option<String>, bool, &mut Window, &mut App)>>,
+    pub on_prepare_add_device: Option<Rc<dyn Fn(String, String, &mut Window, &mut App)>>,
+    pub on_prepare_revoke_device: Option<Rc<dyn Fn(String, String, bool, &mut Window, &mut App)>>,
+    pub on_commit_pending: Option<Rc<dyn Fn(PendingDeviceConfirmation, &mut Window, &mut App)>>,
+    pub on_cancel_pending: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
+    pub on_clear_transient_secrets: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
+    pub on_toggle_revoke_existing: Option<Rc<dyn Fn(bool, &mut Window, &mut App)>>,
+    pub on_toggle_revoke_confirm_self: Option<Rc<dyn Fn(bool, &mut Window, &mut App)>>,
+    pub on_toggle_show_revoked: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
+    pub on_sync_now: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
+    pub on_refresh: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
+    pub on_close: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
+    pub invite_code_input: Option<Entity<InputState>>,
+    pub device_name_input: Option<Entity<InputState>>,
+    pub pairing_code_input: Option<Entity<InputState>>,
+    pub space_locator_input: Option<Entity<InputState>>,
+    pub recovery_words_input: Option<Entity<InputState>>,
+    pub revoke_existing_on_recover: bool,
 }
 
 /// Interactive Vault unlock & macOS biometric (Touch ID / Owner Auth) panel state.
@@ -268,7 +708,521 @@ impl Drop for VaultPanelState {
     }
 }
 
-/// Render the active Stage D side drawer in GPUI.
+// ---------- Plugin Manager State & 3-step Scenario 试玩 ----------
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PluginOptionKind {
+    String,
+    Number,
+    Boolean,
+    Secret,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PluginOptionSpec {
+    pub key: String,
+    pub label: String,
+    pub description: Option<String>,
+    pub kind: PluginOptionKind,
+    pub required: bool,
+    pub default_value: Option<serde_json::Value>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PluginActionSpec {
+    pub slot: PluginSlot,
+    pub action_id: String,
+    pub title: String,
+    pub languages: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PluginScenarioStep {
+    pub step_index: usize,
+    pub title: String,
+    pub description: String,
+    pub sample_lang: String,
+    pub sample_content: String,
+    pub slot: PluginSlot,
+    pub action_id: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct PluginCatalogItem {
+    pub summary: PluginSummaryDto,
+    pub options: Vec<PluginOptionSpec>,
+    pub option_values: BTreeMap<String, serde_json::Value>,
+    pub effective_values: BTreeMap<String, serde_json::Value>,
+    pub configured_secrets: Vec<String>,
+    pub actions: Vec<PluginActionSpec>,
+    pub scenarios: Vec<PluginScenarioStep>,
+}
+
+pub fn localized_plugin_title_and_desc(
+    id: &str,
+    fallback_name: &str,
+    fallback_desc: Option<&str>,
+    is_zh: bool,
+) -> (String, Option<String>) {
+    if !is_zh {
+        return (
+            fallback_name.to_string(),
+            fallback_desc.map(ToString::to_string),
+        );
+    }
+    let mapped = match id {
+        "agent-board" => Some((
+            "跨端 Agent 协同看板",
+            "基于端到端加密同步与乐观锁的多机 Agent 任务看板：支持一键初始化专属看板、防撞单认领与交棒、Mermaid 状态流转图检视及保存事件提醒。",
+        )),
+        "calc" => Some((
+            "反应式活算纸",
+            "离线精确小数与变量表达式求值：支持行内结果注解、结果表格与原位替换，兼容保险库加密块。",
+        )),
+        "clip-inbox" => Some((
+            "剪贴板灵感分拣收件箱",
+            "自动或手动将剪贴板内容按规则归类到指定笔记收件箱，并可配置来源设备与触发前缀。",
+        )),
+        "dead-drop" => Some((
+            "端到端单向盲投递信箱",
+            "零信任加密单向投递与离线载荷解封，适合跨设备/外部安全交接。",
+        )),
+        "dev-toolkit" => Some((
+            "研发排版与编解码工作台",
+            "零导入离线 JSON/YAML 对比、JWT 解码、Base64/URL 编解码与时间格式化，兼容保险库加密块。",
+        )),
+        "html-capsule" => Some((
+            "离线单文件简报与加密密囊",
+            "将笔记导出为零外部依赖的离线 HTML 简报或口令加密单文件密囊。",
+        )),
+        "json-inspect" => Some((
+            "JSON 规范化与结构检视",
+            "按键名排序规范化 JSON，提供扁平路径 KV 检视与表格视图，兼容保险库加密块。",
+        )),
+        "micro-handoff" => Some((
+            "跨桌面瞬时微接力",
+            "无落盘端到端加密跨桌面瞬时接力通道，支持桌面提醒与设备标签。",
+        )),
+        "oplog-timeline" => Some((
+            "OpLog 变更时间线与换机审计",
+            "可视化审阅本地与跨设备操作日志时间线及换机审计摘要。",
+        )),
+        "query-runner" => Some((
+            "安全 HTTP 与只读 SQL 执行器",
+            "内置防 SSRF 的受控 HTTP 请求与隔离只读 SQLite 查询执行器。",
+        )),
+        _ => None,
+    };
+    if let Some((title, desc)) = mapped {
+        (title.to_string(), Some(desc.to_string()))
+    } else {
+        (
+            fallback_name.to_string(),
+            fallback_desc.map(ToString::to_string),
+        )
+    }
+}
+
+impl From<PluginSummaryDto> for PluginCatalogItem {
+    fn from(summary: PluginSummaryDto) -> Self {
+        let (builtin_actions, scenarios, builtin_options) = builtin_plugin_metadata(&summary.id);
+        let mut actions = Vec::new();
+        for t in &summary.contributes.transforms {
+            actions.push(PluginActionSpec {
+                slot: PluginSlot::Transform,
+                action_id: t.id.clone(),
+                title: t.title.clone(),
+                languages: t.languages.clone(),
+            });
+        }
+        for c in &summary.contributes.commands {
+            actions.push(PluginActionSpec {
+                slot: PluginSlot::Command,
+                action_id: c.id.clone(),
+                title: c.title.clone(),
+                languages: c.languages.clone(),
+            });
+        }
+        for i in &summary.contributes.inspectors {
+            actions.push(PluginActionSpec {
+                slot: PluginSlot::Inspector,
+                action_id: i.id.clone(),
+                title: i.title.clone(),
+                languages: i.languages.clone(),
+            });
+        }
+        if actions.is_empty() {
+            actions = builtin_actions;
+        }
+        let options = if !summary.options.is_empty() {
+            summary
+                .options
+                .iter()
+                .map(|o| PluginOptionSpec {
+                    key: o.key.clone(),
+                    label: o.label.clone().unwrap_or_else(|| o.key.clone()),
+                    description: o.description.clone(),
+                    kind: match o.kind {
+                        mynote_core::plugin::PluginOptionKind::String => PluginOptionKind::String,
+                        mynote_core::plugin::PluginOptionKind::Number => PluginOptionKind::Number,
+                        mynote_core::plugin::PluginOptionKind::Boolean => PluginOptionKind::Boolean,
+                        mynote_core::plugin::PluginOptionKind::Secret => PluginOptionKind::Secret,
+                    },
+                    required: o.required,
+                    default_value: o.default.clone(),
+                })
+                .collect()
+        } else {
+            builtin_options
+        };
+        let configured_secrets = summary.configured_secrets.clone();
+        Self {
+            summary,
+            options,
+            option_values: BTreeMap::new(),
+            effective_values: BTreeMap::new(),
+            configured_secrets,
+            actions,
+            scenarios,
+        }
+    }
+}
+
+fn builtin_plugin_metadata(
+    plugin_id: &str,
+) -> (
+    Vec<PluginActionSpec>,
+    Vec<PluginScenarioStep>,
+    Vec<PluginOptionSpec>,
+) {
+    match plugin_id {
+        "calc" => (
+            vec![
+                PluginActionSpec {
+                    slot: PluginSlot::Inspector,
+                    action_id: "eval-gutter".to_string(),
+                    title: "行内公式求值注解".to_string(),
+                    languages: vec!["calc".into(), "markdown".into(), "text".into()],
+                },
+                PluginActionSpec {
+                    slot: PluginSlot::Command,
+                    action_id: "eval-table".to_string(),
+                    title: "计算结果表格".to_string(),
+                    languages: vec!["calc".into(), "markdown".into(), "text".into()],
+                },
+                PluginActionSpec {
+                    slot: PluginSlot::Transform,
+                    action_id: "eval-replace".to_string(),
+                    title: "原位替换求值结果".to_string(),
+                    languages: vec!["calc".into()],
+                },
+            ],
+            vec![
+                PluginScenarioStep {
+                    step_index: 0,
+                    title: "步骤 1：载入示例表达式块".to_string(),
+                    description: "创建或填充一段包含变量赋值的 calc 文本块，无需联网即可沙箱求值。".to_string(),
+                    sample_lang: "calc".to_string(),
+                    sample_content: "unit_price = 19.5\nqty = 4\nsubtotal = unit_price * qty\nsubtotal * 1.08".to_string(),
+                    slot: PluginSlot::Inspector,
+                    action_id: "eval-gutter".to_string(),
+                },
+                PluginScenarioStep {
+                    step_index: 1,
+                    title: "步骤 2：执行只读/命令求值".to_string(),
+                    description: "调用 calc WASM 插件的 eval-table 或 eval-gutter，生成精确小数结果。".to_string(),
+                    sample_lang: "calc".to_string(),
+                    sample_content: "unit_price = 19.5\nqty = 4\nsubtotal = unit_price * qty\nsubtotal * 1.08".to_string(),
+                    slot: PluginSlot::Command,
+                    action_id: "eval-table".to_string(),
+                },
+                PluginScenarioStep {
+                    step_index: 2,
+                    title: "步骤 3：审阅表格或复制行内注解".to_string(),
+                    description: "查看下方 DeclarativeView 表格或点击行侧胶囊直接复制计算数值。".to_string(),
+                    sample_lang: "calc".to_string(),
+                    sample_content: "unit_price = 19.5\nqty = 4\nsubtotal = unit_price * qty\nsubtotal * 1.08".to_string(),
+                    slot: PluginSlot::Transform,
+                    action_id: "eval-replace".to_string(),
+                },
+            ],
+            vec![PluginOptionSpec {
+                key: "precision".to_string(),
+                label: "小数精度".to_string(),
+                description: Some("最大保留小数位数（0..=8）".to_string()),
+                kind: PluginOptionKind::Number,
+                required: false,
+                default_value: Some(serde_json::json!(8)),
+            }],
+        ),
+        "json-inspect" => (
+            vec![
+                PluginActionSpec {
+                    slot: PluginSlot::Inspector,
+                    action_id: "inspect-kv".to_string(),
+                    title: "扁平路径 KV 检视".to_string(),
+                    languages: vec!["json".into(), "jsonl".into()],
+                },
+                PluginActionSpec {
+                    slot: PluginSlot::Command,
+                    action_id: "inspect-table".to_string(),
+                    title: "JSON 记录表格视图".to_string(),
+                    languages: vec!["json".into(), "jsonl".into()],
+                },
+                PluginActionSpec {
+                    slot: PluginSlot::Transform,
+                    action_id: "canonical-json".to_string(),
+                    title: "按键名排序规范化".to_string(),
+                    languages: vec!["json".into(), "jsonl".into()],
+                },
+            ],
+            vec![
+                PluginScenarioStep {
+                    step_index: 0,
+                    title: "步骤 1：载入 JSON 样本".to_string(),
+                    description: "支持 Vault 解锁后的 Tier 2 密文块，在独立 zero-import WASM 线程运行。".to_string(),
+                    sample_lang: "json".to_string(),
+                    sample_content: "{\"z_env\":\"prod\",\"a_service\":{\"port\":8443,\"tls\":true}}".to_string(),
+                    slot: PluginSlot::Inspector,
+                    action_id: "inspect-kv".to_string(),
+                },
+                PluginScenarioStep {
+                    step_index: 1,
+                    title: "步骤 2：执行路径检视 / 排序".to_string(),
+                    description: "运行 inspect-kv 展开嵌套字段，或使用 canonical-json 规范化缩进。".to_string(),
+                    sample_lang: "json".to_string(),
+                    sample_content: "{\"z_env\":\"prod\",\"a_service\":{\"port\":8443,\"tls\":true}}".to_string(),
+                    slot: PluginSlot::Transform,
+                    action_id: "canonical-json".to_string(),
+                },
+                PluginScenarioStep {
+                    step_index: 2,
+                    title: "步骤 3：确认并应用输出".to_string(),
+                    description: "点击“应用替换”回写规范化结果，或点击 KV 条目复制字段值。".to_string(),
+                    sample_lang: "json".to_string(),
+                    sample_content: "{\"z_env\":\"prod\",\"a_service\":{\"port\":8443,\"tls\":true}}".to_string(),
+                    slot: PluginSlot::Command,
+                    action_id: "inspect-table".to_string(),
+                },
+            ],
+            vec![PluginOptionSpec {
+                key: "indent".to_string(),
+                label: "缩进空格数".to_string(),
+                description: Some("0 表示紧凑单行，默认 2".to_string()),
+                kind: PluginOptionKind::Number,
+                required: false,
+                default_value: Some(serde_json::json!(2)),
+            }],
+        ),
+        _ => (Vec::new(), Vec::new(), Vec::new()),
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct PluginManagerState {
+    pub locale: crate::prefs::Locale,
+    pub plugins_dir: Option<String>,
+    pub catalog: Vec<PluginCatalogItem>,
+    pub errors: Vec<PluginDiagnosticDto>,
+    pub reactor_stats: BTreeMap<String, ReactorPluginStatsDto>,
+    pub selected_plugin_id: Option<String>,
+    pub search_query: String,
+    pub draft_values: BTreeMap<String, serde_json::Value>,
+    pub draft_secrets: BTreeMap<String, String>,
+    pub unset_keys: Vec<String>,
+    pub active_scenario_step: usize,
+    pub scenario_preview_result: Option<PluginResult>,
+    pub saving_options: bool,
+    pub status_message: Option<String>,
+    pub error_message: Option<String>,
+}
+
+impl PluginManagerState {
+    pub fn apply_discovery_report(&mut self, report: &PluginDiscoveryReportDto) {
+        self.plugins_dir = report.plugins_dir.clone();
+        self.errors = report.errors.clone();
+        self.reactor_stats = report.reactor_stats.clone();
+        let existing_by_id: BTreeMap<String, PluginCatalogItem> = self
+            .catalog
+            .drain(..)
+            .map(|c| (c.summary.id.clone(), c))
+            .collect();
+        self.catalog = report
+            .plugins
+            .iter()
+            .cloned()
+            .map(|summary| {
+                let fresh = PluginCatalogItem::from(summary);
+                if let Some(prev) = existing_by_id.get(&fresh.summary.id) {
+                    PluginCatalogItem {
+                        summary: fresh.summary,
+                        options: if !prev.options.is_empty() {
+                            prev.options.clone()
+                        } else {
+                            fresh.options
+                        },
+                        option_values: prev.option_values.clone(),
+                        effective_values: prev.effective_values.clone(),
+                        configured_secrets: if !fresh.configured_secrets.is_empty() {
+                            fresh.configured_secrets
+                        } else {
+                            prev.configured_secrets.clone()
+                        },
+                        actions: fresh.actions,
+                        scenarios: fresh.scenarios,
+                    }
+                } else {
+                    fresh
+                }
+            })
+            .collect();
+        if self
+            .selected_plugin_id
+            .as_ref()
+            .is_none_or(|sel| !self.catalog.iter().any(|c| &c.summary.id == sel))
+        {
+            self.selected_plugin_id = self.catalog.first().map(|c| c.summary.id.clone());
+        }
+    }
+
+    pub fn apply_options_json(&mut self, plugin_id: &str, json: &serde_json::Value) {
+        let Some(item) = self
+            .catalog
+            .iter_mut()
+            .find(|c| c.summary.id == plugin_id)
+        else {
+            return;
+        };
+        if let Some(schema_arr) = json.get("schema").and_then(|v| v.as_array()) {
+            let parsed_opts = schema_arr
+                .iter()
+                .filter_map(|raw| {
+                    let key = raw.get("key")?.as_str()?.to_string();
+                    let label = raw
+                        .get("label")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or(&key)
+                        .to_string();
+                    let kind_str = raw
+                        .get("kind")
+                        .or_else(|| raw.get("type"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("string");
+                    let kind = match kind_str {
+                        "number" | "integer" => PluginOptionKind::Number,
+                        "boolean" | "bool" => PluginOptionKind::Boolean,
+                        "secret" => PluginOptionKind::Secret,
+                        _ => PluginOptionKind::String,
+                    };
+                    Some(PluginOptionSpec {
+                        key,
+                        label,
+                        description: raw
+                            .get("description")
+                            .and_then(|v| v.as_str())
+                            .map(ToString::to_string),
+                        kind,
+                        required: raw
+                            .get("required")
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(false),
+                        default_value: raw.get("default").cloned(),
+                    })
+                })
+                .collect::<Vec<_>>();
+            if !parsed_opts.is_empty() {
+                item.options = parsed_opts;
+            }
+        }
+        if let Some(vals) = json.get("values").and_then(|v| v.as_object()) {
+            item.option_values = vals
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect();
+        }
+        if let Some(eff) = json.get("effective_values").and_then(|v| v.as_object()) {
+            item.effective_values = eff
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect();
+        }
+        if let Some(sec) = json.get("configured_secrets").and_then(|v| v.as_array()) {
+            item.configured_secrets = sec
+                .iter()
+                .filter_map(|v| v.as_str().map(ToString::to_string))
+                .collect();
+        }
+        if self.selected_plugin_id.as_deref() == Some(plugin_id) {
+            self.draft_values = item.option_values.clone();
+            self.clear_draft_secrets();
+            self.unset_keys.clear();
+        }
+    }
+
+    pub fn select_plugin(&mut self, plugin_id: &str) {
+        self.clear_draft_secrets();
+        self.unset_keys.clear();
+        self.active_scenario_step = 0;
+        self.scenario_preview_result = None;
+        self.error_message = None;
+        self.selected_plugin_id = Some(plugin_id.to_string());
+        if let Some(item) = self.catalog.iter().find(|c| c.summary.id == plugin_id) {
+            self.draft_values = item.option_values.clone();
+        } else {
+            self.draft_values.clear();
+        }
+    }
+
+    pub fn selected_plugin(&self) -> Option<&PluginCatalogItem> {
+        let id = self.selected_plugin_id.as_deref()?;
+        self.catalog.iter().find(|c| c.summary.id == id)
+    }
+
+    pub fn clear_draft_secrets(&mut self) {
+        for val in self.draft_secrets.values_mut() {
+            val.zeroize();
+        }
+        self.draft_secrets.clear();
+    }
+}
+
+impl Drop for PluginManagerState {
+    fn drop(&mut self) {
+        self.clear_draft_secrets();
+    }
+}
+
+#[derive(Clone, Default)]
+pub struct PluginManagerActions {
+    pub on_select_plugin: Option<Rc<dyn Fn(String, &mut Window, &mut App)>>,
+    pub on_refresh_catalog: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
+    pub on_toggle_bool_option: Option<Rc<dyn Fn(String, String, bool, &mut Window, &mut App)>>,
+    pub on_save_options: Option<
+        Rc<
+            dyn Fn(
+                String,
+                BTreeMap<String, serde_json::Value>,
+                BTreeMap<String, String>,
+                Vec<String>,
+                &mut Window,
+                &mut App,
+            ),
+        >,
+    >,
+    pub on_unset_secret: Option<Rc<dyn Fn(String, String, &mut Window, &mut App)>>,
+    pub on_execute_action: Option<Rc<dyn Fn(String, PluginSlot, String, &mut Window, &mut App)>>,
+    pub on_scenario_step:
+        Option<Rc<dyn Fn(String, usize, PluginScenarioStep, &mut Window, &mut App)>>,
+    pub on_copy_dir: Option<Rc<dyn Fn(String, &mut Window, &mut App)>>,
+    pub on_close: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
+    pub search_input: Option<Entity<InputState>>,
+    pub option_inputs: BTreeMap<String, Entity<InputState>>,
+    pub secret_inputs: BTreeMap<String, Entity<InputState>>,
+}
+
+// ---------- Existing Stage D drawer entry point (signature preserved!) ----------
+
+/// Render the active Stage D side drawer in GPUI with full light/dark theme awareness.
 pub fn render_active_drawer(
     active: ActiveDrawer,
     clipboard: &ClipboardDrawerState,
@@ -278,206 +1232,3403 @@ pub fn render_active_drawer(
 ) -> Option<AnyElement> {
     match active {
         ActiveDrawer::None => None,
-        ActiveDrawer::Clipboard => Some(render_clipboard_drawer(clipboard)),
-        ActiveDrawer::History => Some(render_history_drawer(history)),
-        ActiveDrawer::Trash => Some(render_trash_drawer(trash)),
-        ActiveDrawer::DevicesAndSpace => Some(render_devices_drawer(devices)),
+        ActiveDrawer::Clipboard => Some(render_clipboard_panel(
+            100,
+            clipboard,
+            ClipboardPanelActions::default(),
+        )),
+        ActiveDrawer::History => Some(render_history_panel(
+            200,
+            history,
+            HistoryPanelActions::default(),
+        )),
+        ActiveDrawer::Trash => Some(render_trash_panel(300, trash, TrashPanelActions::default())),
+        ActiveDrawer::DevicesAndSpace => Some(render_devices_panel(
+            400,
+            devices,
+            DevicesPanelActions::default(),
+        )),
     }
 }
 
-fn render_clipboard_drawer(state: &ClipboardDrawerState) -> AnyElement {
-    div()
-        .w(px(340.0))
-        .h_full()
-        .flex()
-        .flex_col()
-        .bg(rgb(0xf8fafc))
-        .border_l_1()
-        .border_color(rgb(0xe2e8f0))
-        .p_3()
-        .gap_2()
-        .child(
-            div()
-                .text_sm()
-                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                .text_color(rgb(0x0f172a))
-                .child(format!(
-                    "剪贴板抽屉（{} 项 · 监听:{}）",
-                    state.total_count,
-                    if state.watch.watch_enabled && !state.watch.watch_paused {
-                        "开"
-                    } else {
-                        "关"
+// ---------- Interactive Panel Builders ----------
+
+pub fn render_clipboard_panel(
+    id_seed: u64,
+    state: &ClipboardDrawerState,
+    actions: ClipboardPanelActions,
+) -> AnyElement {
+    ClipboardPanelElement {
+        id_seed,
+        state: state.clone(),
+        actions,
+    }
+    .into_any_element()
+}
+
+pub fn render_history_panel(
+    id_seed: u64,
+    state: &HistoryPanelState,
+    actions: HistoryPanelActions,
+) -> AnyElement {
+    HistoryPanelElement {
+        id_seed,
+        state: state.clone(),
+        actions,
+    }
+    .into_any_element()
+}
+
+pub fn render_trash_panel(
+    id_seed: u64,
+    state: &TrashPanelState,
+    actions: TrashPanelActions,
+) -> AnyElement {
+    TrashPanelElement {
+        id_seed,
+        state: state.clone(),
+        actions,
+    }
+    .into_any_element()
+}
+
+pub fn render_devices_panel(
+    id_seed: u64,
+    state: &SpaceDevicePanelState,
+    actions: DevicesPanelActions,
+) -> AnyElement {
+    DevicesPanelElement {
+        id_seed,
+        state: state.clone(),
+        actions,
+    }
+    .into_any_element()
+}
+
+pub fn render_plugin_manager_panel(
+    id_seed: u64,
+    state: &PluginManagerState,
+    actions: PluginManagerActions,
+    mermaid_cache: MermaidTextureCache,
+    security_audit: MarkdownSecurityAudit,
+) -> AnyElement {
+    PluginManagerPanelElement {
+        id_seed,
+        state: state.clone(),
+        actions,
+        mermaid_cache,
+        security_audit,
+    }
+    .into_any_element()
+}
+
+/// Build an imperative `AlertDialog` for two-phase Trash shred confirmation (`confirm_nonce` bound).
+pub fn build_trash_confirm_alert_dialog(
+    confirm: PendingTrashConfirmation,
+    actions: TrashPanelActions,
+    cx: &mut App,
+) -> AlertDialog {
+    let commit_cb = actions.on_commit_pending.clone();
+    let cancel_cb = actions.on_cancel_pending.clone();
+    let action_title = match confirm.action.as_str() {
+        "expedite_shred" => "确认立即碎纸".to_string(),
+        "confirm_pending" => "确认待碎纸密钥".to_string(),
+        "purge_history" => "确认清理历史密钥".to_string(),
+        other => other.to_string(),
+    };
+    let description = format!(
+        "操作类型：{} · 影响密钥 {} 个 · 目标块 {} 个。\n7 天宽限期外或显式确认后将执行加密碎纸，此操作不可撤销（已绑定当前会话一次性 nonce）。",
+        confirm.action,
+        confirm.key_count,
+        confirm.target_block_ids.len()
+    );
+    let confirm_payload = confirm;
+
+    AlertDialog::new(cx)
+        .confirm()
+        .centered()
+        .title(action_title)
+        .description(description)
+        .ok_text("确认执行碎纸")
+        .ok_variant(ButtonVariant::Danger)
+        .cancel_text("取消")
+        .on_ok(move |_, window, cx| {
+            if let Some(ref cb) = commit_cb {
+                cb(confirm_payload.clone(), window, cx);
+            }
+            true
+        })
+        .on_cancel(move |_, window, cx| {
+            if let Some(ref cb) = cancel_cb {
+                cb(window, cx);
+            }
+            true
+        })
+}
+
+/// Build an imperative `AlertDialog` for two-phase Device / Space action confirmation.
+pub fn build_device_confirm_alert_dialog(
+    confirm: PendingDeviceConfirmation,
+    actions: DevicesPanelActions,
+    cx: &mut App,
+) -> AlertDialog {
+    let commit_cb = actions.on_commit_pending.clone();
+    let cancel_cb = actions.on_cancel_pending.clone();
+    let is_destructive = confirm.action.contains("revoke") || confirm.action.contains("recover");
+    let description = format!(
+        "即将执行设备/空间操作：{}\n摘要：{}\n确认后将提交当前会话一次性 confirm_nonce。",
+        confirm.action, confirm.summary
+    );
+    let confirm_payload = confirm;
+
+    AlertDialog::new(cx)
+        .confirm()
+        .centered()
+        .title("确认设备与空间操作")
+        .description(description)
+        .ok_text("确认提交")
+        .ok_variant(if is_destructive {
+            ButtonVariant::Danger
+        } else {
+            ButtonVariant::Primary
+        })
+        .cancel_text("取消")
+        .on_ok(move |_, window, cx| {
+            if let Some(ref cb) = commit_cb {
+                cb(confirm_payload.clone(), window, cx);
+            }
+            true
+        })
+        .on_cancel(move |_, window, cx| {
+            if let Some(ref cb) = cancel_cb {
+                cb(window, cx);
+            }
+            true
+        })
+}
+
+// ---------- Internal RenderOnce Elements ----------
+
+#[derive(IntoElement)]
+struct ClipboardPanelElement {
+    id_seed: u64,
+    state: ClipboardDrawerState,
+    actions: ClipboardPanelActions,
+}
+
+impl RenderOnce for ClipboardPanelElement {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let pal = PanelPalette::from_cx(cx);
+        let id_seed = self.id_seed;
+        let state = self.state;
+        let actions = self.actions;
+        let is_zh = state.locale == crate::prefs::Locale::ZhCn;
+
+        let mut header_actions = div().flex().items_center().gap_1p5();
+        if state.has_undo {
+            let undo_cb = actions.on_undo.clone();
+            header_actions = header_actions
+                .child(
+                    Button::new(("clip-undo", id_seed))
+                        .secondary()
+                        .xsmall()
+                        .label(if is_zh { "撤销复制" } else { "Undo" })
+                        .on_click(move |_, window, cx| {
+                            if let Some(ref cb) = undo_cb {
+                                cb(window, cx);
+                            }
+                        }),
+                )
+                .child(Kbd::label("⌘Z"));
+        }
+        if let Some(refresh_cb) = actions.on_refresh.clone() {
+            header_actions = header_actions.child(
+                Button::new(("clip-refresh", id_seed))
+                    .ghost()
+                    .xsmall()
+                    .label("刷新")
+                    .on_click(move |_, window, cx| refresh_cb(window, cx)),
+            );
+        }
+        if let Some(close_cb) = actions.on_close.clone() {
+            header_actions = header_actions.child(
+                Button::new(("clip-close", id_seed))
+                    .ghost()
+                    .xsmall()
+                    .label("关闭")
+                    .on_click(move |_, window, cx| close_cb(window, cx)),
+            );
+        }
+
+        let header = div()
+            .w_full()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(pal.text)
+                            .child("剪贴板抽屉"),
+                    )
+                    .child(
+                        div()
+                            .px_1p5()
+                            .py_0p5()
+                            .rounded(px(4.0))
+                            .bg(pal.bg_inset)
+                            .text_xs()
+                            .text_color(pal.text_muted)
+                            .font_features(tnum_features())
+                            .child(format!("{} 项", state.total_count)),
+                    ),
+            )
+            .child(header_actions);
+
+        // Watch switches
+        let watch_enabled = state.watch.watch_enabled;
+        let watch_paused = state.watch.watch_paused;
+        let on_watch_en = actions.on_toggle_watch_enabled.clone();
+        let on_watch_pause = actions.on_toggle_watch_paused.clone();
+
+        let watch_bar = div()
+            .w_full()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .p_2()
+            .rounded(px(6.0))
+            .bg(pal.bg_inset)
+            .border_1()
+            .border_color(pal.border_subtle)
+            .child(
+                Switch::new(("clip-watch-en", id_seed))
+                    .small()
+                    .checked(watch_enabled)
+                    .label("自动捕获")
+                    .on_change(move |checked, window, cx| {
+                        if let Some(ref cb) = on_watch_en {
+                            cb(*checked, window, cx);
+                        }
+                    }),
+            )
+            .child(
+                Switch::new(("clip-watch-pause", id_seed))
+                    .small()
+                    .checked(watch_paused)
+                    .disabled(!watch_enabled)
+                    .label("暂停")
+                    .on_change(move |checked, window, cx| {
+                        if let Some(ref cb) = on_watch_pause {
+                            cb(*checked, window, cx);
+                        }
+                    }),
+            )
+            .when_else(
+                !state.watch.auto_apply_mirror.is_empty(),
+                |d| {
+                    d.child(
+                        div()
+                            .text_xs()
+                            .text_color(pal.text_muted)
+                            .child(if is_zh {
+                                format!(
+                                    "自动写入：{}",
+                                    match state.watch.auto_apply_mirror.as_str() {
+                                        "silent" | "on" | "true" => "静默",
+                                        "off" | "false" => "关闭",
+                                        _ => "已开启",
+                                    }
+                                )
+                            } else {
+                                format!("Auto-write: {}", state.watch.auto_apply_mirror)
+                            }),
+                    )
+                },
+                |d| d,
+            );
+
+        // Search & filter bar
+        let mut filter_row = div().w_full().flex().items_center().gap_1p5();
+        let filters: [(&str, Option<&str>); 3] = if is_zh {
+            [("全部", None), ("文本", Some("text")), ("图片", Some("image"))]
+        } else {
+            [("All", None), ("Text", Some("text")), ("Image", Some("image"))]
+        };
+        for (label, kind_opt) in filters
+        {
+            let active = state.filter_kind.as_deref() == kind_opt;
+            let cb = actions.on_filter_kind.clone();
+            let next_kind = kind_opt.map(ToString::to_string);
+            let btn = Button::new(SharedString::from(format!("clip-filter-{id_seed}-{label}")))
+                .xsmall()
+                .label(label)
+                .when_else(active, |b| b.primary(), |b| b.ghost())
+                .on_click(move |_, window, cx| {
+                    if let Some(ref f) = cb {
+                        f(next_kind.clone(), window, cx);
                     }
-                )),
-        )
-        .children(state.items.iter().take(20).map(|item| {
-            let preview = item
-                .text_preview
-                .as_deref()
-                .unwrap_or(if item.kind == "image" { "[位图]" } else { "" });
-            div()
-                .p_2()
-                .rounded(px(6.0))
-                .bg(rgb(0xffffff))
-                .border_1()
-                .border_color(rgb(0xe2e8f0))
-                .text_xs()
-                .text_color(rgb(0x334155))
-                .child(format!("[{}] {}", item.mime, preview))
-        }))
-        .into_any_element()
+                });
+            filter_row = filter_row.child(btn);
+        }
+
+        let mut search_bar = div().w_full().flex().flex_col().gap_1p5();
+        if let Some(ref search_input) = actions.search_input {
+            search_bar = search_bar.child(
+                Input::new(search_input)
+                    .small()
+                    .cleanable(true)
+                    .prefix(div().text_xs().text_color(pal.text_muted).child("搜索")),
+            );
+        } else if !state.search_query.is_empty() {
+            search_bar = search_bar.child(
+                div()
+                    .px_2()
+                    .py_1()
+                    .rounded(px(4.0))
+                    .bg(pal.bg_inset)
+                    .text_xs()
+                    .text_color(pal.text_muted)
+                    .child(format!("过滤词：{}", state.search_query)),
+            );
+        }
+        search_bar = search_bar.child(filter_row);
+
+        // Storage & Cloud Quota bar
+        let quota_bar = render_clip_quota_bar(&state, &pal);
+
+        let mut list_body = div()
+            .id(("clip-scroll", id_seed))
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .pr_3()
+            .overflow_y_scrollbar();
+
+        if state.items.is_empty() {
+            list_body = list_body.child(
+                Empty::new().header(
+                    EmptyHeader::new()
+                        .title(EmptyTitle::new().child("暂无剪贴板记录"))
+                        .description(
+                            EmptyDescription::new()
+                                .child("开启自动捕获或复制文本/位图后将在此安全同步展示。"),
+                        ),
+                ),
+            );
+        } else {
+            for (idx, item) in state.items.iter().enumerate() {
+                let clip_id = item.clip_id.clone();
+                let preview = item
+                    .text_preview
+                    .as_deref()
+                    .unwrap_or(if item.kind == "image" { "[位图]" } else { "" })
+                    .to_string();
+                let size_text = item
+                    .blob_bytes
+                    .map(|b| format_bytes(b.max(0) as u64))
+                    .unwrap_or_else(|| format!("{} B", preview.len()));
+
+                let thumb_el = if item.kind == "image" {
+                    state
+                        .full_image_cache
+                        .get(&item.clip_id)
+                        .or_else(|| {
+                            state
+                                .thumb_cache
+                                .get_or_decode(&item.clip_id, item.thumb_data_url.as_deref())
+                        })
+                        .map(|(render_img, w, h)| {
+                            let scale = (340.0 / w.max(1) as f32)
+                                .min(136.0 / h.max(1) as f32)
+                                .min(1.0);
+                            let disp_w = ((w as f32) * scale).round().max(32.0);
+                            let disp_h = ((h as f32) * scale).round().max(24.0);
+                            let open_lb = actions.on_open_lightbox.clone();
+                            let lb_id = clip_id.clone();
+                            div()
+                                .id(SharedString::from(format!("clip-thumb-{id_seed}-{idx}")))
+                                .w_full()
+                                .py_1()
+                                .px_1()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .rounded(px(5.0))
+                                .bg(pal.bg_inset)
+                                .border_1()
+                                .border_color(pal.image_outline)
+                                .overflow_hidden()
+                                .on_click(move |_, window, cx| {
+                                    if let Some(ref cb) = open_lb {
+                                        cb(Some(lb_id.clone()), window, cx);
+                                    }
+                                })
+                                .child(img(render_img).w(px(disp_w)).h(px(disp_h)))
+                        })
+                } else {
+                    None
+                };
+
+                let apply_cb = actions.on_apply_copy.clone();
+                let promote_cb = actions.on_promote.clone();
+                let delete_cb = actions.on_delete.clone();
+                let id_copy = clip_id.clone();
+                let id_promote = clip_id.clone();
+                let id_delete = clip_id.clone();
+                let fallback_text = item.text_preview.clone().unwrap_or_default();
+
+                let card = div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap_1p5()
+                    .p_2()
+                    .rounded(px(6.0))
+                    .bg(pal.bg_card)
+                    .border_1()
+                    .border_color(pal.border)
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_1()
+                            .text_xs()
+                            .font_features(tnum_features())
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .px_1p5()
+                                            .py_0p5()
+                                            .rounded(px(3.0))
+                                            .bg(pal.bg_inset)
+                                            .text_color(pal.text_secondary)
+                                            .child(if item.kind == "image" {
+                                                if is_zh { "图片" } else { "Image" }
+                                            } else if is_zh {
+                                                "文本"
+                                            } else {
+                                                "Text"
+                                            }),
+                                    )
+                                    .when_else(
+                                        !item.source_mode.is_empty(),
+                                        |d| {
+                                            d.child(
+                                                div()
+                                                    .px_1p5()
+                                                    .py_0p5()
+                                                    .rounded(px(3.0))
+                                                    .bg(pal.bg_inset)
+                                                    .text_color(pal.text_muted)
+                                                    .child(localize_clip_source(
+                                                        &item.source_mode,
+                                                        is_zh,
+                                                    )),
+                                            )
+                                        },
+                                        |d| d,
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_color(pal.text_muted)
+                                    .child(format!(
+                                        "{} · {}",
+                                        format_relative_time_ms(item.created_at_ms, is_zh),
+                                        size_text
+                                    )),
+                            ),
+                    )
+                    .when_some(thumb_el, |d, el| d.child(el))
+                    .when_else(
+                        !preview.is_empty(),
+                        |d| {
+                            d.child(
+                                div()
+                                    .text_xs()
+                                    .text_color(pal.text_secondary)
+                                    .child(preview),
+                            )
+                        },
+                        |d| d,
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .items_center()
+                            .justify_end()
+                            .gap_1()
+                            .child(
+                                Button::new(SharedString::from(format!(
+                                    "clip-copy-{id_seed}-{idx}"
+                                )))
+                                .ghost()
+                                .xsmall()
+                                .label("应用复制")
+                                .on_click(move |_, window, cx| {
+                                    if let Some(ref cb) = apply_cb {
+                                        cb(id_copy.clone(), window, cx);
+                                    } else if !fallback_text.is_empty() {
+                                        cx.write_to_clipboard(ClipboardItem::new_string(
+                                            fallback_text.clone(),
+                                        ));
+                                    }
+                                }),
+                            )
+                            .child(
+                                Button::new(SharedString::from(format!(
+                                    "clip-promote-{id_seed}-{idx}"
+                                )))
+                                .secondary()
+                                .xsmall()
+                                .label("转为笔记块")
+                                .on_click(move |_, window, cx| {
+                                    if let Some(ref cb) = promote_cb {
+                                        cb(id_promote.clone(), window, cx);
+                                    }
+                                }),
+                            )
+                            .child(
+                                Button::new(SharedString::from(format!(
+                                    "clip-del-{id_seed}-{idx}"
+                                )))
+                                .ghost()
+                                .xsmall()
+                                .label("删除")
+                                .on_click(move |_, window, cx| {
+                                    if let Some(ref cb) = delete_cb {
+                                        cb(id_delete.clone(), window, cx);
+                                    }
+                                }),
+                            ),
+                    );
+
+                list_body = list_body.child(card);
+            }
+
+            if let Some(cursor) = state.next_cursor().map(ToString::to_string) {
+                let load_more = actions.on_load_more.clone();
+                list_body = list_body.child(
+                    Button::new(("clip-load-more", id_seed))
+                        .secondary()
+                        .small()
+                        .label("加载更多")
+                        .on_click(move |_, window, cx| {
+                            if let Some(ref cb) = load_more {
+                                cb(cursor.clone(), window, cx);
+                            }
+                        }),
+                );
+            }
+        }
+
+        div()
+            .w_full()
+            .h_full()
+            .flex()
+            .flex_col()
+            .bg(pal.bg_elev)
+            .border_l_1()
+            .border_color(pal.border)
+            .p_3()
+            .gap_2p5()
+            .child(header)
+            .child(watch_bar)
+            .child(search_bar)
+            .child(quota_bar)
+            .child(list_body)
+            .into_any_element()
+    }
 }
 
-fn render_history_drawer(state: &HistoryPanelState) -> AnyElement {
-    let mut panel = div()
-        .w(px(380.0))
-        .h_full()
+fn render_clip_quota_bar(state: &ClipboardDrawerState, pal: &PanelPalette) -> AnyElement {
+    let mut bar = div()
+        .w_full()
         .flex()
         .flex_col()
-        .bg(rgb(0xf8fafc))
-        .border_l_1()
-        .border_color(rgb(0xe2e8f0))
-        .p_3()
-        .gap_2()
+        .gap_1()
+        .p_2()
+        .rounded(px(6.0))
+        .bg(pal.bg_inset)
+        .border_1()
+        .border_color(pal.border_subtle)
+        .text_xs()
+        .font_features(tnum_features())
         .child(
             div()
-                .text_sm()
-                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                .text_color(rgb(0x0f172a))
-                .child(format!(
-                    "块历史时间线（{} 条）",
-                    state.entries.len()
-                )),
-        );
-
-    if let Some(diff) = &state.word_diff {
-        panel = panel.child(
-            div()
+                .w_full()
                 .flex()
-                .flex_wrap()
-                .gap_1()
-                .p_2()
-                .rounded(px(6.0))
-                .bg(rgb(0xffffff))
-                .border_1()
-                .border_color(rgb(0xcbd5e1))
-                .text_xs()
-                .children(diff.segments.iter().map(|seg| match seg.kind {
-                    DiffKind::Equal => div()
-                        .text_color(rgb(0x334155))
-                        .child(seg.text.clone()),
-                    DiffKind::Removed => div()
-                        .bg(rgb(0xfee2e2))
-                        .text_color(rgb(0x991b1b))
-                        .child(format!("-{}", seg.text)),
-                    DiffKind::Added => div()
-                        .bg(rgb(0xdcfce7))
-                        .text_color(rgb(0x166534))
-                        .child(format!("+{}", seg.text)),
-                })),
-        );
-    }
-
-    panel.into_any_element()
-}
-
-fn render_trash_drawer(state: &TrashPanelState) -> AnyElement {
-    let mut panel = div()
-        .w(px(340.0))
-        .h_full()
-        .flex()
-        .flex_col()
-        .bg(rgb(0xf8fafc))
-        .border_l_1()
-        .border_color(rgb(0xe2e8f0))
-        .p_3()
-        .gap_2()
-        .child(
-            div()
-                .text_sm()
-                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                .text_color(rgb(0x0f172a))
-                .child(format!("回收站与碎纸确认（{} 项）", state.items.len())),
-        );
-
-    if let Some(confirm) = &state.pending_confirm {
-        panel = panel.child(
-            div()
-                .p_2()
-                .rounded(px(6.0))
-                .bg(rgb(0xfef3c7))
-                .border_1()
-                .border_color(rgb(0xf59e0b))
-                .text_xs()
-                .text_color(rgb(0x92400e))
+                .items_center()
+                .justify_between()
+                .text_color(pal.text_muted)
                 .child(format!(
-                    "待确认操作 {}（影响 {} 个密钥，nonce 已绑定当前会话）",
-                    confirm.action, confirm.key_count
-                )),
+                    "本地缓存：{} ({} 文件)",
+                    format_bytes(state.local_blob_bytes),
+                    state.local_blob_files
+                ))
+                .when_else(
+                    state.uncached_blob_items > 0,
+                    |d| d.child(format!("未拉取 {}", state.uncached_blob_items)),
+                    |d| d,
+                ),
         );
+
+    if let Some(ref q) = state.cloud_quota {
+        let ratio = if q.limit_bytes > 0 {
+            (q.used_bytes as f32 / q.limit_bytes as f32).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let fill_color = if ratio >= 1.0 {
+            pal.red
+        } else if ratio >= 0.8 {
+            pal.amber
+        } else {
+            pal.accent
+        };
+        let pct_w = (ratio * 100.0).round();
+        bar = bar
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .text_color(if ratio >= 0.8 { fill_color } else { pal.text_secondary })
+                    .child(format!(
+                        "云端配额：{} / {} ({} / {} 条)",
+                        format_bytes(q.used_bytes),
+                        format_bytes(q.limit_bytes),
+                        q.item_count,
+                        q.item_limit
+                    )),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .h(px(5.0))
+                    .rounded(px(3.0))
+                    .bg(pal.border_subtle)
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .h_full()
+                            .w(gpui_kit::relative((pct_w / 100.0).clamp(0.0, 1.0)))
+                            .bg(fill_color),
+                    ),
+            );
     }
 
-    panel
-        .children(state.items.iter().take(20).map(|item| {
+    if state.rejected_svg_count > 0 {
+        let is_zh = state.locale == crate::prefs::Locale::ZhCn;
+        bar = bar.child(
             div()
-                .p_2()
-                .rounded(px(6.0))
-                .bg(rgb(0xffffff))
-                .border_1()
-                .border_color(rgb(0xe2e8f0))
-                .text_xs()
-                .text_color(rgb(0x334155))
-                .child(format!("{} · {}", item.id, item.shred_state))
-        }))
-        .into_any_element()
-}
-
-fn render_devices_drawer(state: &SpaceDevicePanelState) -> AnyElement {
-    let mut panel = div()
-        .w(px(340.0))
-        .h_full()
-        .flex()
-        .flex_col()
-        .bg(rgb(0xf8fafc))
-        .border_l_1()
-        .border_color(rgb(0xe2e8f0))
-        .p_3()
-        .gap_2()
-        .child(
-            div()
-                .text_sm()
-                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                .text_color(rgb(0x0f172a))
-                .child("设备与空间管理"),
-        )
-        .child(
-            div()
-                .text_xs()
-                .text_color(rgb(0x475569))
-                .child(if state.unclaimed_fresh {
-                    "当前空间未认领：支持邀请码建空间、配对码认领或 24 词离线恢复".to_string()
+                .text_color(pal.amber)
+                .child(if is_zh {
+                    format!("已拦截 {} 个不安全矢量图剪贴项", state.rejected_svg_count)
                 } else {
                     format!(
-                        "空间 ID: {}",
-                        state.space_id.as_deref().unwrap_or("本地未绑定")
+                        "Blocked {} unsafe SVG clipboard item(s)",
+                        state.rejected_svg_count
                     )
                 }),
         );
-
-    if let Some(confirm) = &state.pending_confirm {
-        panel = panel.child(
-            div()
-                .p_2()
-                .rounded(px(6.0))
-                .bg(rgb(0xfef3c7))
-                .border_1()
-                .border_color(rgb(0xf59e0b))
-                .text_xs()
-                .text_color(rgb(0x92400e))
-                .child(format!("待确认设备操作：{}", confirm.action)),
-        );
     }
 
-    panel.into_any_element()
+    bar.into_any_element()
+}
+
+#[derive(IntoElement)]
+struct HistoryPanelElement {
+    id_seed: u64,
+    state: HistoryPanelState,
+    actions: HistoryPanelActions,
+}
+
+impl RenderOnce for HistoryPanelElement {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let pal = PanelPalette::from_cx(cx);
+        let id_seed = self.id_seed;
+        let state = self.state;
+        let actions = self.actions;
+
+        let mut header_actions = div().flex().items_center().gap_1p5();
+        if let Some(refresh_cb) = actions.on_refresh.clone() {
+            header_actions = header_actions.child(
+                Button::new(("hist-refresh", id_seed))
+                    .ghost()
+                    .xsmall()
+                    .label("刷新")
+                    .on_click(move |_, window, cx| refresh_cb(window, cx)),
+            );
+        }
+        if let Some(close_cb) = actions.on_close.clone() {
+            header_actions = header_actions.child(
+                Button::new(("hist-close", id_seed))
+                    .ghost()
+                    .xsmall()
+                    .label("关闭")
+                    .on_click(move |_, window, cx| close_cb(window, cx)),
+            );
+        }
+
+        let header = div()
+            .w_full()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(pal.text)
+                            .child("块历史时间线"),
+                    )
+                    .child(
+                        div()
+                            .px_1p5()
+                            .py_0p5()
+                            .rounded(px(4.0))
+                            .bg(pal.bg_inset)
+                            .text_xs()
+                            .text_color(pal.text_muted)
+                            .font_features(tnum_features())
+                            .child(format!("{} 条", state.entries.len())),
+                    )
+                    .when_else(
+                        state.is_locked_block,
+                        |d| {
+                            d.child(
+                                div()
+                                    .px_1p5()
+                                    .py_0p5()
+                                    .rounded(px(4.0))
+                                    .bg(pal.amber_soft)
+                                    .text_xs()
+                                    .text_color(pal.amber)
+                                    .child("Tier 2"),
+                            )
+                        },
+                        |d| d,
+                    ),
+            )
+            .child(header_actions);
+
+        let diff_section = state.word_diff.as_ref().map(|diff| {
+            let revert_btn = state.selected_op_id.clone().and_then(|op_id| {
+                let is_shredded = state
+                    .entries
+                    .iter()
+                    .find(|e| e.op_id == op_id)
+                    .is_some_and(|e| e.shredded || !e.content_available);
+                if is_shredded {
+                    return None;
+                }
+                actions.on_revert_to_op.clone().map(|revert_cb| {
+                    Button::new(("hist-revert", id_seed))
+                        .primary()
+                        .xsmall()
+                        .label("恢复到此版本")
+                        .on_click(move |_, window, cx| revert_cb(op_id.clone(), window, cx))
+                })
+            });
+
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap_1p5()
+                .child(render_inline_word_diff_lines(
+                    id_seed + 17,
+                    diff,
+                    Some("历史版本"),
+                    Some("当前内容"),
+                    cx,
+                ))
+                .when_some(revert_btn, |d, btn| {
+                    d.child(div().w_full().flex().justify_end().child(btn))
+                })
+        });
+
+        let mut list_body = div()
+            .id(("hist-scroll", id_seed))
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap_1p5()
+            .pr_3()
+            .overflow_y_scrollbar();
+
+        if state.entries.is_empty() {
+            list_body = list_body.child(
+                Empty::new().header(
+                    EmptyHeader::new()
+                        .title(EmptyTitle::new().child("暂无历史版本"))
+                        .description(
+                            EmptyDescription::new().child("选中任意笔记块后将展示其完整操作时间线。"),
+                        ),
+                ),
+            );
+        } else {
+            for (idx, entry) in state.entries.iter().enumerate() {
+                let selected = state.selected_op_id.as_deref() == Some(entry.op_id.as_str());
+                let select_cb = actions.on_select_op.clone();
+                let op_id = entry.op_id.clone();
+                let disabled = entry.shredded || !entry.content_available;
+
+                list_body = list_body.child(
+                    div()
+                        .id(SharedString::from(format!("hist-entry-{id_seed}-{idx}")))
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .p_2()
+                        .rounded(px(6.0))
+                        .bg(if selected { pal.bg_active } else { pal.bg_card })
+                        .border_1()
+                        .border_color(if selected {
+                            pal.border_focus
+                        } else {
+                            pal.border
+                        })
+                        .when_else(!disabled, |d| d.cursor_pointer().hover(|s| s.bg(pal.bg_hover)), |d| d)
+                        .on_click(move |_, window, cx| {
+                            if !disabled {
+                                if let Some(ref cb) = select_cb {
+                                    cb(op_id.clone(), window, cx);
+                                }
+                            }
+                        })
+                        .child(
+                            div()
+                                .w_full()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .text_xs()
+                                .font_features(tnum_features())
+                                .child(
+                                    div()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(pal.text)
+                                        .child(format!(
+                                            "{} · {}",
+                                            localize_op_type(
+                                                &entry.op_type,
+                                                state.locale == crate::prefs::Locale::ZhCn
+                                            ),
+                                            if entry.actor == "human" {
+                                                if state.locale == crate::prefs::Locale::ZhCn {
+                                                    "人工编辑"
+                                                } else {
+                                                    "User"
+                                                }
+                                            } else {
+                                                entry.actor.as_str()
+                                            }
+                                        )),
+                                )
+                                .child(
+                                    div()
+                                        .text_color(if entry.shredded {
+                                            pal.red
+                                        } else if entry.is_locked {
+                                            pal.amber
+                                        } else {
+                                            pal.text_muted
+                                        })
+                                        .child(if entry.shredded {
+                                            if state.locale == crate::prefs::Locale::ZhCn {
+                                                "已碎纸"
+                                            } else {
+                                                "Shredded"
+                                            }
+                                        } else if entry.is_locked {
+                                            if state.locale == crate::prefs::Locale::ZhCn {
+                                                "保险库"
+                                            } else {
+                                                "Vault"
+                                            }
+                                        } else if state.locale == crate::prefs::Locale::ZhCn {
+                                            "普通块"
+                                        } else {
+                                            "Standard"
+                                        }),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .font_family(pal.mono_font.clone())
+                                .text_xs()
+                                .text_color(pal.text_muted)
+                                .font_features(tnum_features())
+                                .child(format!(
+                                    "{} · {} ({})",
+                                    format_date_time_ms(entry.created_at_ms),
+                                    format_relative_time_ms(
+                                        entry.created_at_ms,
+                                        state.locale == crate::prefs::Locale::ZhCn
+                                    ),
+                                    short_id(&entry.device_id),
+                                )),
+                        ),
+                );
+            }
+        }
+
+        div()
+            .w_full()
+            .h_full()
+            .flex()
+            .flex_col()
+            .bg(pal.bg_elev)
+            .border_l_1()
+            .border_color(pal.border)
+            .p_3()
+            .gap_2p5()
+            .child(header)
+            .when_some(diff_section, |d, diff_el| d.child(diff_el))
+            .child(list_body)
+            .into_any_element()
+    }
+}
+
+#[derive(IntoElement)]
+struct TrashPanelElement {
+    id_seed: u64,
+    state: TrashPanelState,
+    actions: TrashPanelActions,
+}
+
+impl RenderOnce for TrashPanelElement {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let pal = PanelPalette::from_cx(cx);
+        let id_seed = self.id_seed;
+        let state = self.state;
+        let actions = self.actions;
+        let is_zh = state.locale == crate::prefs::Locale::ZhCn;
+
+        let mut header_actions = div().flex().items_center().gap_1p5();
+        if !state.items.is_empty() {
+            if let Some(expedite_all_cb) = actions.on_prepare_shred.clone() {
+                let all_ids: Vec<String> = state.items.iter().map(|i| i.id.clone()).collect();
+                header_actions = header_actions.child(
+                    Button::new(("trash-expedite-all", id_seed))
+                        .danger()
+                        .xsmall()
+                        .label(if is_zh { "全部加速" } else { "Expedite all" })
+                        .on_click(move |_, window, cx| {
+                            expedite_all_cb(
+                                "expedite_shred".to_string(),
+                                all_ids.clone(),
+                                window,
+                                cx,
+                            );
+                        }),
+                );
+            }
+        }
+        if let Some(refresh_cb) = actions.on_refresh.clone() {
+            header_actions = header_actions.child(
+                Button::new(("trash-refresh", id_seed))
+                    .ghost()
+                    .xsmall()
+                    .label(if is_zh { "刷新" } else { "Refresh" })
+                    .on_click(move |_, window, cx| refresh_cb(window, cx)),
+            );
+        }
+        if let Some(close_cb) = actions.on_close.clone() {
+            header_actions = header_actions.child(
+                Button::new(("trash-close", id_seed))
+                    .ghost()
+                    .xsmall()
+                    .label(if is_zh { "关闭" } else { "Close" })
+                    .on_click(move |_, window, cx| close_cb(window, cx)),
+            );
+        }
+
+        let header = div()
+            .w_full()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(pal.text)
+                            .child("回收站与碎纸"),
+                    )
+                    .child(
+                        div()
+                            .px_1p5()
+                            .py_0p5()
+                            .rounded(px(4.0))
+                            .bg(pal.bg_inset)
+                            .text_xs()
+                            .text_color(pal.text_muted)
+                            .font_features(tnum_features())
+                            .child(format!("{} 项", state.items.len())),
+                    ),
+            )
+            .child(header_actions);
+
+        let pending_item_ids: Vec<String> = state
+            .items
+            .iter()
+            .filter(|i| i.shred_state == "pending_confirm")
+            .map(|i| i.id.clone())
+            .collect();
+        let pending_count = state.pending_confirm_count.max(pending_item_ids.len());
+
+        let pending_shred_banner = if pending_count > 0 {
+            let prep_cb = actions.on_prepare_shred.clone();
+            let target_ids = pending_item_ids;
+            Some(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .p_2()
+                    .rounded(px(6.0))
+                    .bg(pal.amber_soft)
+                    .border_1()
+                    .border_color(pal.amber.opacity(0.45))
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_xs()
+                            .text_color(pal.amber)
+                            .font_features(tnum_features())
+                            .child(format!(
+                                "有 {} 个待确认碎纸密钥（7 天宽限期已到）",
+                                pending_count
+                            )),
+                    )
+                    .child(
+                        Button::new(("trash-confirm-pending-all", id_seed))
+                            .danger()
+                            .xsmall()
+                            .label("确认待碎纸")
+                            .on_click(move |_, window, cx| {
+                                if let Some(ref cb) = prep_cb {
+                                    cb("confirm_pending".to_string(), target_ids.clone(), window, cx);
+                                }
+                            }),
+                    ),
+            )
+        } else {
+            None
+        };
+
+        let confirm_card = state.pending_confirm.as_ref().map(|confirm| {
+            let commit_cb = actions.on_commit_pending.clone();
+            let cancel_cb = actions.on_cancel_pending.clone();
+            let confirm_payload = confirm.clone();
+
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap_1p5()
+                .p_2p5()
+                .rounded(px(6.0))
+                .bg(pal.red_soft)
+                .border_1()
+                .border_color(pal.red.opacity(0.45))
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(pal.red)
+                        .font_features(tnum_features())
+                        .child(format!(
+                            "二次确认：{}（影响 {} 个密钥，nonce 已绑定会话）",
+                            confirm.action, confirm.key_count
+                        )),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .justify_end()
+                        .gap_1p5()
+                        .child(
+                            Button::new(("trash-commit-cancel", id_seed))
+                                .ghost()
+                                .xsmall()
+                                .label("取消")
+                                .on_click(move |_, window, cx| {
+                                    if let Some(ref cb) = cancel_cb {
+                                        cb(window, cx);
+                                    }
+                                }),
+                        )
+                        .child(
+                            Button::new(("trash-commit-ok", id_seed))
+                                .danger()
+                                .xsmall()
+                                .label("确认执行碎纸")
+                                .on_click(move |_, window, cx| {
+                                    if let Some(ref cb) = commit_cb {
+                                        cb(confirm_payload.clone(), window, cx);
+                                    }
+                                }),
+                        ),
+                )
+        });
+
+        let mut list_body = div()
+            .id(("trash-scroll", id_seed))
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .pr_3()
+            .overflow_y_scrollbar();
+
+        if state.items.is_empty() {
+            list_body = list_body.child(
+                Empty::new().header(
+                    EmptyHeader::new()
+                        .title(EmptyTitle::new().child("回收站为空"))
+                        .description(
+                            EmptyDescription::new().child("删除的块会在此保留至少 7 天宽限期。"),
+                        ),
+                ),
+            );
+        } else {
+            for (idx, item) in state.items.iter().enumerate() {
+                let restore_cb = actions.on_restore.clone();
+                let expedite_cb = actions.on_prepare_shred.clone();
+                let id_restore = item.id.clone();
+                let id_shred = item.id.clone();
+                let is_locked = item.is_locked;
+                let preview_text = if item.is_locked {
+                    "[Tier 2 密文块 — 恢复时将自动解封并轮换 BDEK]".to_string()
+                } else {
+                    item.preview.clone().unwrap_or_else(|| "(空块)".to_string())
+                };
+
+                list_body = list_body.child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .gap_1p5()
+                        .p_2()
+                        .rounded(px(6.0))
+                        .bg(pal.bg_card)
+                        .border_1()
+                        .border_color(pal.border)
+                        .child(
+                            div()
+                                .w_full()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .text_xs()
+                                .font_features(tnum_features())
+                                .child(
+                                    div()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(pal.text)
+                                        .child(format!(
+                                            "{} · {}",
+                                            if item.buffer_name.is_empty() {
+                                                short_id(&item.buffer_id)
+                                            } else {
+                                                item.buffer_name.as_str()
+                                            },
+                                            short_id(&item.id)
+                                        )),
+                                )
+                                .child(
+                                    div()
+                                        .px_1p5()
+                                        .py_0p5()
+                                        .rounded(px(3.0))
+                                        .bg(if item.shred_state == "pending_confirm" {
+                                            pal.amber_soft
+                                        } else {
+                                            pal.bg_inset
+                                        })
+                                        .text_color(if item.shred_state == "pending_confirm" {
+                                            pal.amber
+                                        } else {
+                                            pal.text_muted
+                                        })
+                                        .child(if item.shred_state == "pending_confirm" {
+                                            if is_zh {
+                                                "待确认碎纸".to_string()
+                                            } else {
+                                                "Pending shred".to_string()
+                                            }
+                                        } else if let Some(nb) = item.shred_not_before_ms {
+                                            if is_zh {
+                                                format!("最早碎纸 ≥ {}", format_date_time_ms(nb))
+                                            } else {
+                                                format!("Shred ≥ {}", format_date_time_ms(nb))
+                                            }
+                                        } else if is_zh {
+                                            "宽限期内".to_string()
+                                        } else {
+                                            "In grace period".to_string()
+                                        }),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(pal.text_secondary)
+                                .child(preview_text),
+                        )
+                        .child(
+                            div()
+                                .w_full()
+                                .flex()
+                                .items_center()
+                                .justify_end()
+                                .gap_1()
+                                .child(
+                                    Button::new(SharedString::from(format!(
+                                        "trash-restore-{id_seed}-{idx}"
+                                    )))
+                                    .secondary()
+                                    .xsmall()
+                                    .label("恢复")
+                                    .on_click(move |_, window, cx| {
+                                        if let Some(ref cb) = restore_cb {
+                                            cb(id_restore.clone(), is_locked, window, cx);
+                                        }
+                                    }),
+                                )
+                                .child(
+                                    Button::new(SharedString::from(format!(
+                                        "trash-expedite-{id_seed}-{idx}"
+                                    )))
+                                    .danger()
+                                    .xsmall()
+                                    .label(if is_zh { "加速碎纸" } else { "Expedite shred" })
+                                    .on_click(move |_, window, cx| {
+                                        if let Some(ref cb) = expedite_cb {
+                                            cb(
+                                                "expedite_shred".to_string(),
+                                                vec![id_shred.clone()],
+                                                window,
+                                                cx,
+                                            );
+                                        }
+                                    }),
+                                ),
+                        ),
+                );
+            }
+        }
+
+        div()
+            .w_full()
+            .h_full()
+            .flex()
+            .flex_col()
+            .bg(pal.bg_elev)
+            .border_l_1()
+            .border_color(pal.border)
+            .p_3()
+            .gap_2p5()
+            .child(header)
+            .when_some(pending_shred_banner, |d, b| d.child(b))
+            .when_some(confirm_card, |d, c| d.child(c))
+            .child(list_body)
+            .into_any_element()
+    }
+}
+
+#[derive(IntoElement)]
+struct DevicesPanelElement {
+    id_seed: u64,
+    state: SpaceDevicePanelState,
+    actions: DevicesPanelActions,
+}
+
+impl RenderOnce for DevicesPanelElement {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let pal = PanelPalette::from_cx(cx);
+        let id_seed = self.id_seed;
+        let state = self.state;
+        let actions = self.actions;
+
+        let mut header_actions = div().flex().items_center().gap_1p5();
+        if let Some(sync_cb) = actions.on_sync_now.clone() {
+            header_actions = header_actions.child(
+                Button::new(("dev-sync", id_seed))
+                    .secondary()
+                    .xsmall()
+                    .label("立即同步")
+                    .on_click(move |_, window, cx| sync_cb(window, cx)),
+            );
+        }
+        if let Some(refresh_cb) = actions.on_refresh.clone() {
+            header_actions = header_actions.child(
+                Button::new(("dev-refresh", id_seed))
+                    .ghost()
+                    .xsmall()
+                    .label("刷新")
+                    .on_click(move |_, window, cx| refresh_cb(window, cx)),
+            );
+        }
+        if let Some(close_cb) = actions.on_close.clone() {
+            header_actions = header_actions.child(
+                Button::new(("dev-close", id_seed))
+                    .ghost()
+                    .xsmall()
+                    .label("关闭")
+                    .on_click(move |_, window, cx| close_cb(window, cx)),
+            );
+        }
+
+        let header = div()
+            .w_full()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .child(
+                div()
+                    .text_sm()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(pal.text)
+                    .child("设备与空间管理"),
+            )
+            .child(header_actions);
+
+        let pending_confirm_card = state.pending_confirm.as_ref().map(|confirm| {
+            let commit_cb = actions.on_commit_pending.clone();
+            let cancel_cb = actions.on_cancel_pending.clone();
+            let confirm_payload = confirm.clone();
+
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap_1p5()
+                .p_2p5()
+                .rounded(px(6.0))
+                .bg(pal.amber_soft)
+                .border_1()
+                .border_color(pal.amber.opacity(0.45))
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(pal.amber)
+                        .child(format!("待确认设备操作：{}", confirm.action)),
+                )
+                .child(
+                    div()
+                        .font_family(pal.mono_font.clone())
+                        .text_xs()
+                        .text_color(pal.text_secondary)
+                        .child(confirm.summary.to_string()),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .justify_end()
+                        .gap_1p5()
+                        .child(
+                            Button::new(("dev-confirm-cancel", id_seed))
+                                .ghost()
+                                .xsmall()
+                                .label("取消")
+                                .on_click(move |_, window, cx| {
+                                    if let Some(ref cb) = cancel_cb {
+                                        cb(window, cx);
+                                    }
+                                }),
+                        )
+                        .child(
+                            Button::new(("dev-confirm-ok", id_seed))
+                                .primary()
+                                .xsmall()
+                                .label("确认执行")
+                                .on_click(move |_, window, cx| {
+                                    if let Some(ref cb) = commit_cb {
+                                        cb(confirm_payload.clone(), window, cx);
+                                    }
+                                }),
+                        ),
+                )
+        });
+
+        let is_zh = state.locale == crate::prefs::Locale::ZhCn;
+        let mut pinned_top = div().w_full().flex().flex_col().gap_2();
+        let mut body = div()
+            .id(("dev-scroll", id_seed))
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .pr_3()
+            .overflow_y_scrollbar();
+
+        if state.loading && state.devices_json.is_none() && !state.unclaimed_fresh {
+            body = body.child(
+                Empty::new().header(
+                    EmptyHeader::new()
+                        .title(EmptyTitle::new().child(if is_zh {
+                            "正在获取设备与同步状态..."
+                        } else {
+                            "Loading devices and sync status..."
+                        }))
+                        .description(EmptyDescription::new().child(if is_zh {
+                            "正在连接本地守护进程拉取空间配额与在线设备。"
+                        } else {
+                            "Fetching space quota and connected devices from local daemon."
+                        })),
+                ),
+            );
+        } else if state.unclaimed_fresh {
+            // 3-tab onboarding switcher
+            let mut tabs_row = div().w_full().flex().items_center().gap_1();
+            for (tab, label) in [
+                (SpaceOnboardTab::Create, "创建空间"),
+                (SpaceOnboardTab::Claim, "配对认领"),
+                (SpaceOnboardTab::Recover, "24 词恢复"),
+            ] {
+                let active = state.active_onboard_tab == tab;
+                let cb = actions.on_select_onboard_tab.clone();
+                tabs_row = tabs_row.child(
+                    Button::new(SharedString::from(format!("dev-tab-{id_seed}-{label}")))
+                        .xsmall()
+                        .label(label)
+                        .when_else(active, |b| b.primary(), |b| b.ghost())
+                        .on_click(move |_, window, cx| {
+                            if let Some(ref f) = cb {
+                                f(tab, window, cx);
+                            }
+                        }),
+                );
+            }
+
+            let tab_content = match state.active_onboard_tab {
+                SpaceOnboardTab::Create => {
+                    let invite_ent = actions.invite_code_input.clone();
+                    let name_ent = actions.device_name_input.clone();
+                    let create_cb = actions.on_prepare_space_create.clone();
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .p_2p5()
+                        .rounded(px(6.0))
+                        .bg(pal.bg_card)
+                        .border_1()
+                        .border_color(pal.border)
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(pal.text_secondary)
+                                .child("使用邀请码创建全新加密空间，并生成 24 词恢复包。"),
+                        )
+                        .when_some(invite_ent.as_ref(), |d, inp| {
+                            d.child(Input::new(inp).small().cleanable(true))
+                        })
+                        .when_some(name_ent.as_ref(), |d, inp| {
+                            d.child(Input::new(inp).small().cleanable(true))
+                        })
+                        .child(
+                            Button::new(("dev-onboard-create", id_seed))
+                                .primary()
+                                .small()
+                                .label("创建新空间")
+                                .on_click(move |_, window, cx| {
+                                    let invite = invite_ent
+                                        .as_ref()
+                                        .map(|e| e.read(cx).value().to_string())
+                                        .unwrap_or_default();
+                                    let name = name_ent
+                                        .as_ref()
+                                        .map(|e| e.read(cx).value().trim().to_string())
+                                        .filter(|s| !s.is_empty());
+                                    if let Some(ref cb) = create_cb {
+                                        cb(invite, name, window, cx);
+                                    }
+                                }),
+                        )
+                }
+                SpaceOnboardTab::Claim => {
+                    let pair_ent = actions.pairing_code_input.clone();
+                    let claim_cb = actions.on_prepare_space_claim.clone();
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .p_2p5()
+                        .rounded(px(6.0))
+                        .bg(pal.bg_card)
+                        .border_1()
+                        .border_color(pal.border)
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(pal.text_secondary)
+                                .child("输入既有设备生成的一次性配对码，安全加入已有空间。"),
+                        )
+                        .when_some(pair_ent.as_ref(), |d, inp| {
+                            d.child(Input::new(inp).small().cleanable(true))
+                        })
+                        .child(
+                            Button::new(("dev-onboard-claim", id_seed))
+                                .primary()
+                                .small()
+                                .label("配对认领加入")
+                                .on_click(move |_, window, cx| {
+                                    let code = pair_ent
+                                        .as_ref()
+                                        .map(|e| e.read(cx).value().to_string())
+                                        .unwrap_or_default();
+                                    if let Some(ref cb) = claim_cb {
+                                        cb(code, window, cx);
+                                    }
+                                }),
+                        )
+                }
+                SpaceOnboardTab::Recover => {
+                    let loc_ent = actions.space_locator_input.clone();
+                    let words_ent = actions.recovery_words_input.clone();
+                    let name_ent = actions.device_name_input.clone();
+                    let recover_cb = actions.on_prepare_space_recover.clone();
+                    let revoke_existing = actions.revoke_existing_on_recover;
+                    let toggle_revoke_cb = actions.on_toggle_revoke_existing.clone();
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .p_2p5()
+                        .rounded(px(6.0))
+                        .bg(pal.bg_card)
+                        .border_1()
+                        .border_color(pal.border)
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(pal.text_secondary)
+                                .child("输入空间定位符与 24 词恢复口令离线恢复空间主密钥。"),
+                        )
+                        .when_some(loc_ent.as_ref(), |d, inp| {
+                            d.child(Input::new(inp).small().cleanable(true))
+                        })
+                        .when_some(words_ent.as_ref(), |d, inp| {
+                            d.child(Input::new(inp).small().cleanable(true))
+                        })
+                        .child(
+                            Checkbox::new(("dev-recover-revoke", id_seed))
+                                .checked(revoke_existing)
+                                .label("恢复后吊销旧设备")
+                                .on_click(move |checked, window, cx| {
+                                    if let Some(ref cb) = toggle_revoke_cb {
+                                        cb(*checked, window, cx);
+                                    }
+                                }),
+                        )
+                        .child(
+                            Button::new(("dev-onboard-recover", id_seed))
+                                .primary()
+                                .small()
+                                .label("恢复空间")
+                                .on_click(move |_, window, cx| {
+                                    let loc = loc_ent
+                                        .as_ref()
+                                        .map(|e| e.read(cx).value().to_string())
+                                        .unwrap_or_default();
+                                    let words = words_ent
+                                        .as_ref()
+                                        .map(|e| e.read(cx).value().to_string())
+                                        .unwrap_or_default();
+                                    let name = name_ent
+                                        .as_ref()
+                                        .map(|e| e.read(cx).value().trim().to_string())
+                                        .filter(|s| !s.is_empty());
+                                    if let Some(ref cb) = recover_cb {
+                                        cb(loc, words, name, revoke_existing, window, cx);
+                                    }
+                                }),
+                        )
+                }
+            };
+
+            body = body.child(tabs_row).child(tab_content);
+        } else {
+            // Bound space summary + quota (pinned above scroll list so it never scrolls away)
+            pinned_top = pinned_top.child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .p_2p5()
+                    .rounded(px(6.0))
+                    .bg(pal.bg_card)
+                    .border_1()
+                    .border_color(pal.border)
+                    .text_xs()
+                    .font_features(tnum_features())
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(pal.text)
+                            .child(format!(
+                                "{}：{}",
+                                if is_zh { "空间" } else { "Space" },
+                                state.space_id.as_deref().unwrap_or(if is_zh {
+                                    "本地模式"
+                                } else {
+                                    "Local only"
+                                })
+                            )),
+                    )
+                    .when_some(state.space_locator.as_ref(), |d, loc| {
+                        d.child(
+                            div()
+                                .font_family(pal.mono_font.clone())
+                                .text_color(pal.text_muted)
+                                .child(loc.clone()),
+                        )
+                    })
+                    .when_some(state.space_quota.as_ref(), |d, q| {
+                        d.child(
+                            div().text_color(pal.text_secondary).child(if is_zh {
+                                format!(
+                                    "活跃设备 {} / {} · 笔记日志 {} · 云端剪贴板 {}",
+                                    q.active_devices,
+                                    q.max_devices
+                                        .map(|m| m.to_string())
+                                        .unwrap_or_else(|| "不限".to_string()),
+                                    format_bytes(q.ops_bytes_used),
+                                    format_bytes(q.clip_bytes_used),
+                                )
+                            } else {
+                                format!(
+                                    "Active {} / {} · Ops {} · Clip {}",
+                                    q.active_devices,
+                                    q.max_devices
+                                        .map(|m| m.to_string())
+                                        .unwrap_or_else(|| "∞".to_string()),
+                                    format_bytes(q.ops_bytes_used),
+                                    format_bytes(q.clip_bytes_used),
+                                )
+                            }),
+                        )
+                    }),
+            );
+
+            // Add device bar (pinned above scroll list)
+            if let Some(add_cb) = actions.on_prepare_add_device.clone() {
+                let name_ent = actions.device_name_input.clone();
+                pinned_top = pinned_top.child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .gap_1p5()
+                        .when_some(name_ent.as_ref(), |d, inp| {
+                            d.child(div().flex_1().child(Input::new(inp).small()))
+                        })
+                        .child(
+                            Button::new(("dev-add-device", id_seed))
+                                .primary()
+                                .small()
+                                .label(if is_zh { "+ 添加设备" } else { "+ Add device" })
+                                .on_click(move |_, window, cx| {
+                                    let dev_name = name_ent
+                                        .as_ref()
+                                        .map(|e| e.read(cx).value().trim().to_string())
+                                        .filter(|s| !s.is_empty())
+                                        .unwrap_or_else(|| "New Device".to_string());
+                                    add_cb(dev_name, "read+clip".to_string(), window, cx);
+                                }),
+                        ),
+                );
+            }
+
+            // Transient QR / Pairing code / 24-word recovery secret card (with wipe button)
+            if state.transient_recovery_words.is_some()
+                || state.active_qr_svg.is_some()
+                || state.active_pairing_code.is_some()
+            {
+                let clear_cb = actions.on_clear_transient_secrets.clone();
+                let mut sec_card = div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap_1p5()
+                    .p_2p5()
+                    .rounded(px(6.0))
+                    .bg(pal.amber_soft)
+                    .border_1()
+                    .border_color(pal.amber.opacity(0.45))
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(pal.amber)
+                                    .child("一次性凭据（关闭或切换后立即清零）"),
+                            )
+                            .child(
+                                Button::new(("dev-wipe-sec", id_seed))
+                                    .ghost()
+                                    .xsmall()
+                                    .label("立即擦除")
+                                    .on_click(move |_, window, cx| {
+                                        if let Some(ref cb) = clear_cb {
+                                            cb(window, cx);
+                                        }
+                                    }),
+                            ),
+                    );
+
+                if let Some(ref qr_svg) = state.active_qr_svg {
+                    if let Ok(rendered_qr) = rasterize_svg_to_render_image(qr_svg.as_str(), 220) {
+                        sec_card = sec_card.child(
+                            div()
+                                .w_full()
+                                .flex()
+                                .justify_center()
+                                .p_2()
+                                .rounded(px(4.0))
+                                .border_1()
+                                .border_color(pal.image_outline)
+                                .bg(pal.bg_card)
+                                .child(
+                                    img(rendered_qr.image)
+                                        .w(px(160.0))
+                                        .h(px(160.0)),
+                                ),
+                        );
+                    }
+                }
+                if let Some(ref code) = state.active_pairing_code {
+                    let copy_code = code.as_str().to_string();
+                    sec_card = sec_card.child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .p_1p5()
+                            .rounded(px(4.0))
+                            .bg(pal.bg_card)
+                            .child(
+                                div()
+                                    .font_family(pal.mono_font.clone())
+                                    .text_xs()
+                                    .text_color(pal.text)
+                                    .child(code.as_str().to_string()),
+                            )
+                            .child(
+                                Button::new(("dev-copy-pair", id_seed))
+                                    .ghost()
+                                    .xsmall()
+                                    .label("复制")
+                                    .on_click(move |_, _, cx| {
+                                        cx.write_to_clipboard(ClipboardItem::new_string(
+                                            copy_code.clone(),
+                                        ));
+                                    }),
+                            ),
+                    );
+                }
+                if let Some(ref words) = state.transient_recovery_words {
+                    let copy_words = words.as_str().to_string();
+                    sec_card = sec_card.child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .p_2()
+                            .rounded(px(4.0))
+                            .bg(pal.bg_card)
+                            .child(
+                                div()
+                                    .font_family(pal.mono_font.clone())
+                                    .text_xs()
+                                    .text_color(pal.text)
+                                    .child(words.as_str().to_string()),
+                            )
+                            .child(
+                                div().w_full().flex().justify_end().child(
+                                    Button::new(("dev-copy-words", id_seed))
+                                        .ghost()
+                                        .xsmall()
+                                        .label("复制 24 词")
+                                        .on_click(move |_, _, cx| {
+                                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                                copy_words.clone(),
+                                            ));
+                                        }),
+                                ),
+                            ),
+                    );
+                }
+                body = body.child(sec_card);
+            }
+
+            // Device list: separate active devices from collapsible revoked devices (matching Web)
+            let devices = state.parsed_devices();
+            let (revoked_devs, active_devs): (Vec<_>, Vec<_>) = devices
+                .into_iter()
+                .partition(|d| d.revoked_at_ms.is_some() || d.status == "revoked");
+            if active_devs.is_empty() && revoked_devs.is_empty() {
+                body = body.child(
+                    Empty::new().header(
+                        EmptyHeader::new()
+                            .title(EmptyTitle::new().child(if is_zh {
+                                "暂无已同步设备列表"
+                            } else {
+                                "No synced devices yet"
+                            }))
+                            .description(EmptyDescription::new().child(if is_zh {
+                                "点击刷新以从本地守护拉取空间设备状态。"
+                            } else {
+                                "Click Refresh to fetch synced devices from local daemon."
+                            })),
+                    ),
+                );
+            } else {
+                let render_dev_row = |idx: usize, dev: DeviceInfoDto, is_revoked: bool| {
+                    let revoke_cb = actions.on_prepare_revoke_device.clone();
+                    let dev_id = dev.device_id.clone();
+                    let reason = if state.revoke_reason.is_empty() {
+                        "retired".to_string()
+                    } else {
+                        state.revoke_reason.clone()
+                    };
+                    let confirm_self = state.revoke_confirm_self || dev.is_current;
+                    let seen_label = dev
+                        .last_seen_at_ms
+                        .map(|ms| format_relative_time_ms(ms, is_zh))
+                        .unwrap_or_default();
+                    let status_text = if is_revoked {
+                        if is_zh { "已移除".to_string() } else { "Revoked".to_string() }
+                    } else if dev.online {
+                        if seen_label.is_empty() {
+                            if is_zh { "在线".to_string() } else { "Online".to_string() }
+                        } else if is_zh {
+                            format!("在线 · {seen_label}")
+                        } else {
+                            format!("Online · {seen_label}")
+                        }
+                    } else if !seen_label.is_empty() {
+                        if is_zh {
+                            format!("离线 · {seen_label}")
+                        } else {
+                            format!("Offline · {seen_label}")
+                        }
+                    } else if is_zh {
+                        "离线".to_string()
+                    } else {
+                        "Offline".to_string()
+                    };
+
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .p_2p5()
+                        .rounded(px(6.0))
+                        .bg(pal.bg_card)
+                        .border_1()
+                        .border_color(if dev.is_current {
+                            pal.border_focus
+                        } else {
+                            pal.border
+                        })
+                        .child(
+                            div()
+                                .w_full()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .text_xs()
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_1p5()
+                                        .child(
+                                            div()
+                                                .w(px(6.0))
+                                                .h(px(6.0))
+                                                .rounded(px(3.0))
+                                                .bg(if is_revoked {
+                                                    pal.red
+                                                } else if dev.online {
+                                                    pal.green
+                                                } else {
+                                                    pal.text_muted
+                                                }),
+                                        )
+                                        .child(
+                                            div()
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(pal.text)
+                                                .child(dev.device_name.clone()),
+                                        )
+                                        .when(dev.is_current, |d| {
+                                            d.child(
+                                                div()
+                                                    .px_1p5()
+                                                    .py_0p5()
+                                                    .rounded(px(4.0))
+                                                    .bg(pal.bg_inset)
+                                                    .text_color(pal.accent)
+                                                    .child(if is_zh { "当前设备" } else { "This device" }),
+                                            )
+                                        })
+                                        .child(
+                                            div()
+                                                .px_1p5()
+                                                .py_0p5()
+                                                .rounded(px(4.0))
+                                                .bg(pal.bg_inset)
+                                                .font_family(pal.mono_font.clone())
+                                                .text_color(pal.text_muted)
+                                                .child(dev.scope.clone()),
+                                        ),
+                                )
+                                .when_else(
+                                    !is_revoked,
+                                    |d| {
+                                        d.child(
+                                            Button::new(SharedString::from(format!(
+                                                "dev-revoke-{id_seed}-{idx}"
+                                            )))
+                                            .danger()
+                                            .xsmall()
+                                            .label(if is_zh { "移除" } else { "Remove" })
+                                            .on_click(move |_, window, cx| {
+                                                if let Some(ref cb) = revoke_cb {
+                                                    cb(
+                                                        dev_id.clone(),
+                                                        reason.clone(),
+                                                        confirm_self,
+                                                        window,
+                                                        cx,
+                                                    );
+                                                }
+                                            }),
+                                        )
+                                    },
+                                    |d| d,
+                                ),
+                        )
+                        .child(
+                            div()
+                                .w_full()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .text_xs()
+                                .font_features(tnum_features())
+                                .child(
+                                    div()
+                                        .font_family(pal.mono_font.clone())
+                                        .text_color(pal.text_muted)
+                                        .child(short_id(&dev.device_id).to_string()),
+                                )
+                                .child(
+                                    div()
+                                        .text_color(if is_revoked {
+                                            pal.red
+                                        } else if dev.online {
+                                            pal.green
+                                        } else {
+                                            pal.text_muted
+                                        })
+                                        .child(status_text),
+                                ),
+                        )
+                };
+
+                for (idx, dev) in active_devs.into_iter().enumerate() {
+                    body = body.child(render_dev_row(idx, dev, false));
+                }
+                if !revoked_devs.is_empty() {
+                    let rev_count = revoked_devs.len();
+                    let toggle_rev = actions.on_toggle_show_revoked.clone();
+                    let expanded = state.show_revoked;
+                    body = body.child(
+                        div()
+                            .w_full()
+                            .pt_1()
+                            .child(
+                                Button::new(("dev-toggle-revoked", id_seed))
+                                    .ghost()
+                                    .xsmall()
+                                    .label(if is_zh {
+                                        format!(
+                                            "{} 已移除设备 ({rev_count})",
+                                            if expanded { "▾" } else { "▸" }
+                                        )
+                                    } else {
+                                        format!(
+                                            "{} Revoked devices ({rev_count})",
+                                            if expanded { "▾" } else { "▸" }
+                                        )
+                                    })
+                                    .on_click(move |_, window, cx| {
+                                        if let Some(ref cb) = toggle_rev {
+                                            cb(window, cx);
+                                        }
+                                    }),
+                            ),
+                    );
+                    if expanded {
+                        for (r_idx, dev) in revoked_devs.into_iter().enumerate() {
+                            body = body.child(render_dev_row(1000 + r_idx, dev, true));
+                        }
+                    }
+                }
+            }
+        }
+
+        div()
+            .w_full()
+            .h_full()
+            .flex()
+            .flex_col()
+            .bg(pal.bg_elev)
+            .p_4()
+            .gap_2p5()
+            .child(header)
+            .when_some(pending_confirm_card, |d, c| d.child(c))
+            .child(pinned_top)
+            .child(body)
+            .into_any_element()
+    }
+}
+
+#[derive(IntoElement)]
+struct PluginManagerPanelElement {
+    id_seed: u64,
+    state: PluginManagerState,
+    actions: PluginManagerActions,
+    mermaid_cache: MermaidTextureCache,
+    security_audit: MarkdownSecurityAudit,
+}
+
+impl RenderOnce for PluginManagerPanelElement {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let pal = PanelPalette::from_cx(cx);
+        let id_seed = self.id_seed;
+        let state = self.state;
+        let actions = self.actions;
+
+        let query_lower = state.search_query.trim().to_ascii_lowercase();
+        let filtered_catalog: Vec<&PluginCatalogItem> = state
+            .catalog
+            .iter()
+            .filter(|c| {
+                query_lower.is_empty()
+                    || c.summary.id.to_ascii_lowercase().contains(&query_lower)
+                    || c.summary.name.to_ascii_lowercase().contains(&query_lower)
+                    || c.summary
+                        .description
+                        .as_deref()
+                        .unwrap_or("")
+                        .to_ascii_lowercase()
+                        .contains(&query_lower)
+            })
+            .collect();
+
+        let mut header_actions = div().flex().items_center().gap_1p5();
+        if let Some(refresh_cb) = actions.on_refresh_catalog.clone() {
+            header_actions = header_actions.child(
+                Button::new(("pm-refresh", id_seed))
+                    .ghost()
+                    .xsmall()
+                    .label("刷新目录")
+                    .on_click(move |_, window, cx| refresh_cb(window, cx)),
+            );
+        }
+        if let Some(close_cb) = actions.on_close.clone() {
+            header_actions = header_actions.child(
+                Button::new(("pm-close", id_seed))
+                    .ghost()
+                    .xsmall()
+                    .label("关闭")
+                    .on_click(move |_, window, cx| close_cb(window, cx)),
+            );
+        }
+
+        let header = div()
+            .w_full()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(pal.text)
+                            .child("插件管理与场景试玩"),
+                    )
+                    .child(
+                        div()
+                            .px_1p5()
+                            .py_0p5()
+                            .rounded(px(4.0))
+                            .bg(pal.bg_inset)
+                            .text_xs()
+                            .text_color(pal.text_muted)
+                            .font_features(tnum_features())
+                            .child(format!("{} 个已发现", state.catalog.len())),
+                    ),
+            )
+            .child(header_actions);
+
+        let dir_row = state.plugins_dir.clone().map(|dir| {
+            let copy_cb = actions.on_copy_dir.clone();
+            let dir_copy = dir.clone();
+            div()
+                .w_full()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .px_2p5()
+                .py_1()
+                .rounded(px(6.0))
+                .bg(pal.bg_inset)
+                .border_1()
+                .border_color(pal.border_subtle)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .whitespace_nowrap()
+                        .font_family(pal.mono_font.clone())
+                        .text_xs()
+                        .text_color(pal.text_secondary)
+                        .child(dir),
+                )
+                .child(
+                    Button::new(("pm-copy-dir", id_seed))
+                        .ghost()
+                        .xsmall()
+                        .label("复制目录")
+                        .on_click(move |_, window, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(dir_copy.clone()));
+                            if let Some(ref cb) = copy_cb {
+                                cb(dir_copy.clone(), window, cx);
+                            }
+                        }),
+                )
+        });
+
+        let errors_banner = if state.errors.is_empty() {
+            None
+        } else {
+            let mut err_col = div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .p_2()
+                .rounded(px(6.0))
+                .bg(pal.amber_soft)
+                .border_1()
+                .border_color(pal.amber.opacity(0.4))
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(pal.amber)
+                        .child(format!("发现 {} 个异常插件清单", state.errors.len())),
+                );
+            for diag in state.errors.iter().take(4) {
+                let who = diag
+                    .plugin_id
+                    .as_deref()
+                    .unwrap_or(diag.manifest_path.as_str());
+                err_col = err_col.child(
+                    div()
+                        .text_xs()
+                        .text_color(pal.text_secondary)
+                        .child(format!("· {who}: {}", diag.message)),
+                );
+            }
+            Some(err_col)
+        };
+
+        let search_row = actions
+            .search_input
+            .as_ref()
+            .map(|inp| Input::new(inp).small().cleanable(true));
+
+        let notice_banner = state.error_message.as_ref().map(|err| {
+            div()
+                .w_full()
+                .p_2()
+                .rounded(px(6.0))
+                .bg(pal.red_soft)
+                .border_1()
+                .border_color(pal.red.opacity(0.4))
+                .text_xs()
+                .text_color(pal.red)
+                .child(err.clone())
+        }).or_else(|| {
+            state.status_message.as_ref().map(|msg| {
+                div()
+                    .w_full()
+                    .p_2()
+                    .rounded(px(6.0))
+                    .bg(pal.green_soft)
+                    .border_1()
+                    .border_color(pal.green.opacity(0.4))
+                    .text_xs()
+                    .text_color(pal.green)
+                    .child(msg.clone())
+            })
+        });
+
+        let mut catalog_col = div()
+            .id(("pm-catalog-scroll", id_seed))
+            .w(px(256.0))
+            .flex_shrink_0()
+            .h_full()
+            .flex()
+            .flex_col()
+            .gap_1p5()
+            .pr_3()
+            .border_r_1()
+            .border_color(pal.border_subtle)
+            .overflow_y_scrollbar();
+
+        if filtered_catalog.is_empty() {
+            catalog_col = catalog_col.child(
+                Empty::new().header(
+                    EmptyHeader::new()
+                        .title(EmptyTitle::new().child("未发现插件"))
+                        .description(
+                            EmptyDescription::new().child("将插件目录放置到 ~/.config/mynote/plugins 后刷新。"),
+                        ),
+                ),
+            );
+        } else {
+            for (idx, item) in filtered_catalog.iter().enumerate() {
+                let selected = state.selected_plugin_id.as_deref() == Some(item.summary.id.as_str());
+                let select_cb = actions.on_select_plugin.clone();
+                let pid = item.summary.id.clone();
+                let (display_name, _) = localized_plugin_title_and_desc(
+                    &item.summary.id,
+                    &item.summary.name,
+                    item.summary.description.as_deref(),
+                    true,
+                );
+                let is_exec = item.summary.runtime.eq_ignore_ascii_case("exec");
+                let is_vault_safe = item.summary.tier2_capable && !is_exec;
+                let runtime_label = if is_vault_safe {
+                    "保险库安全"
+                } else if is_exec {
+                    "本机进程"
+                } else {
+                    "标准沙箱"
+                };
+
+                catalog_col = catalog_col.child(
+                    div()
+                        .id(SharedString::from(format!("pm-item-{id_seed}-{idx}")))
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .p_2()
+                        .rounded(px(6.0))
+                        .bg(if selected { pal.bg_active } else { pal.bg_card })
+                        .border_1()
+                        .border_color(if selected {
+                            pal.border_focus
+                        } else {
+                            pal.border
+                        })
+                        .cursor_pointer()
+                        .hover(|s| s.bg(pal.bg_hover))
+                        .on_click(move |_, window, cx| {
+                            if let Some(ref cb) = select_cb {
+                                cb(pid.clone(), window, cx);
+                            }
+                        })
+                        .child(
+                            div()
+                                .w_full()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .overflow_hidden()
+                                        .text_ellipsis()
+                                        .whitespace_nowrap()
+                                        .text_xs()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(pal.text)
+                                        .child(display_name),
+                                )
+                                .child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .text_xs()
+                                        .text_color(pal.text_muted)
+                                        .font_features(tnum_features())
+                                        .child(format!("v{}", item.summary.version)),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .w_full()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_1()
+                                .text_xs()
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .overflow_hidden()
+                                        .text_ellipsis()
+                                        .whitespace_nowrap()
+                                        .font_family(pal.mono_font.clone())
+                                        .text_color(pal.text_muted)
+                                        .child(item.summary.id.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .px_1p5()
+                                        .py_0p5()
+                                        .rounded(px(3.0))
+                                        .bg(if is_vault_safe {
+                                            pal.amber_soft
+                                        } else {
+                                            pal.bg_inset
+                                        })
+                                        .text_color(if is_vault_safe {
+                                            pal.amber
+                                        } else {
+                                            pal.text_secondary
+                                        })
+                                        .child(runtime_label),
+                                ),
+                        ),
+                );
+            }
+        }
+
+        let detail_scroll_seed = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            id_seed.hash(&mut h);
+            state.selected_plugin_id.hash(&mut h);
+            h.finish()
+        };
+        let mut detail_col = div()
+            .id(("pm-detail-scroll", detail_scroll_seed))
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .pl_2()
+            .pr_4()
+            .overflow_y_scrollbar();
+
+        if let Some(item) = state.selected_plugin() {
+            let pid = item.summary.id.clone();
+            let (display_name, display_desc) = localized_plugin_title_and_desc(
+                &item.summary.id,
+                &item.summary.name,
+                item.summary.description.as_deref(),
+                true,
+            );
+            let is_exec = item.summary.runtime.eq_ignore_ascii_case("exec");
+            let is_vault_safe = item.summary.tier2_capable && !is_exec;
+            let runtime_badge = if is_vault_safe {
+                "保险库安全 · 离线沙箱"
+            } else if is_exec {
+                "本机进程 · 仅普通块"
+            } else {
+                "标准沙箱 · 仅普通块"
+            };
+            let mem_note = item
+                .summary
+                .memory_limit_bytes
+                .map(|b| format!(" · 内存上限 {}", format_bytes(b as u64)))
+                .unwrap_or_default();
+            let scopes_line = if item.summary.scopes.is_empty() {
+                None
+            } else {
+                Some(format!("权限：{}", item.summary.scopes.join(", ")))
+            };
+            let reactor_line = state.reactor_stats.get(&pid).map(|st| {
+                let err_suffix = st
+                    .last_error_message
+                    .as_deref()
+                    .map(|m| format!(" · 最近异常：{m}"))
+                    .unwrap_or_default();
+                format!(
+                    "后台触发：{} 次（限流 {} 次）{}",
+                    st.invocations, st.rate_limited, err_suffix
+                )
+            });
+
+            detail_col = detail_col.child(
+                div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap_1p5()
+                    .p_2p5()
+                    .rounded(px(6.0))
+                    .bg(pal.bg_card)
+                    .border_1()
+                    .border_color(pal.border)
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_1p5()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(pal.text)
+                                    .child(display_name),
+                            )
+                            .child(
+                                div()
+                                    .px_1p5()
+                                    .py_0p5()
+                                    .rounded(px(4.0))
+                                    .bg(pal.bg_inset)
+                                    .font_family(pal.mono_font.clone())
+                                    .text_xs()
+                                    .text_color(pal.text_muted)
+                                    .child(item.summary.id.clone()),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(pal.text_muted)
+                                    .font_features(tnum_features())
+                                    .child(format!("v{}", item.summary.version)),
+                            )
+                            .child(
+                                div()
+                                    .px_1p5()
+                                    .py_0p5()
+                                    .rounded(px(4.0))
+                                    .bg(if is_vault_safe {
+                                        pal.amber_soft
+                                    } else {
+                                        pal.bg_inset
+                                    })
+                                    .text_xs()
+                                    .text_color(if is_vault_safe {
+                                        pal.amber
+                                    } else {
+                                        pal.text_secondary
+                                    })
+                                    .child(runtime_badge),
+                            ),
+                    )
+                    .when_some(display_desc, |d, desc| {
+                        d.child(div().text_xs().text_color(pal.text_secondary).child(desc))
+                    })
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(pal.text_muted)
+                            .font_features(tnum_features())
+                            .child(format!(
+                                "能力槽位：{}{}",
+                                item.summary
+                                    .slots
+                                    .iter()
+                                    .map(|s| s.as_str())
+                                    .collect::<Vec<_>>()
+                                    .join(", "),
+                                mem_note
+                            )),
+                    )
+                    .when_some(scopes_line, |d, line| {
+                        d.child(div().text_xs().text_color(pal.text_muted).child(line))
+                    })
+                    .when_some(reactor_line, |d, line| {
+                        d.child(
+                            div()
+                                .text_xs()
+                                .text_color(pal.text_muted)
+                                .font_features(tnum_features())
+                                .child(line),
+                        )
+                    }),
+            );
+
+            // Contributed actions
+            if !item.actions.is_empty() {
+                let mut act_row = div().w_full().flex().flex_wrap().gap_1p5();
+                for (a_idx, act) in item.actions.iter().enumerate() {
+                    let exec_cb = actions.on_execute_action.clone();
+                    let act_pid = pid.clone();
+                    let slot = act.slot;
+                    let act_id = act.action_id.clone();
+                    act_row = act_row.child(
+                        Button::new(SharedString::from(format!("pm-act-{id_seed}-{a_idx}")))
+                            .secondary()
+                            .xsmall()
+                            .label(format!("[{}] {}", act.slot.as_str(), act.title))
+                            .on_click(move |_, window, cx| {
+                                if let Some(ref cb) = exec_cb {
+                                    cb(act_pid.clone(), slot, act_id.clone(), window, cx);
+                                }
+                            }),
+                    );
+                }
+                detail_col = detail_col.child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .gap_1p5()
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(pal.text_secondary)
+                                .child("可执行动作"),
+                        )
+                        .child(act_row),
+                );
+            }
+
+            // Options & Secrets
+            let mut opts_section = div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .p_2p5()
+                .rounded(px(6.0))
+                .bg(pal.bg_card)
+                .border_1()
+                .border_color(pal.border)
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(pal.text_secondary)
+                        .child("配置项与凭据（密钥写入系统凭据库，永不回显明文）"),
+                );
+
+            if item.options.is_empty() {
+                opts_section = opts_section.child(
+                    div()
+                        .text_xs()
+                        .text_color(pal.text_muted)
+                        .child("该插件未声明可配置项。"),
+                );
+            } else {
+                for (o_idx, opt) in item.options.iter().enumerate() {
+                    let key = opt.key.clone();
+                    let current_val = state
+                        .draft_values
+                        .get(&key)
+                        .or_else(|| item.effective_values.get(&key))
+                        .or(opt.default_value.as_ref());
+
+                    let row = match opt.kind {
+                        PluginOptionKind::Boolean => {
+                            let checked = current_val.and_then(|v| v.as_bool()).unwrap_or(false);
+                            let toggle_cb = actions.on_toggle_bool_option.clone();
+                            let t_pid = pid.clone();
+                            let t_key = key.clone();
+                            div()
+                                .w_full()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .flex()
+                                        .flex_col()
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(pal.text)
+                                                .child(opt.label.clone()),
+                                        )
+                                        .when_some(opt.description.as_ref(), |d, desc| {
+                                            d.child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(pal.text_muted)
+                                                    .child(desc.clone()),
+                                            )
+                                        }),
+                                )
+                                .child(
+                                    div().flex_shrink_0().child(
+                                        Switch::new(SharedString::from(format!(
+                                            "pm-opt-bool-{id_seed}-{o_idx}"
+                                        )))
+                                        .small()
+                                        .checked(checked)
+                                        .on_change(move |val, window, cx| {
+                                            if let Some(ref cb) = toggle_cb {
+                                                cb(t_pid.clone(), t_key.clone(), *val, window, cx);
+                                            }
+                                        }),
+                                    ),
+                                )
+                        }
+                        PluginOptionKind::Secret => {
+                            let is_configured = item.configured_secrets.iter().any(|k| k == &key);
+                            let unset_cb = actions.on_unset_secret.clone();
+                            let u_pid = pid.clone();
+                            let u_key = key.clone();
+                            let sec_input = actions.secret_inputs.get(&key).cloned();
+
+                            div()
+                                .w_full()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(pal.text)
+                                                .child(format!("{} (密钥)", opt.label)),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap_1()
+                                                .child(
+                                                    div()
+                                                        .text_xs()
+                                                        .text_color(if is_configured {
+                                                            pal.green
+                                                        } else {
+                                                            pal.text_muted
+                                                        })
+                                                        .child(if is_configured {
+                                                            "已配置（已脱敏）"
+                                                        } else {
+                                                            "未配置"
+                                                        }),
+                                                )
+                                                .when_else(
+                                                    is_configured,
+                                                    |d| {
+                                                        d.child(
+                                                            Button::new(SharedString::from(
+                                                                format!(
+                                                                    "pm-unset-{id_seed}-{o_idx}"
+                                                                ),
+                                                            ))
+                                                            .ghost()
+                                                            .xsmall()
+                                                            .label("清除")
+                                                            .on_click(move |_, window, cx| {
+                                                                if let Some(ref cb) = unset_cb {
+                                                                    cb(
+                                                                        u_pid.clone(),
+                                                                        u_key.clone(),
+                                                                        window,
+                                                                        cx,
+                                                                    );
+                                                                }
+                                                            }),
+                                                        )
+                                                    },
+                                                    |d| d,
+                                                ),
+                                        ),
+                                )
+                                .when_some(sec_input.as_ref(), |d, inp| {
+                                    d.child(Input::new(inp).small().cleanable(true))
+                                })
+                        }
+                        PluginOptionKind::String | PluginOptionKind::Number => {
+                            let opt_input = actions.option_inputs.get(&key).cloned();
+                            let display_val = current_val
+                                .map(|v| match v {
+                                    serde_json::Value::String(s) => s.clone(),
+                                    other => other.to_string(),
+                                })
+                                .unwrap_or_default();
+
+                            div()
+                                .w_full()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(pal.text)
+                                                .child(opt.label.clone()),
+                                        )
+                                        .child(
+                                            div()
+                                                .font_family(pal.mono_font.clone())
+                                                .text_xs()
+                                                .text_color(pal.text_muted)
+                                                .font_features(tnum_features())
+                                                .child(format!("当前: {display_val}")),
+                                        ),
+                                )
+                                .when_some(opt_input.as_ref(), |d, inp| {
+                                    d.child(Input::new(inp).small().cleanable(true))
+                                })
+                        }
+                    };
+                    opts_section = opts_section.child(row);
+                }
+
+                if let Some(save_cb) = actions.on_save_options.clone() {
+                    let s_pid = pid.clone();
+                    let draft_vals = state.draft_values.clone();
+                    let draft_secs = state.draft_secrets.clone();
+                    let unset_keys = state.unset_keys.clone();
+                    let opt_inputs = actions.option_inputs.clone();
+                    let sec_inputs = actions.secret_inputs.clone();
+                    let opt_specs = item.options.clone();
+                    let saving = state.saving_options;
+
+                    opts_section = opts_section.child(
+                        div().w_full().flex().justify_end().child(
+                            Button::new(("pm-save-opts", id_seed))
+                                .primary()
+                                .small()
+                                .disabled(saving)
+                                .label(if saving { "保存中..." } else { "保存配置" })
+                                .on_click(move |_, window, cx| {
+                                    let mut vals = draft_vals.clone();
+                                    for spec in &opt_specs {
+                                        if let Some(inp) = opt_inputs.get(&spec.key) {
+                                            let raw = inp.read(cx).value().to_string();
+                                            if !raw.trim().is_empty() {
+                                                let parsed = match spec.kind {
+                                                    PluginOptionKind::Number => raw
+                                                        .trim()
+                                                        .parse::<i64>()
+                                                        .map(serde_json::Value::from)
+                                                        .or_else(|_| {
+                                                            raw.trim()
+                                                                .parse::<f64>()
+                                                                .ok()
+                                                                .and_then(serde_json::Number::from_f64)
+                                                                .map(serde_json::Value::Number)
+                                                                .ok_or(())
+                                                        })
+                                                        .unwrap_or_else(|_| {
+                                                            serde_json::Value::String(raw)
+                                                        }),
+                                                    _ => serde_json::Value::String(raw),
+                                                };
+                                                vals.insert(spec.key.clone(), parsed);
+                                            }
+                                        }
+                                    }
+                                    let mut secs = draft_secs.clone();
+                                    for (k, inp) in &sec_inputs {
+                                        let raw = inp.read(cx).value().to_string();
+                                        if !raw.is_empty() {
+                                            secs.insert(k.clone(), raw);
+                                        }
+                                    }
+                                    save_cb(
+                                        s_pid.clone(),
+                                        vals,
+                                        secs,
+                                        unset_keys.clone(),
+                                        window,
+                                        cx,
+                                    );
+                                }),
+                        ),
+                    );
+                }
+            }
+            detail_col = detail_col.child(opts_section);
+
+            // 3-step scenario 试玩
+            if !item.scenarios.is_empty() {
+                let active_step = state
+                    .active_scenario_step
+                    .min(item.scenarios.len().saturating_sub(1));
+                let mut scen_box = div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .p_2p5()
+                    .rounded(px(6.0))
+                    .bg(pal.bg_card)
+                    .border_1()
+                    .border_color(pal.border)
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(pal.text_secondary)
+                                    .child("三步交互场景试玩"),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(pal.text_muted)
+                                    .font_features(tnum_features())
+                                    .child(format!(
+                                        "Step {} / {}",
+                                        active_step + 1,
+                                        item.scenarios.len()
+                                    )),
+                            ),
+                    );
+
+                for (s_idx, step) in item.scenarios.iter().enumerate() {
+                    let is_current = s_idx == active_step;
+                    let step_cb = actions.on_scenario_step.clone();
+                    let s_pid = pid.clone();
+                    let step_clone = step.clone();
+
+                    scen_box = scen_box.child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .flex_col()
+                            .gap_1p5()
+                            .p_2()
+                            .rounded(px(6.0))
+                            .bg(if is_current { pal.bg_inset } else { pal.bg_elev })
+                            .border_1()
+                            .border_color(if is_current {
+                                pal.border_focus
+                            } else {
+                                pal.border_subtle
+                            })
+                            .child(
+                                div()
+                                    .w_full()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(pal.text)
+                                            .child(step.title.clone()),
+                                    )
+                                    .child(
+                                        Button::new(SharedString::from(format!(
+                                            "pm-scen-{id_seed}-{s_idx}"
+                                        )))
+                                        .xsmall()
+                                        .when_else(is_current, |b| b.primary(), |b| b.secondary())
+                                        .label(match s_idx {
+                                            0 => "载入示例",
+                                            1 => "运行试玩",
+                                            _ => "执行本步",
+                                        })
+                                        .on_click(move |_, window, cx| {
+                                            if let Some(ref cb) = step_cb {
+                                                cb(
+                                                    s_pid.clone(),
+                                                    s_idx,
+                                                    step_clone.clone(),
+                                                    window,
+                                                    cx,
+                                                );
+                                            }
+                                        }),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(pal.text_muted)
+                                    .child(step.description.clone()),
+                            )
+                            .when_else(
+                                is_current,
+                                |d| {
+                                    d.child(
+                                        div()
+                                            .w_full()
+                                            .p_2()
+                                            .rounded(px(4.0))
+                                            .bg(pal.bg_card)
+                                            .border_1()
+                                            .border_color(pal.border_subtle)
+                                            .font_family(pal.mono_font.clone())
+                                            .text_xs()
+                                            .text_color(pal.text_secondary)
+                                            .child(step.sample_content.clone()),
+                                    )
+                                },
+                                |d| d,
+                            ),
+                    );
+                }
+
+                if let Some(ref preview_res) = state.scenario_preview_result {
+                    scen_box = scen_box.child(render_declarative_plugin_result(
+                        id_seed + 99,
+                        &pid,
+                        preview_res,
+                        self.mermaid_cache,
+                        self.security_audit,
+                    ));
+                }
+
+                detail_col = detail_col.child(scen_box);
+            }
+        } else {
+            detail_col = detail_col.child(
+                Empty::new().header(
+                    EmptyHeader::new()
+                        .title(EmptyTitle::new().child("请选择一个插件"))
+                        .description(
+                            EmptyDescription::new().child("从左侧目录选中插件以查看配置项、密钥与交互试玩。"),
+                        ),
+                ),
+            );
+        }
+
+        div()
+            .w_full()
+            .h_full()
+            .flex()
+            .flex_col()
+            .bg(pal.bg_elev)
+            .p_3()
+            .gap_2p5()
+            .child(header)
+            .when_some(dir_row, |d, r| d.child(r))
+            .when_some(errors_banner, |d, e| d.child(e))
+            .when_some(search_row, |d, s| d.child(s))
+            .when_some(notice_banner, |d, n| d.child(n))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .flex()
+                    .gap_2p5()
+                    .child(catalog_col)
+                    .child(detail_col),
+            )
+            .into_any_element()
+    }
+}
+
+fn format_bytes(bytes: u64) -> String {
+    if bytes < 1024 {
+        format!("{bytes} B")
+    } else if bytes < 1024 * 1024 {
+        format!("{:.1} KiB", bytes as f64 / 1024.0)
+    } else if bytes < 1024 * 1024 * 1024 {
+        format!("{:.1} MiB", bytes as f64 / (1024.0 * 1024.0))
+    } else {
+        format!("{:.2} GiB", bytes as f64 / (1024.0 * 1024.0 * 1024.0))
+    }
+}
+
+fn short_id(id: &str) -> &str {
+    if id.len() > 10 { &id[..10] } else { id }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TINY_PNG: &[u8] = &[
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F,
+        0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0x00,
+        0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00, 0x00, 0x00, 0x00, 0x49,
+        0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+    ];
+
+    #[test]
+    fn decode_safe_clip_thumbnail_accepts_png_and_rejects_svg() {
+        let png_url = format!("data:image/png;base64,{}", B64.encode(TINY_PNG));
+        let (_img, w, h) = decode_safe_clip_thumbnail(&png_url).expect("PNG thumbnail decodes");
+        assert_eq!((w, h), (1, 1));
+
+        let svg_url = format!(
+            "data:image/svg+xml;base64,{}",
+            B64.encode(b"<svg xmlns='http://www.w3.org/2000/svg'/>")
+        );
+        assert!(decode_safe_clip_thumbnail(&svg_url).is_none());
+    }
+
+    #[test]
+    fn plugin_manager_state_populates_3_step_scenarios_and_scrubs_secrets() {
+        let mut mgr = PluginManagerState::default();
+        mgr.apply_discovery_report(&PluginDiscoveryReportDto {
+            plugins: vec![PluginSummaryDto {
+                id: "calc".to_string(),
+                name: "Calculator".to_string(),
+                version: "0.1.0".to_string(),
+                description: Some("Math".to_string()),
+                runtime: "wasm".to_string(),
+                tier2_capable: true,
+                slots: vec![PluginSlot::Inspector, PluginSlot::Command],
+                memory_limit_bytes: Some(16 * 1024 * 1024),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        assert_eq!(mgr.selected_plugin_id.as_deref(), Some("calc"));
+        assert_eq!(mgr.selected_plugin().unwrap().scenarios.len(), 3);
+
+        mgr.draft_secrets
+            .insert("api_token".to_string(), "sk-secret-canary".to_string());
+        mgr.clear_draft_secrets();
+        assert!(mgr.draft_secrets.is_empty());
+    }
+
+    struct PanelsHarness {
+        cache: MermaidTextureCache,
+        audit: MarkdownSecurityAudit,
+    }
+
+    impl gpui_kit::Render for PanelsHarness {
+        fn render(
+            &mut self,
+            _window: &mut Window,
+            _cx: &mut gpui_kit::Context<Self>,
+        ) -> impl IntoElement {
+            let png_url = format!("data:image/png;base64,{}", B64.encode(TINY_PNG));
+            let mut clip = ClipboardDrawerState::default();
+            clip.apply_page(
+                ClipListResponse {
+                    items: vec![
+                        ClipItemDto {
+                            clip_id: "c1".into(),
+                            clip_kid: "k1".into(),
+                            device_id: "d1".into(),
+                            kind: "text".into(),
+                            mime: "text/plain".into(),
+                            source_mode: "manual".into(),
+                            created_at_ms: 1,
+                            expires_at_ms: 999999,
+                            text_preview: Some("hello clipboard".into()),
+                            has_blob: false,
+                            blob_bytes: None,
+                            blob_sha256: None,
+                            width: None,
+                            height: None,
+                            thumb_mime: None,
+                            thumb_data_url: None,
+                            cached_locally: true,
+                        },
+                        ClipItemDto {
+                            clip_id: "c2".into(),
+                            clip_kid: "k1".into(),
+                            device_id: "d1".into(),
+                            kind: "image".into(),
+                            mime: "image/png".into(),
+                            source_mode: "watch".into(),
+                            created_at_ms: 2,
+                            expires_at_ms: 999999,
+                            text_preview: None,
+                            has_blob: true,
+                            blob_bytes: Some(68),
+                            blob_sha256: None,
+                            width: Some(1),
+                            height: Some(1),
+                            thumb_mime: Some("image/png".into()),
+                            thumb_data_url: Some(png_url),
+                            cached_locally: true,
+                        },
+                    ],
+                    has_more: true,
+                    total_count: 2,
+                    cloud_quota: Some(CloudClipQuotaDto {
+                        used_bytes: 850,
+                        limit_bytes: 1000,
+                        item_count: 2,
+                        item_limit: 100,
+                    }),
+                    has_undo: true,
+                    watch_enabled: true,
+                    ..Default::default()
+                },
+                false,
+            );
+            clip.lightbox_clip_id = Some("c2".into());
+
+            let mut hist = HistoryPanelState {
+                block_id: Some("b1".into()),
+                entries: vec![HistoryEntryDto {
+                    op_id: "op-1".into(),
+                    op_type: "patch".into(),
+                    hlc: "1".into(),
+                    device_id: "dev1".into(),
+                    actor: "human".into(),
+                    content_available: true,
+                    has_content: true,
+                    is_locked: false,
+                    shredded: false,
+                    key_id: None,
+                    created_at_ms: 1000,
+                }],
+                ..Default::default()
+            };
+            hist.load_comparison(
+                "op-1".into(),
+                "line one\nold value".into(),
+                "line one\nnew value\nline three".into(),
+            );
+
+            let trash = TrashPanelState {
+                items: vec![TrashItemDto {
+                    id: "t1".into(),
+                    buffer_id: "buf1".into(),
+                    buffer_name: "Inbox".into(),
+                    is_locked: false,
+                    preview: Some("deleted note".into()),
+                    deleted_at_ms: 100,
+                    deleted_by_device: "dev1".into(),
+                    actor: "human".into(),
+                    shred_not_before_ms: None,
+                    shred_state: "pending_confirm".into(),
+                }],
+                pending_confirm: Some(PendingTrashConfirmation {
+                    action: "confirm_pending".into(),
+                    confirm_nonce: "nonce-1".into(),
+                    key_count: 1,
+                    target_block_ids: vec!["t1".into()],
+                }),
+                pending_confirm_count: 1,
+                next_shred_ms: None,
+                ..Default::default()
+            };
+
+            let mut devices = SpaceDevicePanelState::default();
+            devices.unclaimed_fresh = true;
+            devices.active_onboard_tab = SpaceOnboardTab::Recover;
+
+            let mut mgr = PluginManagerState::default();
+            mgr.apply_discovery_report(&PluginDiscoveryReportDto {
+                plugins: vec![PluginSummaryDto {
+                    id: "calc".into(),
+                    name: "Calculator".into(),
+                    version: "0.1.0".into(),
+                    description: Some("Math".into()),
+                    runtime: "wasm".into(),
+                    tier2_capable: true,
+                    slots: vec![PluginSlot::Inspector, PluginSlot::Command],
+                    memory_limit_bytes: Some(16 * 1024 * 1024),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            });
+
+            div()
+                .size_full()
+                .flex()
+                .children([
+                    render_clipboard_panel(1, &clip, ClipboardPanelActions::default()),
+                    render_history_panel(2, &hist, HistoryPanelActions::default()),
+                    render_trash_panel(3, &trash, TrashPanelActions::default()),
+                    render_devices_panel(4, &devices, DevicesPanelActions::default()),
+                    render_plugin_manager_panel(
+                        5,
+                        &mgr,
+                        PluginManagerActions::default(),
+                        self.cache.clone(),
+                        self.audit.clone(),
+                    ),
+                ])
+        }
+    }
+
+    #[gpui_kit::test]
+    fn interactive_workbench_panels_render_cleanly_in_light_and_dark_themes(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::base::Root;
+        use gpui_kit::component::theme::{Theme, ThemeMode};
+        use gpui_kit::test::TestWindowExt;
+        use gpui_kit::{AppContext, size};
+
+        cx.update(gpui_kit::init);
+        let handle = cx.open_window(size(px(1800.), px(900.)), |window, cx| {
+            let view = cx.new(|_| PanelsHarness {
+                cache: MermaidTextureCache::new(),
+                audit: MarkdownSecurityAudit::new(),
+            });
+            Root::new(view, window, cx)
+        });
+        cx.update_window(handle.into(), |_, window, cx| {
+            Theme::change(ThemeMode::Light, Some(window), cx);
+            window.render_frame(cx);
+            Theme::change(ThemeMode::Dark, Some(window), cx);
+            window.render_frame(cx);
+
+            let _trash_dlg = build_trash_confirm_alert_dialog(
+                PendingTrashConfirmation {
+                    action: "confirm_pending".into(),
+                    confirm_nonce: "n1".into(),
+                    key_count: 2,
+                    target_block_ids: vec!["b1".into()],
+                },
+                TrashPanelActions::default(),
+                cx,
+            );
+            let _dev_dlg = build_device_confirm_alert_dialog(
+                PendingDeviceConfirmation {
+                    action: "revoke".into(),
+                    confirm_nonce: "n2".into(),
+                    summary: serde_json::json!({"device_id": "d1"}),
+                },
+                DevicesPanelActions::default(),
+                cx,
+            );
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn decode_safe_clip_image_bytes_and_full_cache_lru_bounds() {
+        let mut png_bytes = Vec::new();
+        let img_buf = RgbaImage::from_pixel(4, 2, image::Rgba([0x12, 0x34, 0x56, 0xff]));
+        let mut cursor = std::io::Cursor::new(&mut png_bytes);
+        img_buf
+            .write_to(&mut cursor, image::ImageFormat::Png)
+            .expect("encode test png");
+
+        let (render_img, w, h) =
+            decode_safe_clip_image_bytes("image/png; charset=binary", &png_bytes)
+                .expect("valid png bytes must decode");
+        assert_eq!((w, h), (4, 2));
+
+        assert!(decode_safe_clip_image_bytes("image/svg+xml", b"<svg/>").is_none());
+        assert!(decode_safe_clip_image_bytes("image/png", b"<svg xmlns='http://www.w3.org/2000/svg'/>").is_none());
+
+        let cache = ClipFullImageCache::default();
+        for i in 0..(MAX_FULL_CLIP_IMAGES_CACHED + 2) {
+            cache.insert(format!("clip-{i}"), render_img.clone(), w, h);
+        }
+        assert!(cache.get("clip-0").is_none(), "oldest full image must evict");
+        assert!(cache.get("clip-1").is_none(), "second oldest full image must evict");
+        assert!(cache.get("clip-2").is_some(), "recent full image must remain cached");
+    }
 }

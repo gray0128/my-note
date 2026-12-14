@@ -1,14 +1,22 @@
+pub mod actions;
 pub mod bench;
+pub mod buffer_match;
 pub mod corpus;
+mod daemon_bridge;
 pub mod daemon_workbench;
 pub mod editor_pool;
+pub mod i18n;
 pub use mynote_ipc_client as local_ipc_client;
+#[cfg(target_os = "macos")]
+pub mod macos_shell;
 pub mod markdown;
 pub mod mermaid;
 pub mod platform_shell;
 pub mod plugin_view;
+pub mod prefs;
 pub mod protocol;
 pub mod sync_engine;
+pub mod theme;
 pub mod tier2_plugin_host;
 pub mod transport;
 pub mod vault_biometric;
@@ -16,4 +24,5 @@ pub mod vault_runtime;
 pub mod vim;
 pub mod word_diff;
 pub mod workbench;
+pub mod workbench_overlays;
 pub mod workbench_panels;

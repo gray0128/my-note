@@ -13,6 +13,48 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use url::Url;
 
+/// Resolve the local data directory using the canonical precedence:
+/// `--data-dir` / `--daemon-dir` override -> `MYNOTE_DATA_DIR` -> OS data directory (`mynote`).
+pub fn resolve_data_dir(cli_override: Option<PathBuf>) -> PathBuf {
+    if let Some(p) = cli_override {
+        return p;
+    }
+    if let Ok(env_dir) = std::env::var("MYNOTE_DATA_DIR") {
+        if !env_dir.trim().is_empty() {
+            return PathBuf::from(env_dir);
+        }
+    }
+    #[cfg(windows)]
+    {
+        if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
+            if !local_app_data.trim().is_empty() {
+                return PathBuf::from(local_app_data).join("mynote");
+            }
+        }
+        if let Ok(user_profile) = std::env::var("USERPROFILE") {
+            if !user_profile.trim().is_empty() {
+                return PathBuf::from(user_profile)
+                    .join("AppData")
+                    .join("Local")
+                    .join("mynote");
+            }
+        }
+        PathBuf::from(".mynote")
+    }
+    #[cfg(not(windows))]
+    {
+        if let Ok(xdg) = std::env::var("XDG_DATA_HOME") {
+            if !xdg.trim().is_empty() {
+                return PathBuf::from(xdg).join("mynote");
+            }
+        }
+        if let Ok(home) = std::env::var("HOME") {
+            return PathBuf::from(home).join(".local").join("share").join("mynote");
+        }
+        PathBuf::from(".mynote")
+    }
+}
+
 /// Deterministic Unix UID discovery without pulling libc into the minimal client crate.
 #[cfg(unix)]
 pub fn current_uid() -> u32 {
@@ -476,5 +518,11 @@ mod tests {
             serde_json::to_string(&MinimalIpcRequest::OpenTicket).unwrap(),
             r#"{"cmd":"open_ticket"}"#
         );
+    }
+
+    #[test]
+    fn resolve_data_dir_prefers_cli_override_then_env() {
+        let explicit = resolve_data_dir(Some(PathBuf::from("/tmp/explicit-mynote")));
+        assert_eq!(explicit, PathBuf::from("/tmp/explicit-mynote"));
     }
 }

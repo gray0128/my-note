@@ -73,6 +73,16 @@ pub enum SyncEffect {
     AlertBanner { code: String, message: String },
 }
 
+/// Client upgrade gate state synchronized from `/v1/local/bootstrap`, WS `sync_status`,
+/// WS `CLIENT_UPGRADE_REQUIRED` alerts, and HTTP 426 responses.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct UpgradeGateState {
+    pub upgrade_required: bool,
+    pub min_client_version: Option<String>,
+    pub latest_client_version: Option<String>,
+    pub update_available: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ExitGuard {
     Clean,
@@ -158,6 +168,7 @@ pub struct SyncEngine {
     trash_pending_confirm: usize,
     device_revoked: bool,
     upgrade_required: bool,
+    upgrade_gate: UpgradeGateState,
     full_refetch_count: u64,
     ws_delta_merges: u64,
 }
@@ -185,6 +196,7 @@ impl SyncEngine {
             trash_pending_confirm: 0,
             device_revoked: false,
             upgrade_required: false,
+            upgrade_gate: UpgradeGateState::default(),
             full_refetch_count: 0,
             ws_delta_merges: 0,
         }
@@ -328,6 +340,21 @@ impl SyncEngine {
         self.upgrade_required
     }
 
+    pub fn upgrade_gate(&self) -> &UpgradeGateState {
+        &self.upgrade_gate
+    }
+
+    /// Explicitly latch the D13 client-upgrade gate (e.g. upon receiving HTTP 426 `CLIENT_UPGRADE_REQUIRED`).
+    pub fn mark_upgrade_required(&mut self, min_version: Option<String>) {
+        self.upgrade_required = true;
+        self.upgrade_gate.upgrade_required = true;
+        self.sync_status.upgrade_required = true;
+        if let Some(min_v) = min_version.filter(|s| !s.trim().is_empty()) {
+            self.upgrade_gate.min_client_version = Some(min_v.clone());
+            self.sync_status.min_client_version = Some(min_v);
+        }
+    }
+
     pub fn full_refetch_count(&self) -> u64 {
         self.full_refetch_count
     }
@@ -370,9 +397,31 @@ impl SyncEngine {
             .or_else(|| self.buffers.first().map(|b| b.id.clone()));
         self.active_buffer_req_seq += 1;
         self.sync_status = resp.sync_status;
+        if resp.latest_client_version.is_some() {
+            self.sync_status.latest_client_version = resp.latest_client_version.clone();
+        }
+        if resp.min_client_version.is_some() {
+            self.sync_status.min_client_version = resp.min_client_version.clone();
+        }
+        if resp.update_available {
+            self.sync_status.update_available = true;
+        }
+        if resp.upgrade_required {
+            self.sync_status.upgrade_required = true;
+        }
         self.trash_count = resp.trash_count;
         self.trash_pending_confirm = self.sync_status.trash.pending_confirm_count;
         self.upgrade_required = resp.upgrade_required || self.sync_status.upgrade_required;
+        self.upgrade_gate = UpgradeGateState {
+            upgrade_required: self.upgrade_required,
+            min_client_version: resp
+                .min_client_version
+                .or_else(|| self.sync_status.min_client_version.clone()),
+            latest_client_version: resp
+                .latest_client_version
+                .or_else(|| self.sync_status.latest_client_version.clone()),
+            update_available: resp.update_available || self.sync_status.update_available,
+        };
         self.device_revoked =
             resp.device_revoked_at_ms.is_some() || self.sync_status.sync_state == "device_revoked";
         self.full_refetch_count += 1;
@@ -688,10 +737,56 @@ impl SyncEngine {
         conn_gen: ConnectionGen,
         resolved: BlockDto,
     ) -> Vec<SyncEffect> {
+        self.on_resolve_ok_with_plaintext(conn_gen, resolved, None)
+    }
+
+    /// Record completion of `/v1/local/blocks/:id/resolve` with optional client-decrypted
+    /// plaintext for locked Tier 2 blocks (since Daemon never returns Tier 2 `content`).
+    pub fn on_resolve_ok_with_plaintext(
+        &mut self,
+        conn_gen: ConnectionGen,
+        resolved: BlockDto,
+        decrypted_plaintext: Option<String>,
+    ) -> Vec<SyncEffect> {
         if conn_gen != self.generation {
             return Vec::new();
         }
         let block_id = resolved.id.clone();
+        if resolved.is_locked {
+            let next_text = decrypted_plaintext.or_else(|| resolved.content.clone());
+            if let Some(entry) = self.blocks.get_mut(&block_id) {
+                entry.confirmed = resolved;
+                if self.vault_unlocked {
+                    if let Some(ref pt) = next_text {
+                        entry.draft_text = pt.clone();
+                    }
+                }
+                // Crucial Tier 2 invariant: Daemon omits `content` on locked blocks;
+                // never wipe resolved `draft_text` to `""`.
+                entry.confirmed_edit_seq = entry.local_edit_seq;
+                entry.in_flight = None;
+                entry.conflict = None;
+                entry.unknown_outcome = false;
+                entry.pending_ws_verify = false;
+            } else {
+                let mut entry = BlockSyncEntry::from_dto(resolved);
+                if self.vault_unlocked {
+                    if let Some(ref pt) = next_text {
+                        entry.draft_text = pt.clone();
+                    }
+                }
+                self.blocks.insert(block_id.clone(), entry);
+                self.resort_block_order();
+            }
+            if !self.vault_unlocked {
+                return Vec::new();
+            }
+            return match next_text {
+                Some(content) => vec![SyncEffect::UpdateCleanEditor { block_id, content }],
+                None => vec![SyncEffect::LockedBlockUpdated { block_id }],
+            };
+        }
+
         let next_text = resolved.content.clone().unwrap_or_default();
         if let Some(entry) = self.blocks.get_mut(&block_id) {
             entry.confirmed = resolved;
@@ -704,6 +799,7 @@ impl SyncEngine {
         } else {
             self.blocks
                 .insert(block_id.clone(), BlockSyncEntry::from_dto(resolved));
+            self.resort_block_order();
         }
         vec![SyncEffect::UpdateCleanEditor {
             block_id,
@@ -868,20 +964,26 @@ impl SyncEngine {
                     self.sync_status.pending_ops = p;
                 }
                 if latest_client_version.is_some() {
-                    self.sync_status.latest_client_version = latest_client_version;
+                    self.sync_status.latest_client_version = latest_client_version.clone();
+                    self.upgrade_gate.latest_client_version = latest_client_version;
                 }
                 if min_client_version.is_some() {
-                    self.sync_status.min_client_version = min_client_version;
+                    self.sync_status.min_client_version = min_client_version.clone();
+                    self.upgrade_gate.min_client_version = min_client_version;
                 }
                 if let Some(ua) = update_available {
                     self.sync_status.update_available = ua;
+                    self.upgrade_gate.update_available = ua;
                 }
                 if let Some(ur) = upgrade_required {
                     self.sync_status.upgrade_required = ur;
                     self.upgrade_required = ur;
+                    self.upgrade_gate.upgrade_required = ur;
                 }
                 if state == "upgrade_required" {
                     self.upgrade_required = true;
+                    self.upgrade_gate.upgrade_required = true;
+                    self.sync_status.upgrade_required = true;
                     effects.push(SyncEffect::AlertBanner {
                         code: "CLIENT_UPGRADE_REQUIRED".to_string(),
                         message: "检测到客户端最低版本不满足要求 (426)，同步已暂停".to_string(),
@@ -894,9 +996,34 @@ impl SyncEngine {
                     });
                 }
             }
-            LocalWsFrame::Alert { code, message, .. } => {
+            LocalWsFrame::Alert {
+                code,
+                message,
+                details,
+            } => {
                 if code == "CLIENT_UPGRADE_REQUIRED" {
-                    self.upgrade_required = true;
+                    let min_v = details.as_ref().and_then(|det| {
+                        det.get("min_client_version")
+                            .or_else(|| det.get("min_version"))
+                            .and_then(|v| v.as_str())
+                            .map(ToString::to_string)
+                    });
+                    self.mark_upgrade_required(min_v);
+                    if let Some(det) = details.as_ref() {
+                        if let Some(lat_v) = det
+                            .get("latest_client_version")
+                            .or_else(|| det.get("latest_version"))
+                            .and_then(|v| v.as_str())
+                            .filter(|s| !s.trim().is_empty())
+                        {
+                            self.upgrade_gate.latest_client_version = Some(lat_v.to_string());
+                            self.sync_status.latest_client_version = Some(lat_v.to_string());
+                        }
+                        if let Some(ua) = det.get("update_available").and_then(|v| v.as_bool()) {
+                            self.upgrade_gate.update_available = ua;
+                            self.sync_status.update_available = ua;
+                        }
+                    }
                 } else if code == "DEVICE_REVOKED" {
                     self.device_revoked = true;
                 }
@@ -996,5 +1123,163 @@ fn classify_conflict(dto: &BlockDto) -> ConflictState {
             remote_heads: dto.head_op_ids.clone(),
             remote_content: dto.content.clone().unwrap_or_default(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn locked_dto(id: &str, heads: &[&str]) -> BlockDto {
+        BlockDto {
+            id: id.to_string(),
+            buffer_id: "buf-1".to_string(),
+            buffer_name: None,
+            position: "a0".to_string(),
+            lang: "markdown".to_string(),
+            is_locked: true,
+            has_unlocked_concurrent_version: false,
+            public_hint: Some("hint".to_string()),
+            head_op_ids: heads.iter().map(|s| (*s).to_string()).collect(),
+            display_op_id: heads.first().map(|s| (*s).to_string()),
+            has_conflict: heads.len() > 1,
+            content: None,
+            versions: Vec::new(),
+            updated_at_ms: 100,
+        }
+    }
+
+    #[test]
+    fn on_resolve_ok_preserves_locked_tier2_plaintext_instead_of_wiping_to_empty() {
+        let mut engine = SyncEngine::new();
+        let conn_gen = engine.generation();
+        engine.set_vault_unlocked(true);
+        let boot = BootstrapResponse {
+            buffers: vec![BufferDto {
+                id: "buf-1".to_string(),
+                name: "Inbox".to_string(),
+                position: "a0".to_string(),
+                updated_at_ms: 100,
+                block_count: Some(1),
+            }],
+            initial_buffer_id: Some("buf-1".to_string()),
+            blocks: vec![locked_dto("blk-t2", &["op-a", "op-b"])],
+            sync_status: SyncStatusDto::default(),
+            vault_header: None,
+            recovery_pk_b64: None,
+            blocked_tier2_ops: Vec::new(),
+            trash_count: 0,
+            device_id: "dev1".to_string(),
+            daemon_version: None,
+            device_revoked_at_ms: None,
+            latest_client_version: None,
+            min_client_version: None,
+            update_available: false,
+            upgrade_required: false,
+        };
+        engine.apply_bootstrap(conn_gen, boot).unwrap();
+        assert!(engine.on_local_edit("blk-t2", "merged secret text".to_string()));
+
+        // Daemon returns resolved locked DTO with content == None.
+        let resolved = locked_dto("blk-t2", &["op-resolved"]);
+        let fx = engine.on_resolve_ok(conn_gen, resolved);
+        assert_eq!(
+            engine.block("blk-t2").unwrap().draft_text,
+            "merged secret text",
+            "locked Tier 2 plaintext must NOT be wiped to empty string"
+        );
+        assert!(engine.block("blk-t2").unwrap().conflict.is_none());
+        assert!(!engine.block("blk-t2").unwrap().is_dirty());
+        assert_eq!(
+            fx,
+            vec![SyncEffect::LockedBlockUpdated {
+                block_id: "blk-t2".to_string()
+            }]
+        );
+
+        // Explicit decrypted plaintext variant updates draft and editor cleanly.
+        let resolved2 = locked_dto("blk-t2", &["op-resolved-2"]);
+        let fx2 = engine.on_resolve_ok_with_plaintext(
+            conn_gen,
+            resolved2,
+            Some("fresh decrypted text".to_string()),
+        );
+        assert_eq!(
+            engine.block("blk-t2").unwrap().draft_text,
+            "fresh decrypted text"
+        );
+        assert_eq!(
+            fx2,
+            vec![SyncEffect::UpdateCleanEditor {
+                block_id: "blk-t2".to_string(),
+                content: "fresh decrypted text".to_string(),
+            }]
+        );
+    }
+
+    #[test]
+    fn upgrade_gate_state_tracks_bootstrap_ws_sync_status_alert_and_explicit_mark() {
+        let mut engine = SyncEngine::new();
+        let conn_gen = engine.generation();
+        let boot = BootstrapResponse {
+            buffers: Vec::new(),
+            initial_buffer_id: None,
+            blocks: Vec::new(),
+            sync_status: SyncStatusDto::default(),
+            vault_header: None,
+            recovery_pk_b64: None,
+            blocked_tier2_ops: Vec::new(),
+            trash_count: 0,
+            device_id: "dev1".to_string(),
+            daemon_version: None,
+            device_revoked_at_ms: None,
+            latest_client_version: Some("0.8.0".to_string()),
+            min_client_version: Some("0.7.0".to_string()),
+            update_available: true,
+            upgrade_required: false,
+        };
+        engine.apply_bootstrap(conn_gen, boot).unwrap();
+        assert_eq!(
+            engine.upgrade_gate(),
+            &UpgradeGateState {
+                upgrade_required: false,
+                min_client_version: Some("0.7.0".to_string()),
+                latest_client_version: Some("0.8.0".to_string()),
+                update_available: true,
+            }
+        );
+
+        let alert_fx = engine.on_ws_frame(
+            conn_gen,
+            LocalWsFrame::Alert {
+                code: "CLIENT_UPGRADE_REQUIRED".to_string(),
+                message: Some("请升级".to_string()),
+                details: Some(serde_json::json!({
+                    "min_client_version": "0.8.1",
+                    "latest_client_version": "0.8.2",
+                    "update_available": true,
+                })),
+            },
+        );
+        assert!(alert_fx.iter().any(|e| matches!(
+            e,
+            SyncEffect::AlertBanner { code, .. } if code == "CLIENT_UPGRADE_REQUIRED"
+        )));
+        assert!(engine.upgrade_required());
+        assert_eq!(
+            engine.upgrade_gate(),
+            &UpgradeGateState {
+                upgrade_required: true,
+                min_client_version: Some("0.8.1".to_string()),
+                latest_client_version: Some("0.8.2".to_string()),
+                update_available: true,
+            }
+        );
+
+        engine.mark_upgrade_required(Some("0.9.0".to_string()));
+        assert_eq!(
+            engine.upgrade_gate().min_client_version.as_deref(),
+            Some("0.9.0")
+        );
     }
 }

@@ -238,6 +238,25 @@ function Stop-MyNoteDaemonInstances {
                     break
                 }
             }
+        } elseif ($pName -ieq 'mynote-desktop.exe') {
+            foreach ($b in $TargetBins) {
+                if (-not [string]::IsNullOrWhiteSpace($b)) {
+                    $desktopSibling = Join-Path (Split-Path -Parent $b) 'mynote-desktop.exe'
+                    if ([string]::Equals($exePath, $desktopSibling, [System.StringComparison]::OrdinalIgnoreCase)) {
+                        $matched = $true
+                        break
+                    }
+                }
+            }
+            if (-not $matched) {
+                foreach ($d in $TargetDataDirs) {
+                    if ([string]::IsNullOrWhiteSpace($d)) { continue }
+                    if ($cmdLine.IndexOf($d, [System.StringComparison]::OrdinalIgnoreCase) -ge 0 -or ([string]::Equals($d, $DefaultDataDir, [System.StringComparison]::OrdinalIgnoreCase) -and ($cmdLine -notmatch '--data-dir|--daemon-dir'))) {
+                        $matched = $true
+                        break
+                    }
+                }
+            }
         } elseif ($pName -ieq 'mynote.exe') {
             $isDaemonCmd = ($cmdLine -match '(^|\s|"|'')daemon(\s|$)')
             if ($isDaemonCmd) {
@@ -295,6 +314,10 @@ function Stop-MyNoteDaemonInstances {
     foreach ($b in $TargetBins) {
         if (-not [string]::IsNullOrWhiteSpace($b)) {
             Wait-ExclusiveFileReady -FilePath $b
+            $desktopSibling = Join-Path (Split-Path -Parent $b) 'mynote-desktop.exe'
+            if (Test-Path -LiteralPath $desktopSibling -PathType Leaf) {
+                Wait-ExclusiveFileReady -FilePath $desktopSibling
+            }
         }
     }
     foreach ($d in $TargetDataDirs) {
@@ -824,6 +847,27 @@ if (-not [string]::IsNullOrWhiteSpace($PSScriptRoot)) {
             }
             Set-OwnerOnlyAcl -TargetPath $dstHelper -UserSid $currentUserSidObj
         }
+    }
+}
+
+$desktopBinCand = Join-Path (Split-Path -Parent $resolvedBin) 'mynote-desktop.exe'
+if ([string]::Equals($TaskName, 'MyNoteDaemon', [System.StringComparison]::Ordinal) -and (Test-Path -LiteralPath $desktopBinCand -PathType Leaf) -and -not [string]::IsNullOrWhiteSpace($env:APPDATA)) {
+    try {
+        $startMenuDir = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs'
+        if (-not (Test-Path -LiteralPath $startMenuDir -PathType Container)) {
+            New-Item -ItemType Directory -Path $startMenuDir -Force | Out-Null
+        }
+        $lnkPath = Join-Path $startMenuDir 'MyNote.lnk'
+        $wsh = New-Object -ComObject WScript.Shell
+        $sc = $wsh.CreateShortcut($lnkPath)
+        $sc.TargetPath = $desktopBinCand
+        $sc.Arguments = '--activate'
+        $sc.WorkingDirectory = Split-Path -Parent $desktopBinCand
+        $sc.Description = 'MyNote local-first encrypted scratchpad'
+        $sc.Save()
+        Write-Host "Installed Start Menu shortcut '$lnkPath'."
+    } catch {
+        Write-Warning "Failed to create Start Menu shortcut: $($_.Exception.Message)"
     }
 }
 

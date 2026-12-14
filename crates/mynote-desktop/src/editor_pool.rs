@@ -1,7 +1,7 @@
 use std::collections::{HashMap, VecDeque};
 
 use gpui_kit::component::input::EditorState;
-use gpui_kit::{App, AppContext, Entity, Subscription, Window};
+use gpui_kit::{App, AppContext, Entity, SharedString, Subscription, Window};
 
 use crate::corpus::{BlockId, BlockRecord};
 
@@ -11,6 +11,15 @@ pub const DEFAULT_EDITOR_LRU_CAPACITY: usize = 16;
 /// Skip tree-sitter syntax highlighting above this threshold to keep keystroke latency
 /// within a 60 Hz frame budget on 1 MiB blocks.
 pub const SYNTAX_HIGHLIGHT_MAX_BYTES: usize = 256 * 1024;
+
+/// Return `true` for code block languages that should display line numbers,
+/// and `false` for prose / Markdown / plain text blocks.
+pub fn is_code_language(lang: &str) -> bool {
+    !matches!(
+        lang.trim().to_ascii_lowercase().as_str(),
+        "" | "markdown" | "md" | "text" | "txt" | "plain" | "plaintext" | "note"
+    )
+}
 
 struct PooledEditor {
     entity: Entity<EditorState>,
@@ -89,8 +98,27 @@ impl EditorPool {
     where
         F: FnOnce(&Entity<EditorState>, &mut App) -> Subscription,
     {
+        self.ensure_editor_with_placeholder(block, "Click to write...", window, cx, register_sub)
+    }
+
+    /// Materialize or retrieve the `Entity<EditorState>` for `block` with a localized placeholder.
+    pub fn ensure_editor_with_placeholder<F>(
+        &mut self,
+        block: &BlockRecord,
+        placeholder: impl Into<SharedString>,
+        window: &mut Window,
+        cx: &mut App,
+        register_sub: F,
+    ) -> Entity<EditorState>
+    where
+        F: FnOnce(&Entity<EditorState>, &mut App) -> Subscription,
+    {
+        let placeholder: SharedString = placeholder.into();
         if let Some(existing) = self.entries.get(&block.id) {
             let entity = existing.entity.clone();
+            entity.update(cx, |state, cx| {
+                state.set_placeholder(placeholder, window, cx);
+            });
             self.touch(block.id);
             return entity;
         }
@@ -99,9 +127,14 @@ impl EditorPool {
         let enable_highlight = block.text.len() <= SYNTAX_HIGHLIGHT_MAX_BYTES;
         let initial_text = block.text.clone();
         let entity = cx.new(|cx| {
+            let is_code = is_code_language(language);
             let mut state = EditorState::new(window, cx)
                 .soft_wrap(true)
-                .line_number(true);
+                .line_number(is_code)
+                .folding(is_code)
+                .searchable(false)
+                .scroll_beyond_last_line(Some(0))
+                .placeholder(placeholder);
             if enable_highlight {
                 state = state.language(language);
             }
@@ -121,6 +154,22 @@ impl EditorPool {
         entity
     }
 
+    /// Update the placeholder text across all warm pooled editors (e.g. after switching locale).
+    pub fn set_all_placeholders(
+        &self,
+        placeholder: impl Into<SharedString>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let placeholder: SharedString = placeholder.into();
+        for entry in self.entries.values() {
+            let p = placeholder.clone();
+            entry.entity.update(cx, |state, cx| {
+                state.set_placeholder(p, window, cx);
+            });
+        }
+    }
+
     /// Evict oldest clean, unfocused, non-IME-composing editors until pool size
     /// fits within `capacity` (dirty/focused/composing blocks are pinned).
     pub fn evict_lru(
@@ -129,6 +178,29 @@ impl EditorPool {
         blocks: &mut [BlockRecord],
         cx: &App,
     ) -> usize {
+        self.evict_lru_with(focused_id, cx, |candidate, state| {
+            if let Some(block) = blocks.iter_mut().find(|b| b.id == candidate) {
+                if block.dirty {
+                    return true;
+                }
+                block.text = state.value().to_string();
+            }
+            false
+        })
+    }
+
+    /// Evict oldest unfocused, non-IME-composing editors until pool size fits
+    /// within `capacity`, using `should_keep_or_flush(id, &EditorState)` to decide
+    /// whether a candidate stays pinned (`true`) or is evicted after flushing (`false`).
+    pub fn evict_lru_with<F>(
+        &mut self,
+        focused_id: Option<BlockId>,
+        cx: &App,
+        mut should_keep_or_flush: F,
+    ) -> usize
+    where
+        F: FnMut(BlockId, &EditorState) -> bool,
+    {
         if self.entries.len() <= self.capacity {
             return 0;
         }
@@ -140,23 +212,29 @@ impl EditorPool {
                 break;
             };
             let is_focused = focused_id == Some(candidate);
-            let block_index = blocks.iter().position(|b| b.id == candidate);
-            let is_dirty = block_index.map(|ix| blocks[ix].dirty).unwrap_or(false);
             let is_composing = self
                 .entries
                 .get(&candidate)
                 .map(|entry| entry.entity.read(cx).is_composing())
                 .unwrap_or(false);
 
-            if is_focused || is_dirty || is_composing {
+            if is_focused || is_composing {
                 self.lru_order.push_back(candidate);
                 continue;
             }
 
-            if let Some(removed) = self.entries.remove(&candidate) {
-                if let Some(ix) = block_index {
-                    blocks[ix].text = removed.entity.read(cx).value().to_string();
-                }
+            let keep = self
+                .entries
+                .get(&candidate)
+                .map(|entry| should_keep_or_flush(candidate, entry.entity.read(cx)))
+                .unwrap_or(false);
+
+            if keep {
+                self.lru_order.push_back(candidate);
+                continue;
+            }
+
+            if self.entries.remove(&candidate).is_some() {
                 self.total_evicted += 1;
                 evicted += 1;
             }
@@ -200,5 +278,25 @@ impl EditorPool {
         self.total_evicted += self.entries.len() as u64;
         self.entries.clear();
         self.lru_order.clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_code_language;
+
+    #[test]
+    fn is_code_language_distinguishes_prose_from_code() {
+        assert!(!is_code_language("markdown"));
+        assert!(!is_code_language("md"));
+        assert!(!is_code_language("text"));
+        assert!(!is_code_language("plain"));
+        assert!(!is_code_language(""));
+
+        assert!(is_code_language("rust"));
+        assert!(is_code_language("typescript"));
+        assert!(is_code_language("sql"));
+        assert!(is_code_language("python"));
+        assert!(is_code_language("bash"));
     }
 }

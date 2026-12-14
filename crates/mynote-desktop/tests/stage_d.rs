@@ -865,7 +865,14 @@ fn stage_d_gpui_workbench_drawer_navigation_hide_lock_and_live_rendering(cx: &mu
                 this.open_drawer(drawer, cx);
             });
             window.render_frame(cx);
-            assert_eq!(view.read(cx).active_drawer(), drawer);
+            if drawer == ActiveDrawer::DevicesAndSpace {
+                assert_eq!(
+                    *view.read(cx).active_modal(),
+                    mynote_desktop::workbench_overlays::ActiveModal::DevicesAndSpace
+                );
+            } else {
+                assert_eq!(view.read(cx).active_drawer(), drawer);
+            }
         }
 
         // Load a locked-block history diff containing a canary, then trigger hide-window lock.

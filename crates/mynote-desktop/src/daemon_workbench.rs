@@ -1,809 +1,172 @@
-use std::collections::HashMap;
+//! Full live GPUI scratchpad & workbench bound to local `mynote` Daemon over IPC + SEC-05 HTTP/WS,
+//! hosting the shared `mynote-core` VaultSession and dedicated-thread zero-import `wasmi` Tier 2 plugins.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::{
-    Editor, EditorState, Input, InputContentType, InputEvent, InputState,
+use gpui_kit::assets::IconName;
+use gpui_kit::base::{Align, POPUP_PRIORITY, Positioner};
+use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
+use gpui_kit::component::input::{GutterStyle, InputEvent, InputState, Position};
+use gpui_kit::component::notification::Notification;
+use gpui_kit::component::scroll::ScrollableElement as _;
+use gpui_kit::component::{
+    ActiveTheme as _, Placement, Sizable as _, TitleBar, VirtualListScrollHandle, WindowExt as _,
+    v_virtual_list, window_border,
 };
-use gpui_kit::component::{VirtualListScrollHandle, v_virtual_list};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, AppContext, Context, Entity, EntityInputHandler, InteractiveElement, IntoElement,
-    ParentElement, Pixels, Render, ScrollStrategy, SharedString, Size, StatefulInteractiveElement,
-    Styled, Subscription, Window, div, px, rgb, size,
+    AnyElement, App, AppContext, Bounds, ClipboardItem, Context, Entity, EntityInputHandler,
+    FocusHandle, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
+    MouseDownEvent, ParentElement, Pixels, Render, ScrollStrategy, SharedString, Size,
+    StatefulInteractiveElement, Styled, Subscription, Window, canvas, deferred, div, point, px,
+    relative, size,
 };
 use mynote_core::error::{CoreError, ErrorCode};
-use mynote_core::plugin::PluginSlot;
-use zeroize::Zeroizing;
+use mynote_core::format::format_snippet;
+use mynote_core::plugin::{PluginResult, PluginSlot};
+use zeroize::{Zeroize, Zeroizing};
 
+use crate::actions::{
+    CopyFocusedBlock, CycleViewMode, DismissTopOverlay, FindNextMatch, FindPrevMatch,
+    FocusNextBlock, FocusPrevBlock, FormatFocusedBlock, MoveBlockDown, MoveBlockUp, NewBlockBelow,
+    NewBuffer, NextBuffer, OpenDevicesDialog, OpenHistorySheet, OpenLanguagePicker,
+    OpenPluginsDialog, OpenTrashSheet, PrevBuffer, SaveNow, SelectAllOrBuffer, SwitchThemeDark,
+    SwitchThemeLight, SwitchThemeSystem, ToggleBufferSwitcher, ToggleClipboardDrawer,
+    ToggleCommandPalette, ToggleFindBar, ToggleLocale, ToggleShortcutsDialog, ToggleSidebar,
+    ToggleVaultDialog, ToggleVimMode, TriggerSyncNow, format_shortcut,
+};
+use crate::buffer_match::detect_secret_pattern_fast;
 use crate::corpus::{BlockId, BlockRecord, BlockViewMode};
-use crate::editor_pool::{DEFAULT_EDITOR_LRU_CAPACITY, EditorPool};
-use crate::markdown::{MarkdownSecurityAudit, build_safe_markdown_view};
+use crate::daemon_bridge::{BgBridge, BgCommand, BgEvent};
+use crate::editor_pool::{DEFAULT_EDITOR_LRU_CAPACITY, EditorPool, is_code_language};
+use crate::i18n::{format_count, t};
+use crate::markdown::{MarkdownSecurityAudit, build_safe_markdown_view_themed};
 use crate::mermaid::MermaidTextureCache;
-use crate::platform_shell::{DesktopPlatformPolicy, LifecycleDecision, evaluate_window_close};
-use crate::plugin_view::render_declarative_plugin_result;
+use crate::platform_shell::{DesktopPlatformPolicy, LifecycleDecision, ShellCommand};
+use crate::plugin_view::{
+    PluginActionCallbacks, render_declarative_plugin_result_interactive, render_inline_word_diff_lines,
+};
+use crate::prefs::{DesktopPrefs, Locale, ThemePreference};
 use crate::protocol::{
-    BlockDto, BootstrapResponse, ClipListResponse, CreateBlockRequest, HistoryEntryDto,
-    LocalWsFrame, PatchBlockRequest, PutVaultHeaderRequest, ResolveBlockRequest, TrashItemDto,
-    VaultHeaderDto,
+    BlockDto, BlockedTier2OpDto, DeviceActionCommitRequest, DeviceActionPrepareRequest,
+    PatchBufferRequest, PatchClipWatchRequest, PutPluginOptionsRequest, ResolveBlockRequest,
+    RevertBlockRequest, SpaceClaimRequest, SpaceCreateRequest, SpaceRecoverRequest,
+    Tier2RekeyPayload, TrashActionCommitRequest, TrashActionPrepareRequest, UnlockBlockRequest,
 };
-use crate::sync_engine::{
-    ConflictState, ConnectionGen, ExitGuard, SaveDispatch, SyncEffect, SyncEngine,
-};
-use crate::tier2_plugin_host::{Tier2PluginOutcome, Tier2PluginRequest, Tier2PluginWorker};
-use crate::transport::{LocalDaemonClient, TransportError};
-use crate::vault_biometric::{
-    BiometricAuthError, BiometricAvailability, BiometricBackend, BiometricPassKeyRecord,
-    default_biometric_backend,
-};
-use crate::vault_runtime::{
-    AtomicLockOutcome, VaultRuntime, extract_existing_key_material,
+use crate::sync_engine::{BlockSyncEntry, ConflictState, ExitGuard, SyncEngine};
+use crate::theme::{EditorialPalette, apply_editorial_theme, tnum_features};
+use crate::tier2_plugin_host::Tier2PluginOutcome;
+use crate::vault_biometric::{BiometricAvailability, BiometricBackend, default_biometric_backend};
+use crate::vault_runtime::{AtomicLockOutcome, VaultRuntime, extract_existing_key_material};
+use crate::vim::{VimCommand, VimMode, VimState};
+use crate::word_diff::compute_inline_word_diff;
+use crate::workbench_overlays::{
+    ActiveModal, AppearancePopoverActions, BufferSwitcherActions, BufferSwitcherState,
+    CommandPaletteAction, CommandPaletteActions, CommandPaletteState, FindBarActions, FindBarState,
+    OnboardingActions, SUPPORTED_LANGUAGES, VaultDialogActions, VaultDialogTab,
+    build_command_palette_entries, render_appearance_popover, render_buffer_name_modal,
+    render_buffer_switcher_modal, render_command_palette_modal, render_confirm_delete_buffer_modal,
+    render_find_bar, render_fresh_onboarding_view, render_language_picker_modal,
+    render_shortcuts_modal, render_upgrade_gate_banner, render_vault_dialog,
 };
 use crate::workbench_panels::{
-    ActiveDrawer, ClipboardDrawerState, HistoryPanelState, SpaceDevicePanelState, TrashPanelState,
-    VaultPanelState, render_active_drawer,
+    ActiveDrawer, ClipboardDrawerState, ClipboardPanelActions, DevicesPanelActions,
+    HistoryPanelActions, HistoryPanelState, PluginManagerActions, PluginManagerState,
+    SpaceDevicePanelState, TrashPanelActions, TrashPanelState, build_device_confirm_alert_dialog,
+    build_trash_confirm_alert_dialog, render_clipboard_panel, render_devices_panel,
+    render_history_panel, render_plugin_manager_panel, render_trash_panel,
 };
 
-enum BgCommand {
-    ConnectAndBootstrap {
-        conn_gen: ConnectionGen,
-    },
-    LoadBuffer {
-        conn_gen: ConnectionGen,
-        buffer_id: String,
-        req_seq: u64,
-    },
-    CreateBlock {
-        buffer_id: String,
-    },
-    CreateTier2Block {
-        request: CreateBlockRequest,
-    },
-    SaveBlock(SaveDispatch),
-    SaveTier2Block {
-        conn_gen: ConnectionGen,
-        request_id: u64,
-        block_id: String,
-        request: PatchBlockRequest,
-    },
-    FlushSealedCommit {
-        commit_id: u64,
-        block_id: String,
-        request: PatchBlockRequest,
-    },
-    PutVaultHeader {
-        request: PutVaultHeaderRequest,
-    },
-    ResolveBlock {
-        conn_gen: ConnectionGen,
-        block_id: String,
-        request: ResolveBlockRequest,
-    },
-    RefreshBlockForMismatch {
-        conn_gen: ConnectionGen,
-        request_id: u64,
-        buffer_id: String,
-        block_id: String,
-    },
-    RunTier2Plugin {
-        vault_gen: u64,
-        block_id: String,
-        plugin_id: String,
-        slot: PluginSlot,
-        action: String,
-        content: Zeroizing<String>,
-        lang: String,
-    },
-    LoadClipboard {
-        before_id: Option<String>,
-        kind: Option<String>,
-        query: Option<String>,
-        append: bool,
-    },
-    LoadBlockHistory {
-        block_id: String,
-        is_locked: bool,
-    },
-    LoadTrash,
-    BiometricProbe,
-    BiometricUnlock {
-        auth_req_id: u64,
-        reason: String,
-    },
-    BiometricEnroll {
-        record: BiometricPassKeyRecord,
-    },
-    BiometricUnenroll,
-    Shutdown,
+const VAULT_IDLE_AUTOLOCK_SECS: u64 = 300;
+const DEBOUNCE_NORMAL_MS: u64 = 300;
+const DEBOUNCE_PASTE_MS: u64 = 50;
+const DEBOUNCE_LARGE_MS: u64 = 3500;
+const LARGE_BLOCK_BYTES: usize = 65_536;
+
+/// Exact block body insets in physical/CSS pixels (independent of `rem_size = 14px`).
+/// Matches focused `d-ed-host` + `gpui-component` `Editor`'s internal `Size::Medium`
+/// paddings (`left = 6px`, `right = 10px`, `top/bottom = 8px`) so focusing/blurring
+/// prose blocks produces 0.0px horizontal and vertical shift.
+const BLOCK_BODY_PX: f32 = 16.0;
+const BLOCK_BODY_PY: f32 = 8.0;
+/// Focused block header bar horizontal padding: paired with `Button::xsmall()`'s
+/// `px_1()` (`3.5px` at `rem_size = 14px`), the language label sits at exact `16.0px`.
+const BLOCK_HEADER_PX: f32 = 12.5;
+const EDITOR_HOST_PROSE_PL: f32 = 10.0;
+const EDITOR_HOST_CODE_PL: f32 = 6.0;
+const EDITOR_HOST_PR: f32 = 6.0;
+
+#[cfg(test)]
+thread_local! {
+    static TEST_CARD_BOUNDS: std::cell::RefCell<HashMap<String, Bounds<Pixels>>> =
+        std::cell::RefCell::new(HashMap::new());
+    static TEST_BODY_CONTENT_BOUNDS: std::cell::RefCell<HashMap<String, Bounds<Pixels>>> =
+        std::cell::RefCell::new(HashMap::new());
 }
 
-enum BgEvent {
-    BootstrapOk {
-        conn_gen: ConnectionGen,
-        port: u16,
-        resp: BootstrapResponse,
-    },
-    ConnectFailed {
-        conn_gen: ConnectionGen,
-        message: String,
-    },
-    BufferBlocksOk {
-        conn_gen: ConnectionGen,
-        buffer_id: String,
-        req_seq: u64,
-        blocks: Vec<BlockDto>,
-    },
-    SaveOk {
-        conn_gen: ConnectionGen,
-        request_id: u64,
-        updated: BlockDto,
-    },
-    SaveHeadMismatch {
-        conn_gen: ConnectionGen,
-        request_id: u64,
-        block_id: String,
-    },
-    SaveUnknownOutcome {
-        conn_gen: ConnectionGen,
-        request_id: u64,
-        block_id: String,
-        message: String,
-    },
-    SealedCommitOk {
-        commit_id: u64,
-        updated: BlockDto,
-    },
-    SealedCommitFailed {
-        commit_id: u64,
-        block_id: String,
-        message: String,
-    },
-    VaultHeaderPutOk {
-        header: VaultHeaderDto,
-    },
-    Tier2PluginDone {
-        outcome: Tier2PluginOutcome,
-    },
-    Tier2PluginErr {
-        vault_gen: u64,
-        block_id: String,
-        plugin_id: String,
-        message: String,
-    },
-    ClipboardPageOk {
-        page: ClipListResponse,
-        append: bool,
-    },
-    BlockHistoryOk {
-        block_id: String,
-        is_locked: bool,
-        entries: Vec<HistoryEntryDto>,
-    },
-    TrashListOk {
-        items: Vec<TrashItemDto>,
-    },
-    MismatchLatestBlock {
-        conn_gen: ConnectionGen,
-        request_id: u64,
-        latest: BlockDto,
-    },
-    ResolveOk {
-        conn_gen: ConnectionGen,
-        resolved: BlockDto,
-    },
-    WsFrame {
-        conn_gen: ConnectionGen,
-        frame: LocalWsFrame,
-    },
-    WsDisconnected {
-        conn_gen: ConnectionGen,
-        reason: String,
-    },
-    BiometricStatus {
-        availability: BiometricAvailability,
-        enrolled: bool,
-    },
-    BiometricUnlockResult {
-        auth_req_id: u64,
-        result: Result<BiometricPassKeyRecord, BiometricAuthError>,
-    },
-    BiometricEnrollResult {
-        result: Result<(), BiometricAuthError>,
-    },
-    BiometricUnenrollResult {
-        result: Result<(), BiometricAuthError>,
-    },
-    StatusNotice(String),
-}
-
-struct BgBridge {
-    cmd_tx: tokio::sync::mpsc::UnboundedSender<BgCommand>,
-    evt_rx: std::sync::mpsc::Receiver<BgEvent>,
-    _thread: std::thread::JoinHandle<()>,
-    vault_panel: VaultPanelState,
-    vault_passphrase_input: Entity<InputState>,
-    _vault_passphrase_sub: Subscription,
-}
-
-impl BgBridge {
-    fn spawn_with_biometric(
-        data_dir: PathBuf,
-        biometric_backend: Arc<dyn BiometricBackend>,
-        vault_passphrase_input: Entity<InputState>,
-        vault_passphrase_sub: Subscription,
-    ) -> Self {
-        let (cmd_tx, mut cmd_rx) = tokio::sync::mpsc::unbounded_channel::<BgCommand>();
-        let (evt_tx, evt_rx) = std::sync::mpsc::channel::<BgEvent>();
-        let thread = std::thread::Builder::new()
-            .name("gpui-daemon-transport".to_string())
-            .spawn(move || {
-                let rt = tokio::runtime::Builder::new_multi_thread()
-                    .worker_threads(2)
-                    .enable_all()
-                    .build()
-                    .expect("build daemon transport tokio runtime");
-
-                rt.block_on(async move {
-                    let bio_dir = data_dir.clone();
-                    let client = match LocalDaemonClient::new(&data_dir) {
-                        Ok(c) => c,
-                        Err(e) => {
-                            let _ = evt_tx.send(BgEvent::ConnectFailed {
-                                conn_gen: ConnectionGen(1),
-                                message: e.to_string(),
-                            });
-                            return;
-                        }
-                    };
-                    let tier2_worker = Arc::new(Tier2PluginWorker::spawn());
-                    let mut ws_abort: Option<tokio::task::AbortHandle> = None;
-
-                    while let Some(cmd) = cmd_rx.recv().await {
-                        match cmd {
-                            BgCommand::Shutdown => {
-                                if let Some(h) = ws_abort.take() {
-                                    h.abort();
-                                }
-                                break;
-                            }
-                            BgCommand::ConnectAndBootstrap { conn_gen } => {
-                                if let Some(h) = ws_abort.take() {
-                                    h.abort();
-                                }
-                                match client.authenticate().await {
-                                    Ok(port) => {
-                                        let ws_res = client.connect_ws().await;
-                                        match (ws_res, client.bootstrap().await) {
-                                            (Ok(mut ws_stream), Ok(resp)) => {
-                                                let _ = evt_tx.send(BgEvent::BootstrapOk {
-                                                    conn_gen,
-                                                    port,
-                                                    resp,
-                                                });
-                                                let tx_ws = evt_tx.clone();
-                                                let handle = tokio::spawn(async move {
-                                                    while let Some(item) =
-                                                        LocalDaemonClient::next_ws_frame(&mut ws_stream)
-                                                            .await
-                                                    {
-                                                        match item {
-                                                            Ok(frame) => {
-                                                                if tx_ws
-                                                                    .send(BgEvent::WsFrame {
-                                                                        conn_gen,
-                                                                        frame,
-                                                                    })
-                                                                    .is_err()
-                                                                {
-                                                                    break;
-                                                                }
-                                                            }
-                                                            Err(err) => {
-                                                                let _ = tx_ws.send(
-                                                                    BgEvent::WsDisconnected {
-                                                                        conn_gen,
-                                                                        reason: err.to_string(),
-                                                                    },
-                                                                );
-                                                                break;
-                                                            }
-                                                        }
-                                                    }
-                                                    let _ = tx_ws.send(BgEvent::WsDisconnected {
-                                                        conn_gen,
-                                                        reason: "本地 Daemon WebSocket 已关闭"
-                                                            .to_string(),
-                                                    });
-                                                });
-                                                ws_abort = Some(handle.abort_handle());
-                                            }
-                                            (Err(e), _) | (_, Err(e)) => {
-                                                let _ = evt_tx.send(BgEvent::ConnectFailed {
-                                                    conn_gen,
-                                                    message: e.to_string(),
-                                                });
-                                            }
-                                        }
-                                    }
-                                    Err(err) => {
-                                        let _ = evt_tx.send(BgEvent::ConnectFailed {
-                                            conn_gen,
-                                            message: err.to_string(),
-                                        });
-                                    }
-                                }
-                            }
-                            BgCommand::LoadBuffer {
-                                conn_gen,
-                                buffer_id,
-                                req_seq,
-                            } => {
-                                let c = client.clone();
-                                let tx = evt_tx.clone();
-                                tokio::spawn(async move {
-                                    match c.list_blocks(&buffer_id).await {
-                                        Ok(blocks) => {
-                                            let _ = tx.send(BgEvent::BufferBlocksOk {
-                                                conn_gen,
-                                                buffer_id,
-                                                req_seq,
-                                                blocks,
-                                            });
-                                        }
-                                        Err(e) => {
-                                            let _ = tx.send(BgEvent::StatusNotice(format!(
-                                                "拉取笔记失败：{e}"
-                                            )));
-                                        }
-                                    }
-                                });
-                            }
-                            BgCommand::CreateBlock { buffer_id } => {
-                                let c = client.clone();
-                                let tx = evt_tx.clone();
-                                tokio::spawn(async move {
-                                    match c
-                                        .create_block(&CreateBlockRequest::tier1(
-                                            buffer_id,
-                                            "markdown".to_string(),
-                                            String::new(),
-                                        ))
-                                        .await
-                                    {
-                                        Ok(dto) => {
-                                            let _ = tx.send(BgEvent::StatusNotice(format!(
-                                                "已新建块 {}",
-                                                dto.id
-                                            )));
-                                        }
-                                        Err(e) => {
-                                            let _ = tx.send(BgEvent::StatusNotice(format!(
-                                                "新建块失败：{e}"
-                                            )));
-                                        }
-                                    }
-                                });
-                            }
-                            BgCommand::CreateTier2Block { request } => {
-                                let c = client.clone();
-                                let tx = evt_tx.clone();
-                                tokio::spawn(async move {
-                                    match c.create_block(&request).await {
-                                        Ok(dto) => {
-                                            let _ = tx.send(BgEvent::StatusNotice(format!(
-                                                "已新建受保护块 {}",
-                                                dto.id
-                                            )));
-                                        }
-                                        Err(e) => {
-                                            let _ = tx.send(BgEvent::StatusNotice(format!(
-                                                "新建受保护块失败：{e}"
-                                            )));
-                                        }
-                                    }
-                                });
-                            }
-                            BgCommand::SaveBlock(dispatch) => {
-                                let c = client.clone();
-                                let tx = evt_tx.clone();
-                                tokio::spawn(async move {
-                                    let res = c
-                                        .patch_block(
-                                            &dispatch.block_id,
-                                            &PatchBlockRequest {
-                                                expected_heads: dispatch.expected_heads,
-                                                content: Some(dispatch.content),
-                                                op_id: None,
-                                                key_id: None,
-                                                mnb1_b64: None,
-                                                mnw1_b64: None,
-                                                public_hint: None,
-                                                lang: None,
-                                                actor: Some("human".to_string()),
-                                            },
-                                        )
-                                        .await;
-                                    match res {
-                                        Ok(updated) => {
-                                            let _ = tx.send(BgEvent::SaveOk {
-                                                conn_gen: dispatch.generation,
-                                                request_id: dispatch.request_id,
-                                                updated,
-                                            });
-                                        }
-                                        Err(TransportError::HeadMismatch(_)) => {
-                                            let _ = tx.send(BgEvent::SaveHeadMismatch {
-                                                conn_gen: dispatch.generation,
-                                                request_id: dispatch.request_id,
-                                                block_id: dispatch.block_id,
-                                            });
-                                        }
-                                        Err(err) => {
-                                            let _ = tx.send(BgEvent::SaveUnknownOutcome {
-                                                conn_gen: dispatch.generation,
-                                                request_id: dispatch.request_id,
-                                                block_id: dispatch.block_id,
-                                                message: err.to_string(),
-                                            });
-                                        }
-                                    }
-                                });
-                            }
-                            BgCommand::SaveTier2Block {
-                                conn_gen,
-                                request_id,
-                                block_id,
-                                request,
-                            } => {
-                                let c = client.clone();
-                                let tx = evt_tx.clone();
-                                tokio::spawn(async move {
-                                    match c.patch_block(&block_id, &request).await {
-                                        Ok(updated) => {
-                                            let _ = tx.send(BgEvent::SaveOk {
-                                                conn_gen,
-                                                request_id,
-                                                updated,
-                                            });
-                                        }
-                                        Err(TransportError::HeadMismatch(_)) => {
-                                            let _ = tx.send(BgEvent::SaveHeadMismatch {
-                                                conn_gen,
-                                                request_id,
-                                                block_id,
-                                            });
-                                        }
-                                        Err(err) => {
-                                            let _ = tx.send(BgEvent::SaveUnknownOutcome {
-                                                conn_gen,
-                                                request_id,
-                                                block_id,
-                                                message: err.to_string(),
-                                            });
-                                        }
-                                    }
-                                });
-                            }
-                            BgCommand::FlushSealedCommit {
-                                commit_id,
-                                block_id,
-                                request,
-                            } => {
-                                let c = client.clone();
-                                let tx = evt_tx.clone();
-                                tokio::spawn(async move {
-                                    match c.patch_block(&block_id, &request).await {
-                                        Ok(updated) => {
-                                            let _ = tx.send(BgEvent::SealedCommitOk {
-                                                commit_id,
-                                                updated,
-                                            });
-                                        }
-                                        Err(err) => {
-                                            let _ = tx.send(BgEvent::SealedCommitFailed {
-                                                commit_id,
-                                                block_id,
-                                                message: err.to_string(),
-                                            });
-                                        }
-                                    }
-                                });
-                            }
-                            BgCommand::PutVaultHeader { request } => {
-                                let c = client.clone();
-                                let tx = evt_tx.clone();
-                                tokio::spawn(async move {
-                                    match c.put_vault_header(&request).await {
-                                        Ok(header) => {
-                                            let _ = tx.send(BgEvent::VaultHeaderPutOk { header });
-                                        }
-                                        Err(err) => {
-                                            let _ = tx.send(BgEvent::StatusNotice(format!(
-                                                "更新 VaultHeader 失败：{err}"
-                                            )));
-                                        }
-                                    }
-                                });
-                            }
-                            BgCommand::RefreshBlockForMismatch {
-                                conn_gen,
-                                request_id,
-                                buffer_id,
-                                block_id,
-                            } => {
-                                let c = client.clone();
-                                let tx = evt_tx.clone();
-                                tokio::spawn(async move {
-                                    if let Ok(list) = c.list_blocks(&buffer_id).await {
-                                        if let Some(latest) =
-                                            list.into_iter().find(|b| b.id == block_id)
-                                        {
-                                            let _ = tx.send(BgEvent::MismatchLatestBlock {
-                                                conn_gen,
-                                                request_id,
-                                                latest,
-                                            });
-                                        }
-                                    }
-                                });
-                            }
-                            BgCommand::ResolveBlock {
-                                conn_gen,
-                                block_id,
-                                request,
-                            } => {
-                                let c = client.clone();
-                                let tx = evt_tx.clone();
-                                tokio::spawn(async move {
-                                    match c.resolve_block(&block_id, &request).await {
-                                        Ok(resolved) => {
-                                            let _ = tx.send(BgEvent::ResolveOk {
-                                                conn_gen,
-                                                resolved,
-                                            });
-                                        }
-                                        Err(err) => {
-                                            let _ = tx.send(BgEvent::StatusNotice(format!(
-                                                "冲突解决失败：{err}"
-                                            )));
-                                        }
-                                    }
-                                });
-                            }
-                            BgCommand::RunTier2Plugin {
-                                vault_gen,
-                                block_id,
-                                plugin_id,
-                                slot,
-                                action,
-                                content,
-                                lang,
-                            } => {
-                                let c = client.clone();
-                                let tx = evt_tx.clone();
-                                let worker = tier2_worker.clone();
-                                tokio::spawn(async move {
-                                    match c.fetch_plugin_wasm(&plugin_id).await {
-                                        Ok(wasm_bytes) => {
-                                            let mut req = Tier2PluginRequest::new(
-                                                vault_gen,
-                                                plugin_id.clone(),
-                                                slot,
-                                                action,
-                                                content.as_str().to_string(),
-                                                lang,
-                                            );
-                                            req.block_id = Some(block_id.clone());
-                                            let rx = worker.submit(wasm_bytes, req);
-                                            let joined = tokio::task::spawn_blocking(move || rx.recv()).await;
-                                            match joined {
-                                                Ok(Ok(Ok(outcome))) => {
-                                                    let _ = tx.send(BgEvent::Tier2PluginDone { outcome });
-                                                }
-                                                Ok(Ok(Err((err_gen, err)))) => {
-                                                    let _ = tx.send(BgEvent::Tier2PluginErr {
-                                                        vault_gen: err_gen,
-                                                        block_id,
-                                                        plugin_id,
-                                                        message: err.message().to_string(),
-                                                    });
-                                                }
-                                                _ => {
-                                                    let _ = tx.send(BgEvent::Tier2PluginErr {
-                                                        vault_gen,
-                                                        block_id,
-                                                        plugin_id,
-                                                        message: "Tier 2 WASM 工作线程异常中止".to_string(),
-                                                    });
-                                                }
-                                            }
-                                        }
-                                        Err(err) => {
-                                            let _ = tx.send(BgEvent::Tier2PluginErr {
-                                                vault_gen,
-                                                block_id,
-                                                plugin_id,
-                                                message: err.to_string(),
-                                            });
-                                        }
-                                    }
-                                });
-                            }
-                            BgCommand::LoadClipboard {
-                                before_id,
-                                kind,
-                                query,
-                                append,
-                            } => {
-                                let c = client.clone();
-                                let tx = evt_tx.clone();
-                                tokio::spawn(async move {
-                                    match c
-                                        .list_clips(
-                                            Some(50),
-                                            before_id.as_deref(),
-                                            kind.as_deref(),
-                                            query.as_deref(),
-                                        )
-                                        .await
-                                    {
-                                        Ok(page) => {
-                                            let _ = tx.send(BgEvent::ClipboardPageOk { page, append });
-                                        }
-                                        Err(err) => {
-                                            let _ = tx.send(BgEvent::StatusNotice(format!(
-                                                "拉取剪贴板失败：{err}"
-                                            )));
-                                        }
-                                    }
-                                });
-                            }
-                            BgCommand::LoadBlockHistory {
-                                block_id,
-                                is_locked,
-                            } => {
-                                let c = client.clone();
-                                let tx = evt_tx.clone();
-                                tokio::spawn(async move {
-                                    match c.block_history(&block_id, Some(50)).await {
-                                        Ok(entries) => {
-                                            let _ = tx.send(BgEvent::BlockHistoryOk {
-                                                block_id,
-                                                is_locked,
-                                                entries,
-                                            });
-                                        }
-                                        Err(err) => {
-                                            let _ = tx.send(BgEvent::StatusNotice(format!(
-                                                "拉取块历史失败：{err}"
-                                            )));
-                                        }
-                                    }
-                                });
-                            }
-                            BgCommand::LoadTrash => {
-                                let c = client.clone();
-                                let tx = evt_tx.clone();
-                                tokio::spawn(async move {
-                                    match c.list_trash().await {
-                                        Ok(items) => {
-                                            let _ = tx.send(BgEvent::TrashListOk { items });
-                                        }
-                                        Err(err) => {
-                                            let _ = tx.send(BgEvent::StatusNotice(format!(
-                                                "拉取回收站失败：{err}"
-                                            )));
-                                        }
-                                    }
-                                });
-                            }
-                            BgCommand::BiometricProbe => {
-                                let backend = biometric_backend.clone();
-                                let dir = bio_dir.clone();
-                                let tx = evt_tx.clone();
-                                tokio::spawn(async move {
-                                    let res = tokio::task::spawn_blocking(move || {
-                                        let availability = backend.availability();
-                                        let enrolled = availability.available
-                                            && backend.is_enrolled(&dir);
-                                        (availability, enrolled)
-                                    })
-                                    .await;
-                                    if let Ok((availability, enrolled)) = res {
-                                        let _ = tx.send(BgEvent::BiometricStatus {
-                                            availability,
-                                            enrolled,
-                                        });
-                                    }
-                                });
-                            }
-                            BgCommand::BiometricUnlock {
-                                auth_req_id,
-                                reason,
-                            } => {
-                                let backend = biometric_backend.clone();
-                                let dir = bio_dir.clone();
-                                let tx = evt_tx.clone();
-                                tokio::spawn(async move {
-                                    let result = tokio::task::spawn_blocking(move || {
-                                        backend.authenticate_and_load(&dir, &reason)
-                                    })
-                                    .await
-                                    .unwrap_or_else(|e| {
-                                        Err(BiometricAuthError::AuthFailed(format!(
-                                            "生物识别任务异常中止：{e}"
-                                        )))
-                                    });
-                                    let _ = tx.send(BgEvent::BiometricUnlockResult {
-                                        auth_req_id,
-                                        result,
-                                    });
-                                });
-                            }
-                            BgCommand::BiometricEnroll { record } => {
-                                let backend = biometric_backend.clone();
-                                let dir = bio_dir.clone();
-                                let tx = evt_tx.clone();
-                                tokio::spawn(async move {
-                                    let result = tokio::task::spawn_blocking(move || {
-                                        backend.enroll(&dir, &record)
-                                    })
-                                    .await
-                                    .unwrap_or_else(|e| {
-                                        Err(BiometricAuthError::KeychainAccessDenied(format!(
-                                            "钥匙串写入任务异常中止：{e}"
-                                        )))
-                                    });
-                                    let _ = tx.send(BgEvent::BiometricEnrollResult { result });
-                                });
-                            }
-                            BgCommand::BiometricUnenroll => {
-                                let backend = biometric_backend.clone();
-                                let dir = bio_dir.clone();
-                                let tx = evt_tx.clone();
-                                tokio::spawn(async move {
-                                    let result = tokio::task::spawn_blocking(move || {
-                                        backend.unenroll(&dir)
-                                    })
-                                    .await
-                                    .unwrap_or_else(|e| {
-                                        Err(BiometricAuthError::KeychainAccessDenied(format!(
-                                            "钥匙串清理任务异常中止：{e}"
-                                        )))
-                                    });
-                                    let _ = tx.send(BgEvent::BiometricUnenrollResult { result });
-                                });
-                            }
-                        }
-                    }
+#[cfg(test)]
+fn attach_test_content_probe(
+    el: gpui_kit::Stateful<gpui_kit::Div>,
+    key: &str,
+) -> gpui_kit::Stateful<gpui_kit::Div> {
+    let key = key.to_string();
+    el.child(
+        canvas(
+            move |bounds, _, _| {
+                TEST_BODY_CONTENT_BOUNDS.with(|m| {
+                    m.borrow_mut().insert(key.clone(), bounds);
                 });
-            })
-            .expect("spawn daemon transport thread");
-
-        Self {
-            cmd_tx,
-            evt_rx,
-            _thread: thread,
-            vault_panel: VaultPanelState::default(),
-            vault_passphrase_input,
-            _vault_passphrase_sub: vault_passphrase_sub,
-        }
-    }
-
-    fn send(&self, cmd: BgCommand) {
-        let _ = self.cmd_tx.send(cmd);
-    }
+            },
+            |_, _, _, _| {},
+        )
+        .w_full()
+        .h(px(0.0)),
+    )
 }
 
-impl Drop for BgBridge {
-    fn drop(&mut self) {
-        let _ = self.cmd_tx.send(BgCommand::Shutdown);
-    }
+#[cfg(not(test))]
+#[inline]
+fn attach_test_content_probe(
+    el: gpui_kit::Stateful<gpui_kit::Div>,
+    _key: &str,
+) -> gpui_kit::Stateful<gpui_kit::Div> {
+    el
 }
 
-/// Live Stage B/C GPUI workbench connected to an isolated/local `mynote` Daemon over IPC + SEC-05 HTTP/WS,
+#[cfg(test)]
+fn attach_test_card_probe(
+    el: gpui_kit::Stateful<gpui_kit::Div>,
+    key: &str,
+) -> gpui_kit::Stateful<gpui_kit::Div> {
+    let key = key.to_string();
+    el.child(
+        canvas(
+            move |bounds, _, _| {
+                TEST_CARD_BOUNDS.with(|m| {
+                    m.borrow_mut().insert(key.clone(), bounds);
+                });
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .inset_0(),
+    )
+}
+
+#[cfg(not(test))]
+#[inline]
+fn attach_test_card_probe(
+    el: gpui_kit::Stateful<gpui_kit::Div>,
+    _key: &str,
+) -> gpui_kit::Stateful<gpui_kit::Div> {
+    el
+}
+
+/// Live Stage B/C/D GPUI workbench connected to an isolated/local `mynote` Daemon over IPC + SEC-05 HTTP/WS,
 /// hosting the shared `mynote-core` VaultSession and dedicated-thread zero-import `wasmi` Tier 2 plugins.
 pub struct DaemonWorkbenchView {
     data_dir: PathBuf,
@@ -826,17 +189,86 @@ pub struct DaemonWorkbenchView {
     next_local_id: u64,
     view_modes: HashMap<String, BlockViewMode>,
     focused_block_id: Option<String>,
+    overflow_menu_block_id: Option<String>,
+    overflow_menu_open_scroll_y: Option<Pixels>,
+    sidebar_menu_buffer_id: Option<String>,
+    overflow_anchor_bounds: Rc<std::cell::RefCell<HashMap<String, Bounds<Pixels>>>>,
+    sidebar_anchor_bounds: Rc<std::cell::RefCell<HashMap<String, Bounds<Pixels>>>>,
+    pending_scroll_reset_buffer_id: Option<String>,
+    pending_focus_block_id: Option<String>,
+    pending_scroll_caret_into_view: bool,
+    stream_canvas_bounds: Rc<std::cell::RefCell<Option<Bounds<Pixels>>>>,
+    pending_offline_since: Option<Instant>,
+    pending_offline_notified: bool,
     editor_pool: EditorPool,
     scroll_handle: VirtualListScrollHandle,
     mermaid_cache: MermaidTextureCache,
     security_audit: MarkdownSecurityAudit,
     last_viewport_width: f32,
+    autostart_daemon: bool,
+    fresh_onboarding: bool,
+
+    // Stage 2 + Stage 3B visual, keyboard, modal, debounce & bug-fix state:
+    prefs: DesktopPrefs,
+    sidebar_open: bool,
+    active_modal: ActiveModal,
+    vault_dialog_tab: VaultDialogTab,
+    command_palette: CommandPaletteState,
+    buffer_switcher: BufferSwitcherState,
+    find_bar: FindBarState,
+    plugin_manager: PluginManagerState,
+    blocked_ops: Vec<BlockedTier2OpDto>,
+    vim: VimState,
+    focus_handle: FocusHandle,
+    last_activity_at: Instant,
+    pending_debounces: HashMap<String, Instant>,
+    last_draft_lens: HashMap<String, usize>,
+    pending_resolve_plaintexts: HashMap<String, Zeroizing<String>>,
+    tier1_plugin_outputs: HashMap<String, (String, PluginResult)>,
+    secret_nudge_block_id: Option<String>,
+    dismissed_secret_blocks: HashSet<String>,
+    goal_column: Option<usize>,
+
+    // Shared modal/panel InputState entities (all scrubbed on Vault lock):
+    cmd_palette_input: Entity<InputState>,
+    buffer_switcher_input: Entity<InputState>,
+    buffer_name_input: Entity<InputState>,
+    find_input: Entity<InputState>,
+    replace_input: Entity<InputState>,
+    clip_search_input: Entity<InputState>,
+    vault_new_pass_input: Entity<InputState>,
+    vault_confirm_pass_input: Entity<InputState>,
+    vault_recovery_input: Entity<InputState>,
+    device_invite_input: Entity<InputState>,
+    device_name_input: Entity<InputState>,
+    device_pairing_input: Entity<InputState>,
+    device_locator_input: Entity<InputState>,
+    device_recovery_input: Entity<InputState>,
+    plugin_search_input: Entity<InputState>,
+    plugin_option_inputs: BTreeMap<String, Entity<InputState>>,
+    plugin_secret_inputs: BTreeMap<String, Entity<InputState>>,
+    _aux_subs: Vec<Subscription>,
     _poll_task: gpui_kit::Task<()>,
 }
 
 impl DaemonWorkbenchView {
     pub fn new(data_dir: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        Self::new_with_biometric_backend(data_dir, default_biometric_backend(), window, cx)
+        Self::new_inner(data_dir, default_biometric_backend(), false, window, cx)
+    }
+
+    pub fn new_desktop(
+        data_dir: PathBuf,
+        autostart_daemon: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::new_inner(
+            data_dir,
+            default_biometric_backend(),
+            autostart_daemon,
+            window,
+            cx,
+        )
     }
 
     pub fn new_with_biometric_backend(
@@ -845,10 +277,23 @@ impl DaemonWorkbenchView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        Self::new_inner(data_dir, biometric_backend, false, window, cx)
+    }
+
+    fn new_inner(
+        data_dir: PathBuf,
+        biometric_backend: Arc<dyn BiometricBackend>,
+        autostart_daemon: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let prefs = DesktopPrefs::load();
+        let s = t(prefs.locale);
+
         let vault_passphrase_input = cx.new(|cx| {
             InputState::new(window, cx)
                 .masked(true)
-                .placeholder("输入保险库口令...")
+                .placeholder(s.vault_pass_placeholder)
         });
         let vault_passphrase_sub = cx.subscribe_in(
             &vault_passphrase_input,
@@ -859,7 +304,15 @@ impl DaemonWorkbenchView {
                     if pass.is_empty() {
                         return;
                     }
-                    if this.vault.is_locked() {
+                    if !this.vault.has_vault_header() {
+                        if let Err(err) = this.initialize_vault_header(&pass, cx) {
+                            this.bridge.vault_panel.error_message = Some(err.message().to_string());
+                        } else {
+                            this.clear_vault_passphrase_input(window, cx);
+                            this.close_vault_panel(window, cx);
+                        }
+                        cx.notify();
+                    } else if this.vault.is_locked() {
                         let enable_bio = this.bridge.vault_panel.enroll_on_passphrase_unlock;
                         let _ = this.unlock_vault_with_passphrase_and_biometric(
                             &pass,
@@ -876,6 +329,176 @@ impl DaemonWorkbenchView {
             },
         );
 
+        let cmd_palette_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(s.cmd_filter_placeholder));
+        let buffer_switcher_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(s.sidebar_filter_placeholder));
+        let buffer_name_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(s.sidebar_new_placeholder));
+        let find_input = cx.new(|cx| InputState::new(window, cx).placeholder(s.find_placeholder));
+        let replace_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(s.find_replace_placeholder));
+        let clip_search_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(s.clip_search_placeholder));
+        let vault_new_pass_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .masked(true)
+                .placeholder(s.vault_new_pass_label)
+        });
+        let vault_confirm_pass_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .masked(true)
+                .placeholder(s.vault_confirm_pass_label)
+        });
+        let vault_recovery_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(s.vault_words_placeholder));
+        let device_invite_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(s.onboard_invite_placeholder));
+        let device_name_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(s.devices_name_placeholder));
+        let device_pairing_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(s.onboard_pair_placeholder));
+        let device_locator_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(s.onboard_locator_placeholder));
+        let device_recovery_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(s.onboard_words_placeholder));
+        let plugin_search_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(if prefs.locale == Locale::ZhCn {
+                "筛选插件名称、ID 或说明..."
+            } else {
+                "Filter plugins by name, ID, or description..."
+            })
+        });
+
+        let mut aux_subs = Vec::new();
+        aux_subs.push(cx.subscribe_in(
+            &cmd_palette_input,
+            window,
+            |this, input, event: &InputEvent, window, cx| {
+                this.note_activity();
+                match event {
+                    InputEvent::Change => {
+                        this.command_palette.query = input.read(cx).value().to_string();
+                        this.command_palette.selected_index = 0;
+                        this.command_palette.clamp_selection();
+                        cx.notify();
+                    }
+                    InputEvent::PressEnter { .. } => {
+                        let sel = this.command_palette.selected_index;
+                        let action = this
+                            .command_palette
+                            .filtered_entries()
+                            .get(sel)
+                            .filter(|(_, e)| e.disabled_reason.is_none())
+                            .map(|(_, e)| e.action.clone());
+                        if let Some(act) = action {
+                            this.execute_command_palette_action(act, window, cx);
+                        }
+                    }
+                    _ => {}
+                }
+            },
+        ));
+        aux_subs.push(cx.subscribe_in(
+            &buffer_switcher_input,
+            window,
+            |this, input, event: &InputEvent, window, cx| {
+                this.note_activity();
+                match event {
+                    InputEvent::Change => {
+                        this.buffer_switcher.query = input.read(cx).value().to_string();
+                        this.buffer_switcher.selected_index = 0;
+                        cx.notify();
+                    }
+                    InputEvent::PressEnter { .. } => {
+                        let sel = this.buffer_switcher.selected_index;
+                        let ranked_id = this
+                            .buffer_switcher
+                            .rank_buffers(this.sync.buffers())
+                            .get(sel)
+                            .map(|(_, b)| b.id.clone());
+                        if let Some(bid) = ranked_id {
+                            this.active_modal = ActiveModal::None;
+                            this.switch_buffer(bid, cx);
+                        } else {
+                            let q = this.buffer_switcher.query.trim().to_string();
+                            if !q.is_empty() {
+                                this.active_modal = ActiveModal::None;
+                                this.bridge.send(BgCommand::CreateBuffer { name: q });
+                            }
+                        }
+                        let _ = window;
+                        cx.notify();
+                    }
+                    _ => {}
+                }
+            },
+        ));
+        aux_subs.push(cx.subscribe_in(
+            &buffer_name_input,
+            window,
+            |this, _input, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.submit_buffer_name_modal(window, cx);
+                }
+            },
+        ));
+        aux_subs.push(cx.subscribe_in(
+            &find_input,
+            window,
+            |this, input, event: &InputEvent, window, cx| {
+                this.note_activity();
+                match event {
+                    InputEvent::Change => {
+                        this.find_bar.query = input.read(cx).value().to_string();
+                        this.recompute_find_matches();
+                        cx.notify();
+                    }
+                    InputEvent::PressEnter { shift, .. } => {
+                        this.jump_find_match(!shift, window, cx);
+                    }
+                    _ => {}
+                }
+            },
+        ));
+        aux_subs.push(cx.subscribe_in(
+            &replace_input,
+            window,
+            |this, input, event: &InputEvent, _window, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.find_bar.replace_text = input.read(cx).value().to_string();
+                    cx.notify();
+                }
+            },
+        ));
+        aux_subs.push(cx.subscribe_in(
+            &clip_search_input,
+            window,
+            |this, input, event: &InputEvent, _window, cx| {
+                if matches!(event, InputEvent::Change) {
+                    let q = input.read(cx).value().to_string();
+                    this.clipboard_drawer.search_query = q.clone();
+                    this.bridge.send(BgCommand::LoadClipboard {
+                        before_id: None,
+                        kind: this.clipboard_drawer.filter_kind.clone(),
+                        query: (!q.trim().is_empty()).then_some(q),
+                        append: false,
+                    });
+                    cx.notify();
+                }
+            },
+        ));
+        aux_subs.push(cx.subscribe_in(
+            &plugin_search_input,
+            window,
+            |this, input, event: &InputEvent, _window, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.plugin_manager.search_query = input.read(cx).value().to_string();
+                    cx.notify();
+                }
+            },
+        ));
+
         let bridge = BgBridge::spawn_with_biometric(
             data_dir.clone(),
             biometric_backend,
@@ -885,8 +508,10 @@ impl DaemonWorkbenchView {
         let sync = SyncEngine::new();
         bridge.send(BgCommand::ConnectAndBootstrap {
             conn_gen: sync.generation(),
+            try_autostart: autostart_daemon,
         });
         bridge.send(BgCommand::BiometricProbe);
+        bridge.send(BgCommand::LoadPluginCatalog);
 
         let poll_task = cx.spawn_in(window, async move |weak, cx| {
             loop {
@@ -905,6 +530,16 @@ impl DaemonWorkbenchView {
             }
         });
 
+        let sidebar_open = !prefs.sidebar_collapsed;
+        let vim = VimState::new(prefs.vim_enabled);
+        let focus_handle = cx.focus_handle();
+        focus_handle.focus(window, cx);
+        let init_locale = prefs.locale;
+        let mut devices_panel = SpaceDevicePanelState::default();
+        devices_panel.locale = init_locale;
+        let mut plugin_manager = PluginManagerState::default();
+        plugin_manager.locale = init_locale;
+
         Self {
             data_dir,
             bridge,
@@ -913,25 +548,130 @@ impl DaemonWorkbenchView {
             connected_port: None,
             offline_guidance: None,
             alert_banner: None,
-            status_note: SharedString::from("正在经 IPC 连接本机 Daemon..."),
+            status_note: SharedString::new_static(""),
             search_hits: Vec::new(),
             active_drawer: ActiveDrawer::None,
-            clipboard_drawer: ClipboardDrawerState::default(),
-            history_panel: HistoryPanelState::default(),
-            trash_panel: TrashPanelState::default(),
-            devices_panel: SpaceDevicePanelState::default(),
+            clipboard_drawer: ClipboardDrawerState {
+                locale: init_locale,
+                ..Default::default()
+            },
+            history_panel: HistoryPanelState {
+                locale: init_locale,
+                ..Default::default()
+            },
+            trash_panel: TrashPanelState {
+                locale: init_locale,
+                ..Default::default()
+            },
+            devices_panel,
             platform_policy: DesktopPlatformPolicy::detect_current(),
             id_map: HashMap::new(),
             reverse_id_map: HashMap::new(),
             next_local_id: 1,
             view_modes: HashMap::new(),
             focused_block_id: None,
+            overflow_menu_block_id: None,
+            overflow_menu_open_scroll_y: None,
+            sidebar_menu_buffer_id: None,
+            overflow_anchor_bounds: Rc::new(std::cell::RefCell::new(HashMap::new())),
+            sidebar_anchor_bounds: Rc::new(std::cell::RefCell::new(HashMap::new())),
+            pending_scroll_reset_buffer_id: None,
+            pending_focus_block_id: None,
+            pending_scroll_caret_into_view: false,
+            stream_canvas_bounds: Rc::new(std::cell::RefCell::new(None)),
+            pending_offline_since: None,
+            pending_offline_notified: false,
             editor_pool: EditorPool::new(DEFAULT_EDITOR_LRU_CAPACITY),
             scroll_handle: VirtualListScrollHandle::new(),
             mermaid_cache: MermaidTextureCache::new(),
             security_audit: MarkdownSecurityAudit::new(),
-            last_viewport_width: 1080.0,
+            last_viewport_width: 1180.0,
+            autostart_daemon,
+            fresh_onboarding: false,
+            prefs,
+            sidebar_open,
+            active_modal: ActiveModal::None,
+            vault_dialog_tab: VaultDialogTab::UnlockOrStatus,
+            command_palette: CommandPaletteState::default(),
+            buffer_switcher: BufferSwitcherState::default(),
+            find_bar: FindBarState::default(),
+            plugin_manager,
+            blocked_ops: Vec::new(),
+            vim,
+            focus_handle,
+            last_activity_at: Instant::now(),
+            pending_debounces: HashMap::new(),
+            last_draft_lens: HashMap::new(),
+            pending_resolve_plaintexts: HashMap::new(),
+            tier1_plugin_outputs: HashMap::new(),
+            secret_nudge_block_id: None,
+            dismissed_secret_blocks: HashSet::new(),
+            goal_column: None,
+            cmd_palette_input,
+            buffer_switcher_input,
+            buffer_name_input,
+            find_input,
+            replace_input,
+            clip_search_input,
+            vault_new_pass_input,
+            vault_confirm_pass_input,
+            vault_recovery_input,
+            device_invite_input,
+            device_name_input,
+            device_pairing_input,
+            device_locator_input,
+            device_recovery_input,
+            plugin_search_input,
+            plugin_option_inputs: BTreeMap::new(),
+            plugin_secret_inputs: BTreeMap::new(),
+            _aux_subs: aux_subs,
             _poll_task: poll_task,
+        }
+    }
+
+    fn note_activity(&mut self) {
+        self.last_activity_at = Instant::now();
+    }
+
+    fn push_toast(&mut self, msg: impl Into<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let s = msg.into();
+        self.status_note = SharedString::from(s.clone());
+        if window.root::<gpui_kit::base::Root>().is_some() {
+            window.push_notification(Notification::info(s), cx);
+        }
+    }
+
+    pub fn is_fresh_onboarding(&self) -> bool {
+        self.fresh_onboarding
+    }
+
+    pub fn ensure_connected_on_activate(&mut self, cx: &mut Context<Self>) {
+        if self.connected_port.is_none() {
+            self.retry_connect(cx);
+        }
+    }
+
+    pub fn apply_shell_command_from_bus(
+        &mut self,
+        cmd: ShellCommand,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.note_activity();
+        match cmd {
+            ShellCommand::NewBlock => self.create_new_block(cx),
+            ShellCommand::OpenClipboard => {
+                if self.active_drawer != ActiveDrawer::Clipboard {
+                    self.open_drawer(ActiveDrawer::Clipboard, cx);
+                }
+            }
+            ShellCommand::LockVault => {
+                if !self.vault.is_locked() {
+                    let _ = self.hide_or_lock_atomic(window, cx);
+                }
+                cx.notify();
+            }
+            _ => {}
         }
     }
 
@@ -983,7 +723,27 @@ impl DaemonWorkbenchView {
         &mut self.devices_panel
     }
 
+    pub fn active_modal(&self) -> &ActiveModal {
+        &self.active_modal
+    }
+
     pub fn open_drawer(&mut self, drawer: ActiveDrawer, cx: &mut Context<Self>) {
+        self.note_activity();
+        self.overflow_menu_block_id = None;
+        self.sidebar_menu_buffer_id = None;
+        if drawer == ActiveDrawer::DevicesAndSpace {
+            // Devices & Sync is a centered Modal (matching Web), not a narrow right drawer.
+            if self.active_modal == ActiveModal::DevicesAndSpace {
+                self.active_modal = ActiveModal::None;
+            } else {
+                self.active_drawer = ActiveDrawer::None;
+                self.devices_panel.loading = true;
+                self.active_modal = ActiveModal::DevicesAndSpace;
+                self.bridge.send(BgCommand::LoadDevices);
+            }
+            cx.notify();
+            return;
+        }
         self.active_drawer = if self.active_drawer == drawer {
             ActiveDrawer::None
         } else {
@@ -1000,7 +760,11 @@ impl DaemonWorkbenchView {
                 });
             }
             ActiveDrawer::History => {
-                if let Some(bid) = self.focused_block_id.clone() {
+                if let Some(bid) = self
+                    .focused_block_id
+                    .clone()
+                    .or_else(|| self.sync.ordered_blocks().first().map(|e| e.confirmed.id.clone()))
+                {
                     let is_locked = self.sync.block(&bid).map(|b| b.is_locked()).unwrap_or(false);
                     self.bridge.send(BgCommand::LoadBlockHistory {
                         block_id: bid,
@@ -1030,7 +794,7 @@ impl DaemonWorkbenchView {
             }
             return LifecycleDecision::HideWindowAndKeepResident;
         }
-        evaluate_window_close(true, self.exit_guard())
+        evaluate_window_close_wrapper(true, self.exit_guard())
     }
 
     pub fn exit_guard(&self) -> ExitGuard {
@@ -1063,8 +827,8 @@ impl DaemonWorkbenchView {
         let recovery_pk = *self.vault.recovery_pk().ok_or_else(|| {
             CoreError::new(
                 ErrorCode::NotFound,
-                "缺少设备 recovery_pk，无法初始化保险库",
-                "等待 /v1/local/bootstrap 完成",
+                "缺少设备恢复公钥，无法初始化保险库",
+                "等待连接完成",
             )
         })?;
         let request = self
@@ -1109,9 +873,15 @@ impl DaemonWorkbenchView {
     }
 
     pub fn open_vault_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.note_activity();
+        self.overflow_menu_block_id = None;
+        self.sidebar_menu_buffer_id = None;
         self.bridge.vault_panel.open = true;
+        self.active_modal = ActiveModal::VaultDialog;
+        self.vault_dialog_tab = VaultDialogTab::UnlockOrStatus;
         self.bridge.vault_panel.error_message = None;
         self.bridge.vault_panel.info_message = None;
+        self.bridge.send(BgCommand::LoadBlockedOps);
         self.bridge
             .vault_passphrase_input
             .update(cx, |state, cx| state.focus(window, cx));
@@ -1120,6 +890,9 @@ impl DaemonWorkbenchView {
 
     pub fn close_vault_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.bridge.vault_panel.open = false;
+        if self.active_modal == ActiveModal::VaultDialog {
+            self.active_modal = ActiveModal::None;
+        }
         self.bridge.vault_panel.error_message = None;
         self.bridge.vault_panel.info_message = None;
         self.clear_vault_passphrase_input(window, cx);
@@ -1130,28 +903,36 @@ impl DaemonWorkbenchView {
         self.bridge
             .vault_passphrase_input
             .update(cx, |state, cx| state.set_value("", window, cx));
+        self.vault_new_pass_input
+            .update(cx, |state, cx| state.set_value("", window, cx));
+        self.vault_confirm_pass_input
+            .update(cx, |state, cx| state.set_value("", window, cx));
+        self.vault_recovery_input
+            .update(cx, |state, cx| state.set_value("", window, cx));
     }
 
     /// Trigger macOS Touch ID / Owner Authentication unlock if Vault is locked and enrolled.
     pub fn trigger_biometric_unlock(&mut self, cx: &mut Context<Self>) -> bool {
+        self.note_activity();
+        let dismissed = self.dismiss_menus();
         if !self.vault.is_locked()
             || !self.vault.has_vault_header()
             || !self.bridge.vault_panel.availability.available
             || !self.bridge.vault_panel.enrolled
             || self.bridge.vault_panel.auth_in_flight.is_some()
         {
+            if dismissed {
+                cx.notify();
+            }
             return false;
         }
         let auth_req_id = self.bridge.vault_panel.next_auth_req_id();
         self.bridge.vault_panel.error_message = None;
-        self.bridge.vault_panel.info_message = Some("正在等待系统认证...".to_string());
-        self.status_note = SharedString::from(format!(
-            "正在请求{}...",
-            self.bridge.vault_panel.availability.unlock_label
-        ));
+        self.bridge.vault_panel.info_message = Some(t(self.prefs.locale).vault_unlocking.to_string());
+        self.status_note = SharedString::from(t(self.prefs.locale).vault_unlocking);
         self.bridge.send(BgCommand::BiometricUnlock {
             auth_req_id,
-            reason: "解锁 my-note 保险库".to_string(),
+            reason: t(self.prefs.locale).vault_touch_id_prompt.to_string(),
         });
         cx.notify();
         true
@@ -1165,12 +946,14 @@ impl DaemonWorkbenchView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<u64, CoreError> {
+        self.note_activity();
         let (vault_gen, record) = match self.vault.unlock_with_passphrase_and_export_pass_key(passphrase)
         {
             Ok(v) => v,
             Err(err) => {
                 self.bridge.vault_panel.error_message = Some(err.message().to_string());
                 self.bridge.vault_panel.info_message = None;
+                self.clear_vault_passphrase_input(window, cx);
                 cx.notify();
                 return Err(err);
             }
@@ -1181,11 +964,14 @@ impl DaemonWorkbenchView {
         self.bridge.vault_panel.error_message = None;
         self.bridge.vault_panel.info_message = None;
         self.bridge.vault_panel.open = false;
+        if self.active_modal == ActiveModal::VaultDialog {
+            self.active_modal = ActiveModal::None;
+        }
         self.clear_vault_passphrase_input(window, cx);
         if enable_biometric && self.bridge.vault_panel.availability.available {
             self.bridge.send(BgCommand::BiometricEnroll { record });
         }
-        self.status_note = SharedString::from(format!("保险库已解锁（代次 #{vault_gen}）"));
+        self.status_note = SharedString::from(t(self.prefs.locale).vault_toast_unlocked);
         cx.notify();
         Ok(vault_gen)
     }
@@ -1207,7 +993,7 @@ impl DaemonWorkbenchView {
             }
         };
         self.bridge.vault_panel.error_message = None;
-        self.bridge.vault_panel.info_message = Some("正在写入钥匙串凭据...".to_string());
+        self.bridge.vault_panel.info_message = Some(t(self.prefs.locale).vault_touch_id_enabled.to_string());
         self.clear_vault_passphrase_input(window, cx);
         self.bridge.send(BgCommand::BiometricEnroll { record });
         cx.notify();
@@ -1219,7 +1005,7 @@ impl DaemonWorkbenchView {
         self.bridge.vault_panel.invalidate_in_flight_auth();
         self.bridge.vault_panel.pending_rekey = None;
         self.bridge.vault_panel.error_message = None;
-        self.bridge.vault_panel.info_message = Some("正在关闭触控 ID 解锁...".to_string());
+        self.bridge.vault_panel.info_message = None;
         self.bridge.send(BgCommand::BiometricUnenroll);
         cx.notify();
     }
@@ -1237,7 +1023,7 @@ impl DaemonWorkbenchView {
             .active_buffer_id()
             .map(ToOwned::to_owned)
             .ok_or_else(|| {
-                CoreError::new(ErrorCode::NotFound, "当前无活动笔记", "先等待 bootstrap 完成")
+                CoreError::new(ErrorCode::NotFound, "当前无活动笔记", "先等待初始化完成")
             })?;
         let (request, sealed) = self.vault.seal_new_tier2_block(
             &buffer_id,
@@ -1270,11 +1056,16 @@ impl DaemonWorkbenchView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<u64, CoreError> {
+        self.note_activity();
         let vault_gen = self.vault.unlock_with_recovery_words(recovery_words)?;
         self.sync.set_vault_unlocked(true);
         self.decrypt_all_loaded_locked_blocks(window, cx);
-        self.status_note =
-            SharedString::from(format!("保险库已通过 24 词恢复解锁（代次 #{vault_gen}）"));
+        self.bridge.vault_panel.open = false;
+        if self.active_modal == ActiveModal::VaultDialog {
+            self.active_modal = ActiveModal::None;
+        }
+        self.clear_vault_passphrase_input(window, cx);
+        self.status_note = SharedString::from(t(self.prefs.locale).vault_toast_unlocked);
         cx.notify();
         Ok(vault_gen)
     }
@@ -1310,22 +1101,12 @@ impl DaemonWorkbenchView {
         }
     }
 
-    /// Execute the four-step synchronous hide-window / lock-vault atomic sequence (`docs/gpui-desktop.md`):
-    /// ① Finalize/cancel any active IME composition on the UI thread & capture latest editor text;
-    /// ② While VKEK is still live, synchronously seal every dirty Tier 2 block into `MNB1`/`MNW1`
-    ///    and enqueue into `sealed_outbox`;
-    /// ③ Immediately zeroize VKEK, bump `vault_gen`, destroy all protected `EditorState` instances
-    ///    (undo stack + selection), scrub `SyncEngine` locked drafts, clear search hits, plugin views,
-    ///    and Mermaid diagram textures;
-    /// ④ Asynchronously flush sealed ciphertexts to local Daemon (retaining them in `sealed_outbox`
-    ///    if Daemon is temporarily unreachable).
+    /// Execute the four-step synchronous hide-window / lock-vault atomic sequence (`docs/gpui-desktop.md`).
     pub fn hide_or_lock_atomic(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AtomicLockOutcome {
-        // Step ①: Finalize/cancel any pending IME composition on the UI thread and capture
-        // latest text from every pooled protected editor BEFORE sealing.
         let locked_ids: Vec<String> = self
             .sync
             .ordered_blocks()
@@ -1338,8 +1119,6 @@ impl DaemonWorkbenchView {
                 if let Some(editor) = self.editor_pool.get(lid).cloned() {
                     let latest = editor.update(cx, |state, cx| {
                         if state.is_composing() {
-                            // Explicitly cancel/unmark pending IME preedit so intermediate
-                            // composition state is finalized synchronously before step ②.
                             state.unmark_text(window, cx);
                         }
                         let text = state.value().to_string();
@@ -1349,14 +1128,14 @@ impl DaemonWorkbenchView {
                     let _ = self.sync.on_local_edit(bid, latest);
                 }
             }
+            self.pending_debounces.remove(bid);
+            self.tier1_plugin_outputs.remove(bid);
+            self.last_draft_lens.remove(bid);
         }
 
-        // Step ② + Step ③ (VKEK zeroize + generation bump + decrypted/plugin cache wipe).
         let dirty_snapshots = self.sync.collect_dirty_tier2_snapshots();
         let outcome = self.vault.atomic_seal_and_lock(dirty_snapshots);
 
-        // Step ③ (UI & model scrub): destroy all protected EditorState, undo stacks, drafts,
-        // search hits, and Mermaid textures in the same UI tick.
         let scrubbed_ids = self.sync.scrub_all_locked_blocks_plaintext();
         for bid in scrubbed_ids {
             if let Some(&lid) = self.id_map.get(&bid) {
@@ -1367,15 +1146,29 @@ impl DaemonWorkbenchView {
             }
             self.view_modes.remove(&bid);
         }
+        for (_, mut pt) in self.pending_resolve_plaintexts.drain() {
+            pt.zeroize();
+        }
         self.search_hits.clear();
+        self.find_bar.scrub_on_vault_lock();
+        self.find_input
+            .update(cx, |state, cx| state.set_value("", window, cx));
+        self.replace_input
+            .update(cx, |state, cx| state.set_value("", window, cx));
+        for inp in self.plugin_secret_inputs.values() {
+            inp.update(cx, |state, cx| state.set_value("", window, cx));
+        }
         self.history_panel.scrub_if_locked_block();
         self.devices_panel.clear_sensitive();
         self.bridge.vault_panel.open = false;
+        self.active_modal = ActiveModal::None;
+        self.overflow_menu_block_id = None;
+        self.sidebar_menu_buffer_id = None;
+        self.secret_nudge_block_id = None;
         self.bridge.vault_panel.clear_sensitive();
         self.clear_vault_passphrase_input(window, cx);
         let _ = self.mermaid_cache.evict_all(Some(window), cx);
 
-        // Step ④: Async commit of already-sealed ciphertexts to Daemon.
         if self.sync.daemon_connected() {
             for commit in &outcome.sealed_commits {
                 self.bridge.send(BgCommand::FlushSealedCommit {
@@ -1386,16 +1179,11 @@ impl DaemonWorkbenchView {
             }
         }
 
-        self.status_note = SharedString::from(format!(
-            "保险库已锁定并清零密钥（代次 #{}，待发密文 {}）",
-            outcome.new_generation,
-            self.vault.pending_sealed_commits().len()
-        ));
+        self.status_note = SharedString::from(t(self.prefs.locale).vault_toast_locked);
         cx.notify();
         outcome
     }
 
-    /// Flush any pending sealed Tier 2 commits retained across a temporary Daemon outage.
     pub fn flush_pending_sealed_commits(&self) {
         if !self.sync.daemon_connected() {
             return;
@@ -1409,8 +1197,7 @@ impl DaemonWorkbenchView {
         }
     }
 
-    /// Format an unlocked Tier 2 block strictly in-memory via `mynote_core::format::format_snippet`
-    /// (NEVER calls Daemon `/v1/local/format`).
+    /// Format an unlocked Tier 2 block strictly in-memory via `mynote_core::format::format_snippet`.
     pub fn format_tier2_block_in_memory(
         &mut self,
         block_id: &str,
@@ -1420,13 +1207,13 @@ impl DaemonWorkbenchView {
     ) -> Result<String, CoreError> {
         let (lang, content) = {
             let entry = self.sync.block(block_id).ok_or_else(|| {
-                CoreError::new(ErrorCode::NotFound, "块不存在", "刷新块列表")
+                CoreError::new(ErrorCode::NotFound, "块不存在", "刷新列表")
             })?;
             if !entry.is_locked() {
                 return Err(CoreError::new(
                     ErrorCode::InvalidArgument,
-                    "目标块不是 Tier 2 受保护块",
-                    "仅对已解锁受保护块使用本地内存格式化",
+                    "目标块不是受保护块",
+                    "请使用标准格式化",
                 ));
             }
             (entry.confirmed.lang.clone(), entry.draft_text.clone())
@@ -1440,10 +1227,40 @@ impl DaemonWorkbenchView {
                     });
                 }
             }
+            self.pending_debounces.remove(block_id);
             self.dispatch_save_for_block(block_id);
         }
         cx.notify();
         Ok(formatted)
+    }
+
+    fn format_any_block_in_memory(
+        &mut self,
+        block_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(entry) = self.sync.block(block_id).cloned() else {
+            return;
+        };
+        if entry.is_locked() {
+            let _ = self.format_tier2_block_in_memory(block_id, None, window, cx);
+            return;
+        }
+        if let Ok(formatted) = format_snippet(&entry.draft_text, &entry.confirmed.lang, None) {
+            if self.sync.on_local_edit(block_id, formatted.clone()) {
+                if let Some(&lid) = self.id_map.get(block_id) {
+                    if let Some(editor) = self.editor_pool.get(lid).cloned() {
+                        editor.update(cx, |state, cx| {
+                            state.set_value(formatted, window, cx);
+                        });
+                    }
+                }
+                self.pending_debounces.remove(block_id);
+                self.dispatch_save_for_block(block_id);
+            }
+            cx.notify();
+        }
     }
 
     /// Dispatch a Tier 2 WASM plugin on an unlocked protected block using the dedicated worker thread.
@@ -1458,12 +1275,12 @@ impl DaemonWorkbenchView {
         if self.vault.is_locked() {
             return Err(CoreError::new(
                 ErrorCode::BlockLocked,
-                "保险库已锁定，禁止触发 Tier 2 插件",
+                "保险库已锁定",
                 "先解锁保险库",
             ));
         }
         let entry = self.sync.block(block_id).ok_or_else(|| {
-            CoreError::new(ErrorCode::NotFound, "块不存在", "刷新块列表")
+            CoreError::new(ErrorCode::NotFound, "块不存在", "刷新列表")
         })?;
         let vault_gen = self.vault.generation();
         self.bridge.send(BgCommand::RunTier2Plugin {
@@ -1479,7 +1296,6 @@ impl DaemonWorkbenchView {
         Ok(vault_gen)
     }
 
-    /// Deliver an async decryption result; drops immediately if `vault_gen != current generation`.
     pub fn deliver_async_decrypt_result(
         &mut self,
         vault_gen: u64,
@@ -1505,7 +1321,6 @@ impl DaemonWorkbenchView {
         true
     }
 
-    /// Deliver an async Tier 2 plugin outcome; drops immediately if `vault_gen != current generation`.
     pub fn deliver_async_plugin_outcome(
         &mut self,
         outcome: Tier2PluginOutcome,
@@ -1528,7 +1343,6 @@ impl DaemonWorkbenchView {
         accepted
     }
 
-    /// Record search hit snippets (wiped synchronously on Vault lock).
     pub fn set_search_hits(&mut self, hits: Vec<String>) {
         self.search_hits = hits;
     }
@@ -1540,9 +1354,32 @@ impl DaemonWorkbenchView {
             || self.editor_pool.contains_canary(canary, cx)
             || self.history_panel.contains_canary(canary)
             || self.search_hits.iter().any(|h| h.contains(canary))
+            || self.find_bar.query.contains(canary)
+            || self.find_bar.replace_text.contains(canary)
+            || self.find_input.read(cx).value().contains(canary)
+            || self.replace_input.read(cx).value().contains(canary)
+            || self
+                .pending_resolve_plaintexts
+                .values()
+                .any(|z| z.contains(canary))
             || self
                 .bridge
                 .vault_passphrase_input
+                .read(cx)
+                .value()
+                .contains(canary)
+            || self
+                .vault_new_pass_input
+                .read(cx)
+                .value()
+                .contains(canary)
+            || self
+                .vault_confirm_pass_input
+                .read(cx)
+                .value()
+                .contains(canary)
+            || self
+                .vault_recovery_input
                 .read(cx)
                 .value()
                 .contains(canary)
@@ -1566,6 +1403,7 @@ impl DaemonWorkbenchView {
     }
 
     fn dispatch_save_for_block(&mut self, block_id: &str) {
+        self.pending_debounces.remove(block_id);
         let Some(entry) = self.sync.block(block_id) else {
             return;
         };
@@ -1598,7 +1436,7 @@ impl DaemonWorkbenchView {
             None => self
                 .vault
                 .seal_fresh_rekey_payload(block_id, &dispatch.content)
-                .map(|rekey| PatchBlockRequest {
+                .map(|rekey| crate::protocol::PatchBlockRequest {
                     expected_heads: dispatch.expected_heads.clone(),
                     content: None,
                     op_id: Some(rekey.op_id),
@@ -1620,25 +1458,66 @@ impl DaemonWorkbenchView {
                 });
             }
             Err(err) => {
-                // Encryption failed: refuse mutation and keep previous confirmed valid state.
                 let _ = self.sync.on_save_timeout_or_unknown(
                     dispatch.generation,
                     dispatch.request_id,
                     &dispatch.block_id,
                 );
-                self.status_note =
-                    SharedString::from(format!("受保护块加密失败，已拒绝变更：{}", err.message()));
+                self.status_note = SharedString::from(err.message().to_string());
             }
         }
     }
 
-    /// Manually drain queued background transport events (useful in headless UI tests).
+    /// Manually drain queued background transport events, flush expired save debounces,
+    /// and enforce the 5-minute Vault idle auto-lock.
     pub fn drain_bg_events(&mut self, window: &mut Window, cx: &mut Context<Self>) -> usize {
         let mut count = 0usize;
         while let Ok(evt) = self.bridge.evt_rx.try_recv() {
             count += 1;
             self.handle_bg_event(evt, window, cx);
         }
+
+        // Flush expired per-block debounces.
+        let now = Instant::now();
+        let expired: Vec<String> = self
+            .pending_debounces
+            .iter()
+            .filter_map(|(id, deadline)| (*deadline <= now).then_some(id.clone()))
+            .collect();
+        for bid in expired {
+            self.pending_debounces.remove(&bid);
+            self.dispatch_save_for_block(&bid);
+            count += 1;
+        }
+
+        // Idle Vault auto-lock (5 minutes without activity).
+        if !self.vault.is_locked()
+            && self.last_activity_at.elapsed() >= Duration::from_secs(VAULT_IDLE_AUTOLOCK_SECS)
+        {
+            let _ = self.hide_or_lock_atomic(window, cx);
+            count += 1;
+        }
+
+        // Focus pending newly created block after its DTO has landed in SyncEngine.
+        if let Some(pending_id) = self.pending_focus_block_id.clone() {
+            if self.sync.block(&pending_id).is_some() {
+                self.pending_focus_block_id = None;
+                self.scroll_to_block(&pending_id);
+                let _ = self.focus_block(&pending_id, window, cx);
+                self.pending_scroll_caret_into_view = true;
+                count += 1;
+            }
+        }
+
+        // Upgrade transient `pending_offline` (normal post-save push queue) to visible `offline`
+        // only if it persists past the 6-second grace window without transitioning to `synced`.
+        if let Some(since) = self.pending_offline_since {
+            if !self.pending_offline_notified && since.elapsed() >= Duration::from_secs(6) {
+                self.pending_offline_notified = true;
+                count += 1;
+            }
+        }
+
         if count > 0 {
             cx.notify();
         }
@@ -1656,6 +1535,73 @@ impl DaemonWorkbenchView {
         id
     }
 
+    fn scroll_to_block(&mut self, block_id: &str) {
+        if let Some(idx) = self
+            .sync
+            .ordered_blocks()
+            .iter()
+            .position(|e| e.confirmed.id == block_id)
+        {
+            self.scroll_handle.scroll_to_item(idx, ScrollStrategy::Nearest);
+        }
+    }
+
+    fn refresh_pending_offline_grace(&mut self, from_bootstrap: bool) {
+        let state = self.sync.sync_status().sync_state.as_str();
+        if state == "pending_offline" {
+            if from_bootstrap {
+                self.pending_offline_since = Instant::now().checked_sub(Duration::from_secs(10));
+                self.pending_offline_notified = true;
+            } else if self.pending_offline_since.is_none() {
+                self.pending_offline_since = Some(Instant::now());
+                self.pending_offline_notified = false;
+            }
+        } else {
+            self.pending_offline_since = None;
+            self.pending_offline_notified = false;
+        }
+    }
+
+    fn adjust_scroll_for_focused_caret(&mut self, cx: &mut Context<Self>) {
+        self.pending_scroll_caret_into_view = false;
+        let Some(focused_id) = self.focused_block_id.clone() else {
+            return;
+        };
+        let Some(stream_bounds) = *self.stream_canvas_bounds.borrow() else {
+            return;
+        };
+        if stream_bounds.size.height <= px(64.0) {
+            return;
+        }
+        let caret_bounds = self
+            .id_map
+            .get(&focused_id)
+            .and_then(|&lid| self.editor_pool.get(lid))
+            .and_then(|ed| ed.read(cx).prepaint_caret_geometry())
+            .map(|g| g.cursor_bounds());
+
+        let Some(caret) = caret_bounds else {
+            self.scroll_to_block(&focused_id);
+            cx.notify();
+            return;
+        };
+
+        let safe_top = stream_bounds.top() + px(36.0);
+        let safe_bottom = stream_bounds.bottom() - px(44.0);
+        if caret.bottom() > safe_bottom {
+            let delta = caret.bottom() - safe_bottom;
+            let cur = self.scroll_handle.offset();
+            self.scroll_handle.set_offset(point(cur.x, cur.y - delta));
+            cx.notify();
+        } else if caret.top() < safe_top {
+            let delta = safe_top - caret.top();
+            let cur = self.scroll_handle.offset();
+            self.scroll_handle
+                .set_offset(point(cur.x, (cur.y + delta).min(px(0.0))));
+            cx.notify();
+        }
+    }
+
     fn handle_bg_event(&mut self, evt: BgEvent, window: &mut Window, cx: &mut Context<Self>) {
         match evt {
             BgEvent::BootstrapOk {
@@ -1665,14 +1611,14 @@ impl DaemonWorkbenchView {
             } => {
                 let vh = resp.vault_header.clone();
                 let rpk = resp.recovery_pk_b64.clone();
+                self.blocked_ops = resp.blocked_tier2_ops.clone();
                 if let Ok(effects) = self.sync.apply_bootstrap(conn_gen, resp) {
                     self.vault.update_bootstrap_vault_meta(vh, rpk.as_deref());
                     self.connected_port = Some(port);
                     self.offline_guidance = None;
-                    self.status_note = SharedString::from(format!(
-                        "已连接 localhost:{port}（代次 #{}）",
-                        conn_gen.0
-                    ));
+                    self.fresh_onboarding = false;
+                    self.refresh_pending_offline_grace(true);
+                    self.status_note = SharedString::new_static("");
                     if !self.vault.is_locked() {
                         self.decrypt_all_loaded_locked_blocks(window, cx);
                     }
@@ -1684,9 +1630,24 @@ impl DaemonWorkbenchView {
                 if conn_gen == self.sync.generation() {
                     self.sync.on_daemon_disconnected();
                     self.connected_port = None;
+                    self.fresh_onboarding = false;
+                    self.refresh_pending_offline_grace(true);
                     self.offline_guidance = Some(SharedString::from(message));
-                    self.status_note = SharedString::from("本机 Daemon 离线（尚未保存到本机）");
+                    self.status_note = SharedString::from(t(self.prefs.locale).sync_offline);
                 }
+            }
+            BgEvent::FreshOnboarding { conn_gen } => {
+                if conn_gen == self.sync.generation() {
+                    self.sync.on_daemon_disconnected();
+                    self.connected_port = None;
+                    self.fresh_onboarding = true;
+                    self.offline_guidance = None;
+                    self.status_note = SharedString::from(t(self.prefs.locale).onboard_title);
+                }
+            }
+            BgEvent::UpgradeRequired { min_version } => {
+                self.sync.mark_upgrade_required(min_version);
+                self.status_note = SharedString::from(t(self.prefs.locale).sync_upgrade_required);
             }
             BgEvent::BufferBlocksOk {
                 conn_gen,
@@ -1698,17 +1659,123 @@ impl DaemonWorkbenchView {
                     .sync
                     .apply_buffer_blocks(conn_gen, &buffer_id, req_seq, blocks)
                 {
+                    if self.pending_scroll_reset_buffer_id.as_deref() == Some(buffer_id.as_str()) {
+                        self.pending_scroll_reset_buffer_id = None;
+                        self.scroll_handle.set_offset(point(px(0.0), px(0.0)));
+                        if !self.sync.ordered_blocks().is_empty() {
+                            self.scroll_handle.scroll_to_item(0, ScrollStrategy::Top);
+                        }
+                    }
+                    if !self.vault.is_locked() {
+                        self.decrypt_all_loaded_locked_blocks(window, cx);
+                    }
                     self.apply_sync_effects(effects, window, cx);
                 }
+            }
+            BgEvent::BufferCreated { buffer } => {
+                let bid = buffer.id.clone();
+                let fx = self.sync.on_ws_frame(
+                    self.sync.generation(),
+                    crate::protocol::LocalWsFrame::BuffersChanged {
+                        upserted: vec![buffer],
+                        deleted_ids: vec![],
+                    },
+                );
+                self.apply_sync_effects(fx, window, cx);
+                self.switch_buffer(bid, cx);
+            }
+            BgEvent::BufferUpdated { buffer } => {
+                let fx = self.sync.on_ws_frame(
+                    self.sync.generation(),
+                    crate::protocol::LocalWsFrame::BuffersChanged {
+                        upserted: vec![buffer],
+                        deleted_ids: vec![],
+                    },
+                );
+                self.apply_sync_effects(fx, window, cx);
+            }
+            BgEvent::BufferDeleted { buffer_id } => {
+                if self.sidebar_menu_buffer_id.as_deref() == Some(buffer_id.as_str()) {
+                    self.sidebar_menu_buffer_id = None;
+                }
+                self.sidebar_anchor_bounds.borrow_mut().remove(&buffer_id);
+                let fx = self.sync.on_ws_frame(
+                    self.sync.generation(),
+                    crate::protocol::LocalWsFrame::BuffersChanged {
+                        upserted: vec![],
+                        deleted_ids: vec![buffer_id.clone()],
+                    },
+                );
+                self.apply_sync_effects(fx, window, cx);
+                if self.sync.active_buffer_id() == Some(buffer_id.as_str()) {
+                    if let Some(first) = self.sync.buffers().first().map(|b| b.id.clone()) {
+                        self.switch_buffer(first, cx);
+                    }
+                }
+            }
+            BgEvent::BlockCreated { dto, focus_after } => {
+                let bid = dto.id.clone();
+                let fx = self.sync.on_ws_frame(
+                    self.sync.generation(),
+                    crate::protocol::LocalWsFrame::BlocksChanged {
+                        upserted: vec![dto],
+                        deleted_ids: vec![],
+                    },
+                );
+                self.apply_sync_effects(fx, window, cx);
+                if focus_after {
+                    self.pending_focus_block_id = Some(bid);
+                }
+            }
+            BgEvent::BlockUpdated { dto } => {
+                let bid = dto.id.clone();
+                if !supports_rich_view_mode(&dto.lang) {
+                    self.view_modes.remove(&bid);
+                }
+                let fx = self.sync.on_ws_frame(
+                    self.sync.generation(),
+                    crate::protocol::LocalWsFrame::BlocksChanged {
+                        upserted: vec![dto],
+                        deleted_ids: vec![],
+                    },
+                );
+                // Re-sync EditorState if language changed so line numbers update dynamically.
+                if let Some(&lid) = self.id_map.get(&bid) {
+                    self.editor_pool.remove_and_scrub(lid, window, cx);
+                }
+                self.apply_sync_effects(fx, window, cx);
+                if self.focused_block_id.as_deref() == Some(bid.as_str()) {
+                    let _ = self.focus_block(&bid, window, cx);
+                }
+            }
+            BgEvent::BlockDeleted { block_id } => {
+                if let Some(&lid) = self.id_map.get(&block_id) {
+                    self.editor_pool.remove_and_scrub(lid, window, cx);
+                }
+                if self.focused_block_id.as_deref() == Some(block_id.as_str()) {
+                    self.focused_block_id = None;
+                }
+                if self.overflow_menu_block_id.as_deref() == Some(block_id.as_str()) {
+                    self.overflow_menu_block_id = None;
+                }
+                self.overflow_anchor_bounds.borrow_mut().remove(&block_id);
+                self.view_modes.remove(&block_id);
+                let fx = self.sync.on_ws_frame(
+                    self.sync.generation(),
+                    crate::protocol::LocalWsFrame::BlocksChanged {
+                        upserted: vec![],
+                        deleted_ids: vec![block_id],
+                    },
+                );
+                self.apply_sync_effects(fx, window, cx);
             }
             BgEvent::SaveOk {
                 conn_gen,
                 request_id,
                 updated,
             } => {
-                let id = updated.id.clone();
                 let fx = self.sync.on_save_ok(conn_gen, request_id, updated);
-                self.status_note = SharedString::from(format!("块 {id} 已保存到本机 Daemon"));
+                self.status_note = SharedString::new_static("");
                 self.apply_sync_effects(fx, window, cx);
             }
             BgEvent::SaveHeadMismatch {
@@ -1744,44 +1811,38 @@ impl DaemonWorkbenchView {
                 let fx = self
                     .sync
                     .on_save_timeout_or_unknown(conn_gen, request_id, &block_id);
-                self.status_note =
-                    SharedString::from(format!("保存结果未知（{message}），正在重读核对"));
+                self.status_note = SharedString::from(message);
                 self.apply_sync_effects(fx, window, cx);
             }
             BgEvent::SealedCommitOk { commit_id, updated } => {
                 self.vault.ack_sealed_commit(commit_id);
                 let _ = self.sync.on_ws_frame(
                     self.sync.generation(),
-                    LocalWsFrame::BlocksChanged {
+                    crate::protocol::LocalWsFrame::BlocksChanged {
                         upserted: vec![updated],
                         deleted_ids: vec![],
                     },
                 );
-                self.status_note = SharedString::from(format!(
-                    "密文草稿 #{commit_id} 已提交本机 Daemon（剩余待发 {}）",
-                    self.vault.pending_sealed_commits().len()
-                ));
             }
             BgEvent::SealedCommitFailed {
                 commit_id,
                 block_id,
                 message,
             } => {
-                self.status_note = SharedString::from(format!(
-                    "密文草稿 #{commit_id} ({block_id}) 暂未送达（已安全保留密文等待重试）：{message}"
-                ));
+                self.status_note =
+                    SharedString::from(format!("密文草稿 #{commit_id} ({block_id}) 暂未送达：{message}"));
             }
             BgEvent::VaultHeaderPutOk { header } => {
                 self.vault.update_vault_header(header);
                 if let Some(record) = self.bridge.vault_panel.pending_rekey.take() {
                     self.bridge.send(BgCommand::BiometricEnroll { record });
                 }
-                self.status_note = SharedString::from("VaultHeaderV1 已同步到本机 Daemon");
+                self.status_note = SharedString::from(t(self.prefs.locale).vault_toast_pass_updated);
             }
             BgEvent::Tier2PluginDone { outcome } => {
                 let accepted = self.deliver_async_plugin_outcome(outcome, cx);
                 if !accepted {
-                    self.status_note = SharedString::from("已丢弃旧保险库代次的迟到插件结果");
+                    self.status_note = SharedString::from("已丢弃过期插件结果");
                 }
             }
             BgEvent::Tier2PluginErr {
@@ -1791,44 +1852,256 @@ impl DaemonWorkbenchView {
                 message,
             } => {
                 if !self.vault.is_locked() && vault_gen == self.vault.generation() {
-                    self.status_note = SharedString::from(format!(
-                        "Tier 2 插件 {plugin_id} ({block_id}) 执行失败：{message}"
-                    ));
+                    self.status_note =
+                        SharedString::from(format!("插件 {plugin_id} ({block_id}) 失败：{message}"));
                 }
+            }
+            BgEvent::Tier1PluginDone {
+                block_id,
+                plugin_id,
+                result,
+            } => {
+                self.tier1_plugin_outputs
+                    .insert(block_id, (plugin_id, result));
             }
             BgEvent::ClipboardPageOk { page, append } => {
                 self.clipboard_drawer.apply_page(page, append);
+            }
+            BgEvent::ClipBlobOk {
+                clip_id,
+                image,
+                width,
+                height,
+            } => {
+                self.clipboard_drawer
+                    .full_image_cache
+                    .insert(clip_id.clone(), image, width, height);
+                if self.clipboard_drawer.lightbox_clip_id.as_deref() == Some(clip_id.as_str()) {
+                    self.clipboard_drawer.lightbox_loading = false;
+                    self.clipboard_drawer.lightbox_error = None;
+                }
+            }
+            BgEvent::ClipBlobErr { clip_id, message } => {
+                if self.clipboard_drawer.lightbox_clip_id.as_deref() == Some(clip_id.as_str()) {
+                    self.clipboard_drawer.lightbox_loading = false;
+                    self.clipboard_drawer.lightbox_error = Some(message);
+                }
+            }
+            BgEvent::ClipboardMutated { notice } => {
+                self.push_toast(notice, window, cx);
+                self.bridge.send(BgCommand::LoadClipboard {
+                    before_id: None,
+                    kind: self.clipboard_drawer.filter_kind.clone(),
+                    query: (!self.clipboard_drawer.search_query.is_empty())
+                        .then(|| self.clipboard_drawer.search_query.clone()),
+                    append: false,
+                });
+            }
+            BgEvent::ClipboardWatchUpdated { watch } => {
+                self.clipboard_drawer.watch = watch;
             }
             BgEvent::BlockHistoryOk {
                 block_id,
                 is_locked,
                 entries,
             } => {
-                self.history_panel.block_id = Some(block_id);
+                self.history_panel.block_id = Some(block_id.clone());
                 self.history_panel.is_locked_block = is_locked;
-                self.history_panel.entries = entries;
+                self.history_panel.entries = entries.clone();
+                if let Some(first) = entries.first() {
+                    self.bridge.send(BgCommand::LoadBlockHistoryOp {
+                        block_id,
+                        op_id: first.op_id.clone(),
+                        is_locked,
+                    });
+                }
+            }
+            BgEvent::BlockHistoryOpOk { content, is_locked } => {
+                if is_locked && self.vault.is_locked() {
+                    return;
+                }
+                let current_text = self
+                    .sync
+                    .block(&content.block_id)
+                    .map(|b| b.draft_text.clone())
+                    .unwrap_or_default();
+                let historical_text = if content.is_locked {
+                    match (content.mnb1_b64.as_deref(), content.mnw1_b64.as_deref()) {
+                        (Some(mnb), Some(mnw)) => self
+                            .vault
+                            .decrypt_raw_b64(
+                                &content.block_id,
+                                &content.op_id,
+                                &content.key_id,
+                                mnb,
+                                mnw,
+                            )
+                            .map(|z| z.as_str().to_string())
+                            .unwrap_or_else(|_| t(self.prefs.locale).history_shredded.to_string()),
+                        _ => t(self.prefs.locale).history_shredded.to_string(),
+                    }
+                } else {
+                    content.content.unwrap_or_default()
+                };
+                self.history_panel
+                    .load_comparison(content.op_id, historical_text, current_text);
+            }
+            BgEvent::BlockReverted { dto } => {
+                let bid = dto.id.clone();
+                let fx = self.sync.on_ws_frame(
+                    self.sync.generation(),
+                    crate::protocol::LocalWsFrame::BlocksChanged {
+                        upserted: vec![dto],
+                        deleted_ids: vec![],
+                    },
+                );
+                self.apply_sync_effects(fx, window, cx);
+                if !self.vault.is_locked() {
+                    self.decrypt_all_loaded_locked_blocks(window, cx);
+                }
+                self.push_toast(t(self.prefs.locale).history_toast_reverted, window, cx);
+                if self.active_drawer == ActiveDrawer::History {
+                    let is_locked = self.sync.block(&bid).map(|b| b.is_locked()).unwrap_or(false);
+                    self.bridge.send(BgCommand::LoadBlockHistory {
+                        block_id: bid,
+                        is_locked,
+                    });
+                }
             }
             BgEvent::TrashListOk { items } => {
                 self.trash_panel.items = items;
             }
+            BgEvent::TrashPrepared {
+                resp,
+                target_block_ids,
+            } => {
+                self.trash_panel.set_prepared(resp, target_block_ids);
+                if window.root::<gpui_kit::base::Root>().is_some() {
+                    if let Some(confirm) = self.trash_panel.pending_confirm.clone() {
+                        let actions = self.build_trash_panel_actions(cx);
+                        window.open_alert_dialog(cx, move |_, _, cx| {
+                            build_trash_confirm_alert_dialog(confirm.clone(), actions.clone(), cx)
+                        });
+                    }
+                }
+            }
+            BgEvent::TrashMutated { notice } => {
+                self.push_toast(notice, window, cx);
+                self.bridge.send(BgCommand::LoadTrash);
+            }
+            BgEvent::DevicesListOk { resp, raw } => {
+                self.devices_panel.loading = false;
+                self.devices_panel.devices_json = Some(raw);
+                self.devices_panel.unclaimed_fresh = resp.unclaimed_fresh;
+                self.devices_panel.space_id =
+                    (!resp.space_id.is_empty()).then_some(resp.space_id);
+                self.devices_panel.space_locator = resp.space_locator;
+                self.devices_panel.sync_url = resp.sync_url;
+                self.devices_panel.space_quota = resp.space_quota;
+            }
+            BgEvent::DevicePrepared { action, resp } => {
+                self.devices_panel.set_prepared(action, resp);
+                if window.root::<gpui_kit::base::Root>().is_some() {
+                    if let Some(confirm) = self.devices_panel.pending_confirm.clone() {
+                        let actions = self.build_devices_panel_actions(cx);
+                        window.open_alert_dialog(cx, move |_, _, cx| {
+                            build_device_confirm_alert_dialog(confirm.clone(), actions.clone(), cx)
+                        });
+                    }
+                }
+            }
+            BgEvent::DeviceMutated { notice } => {
+                self.push_toast(notice, window, cx);
+                self.bridge.send(BgCommand::LoadDevices);
+                self.retry_connect(cx);
+            }
+            BgEvent::SyncNowOk { resp } => {
+                self.sync.on_ws_frame(
+                    self.sync.generation(),
+                    crate::protocol::LocalWsFrame::SyncStatus {
+                        state: resp.sync_state.clone(),
+                        last_seq: resp.last_seq,
+                        pending_ops: Some(resp.pending_ops),
+                        latest_client_version: None,
+                        min_client_version: None,
+                        update_available: None,
+                        upgrade_required: None,
+                    },
+                );
+                self.push_toast(t(self.prefs.locale).sync_synced, window, cx);
+            }
+            BgEvent::PluginCatalogOk { report } => {
+                let first_id = report.plugins.first().map(|p| p.id.clone());
+                self.plugin_manager.apply_discovery_report(&report);
+                self.sync_plugin_option_inputs(window, cx);
+                if let Some(pid) = self.plugin_manager.selected_plugin_id.clone().or(first_id) {
+                    self.bridge.send(BgCommand::LoadPluginOptions {
+                        plugin_id: pid,
+                    });
+                }
+            }
+            BgEvent::PluginOptionsOk { plugin_id, raw } => {
+                self.plugin_manager.apply_options_json(&plugin_id, &raw);
+                self.sync_plugin_option_inputs(window, cx);
+            }
+            BgEvent::PluginMutated {
+                notice,
+                reload_catalog,
+            } => {
+                self.plugin_manager.saving_options = false;
+                self.push_toast(notice, window, cx);
+                if reload_catalog {
+                    self.bridge.send(BgCommand::LoadPluginCatalog);
+                }
+            }
+            BgEvent::BlockedOpsOk { ops } => {
+                self.blocked_ops = ops;
+            }
             BgEvent::ResolveOk { conn_gen, resolved } => {
                 let id = resolved.id.clone();
-                let fx = self.sync.on_resolve_ok(conn_gen, resolved);
-                self.status_note = SharedString::from(format!("块 {id} 冲突已解决"));
+                let pt = self
+                    .pending_resolve_plaintexts
+                    .remove(&id)
+                    .map(|z| z.as_str().to_string());
+                let fx = self
+                    .sync
+                    .on_resolve_ok_with_plaintext(conn_gen, resolved, pt.clone());
+                if let (Some(text), Some(&lid)) = (pt, self.id_map.get(&id)) {
+                    if let Some(editor) = self.editor_pool.get(lid).cloned() {
+                        editor.update(cx, |state, cx| {
+                            state.set_value(text, window, cx);
+                        });
+                    }
+                }
+                self.push_toast(
+                    t(self.prefs.locale).block_toast_conflict_resolved,
+                    window,
+                    cx,
+                );
                 self.apply_sync_effects(fx, window, cx);
             }
             BgEvent::WsFrame { conn_gen, frame } => {
+                let should_reload_clip = self.active_drawer == ActiveDrawer::Clipboard
+                    && matches!(frame, crate::protocol::LocalWsFrame::ClipChanged { .. });
                 let fx = self.sync.on_ws_frame(conn_gen, frame);
+                self.refresh_pending_offline_grace(false);
                 self.apply_sync_effects(fx, window, cx);
+                if should_reload_clip {
+                    self.bridge.send(BgCommand::LoadClipboard {
+                        before_id: None,
+                        kind: self.clipboard_drawer.filter_kind.clone(),
+                        query: (!self.clipboard_drawer.search_query.is_empty())
+                            .then(|| self.clipboard_drawer.search_query.clone()),
+                        append: false,
+                    });
+                }
             }
             BgEvent::WsDisconnected { conn_gen, reason } => {
                 if conn_gen == self.sync.generation() {
                     self.sync.on_daemon_disconnected();
                     self.connected_port = None;
-                    self.offline_guidance = Some(SharedString::from(format!(
-                        "{reason}。草稿已保留在内存，请启动 `mynote daemon` 后重试。"
-                    )));
-                    self.status_note = SharedString::from("Daemon 断线（草稿尚未保存到本机）");
+                    self.offline_guidance = Some(SharedString::from(reason));
+                    self.status_note = SharedString::from(t(self.prefs.locale).sync_disconnected);
                 }
             }
             BgEvent::BiometricStatus {
@@ -1848,58 +2121,53 @@ impl DaemonWorkbenchView {
                 if self.bridge.vault_panel.auth_in_flight != Some(auth_req_id)
                     || !self.vault.is_locked()
                 {
-                    // Stale callback after lock/reset or already unlocked; record drops & zeroizes.
                     return;
                 }
                 self.bridge.vault_panel.auth_in_flight = None;
                 match result {
                     Ok(record) => match self.vault.unlock_with_pass_key(&record) {
-                        Ok(vault_gen) => {
+                        Ok(_vault_gen) => {
                             self.sync.set_vault_unlocked(true);
                             self.decrypt_all_loaded_locked_blocks(window, cx);
                             self.bridge.vault_panel.open = false;
+                            if self.active_modal == ActiveModal::VaultDialog {
+                                self.active_modal = ActiveModal::None;
+                            }
                             self.bridge.vault_panel.error_message = None;
                             self.bridge.vault_panel.info_message = None;
                             self.clear_vault_passphrase_input(window, cx);
-                            self.status_note = SharedString::from(format!(
-                                "保险库已通过{}（代次 #{vault_gen}）",
-                                self.bridge.vault_panel.availability.unlock_label
-                            ));
+                            self.status_note =
+                                SharedString::from(t(self.prefs.locale).vault_toast_unlocked);
                         }
                         Err(err) if err.code() == ErrorCode::AuthRequired => {
                             self.bridge.send(BgCommand::BiometricUnenroll);
                             self.bridge.vault_panel.enrolled = false;
                             self.bridge.vault_panel.open = true;
+                            self.active_modal = ActiveModal::VaultDialog;
                             self.bridge.vault_panel.info_message = None;
-                            self.bridge.vault_panel.error_message = Some(
-                                "保险库口令已变更，已自动清除失效的指纹凭据，请输入新口令解锁"
-                                    .to_string(),
-                            );
-                            self.status_note =
-                                SharedString::from("指纹解锁凭据已失效，请使用口令解锁");
+                            self.bridge.vault_panel.error_message =
+                                Some("保险库口令已变更，请输入新口令解锁".to_string());
                         }
                         Err(err) => {
                             self.bridge.vault_panel.open = true;
+                            self.active_modal = ActiveModal::VaultDialog;
                             self.bridge.vault_panel.info_message = None;
                             self.bridge.vault_panel.error_message = Some(err.message().to_string());
                         }
                     },
                     Err(err) => {
                         match &err {
-                            BiometricAuthError::CorruptRecord | BiometricAuthError::NotEnrolled => {
+                            crate::vault_biometric::BiometricAuthError::CorruptRecord
+                            | crate::vault_biometric::BiometricAuthError::NotEnrolled => {
                                 self.bridge.send(BgCommand::BiometricUnenroll);
                                 self.bridge.vault_panel.enrolled = false;
                             }
-                            BiometricAuthError::Cancelled
-                            | BiometricAuthError::KeychainAccessDenied(_)
-                            | BiometricAuthError::AuthFailed(_)
-                            | BiometricAuthError::Unavailable(_) => {}
+                            _ => {}
                         }
                         self.bridge.vault_panel.open = true;
+                        self.active_modal = ActiveModal::VaultDialog;
                         self.bridge.vault_panel.info_message = None;
-                        self.bridge.vault_panel.error_message =
-                            Some(format!("{err}，请使用保险库口令解锁"));
-                        self.status_note = SharedString::from(err.to_string());
+                        self.bridge.vault_panel.error_message = Some(err.to_string());
                     }
                 }
             }
@@ -1908,26 +2176,21 @@ impl DaemonWorkbenchView {
                     self.bridge.vault_panel.enrolled = true;
                     self.bridge.vault_panel.error_message = None;
                     self.bridge.vault_panel.info_message =
-                        Some("已启用触控 ID / 系统认证解锁".to_string());
-                    self.status_note = SharedString::from("已启用保险库触控 ID / 系统认证解锁");
+                        Some(t(self.prefs.locale).vault_touch_id_enabled.to_string());
                 }
                 Err(err) => {
                     self.bridge.vault_panel.info_message = None;
                     self.bridge.vault_panel.error_message = Some(err.to_string());
-                    self.status_note = SharedString::from(err.to_string());
                 }
             },
             BgEvent::BiometricUnenrollResult { result } => match result {
                 Ok(()) => {
                     self.bridge.vault_panel.enrolled = false;
-                    self.bridge.vault_panel.info_message =
-                        Some("已关闭触控 ID / 系统认证解锁".to_string());
-                    self.status_note = SharedString::from("已关闭保险库触控 ID 解锁");
+                    self.bridge.vault_panel.info_message = None;
                 }
                 Err(err) => {
                     self.bridge.vault_panel.info_message = None;
                     self.bridge.vault_panel.error_message = Some(err.to_string());
-                    self.status_note = SharedString::from(err.to_string());
                 }
             },
             BgEvent::StatusNotice(msg) => {
@@ -1938,17 +2201,17 @@ impl DaemonWorkbenchView {
 
     fn apply_sync_effects(
         &mut self,
-        effects: Vec<SyncEffect>,
+        effects: Vec<crate::sync_engine::SyncEffect>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        use crate::sync_engine::SyncEffect;
         for effect in effects {
             match effect {
                 SyncEffect::UpdateCleanEditor { block_id, content } => {
                     if let Some(&lid) = self.id_map.get(&block_id) {
                         if let Some(editor) = self.editor_pool.get(lid).cloned() {
                             editor.update(cx, |state, cx| {
-                                // Clean block updated by remote peer: update text and reset old undo stack.
                                 state.set_value(content, window, cx);
                             });
                         }
@@ -1975,9 +2238,8 @@ impl DaemonWorkbenchView {
                 SyncEffect::VaultHeaderUpdated { header } => {
                     self.vault.update_vault_header(header);
                 }
-                SyncEffect::ConflictDetected { block_id } => {
-                    self.status_note =
-                        SharedString::from(format!("检测到并发冲突：{block_id}（已暂停自动提交）"));
+                SyncEffect::ConflictDetected { block_id: _ } => {
+                    self.status_note = SharedString::from(t(self.prefs.locale).conflict_title);
                 }
                 SyncEffect::FetchBlockSnapshot { block_id: _ } => {
                     if let Some(buf_id) = self.sync.active_buffer_id().map(ToOwned::to_owned) {
@@ -2001,27 +2263,43 @@ impl DaemonWorkbenchView {
                     self.dispatch_save_for_block(&block_id);
                 }
                 SyncEffect::AlertBanner { code, message } => {
+                    if code == "CLIENT_UPGRADE_REQUIRED" {
+                        self.sync.mark_upgrade_required(None);
+                    }
                     self.alert_banner = Some(SharedString::from(format!("[{code}] {message}")));
                 }
             }
         }
+        if self.find_bar.open && !self.find_bar.query.is_empty() {
+            self.recompute_find_matches();
+        }
     }
 
     pub fn retry_connect(&mut self, cx: &mut Context<Self>) {
+        self.note_activity();
         let (new_gen, _fx) = self.sync.on_daemon_reconnected();
         self.offline_guidance = None;
-        self.status_note = SharedString::from(format!("正在重连 Daemon（代次 #{}）...", new_gen.0));
-        self.bridge
-            .send(BgCommand::ConnectAndBootstrap { conn_gen: new_gen });
+        self.fresh_onboarding = false;
+        self.bridge.send(BgCommand::ConnectAndBootstrap {
+            conn_gen: new_gen,
+            try_autostart: self.autostart_daemon,
+        });
         self.bridge.send(BgCommand::BiometricProbe);
+        self.bridge.send(BgCommand::LoadPluginCatalog);
         cx.notify();
     }
 
     pub fn switch_buffer(&mut self, buffer_id: String, cx: &mut Context<Self>) {
+        self.note_activity();
         self.flush_dirty_blocks();
         let (conn_gen, req_seq) = self.sync.begin_buffer_load(buffer_id.clone());
         self.editor_pool.clear();
         self.focused_block_id = None;
+        self.overflow_menu_block_id = None;
+        self.sidebar_menu_buffer_id = None;
+        self.overflow_anchor_bounds.borrow_mut().clear();
+        self.pending_scroll_reset_buffer_id = Some(buffer_id.clone());
+        self.scroll_handle.set_offset(point(px(0.0), px(0.0)));
         self.bridge.send(BgCommand::LoadBuffer {
             conn_gen,
             buffer_id,
@@ -2031,13 +2309,48 @@ impl DaemonWorkbenchView {
     }
 
     pub fn create_new_block(&mut self, cx: &mut Context<Self>) {
+        let after_id = self.focused_block_id.clone();
+        self.create_new_block_after(after_id, cx);
+    }
+
+    pub fn create_new_block_after(&mut self, after_id: Option<String>, cx: &mut Context<Self>) {
+        self.note_activity();
+        self.overflow_menu_block_id = None;
+        self.sidebar_menu_buffer_id = None;
         if let Some(buf_id) = self.sync.active_buffer_id().map(ToOwned::to_owned) {
-            self.bridge.send(BgCommand::CreateBlock { buffer_id: buf_id });
+            self.bridge.send(BgCommand::CreateBlock {
+                buffer_id: buf_id,
+                lang: "markdown".to_string(),
+                after_id,
+                focus_after: true,
+            });
+            cx.notify();
+        }
+    }
+
+    pub fn blur_focused_block(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut changed = false;
+        if let Some(prev_id) = self.focused_block_id.take() {
+            if self.pending_debounces.remove(&prev_id).is_some() {
+                self.dispatch_save_for_block(&prev_id);
+            }
+            changed = true;
+        }
+        if self.overflow_menu_block_id.take().is_some() {
+            self.overflow_menu_open_scroll_y = None;
+            changed = true;
+        }
+        if self.sidebar_menu_buffer_id.take().is_some() {
+            changed = true;
+        }
+        if changed {
+            self.focus_handle.focus(window, cx);
             cx.notify();
         }
     }
 
     pub fn flush_dirty_blocks(&mut self) {
+        self.pending_debounces.clear();
         let vault_unlocked = !self.vault.is_locked();
         let ids: Vec<String> = self
             .sync
@@ -2051,42 +2364,87 @@ impl DaemonWorkbenchView {
         }
     }
 
+    fn dismiss_menus(&mut self) -> bool {
+        let mut changed = false;
+        if self.overflow_menu_block_id.take().is_some() {
+            self.overflow_menu_open_scroll_y = None;
+            changed = true;
+        }
+        if self.sidebar_menu_buffer_id.take().is_some() {
+            changed = true;
+        }
+        changed
+    }
+
+    fn effective_view_mode(&self, entry: &BlockSyncEntry) -> BlockViewMode {
+        if !supports_rich_view_mode(&entry.confirmed.lang) {
+            return BlockViewMode::Source;
+        }
+        *self
+            .view_modes
+            .get(&entry.confirmed.id)
+            .unwrap_or(&BlockViewMode::Source)
+    }
+
     pub fn focus_block(
         &mut self,
         block_id: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Option<Entity<EditorState>> {
+    ) -> Option<Entity<gpui_kit::component::input::EditorState>> {
+        self.note_activity();
+        let dismissed = self.dismiss_menus();
+        // Flush previously focused dirty block on blur.
+        if let Some(prev_id) = self.focused_block_id.clone() {
+            if prev_id != block_id && self.pending_debounces.remove(&prev_id).is_some() {
+                self.dispatch_save_for_block(&prev_id);
+            }
+        }
         let (lang, draft_text) = {
-            let entry = self.sync.block(block_id)?;
-            // Locked Tier 2 blocks remain strictly read-only until Vault is unlocked.
+            let Some(entry) = self.sync.block(block_id) else {
+                if dismissed {
+                    cx.notify();
+                }
+                return None;
+            };
             if entry.is_locked() && self.vault.is_locked() {
+                if dismissed {
+                    cx.notify();
+                }
                 return None;
             }
             (leak_or_static_lang(&entry.confirmed.lang), entry.draft_text.clone())
         };
+        self.last_draft_lens
+            .insert(block_id.to_string(), draft_text.chars().count());
         let lid = self.local_id_for(block_id);
         let record = BlockRecord::new(lid, lang, draft_text, BlockViewMode::Source);
         let view_entity = cx.entity().clone();
         let blk_id_owned = block_id.to_string();
 
-        let editor = self.editor_pool.ensure_editor(
+        let editor = self.editor_pool.ensure_editor_with_placeholder(
             &record,
+            block_editor_placeholder(self.prefs.locale),
             window,
             cx,
-            |editor_entity: &Entity<EditorState>, app: &mut App| -> Subscription {
+            |editor_entity: &Entity<gpui_kit::component::input::EditorState>,
+             app: &mut App|
+             -> Subscription {
                 let target_id = blk_id_owned.clone();
                 let weak_view = view_entity.downgrade();
                 app.subscribe(editor_entity, move |editor, event: &InputEvent, app| {
                     if matches!(event, InputEvent::Change) {
                         if editor.read(app).is_composing() {
+                            let _ = weak_view.update(app, |view, cx| {
+                                view.pending_scroll_caret_into_view = true;
+                                cx.notify();
+                            });
                             return;
                         }
                         let new_text = editor.read(app).value().to_string();
                         let _ = weak_view.update(app, |view, cx| {
-                            if view.sync.on_local_edit(&target_id, new_text) {
-                                view.dispatch_save_for_block(&target_id);
-                            }
+                            view.note_activity();
+                            view.on_editor_text_changed(&target_id, new_text);
                             cx.notify();
                         });
                     }
@@ -2094,23 +2452,80 @@ impl DaemonWorkbenchView {
             },
         );
 
+        // Enforce capacity-16 LRU eviction without dropping dirty/focused editors.
+        let flush_ids: std::cell::RefCell<Vec<String>> = std::cell::RefCell::new(Vec::new());
+        {
+            let reverse_map = &self.reverse_id_map;
+            let sync_ref = &self.sync;
+            self.editor_pool.evict_lru_with(Some(lid), cx, |cand_lid, _| {
+                if let Some(bid) = reverse_map.get(&cand_lid) {
+                    if sync_ref.block(bid).is_some_and(|e| e.is_dirty()) {
+                        flush_ids.borrow_mut().push(bid.clone());
+                        return true;
+                    }
+                }
+                false
+            });
+        }
+        for bid in flush_ids.into_inner() {
+            self.dispatch_save_for_block(&bid);
+        }
+
         self.focused_block_id = Some(block_id.to_string());
         editor.update(cx, |state, cx| state.focus(window, cx));
         cx.notify();
         Some(editor)
     }
 
+    fn on_editor_text_changed(&mut self, block_id: &str, new_text: String) {
+        self.pending_scroll_caret_into_view = true;
+        let new_chars = new_text.chars().count();
+        let prev_chars = self.last_draft_lens.insert(block_id.to_string(), new_chars).unwrap_or(0);
+        let delta = new_chars.abs_diff(prev_chars);
+        let byte_len = new_text.len();
+
+        let is_tier1 = self
+            .sync
+            .block(block_id)
+            .is_some_and(|b| !b.is_locked());
+        if is_tier1
+            && delta >= 10
+            && !self.dismissed_secret_blocks.contains(block_id)
+            && detect_secret_pattern_fast(&new_text).is_some()
+        {
+            self.secret_nudge_block_id = Some(block_id.to_string());
+        }
+
+        if self.sync.on_local_edit(block_id, new_text) {
+            let delay_ms = if byte_len > LARGE_BLOCK_BYTES {
+                DEBOUNCE_LARGE_MS
+            } else if delta >= 12 {
+                DEBOUNCE_PASTE_MS
+            } else {
+                DEBOUNCE_NORMAL_MS
+            };
+            self.pending_debounces.insert(
+                block_id.to_string(),
+                Instant::now() + Duration::from_millis(delay_ms),
+            );
+        }
+    }
+
     fn resolve_conflict_merge(&mut self, block_id: &str, merged: String, cx: &mut Context<Self>) {
+        self.note_activity();
         if let Some(entry) = self.sync.block(block_id).cloned() {
             let request = if entry.is_locked() {
                 match self
                     .vault
                     .seal_resolve_tier2_fork(block_id, entry.confirmed.head_op_ids.clone(), &merged)
                 {
-                    Ok(req) => req,
+                    Ok(req) => {
+                        self.pending_resolve_plaintexts
+                            .insert(block_id.to_string(), Zeroizing::new(merged));
+                        req
+                    }
                     Err(err) => {
-                        self.status_note =
-                            SharedString::from(format!("受保护块冲突封包失败：{}", err.message()));
+                        self.status_note = SharedString::from(err.message().to_string());
                         cx.notify();
                         return;
                     }
@@ -2135,874 +2550,6240 @@ impl DaemonWorkbenchView {
         }
     }
 
-    fn render_cards(
-        &mut self,
-        range: std::ops::Range<usize>,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Vec<gpui_kit::AnyElement> {
-        let ordered_ids: Vec<String> = self
+    fn recompute_find_matches(&mut self) {
+        let locked_vault = self.vault.is_locked();
+        let pairs: Vec<(String, String)> = self
+            .sync
+            .ordered_blocks()
+            .into_iter()
+            .filter(|e| !(e.is_locked() && locked_vault))
+            .map(|e| (e.confirmed.id.clone(), e.draft_text.clone()))
+            .collect();
+        self.find_bar
+            .recompute(pairs.iter().map(|(id, t)| (id.as_str(), t.as_str())));
+    }
+
+    fn jump_find_match(&mut self, forward: bool, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.find_bar.matches.is_empty() {
+            self.recompute_find_matches();
+        }
+        let target = if forward {
+            self.find_bar.step_next().cloned()
+        } else {
+            self.find_bar.step_prev().cloned()
+        };
+        if let Some(m) = target {
+            // If the hit block is in pure Preview mode, switch to Split so the match is visible
+            // without losing the preview context, while NEVER stealing focus away from find_input.
+            if self.view_modes.get(&m.block_id).copied() == Some(BlockViewMode::Preview) {
+                self.view_modes.insert(m.block_id.clone(), BlockViewMode::Split);
+            }
+            self.scroll_to_block(&m.block_id);
+            if let Some(&lid) = self.id_map.get(&m.block_id) {
+                if let Some(editor) = self.editor_pool.get(lid).cloned() {
+                    editor.update(cx, |state, cx| {
+                        state.set_selections(vec![(m.byte_start..m.byte_end, false)], cx);
+                    });
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    fn replace_all_find_matches(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.find_bar.query.is_empty() {
+            return;
+        }
+        let query = self.find_bar.query.clone();
+        let rep = self.find_bar.replace_text.clone();
+        let case_sensitive = self.find_bar.case_sensitive;
+        let locked_vault = self.vault.is_locked();
+        let candidates: Vec<(String, String)> = self
+            .sync
+            .ordered_blocks()
+            .into_iter()
+            .filter(|e| !(e.is_locked() && locked_vault))
+            .map(|e| (e.confirmed.id.clone(), e.draft_text.clone()))
+            .collect();
+
+        let mut total_replaced = 0usize;
+        for (bid, text) in candidates {
+            let (new_text, count) = replace_occurrences(&text, &query, &rep, case_sensitive);
+            if count > 0 {
+                total_replaced += count;
+                if self.sync.on_local_edit(&bid, new_text.clone()) {
+                    if let Some(&lid) = self.id_map.get(&bid) {
+                        if let Some(editor) = self.editor_pool.get(lid).cloned() {
+                            editor.update(cx, |state, cx| {
+                                state.set_value(new_text, window, cx);
+                            });
+                        }
+                    }
+                    self.dispatch_save_for_block(&bid);
+                }
+            }
+        }
+        self.recompute_find_matches();
+        self.push_toast(
+            format_count(t(self.prefs.locale).find_toast_replaced, total_replaced),
+            window,
+            cx,
+        );
+        cx.notify();
+    }
+
+    fn lock_block_by_id(&mut self, block_id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(entry) = self.sync.block(block_id).cloned() else {
+            return;
+        };
+        if entry.is_locked() {
+            return;
+        }
+        if !self.vault.has_vault_header() || self.vault.is_locked() {
+            self.open_vault_panel(window, cx);
+            return;
+        }
+        match self.vault.seal_lock_tier1_block(
+            block_id,
+            entry.confirmed.head_op_ids.clone(),
+            &entry.draft_text,
+            None,
+        ) {
+            Ok(req) => {
+                self.dismissed_secret_blocks.insert(block_id.to_string());
+                if self.secret_nudge_block_id.as_deref() == Some(block_id) {
+                    self.secret_nudge_block_id = None;
+                }
+                self.bridge.send(BgCommand::LockBlock {
+                    block_id: block_id.to_string(),
+                    request: req,
+                });
+            }
+            Err(err) => self.push_toast(err.message().to_string(), window, cx),
+        }
+    }
+
+    fn unlock_block_to_tier1(&mut self, block_id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(entry) = self.sync.block(block_id).cloned() else {
+            return;
+        };
+        if !entry.is_locked() {
+            return;
+        }
+        if self.vault.is_locked() {
+            self.open_vault_panel(window, cx);
+            return;
+        }
+        let req = UnlockBlockRequest {
+            expected_heads: entry.confirmed.head_op_ids.clone(),
+            content: entry.draft_text,
+            lang: Some(entry.confirmed.lang),
+            shred_old_key: false,
+        };
+        self.bridge.send(BgCommand::UnlockBlock {
+            block_id: block_id.to_string(),
+            request: req,
+        });
+    }
+
+    fn focus_adjacent_block(&mut self, dir: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let ordered: Vec<String> = self
             .sync
             .ordered_blocks()
             .into_iter()
             .map(|e| e.confirmed.id.clone())
             .collect();
+        if ordered.is_empty() {
+            return;
+        }
+        let target_idx = match self
+            .focused_block_id
+            .as_deref()
+            .and_then(|id| ordered.iter().position(|x| x == id))
+        {
+            Some(cur) => {
+                let next = (cur as isize + dir).clamp(0, (ordered.len() - 1) as isize) as usize;
+                next
+            }
+            None => 0,
+        };
+        let target_id = ordered[target_idx].clone();
+        self.scroll_to_block(&target_id);
+        let _ = self.focus_block(&target_id, window, cx);
+    }
+
+    fn move_block_relative(&mut self, block_id: &str, dir: isize) {
+        let ordered: Vec<String> = self
+            .sync
+            .ordered_blocks()
+            .into_iter()
+            .map(|e| e.confirmed.id.clone())
+            .collect();
+        let Some(idx) = ordered.iter().position(|id| id == block_id) else {
+            return;
+        };
+        if dir < 0 && idx > 0 {
+            let before_id = Some(ordered[idx - 1].clone());
+            self.bridge.send(BgCommand::MoveBlock {
+                block_id: block_id.to_string(),
+                after_id: None,
+                before_id,
+            });
+        } else if dir > 0 && idx + 1 < ordered.len() {
+            let after_id = Some(ordered[idx + 1].clone());
+            self.bridge.send(BgCommand::MoveBlock {
+                block_id: block_id.to_string(),
+                after_id,
+                before_id: None,
+            });
+        }
+    }
+
+    fn open_command_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.note_activity();
+        self.overflow_menu_block_id = None;
+        self.sidebar_menu_buffer_id = None;
+        let focused_entry = self
+            .focused_block_id
+            .as_deref()
+            .and_then(|id| self.sync.block(id));
+        let focused_lang = focused_entry.map(|e| e.confirmed.lang.as_str());
+        let focused_locked = focused_entry.is_some_and(|e| e.is_locked());
+        self.command_palette.entries = build_command_palette_entries(
+            self.prefs.locale,
+            focused_lang,
+            focused_locked,
+            !self.vault.is_locked(),
+            &self.plugin_manager.catalog,
+        );
+        self.command_palette.query.clear();
+        self.command_palette.selected_index = 0;
+        self.command_palette.clamp_selection();
+        self.cmd_palette_input
+            .update(cx, |state, cx| {
+                state.set_value("", window, cx);
+                state.focus(window, cx);
+            });
+        self.active_modal = ActiveModal::CommandPalette;
+        cx.notify();
+    }
+
+    fn open_buffer_switcher(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.note_activity();
+        self.overflow_menu_block_id = None;
+        self.sidebar_menu_buffer_id = None;
+        self.buffer_switcher.query.clear();
+        let active_id = self.sync.active_buffer_id().map(str::to_string);
+        let ranked = self.buffer_switcher.rank_buffers(self.sync.buffers());
+        self.buffer_switcher.selected_index = active_id
+            .as_deref()
+            .and_then(|aid| ranked.iter().position(|(_, b)| b.id == aid))
+            .unwrap_or(0);
+        self.buffer_switcher_input
+            .update(cx, |state, cx| {
+                state.set_value("", window, cx);
+                state.focus(window, cx);
+            });
+        self.active_modal = ActiveModal::BufferSwitcher;
+        cx.notify();
+    }
+
+    fn restore_editor_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(bid) = self.focused_block_id.clone() {
+            if let Some(&lid) = self.id_map.get(&bid) {
+                if let Some(ed) = self.editor_pool.get(lid).cloned() {
+                    ed.update(cx, |st, cx| st.focus(window, cx));
+                    return;
+                }
+            }
+        }
+        self.focus_handle.focus(window, cx);
+    }
+
+    fn sync_plugin_option_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.plugin_option_inputs.clear();
+        self.plugin_secret_inputs.clear();
+        let Some(item) = self.plugin_manager.selected_plugin().cloned() else {
+            return;
+        };
+        let is_zh = self.prefs.locale == Locale::ZhCn;
+        for opt in &item.options {
+            match opt.kind {
+                crate::workbench_panels::PluginOptionKind::String
+                | crate::workbench_panels::PluginOptionKind::Number => {
+                    let initial = self
+                        .plugin_manager
+                        .draft_values
+                        .get(&opt.key)
+                        .or_else(|| item.effective_values.get(&opt.key))
+                        .or(opt.default_value.as_ref())
+                        .map(|v| match v {
+                            serde_json::Value::String(s) => s.clone(),
+                            serde_json::Value::Null => String::new(),
+                            other => other.to_string(),
+                        })
+                        .unwrap_or_default();
+                    let placeholder = opt
+                        .description
+                        .clone()
+                        .unwrap_or_else(|| opt.label.clone());
+                    let inp = cx.new(|cx| {
+                        let mut st = InputState::new(window, cx).placeholder(placeholder);
+                        if !initial.is_empty() {
+                            st.set_value(initial, window, cx);
+                        }
+                        st
+                    });
+                    self.plugin_option_inputs.insert(opt.key.clone(), inp);
+                }
+                crate::workbench_panels::PluginOptionKind::Secret => {
+                    let placeholder = if is_zh {
+                        "输入新密钥（仅写入系统凭据库）"
+                    } else {
+                        "Enter new secret (stored in OS keychain)"
+                    };
+                    let inp = cx.new(|cx| {
+                        InputState::new(window, cx)
+                            .masked(true)
+                            .placeholder(placeholder)
+                    });
+                    self.plugin_secret_inputs.insert(opt.key.clone(), inp);
+                }
+                crate::workbench_panels::PluginOptionKind::Boolean => {}
+            }
+        }
+    }
+
+    fn execute_command_palette_action(
+        &mut self,
+        act: CommandPaletteAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.active_modal = ActiveModal::None;
+        match act {
+            CommandPaletteAction::NewBlock => self.create_new_block(cx),
+            CommandPaletteAction::NewBuffer => self.open_new_buffer_modal(window, cx),
+            CommandPaletteAction::OpenBufferSwitcher => self.open_buffer_switcher(window, cx),
+            CommandPaletteAction::ToggleFindBar => self.toggle_find_bar_action(window, cx),
+            CommandPaletteAction::ToggleSidebar => {
+                self.sidebar_open = !self.sidebar_open;
+                self.prefs.sidebar_collapsed = !self.sidebar_open;
+                self.prefs.save();
+            }
+            CommandPaletteAction::ToggleClipboard => self.open_drawer(ActiveDrawer::Clipboard, cx),
+            CommandPaletteAction::OpenHistory => self.open_drawer(ActiveDrawer::History, cx),
+            CommandPaletteAction::OpenTrash => self.open_drawer(ActiveDrawer::Trash, cx),
+            CommandPaletteAction::OpenDevices => self.open_drawer(ActiveDrawer::DevicesAndSpace, cx),
+            CommandPaletteAction::OpenPlugins => self.open_plugins_modal(cx),
+            CommandPaletteAction::OpenShortcuts => {
+                self.active_modal = ActiveModal::Shortcuts;
+            }
+            CommandPaletteAction::ToggleVault => {
+                if !self.vault.is_locked() {
+                    let _ = self.hide_or_lock_atomic(window, cx);
+                } else {
+                    self.open_vault_panel(window, cx);
+                }
+            }
+            CommandPaletteAction::FormatFocusedBlock => {
+                if let Some(bid) = self.focused_block_id.clone() {
+                    self.format_any_block_in_memory(&bid, window, cx);
+                }
+            }
+            CommandPaletteAction::CopyFocusedBlock => {
+                if let Some(bid) = self.focused_block_id.clone() {
+                    if let Some(entry) = self.sync.block(&bid) {
+                        if !(entry.is_locked() && self.vault.is_locked()) {
+                            cx.write_to_clipboard(ClipboardItem::new_string(entry.draft_text.clone()));
+                            self.push_toast(t(self.prefs.locale).block_toast_copied, window, cx);
+                        }
+                    }
+                }
+            }
+            CommandPaletteAction::CycleViewMode => {
+                if let Some(bid) = self.focused_block_id.clone() {
+                    let cur = *self.view_modes.get(&bid).unwrap_or(&BlockViewMode::Source);
+                    self.view_modes.insert(bid, cur.next());
+                }
+            }
+            CommandPaletteAction::OpenLanguagePicker => {
+                if let Some(bid) = self.focused_block_id.clone() {
+                    self.active_modal = ActiveModal::LanguagePicker { block_id: bid };
+                }
+            }
+            CommandPaletteAction::TriggerSyncNow => {
+                self.bridge.send(BgCommand::SyncNow);
+            }
+            CommandPaletteAction::SwitchTheme(pref) => {
+                self.apply_theme_pref(pref, window, cx);
+            }
+            CommandPaletteAction::ToggleLocale => {
+                let next = match self.prefs.locale {
+                    Locale::ZhCn => Locale::En,
+                    Locale::En => Locale::ZhCn,
+                };
+                self.apply_locale_pref(next, window, cx);
+            }
+            CommandPaletteAction::ToggleVimMode => {
+                let next = !self.prefs.vim_enabled;
+                self.prefs.vim_enabled = next;
+                self.prefs.save();
+                self.vim.set_enabled(next);
+            }
+            CommandPaletteAction::InvokePlugin {
+                plugin_id,
+                slot,
+                action_id,
+                requires_vault,
+            } => {
+                let target_bid = self
+                    .focused_block_id
+                    .clone()
+                    .or_else(|| self.sync.ordered_blocks().first().map(|e| e.confirmed.id.clone()));
+                if let Some(bid) = target_bid {
+                    self.invoke_plugin_for_block(&bid, &plugin_id, slot, &action_id, requires_vault, window, cx);
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn invoke_plugin_for_block(
+        &mut self,
+        block_id: &str,
+        plugin_id: &str,
+        slot: PluginSlot,
+        action_id: &str,
+        _requires_vault: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(entry) = self.sync.block(block_id).cloned() else {
+            return;
+        };
+        if entry.is_locked() {
+            if self.vault.is_locked() {
+                self.open_vault_panel(window, cx);
+                return;
+            }
+            let _ = self.run_tier2_plugin_on_block(block_id, plugin_id, slot, action_id, cx);
+        } else {
+            self.bridge.send(BgCommand::InvokeTier1Plugin {
+                plugin_id: plugin_id.to_string(),
+                block_id: block_id.to_string(),
+                slot,
+                action: action_id.to_string(),
+                content: entry.draft_text,
+                lang: entry.confirmed.lang,
+                expected_heads: entry.confirmed.head_op_ids,
+            });
+        }
+    }
+
+    fn apply_theme_pref(&mut self, pref: ThemePreference, window: &mut Window, cx: &mut Context<Self>) {
+        self.prefs.theme = pref;
+        self.prefs.save();
+        apply_editorial_theme(pref, Some(window), cx);
+        cx.notify();
+    }
+
+    fn apply_locale_pref(&mut self, locale: Locale, window: &mut Window, cx: &mut Context<Self>) {
+        self.prefs.locale = locale;
+        self.prefs.save();
+        self.clipboard_drawer.locale = locale;
+        self.history_panel.locale = locale;
+        self.trash_panel.locale = locale;
+        self.devices_panel.locale = locale;
+        self.plugin_manager.locale = locale;
+        let s = t(locale);
+        self.bridge
+            .vault_passphrase_input
+            .update(cx, |st, cx| st.set_placeholder(s.vault_pass_placeholder, window, cx));
+        self.cmd_palette_input
+            .update(cx, |st, cx| st.set_placeholder(s.cmd_filter_placeholder, window, cx));
+        self.buffer_switcher_input
+            .update(cx, |st, cx| st.set_placeholder(s.sidebar_filter_placeholder, window, cx));
+        self.buffer_name_input
+            .update(cx, |st, cx| st.set_placeholder(s.sidebar_new_placeholder, window, cx));
+        self.find_input
+            .update(cx, |st, cx| st.set_placeholder(s.find_placeholder, window, cx));
+        self.replace_input
+            .update(cx, |st, cx| st.set_placeholder(s.find_replace_placeholder, window, cx));
+        self.clip_search_input
+            .update(cx, |st, cx| st.set_placeholder(s.clip_search_placeholder, window, cx));
+        self.vault_new_pass_input
+            .update(cx, |st, cx| st.set_placeholder(s.vault_new_pass_label, window, cx));
+        self.vault_confirm_pass_input
+            .update(cx, |st, cx| st.set_placeholder(s.vault_confirm_pass_label, window, cx));
+        self.vault_recovery_input
+            .update(cx, |st, cx| st.set_placeholder(s.vault_words_placeholder, window, cx));
+        self.device_invite_input
+            .update(cx, |st, cx| st.set_placeholder(s.onboard_invite_placeholder, window, cx));
+        self.device_name_input
+            .update(cx, |st, cx| st.set_placeholder(s.devices_name_placeholder, window, cx));
+        self.device_pairing_input
+            .update(cx, |st, cx| st.set_placeholder(s.onboard_pair_placeholder, window, cx));
+        self.device_locator_input
+            .update(cx, |st, cx| st.set_placeholder(s.onboard_locator_placeholder, window, cx));
+        self.device_recovery_input
+            .update(cx, |st, cx| st.set_placeholder(s.onboard_words_placeholder, window, cx));
+        self.plugin_search_input.update(cx, |st, cx| {
+            st.set_placeholder(
+                if locale == Locale::ZhCn {
+                    "筛选插件名称、ID 或说明..."
+                } else {
+                    "Filter plugins by name, ID, or description..."
+                },
+                window,
+                cx,
+            )
+        });
+        self.editor_pool
+            .set_all_placeholders(block_editor_placeholder(locale), window, cx);
+        cx.notify();
+    }
+
+    fn toggle_find_bar_action(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.overflow_menu_block_id = None;
+        self.sidebar_menu_buffer_id = None;
+        if !self.find_bar.open {
+            self.find_bar.open = true;
+            self.recompute_find_matches();
+        }
+        self.find_input.update(cx, |state, cx| {
+            state.focus(window, cx);
+            let len = state.value().len();
+            if len > 0 {
+                state.set_selections(vec![(0..len, false)], cx);
+            }
+        });
+        cx.notify();
+    }
+
+    fn open_new_buffer_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.overflow_menu_block_id = None;
+        self.sidebar_menu_buffer_id = None;
+        self.buffer_name_input.update(cx, |state, cx| {
+            state.set_value("", window, cx);
+            state.focus(window, cx);
+        });
+        self.active_modal = ActiveModal::NewBuffer;
+        cx.notify();
+    }
+
+    fn submit_buffer_name_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let val = self.buffer_name_input.read(cx).value().trim().to_string();
+        if val.is_empty() {
+            return;
+        }
+        match &self.active_modal {
+            ActiveModal::NewBuffer => {
+                self.bridge.send(BgCommand::CreateBuffer { name: val });
+            }
+            ActiveModal::RenameBuffer { buffer_id, .. } => {
+                self.bridge.send(BgCommand::PatchBuffer {
+                    buffer_id: buffer_id.clone(),
+                    request: PatchBufferRequest {
+                        name: Some(val),
+                        before_id: None,
+                        after_id: None,
+                    },
+                });
+            }
+            _ => {}
+        }
+        self.active_modal = ActiveModal::None;
+        let _ = window;
+        cx.notify();
+    }
+
+    fn open_plugins_modal(&mut self, cx: &mut Context<Self>) {
+        self.overflow_menu_block_id = None;
+        self.sidebar_menu_buffer_id = None;
+        self.active_modal = ActiveModal::PluginsManager;
+        self.bridge.send(BgCommand::LoadPluginCatalog);
+        cx.notify();
+    }
+
+    fn handle_dismiss_top_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.note_activity();
+        // 9-layer Escape dismissal stack:
+        // 1) Vim Visual/Insert -> Normal
+        if self.vim.enabled && !matches!(self.vim.mode, VimMode::Normal) {
+            self.vim.mode = VimMode::Normal;
+            cx.notify();
+            return;
+        }
+        // 2) Inline block overflow menu & sidebar buffer menu
+        if self.overflow_menu_block_id.take().is_some()
+            || self.sidebar_menu_buffer_id.take().is_some()
+        {
+            cx.notify();
+            return;
+        }
+        // 3) Clipboard image lightbox
+        if self.clipboard_drawer.lightbox_clip_id.take().is_some() {
+            self.clipboard_drawer.lightbox_loading = false;
+            self.clipboard_drawer.lightbox_error = None;
+            cx.notify();
+            return;
+        }
+        // 4) Trash / Device pending confirmations
+        if self.trash_panel.pending_confirm.take().is_some()
+            || self.devices_panel.pending_confirm.take().is_some()
+        {
+            cx.notify();
+            return;
+        }
+        // 5) Active modal (CommandPalette, BufferSwitcher, Shortcuts, Plugins, Vault, Appearance, etc.)
+        if self.active_modal != ActiveModal::None {
+            if self.active_modal == ActiveModal::VaultDialog {
+                self.close_vault_panel(window, cx);
+            } else {
+                self.active_modal = ActiveModal::None;
+            }
+            if let Some(bid) = self.focused_block_id.clone() {
+                if let Some(&lid) = self.id_map.get(&bid) {
+                    if let Some(ed) = self.editor_pool.get(lid).cloned() {
+                        ed.update(cx, |st, cx| st.focus(window, cx));
+                    }
+                }
+            } else {
+                self.focus_handle.focus(window, cx);
+            }
+            cx.notify();
+            return;
+        }
+        // 6) Vault inline panel fallback
+        if self.bridge.vault_panel.open {
+            self.close_vault_panel(window, cx);
+            return;
+        }
+        // 7) Find bar
+        if self.find_bar.open {
+            self.find_bar.open = false;
+            self.restore_editor_focus(window, cx);
+            cx.notify();
+            return;
+        }
+        // 8) Active right drawer
+        if self.active_drawer != ActiveDrawer::None {
+            self.active_drawer = ActiveDrawer::None;
+            cx.notify();
+            return;
+        }
+        // 9) Clear block focus
+        if self.focused_block_id.take().is_some() {
+            self.focus_handle.focus(window, cx);
+            cx.notify();
+        }
+    }
+
+    fn handle_root_key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.note_activity();
+        let ks = &event.keystroke;
+        let key = ks.key.as_str();
+        let m = &ks.modifiers;
+
+        // Command palette arrow / Enter navigation (auto-skipping disabled items)
+        if self.active_modal == ActiveModal::CommandPalette {
+            if key == "down" {
+                self.command_palette.step_selection(1);
+                cx.stop_propagation();
+                cx.notify();
+                return;
+            } else if key == "up" {
+                self.command_palette.step_selection(-1);
+                cx.stop_propagation();
+                cx.notify();
+                return;
+            }
+        }
+
+        // Buffer switcher navigation + Alt+Up/Down reorder + F2 rename + keyboard-selectable create row
+        if self.active_modal == ActiveModal::BufferSwitcher {
+            let buffers = self.sync.buffers();
+            let ranked = self.buffer_switcher.rank_buffers(buffers);
+            let q_trimmed = self.buffer_switcher.query.trim();
+            let has_create = !q_trimmed.is_empty()
+                && !buffers.iter().any(|b| b.name.eq_ignore_ascii_case(q_trimmed));
+            let total_rows = ranked.len() + usize::from(has_create);
+            if m.alt && (key == "up" || key == "down") && q_trimmed.is_empty() {
+                if let Some((_, buf)) = ranked.get(self.buffer_switcher.selected_index) {
+                    let dir = if key == "up" { -1 } else { 1 };
+                    let bid = buf.id.clone();
+                    if let Some(ix) = buffers.iter().position(|b| b.id == bid) {
+                        let req = if dir < 0 && ix > 0 {
+                            Some(PatchBufferRequest {
+                                name: None,
+                                before_id: Some(buffers[ix - 1].id.clone()),
+                                after_id: None,
+                            })
+                        } else if dir > 0 && ix + 1 < buffers.len() {
+                            Some(PatchBufferRequest {
+                                name: None,
+                                before_id: None,
+                                after_id: Some(buffers[ix + 1].id.clone()),
+                            })
+                        } else {
+                            None
+                        };
+                        if let Some(request) = req {
+                            self.buffer_switcher.selected_index =
+                                (self.buffer_switcher.selected_index as isize + dir)
+                                    .clamp(0, (ranked.len().saturating_sub(1)) as isize)
+                                    as usize;
+                            self.bridge.send(BgCommand::PatchBuffer {
+                                buffer_id: bid,
+                                request,
+                            });
+                            cx.stop_propagation();
+                            cx.notify();
+                            return;
+                        }
+                    }
+                }
+            } else if key == "down" && total_rows > 0 {
+                self.buffer_switcher.selected_index =
+                    (self.buffer_switcher.selected_index + 1) % total_rows;
+                cx.stop_propagation();
+                cx.notify();
+                return;
+            } else if key == "up" && total_rows > 0 {
+                self.buffer_switcher.selected_index = if self.buffer_switcher.selected_index == 0 {
+                    total_rows - 1
+                } else {
+                    self.buffer_switcher.selected_index - 1
+                };
+                cx.stop_propagation();
+                cx.notify();
+                return;
+            } else if key == "f2" {
+                if let Some((_, buf)) = ranked.get(self.buffer_switcher.selected_index) {
+                    let bid = buf.id.clone();
+                    let bname = buf.name.clone();
+                    self.buffer_name_input.update(cx, |state, cx| {
+                        state.set_value(bname.clone(), window, cx);
+                        state.focus(window, cx);
+                    });
+                    self.active_modal = ActiveModal::RenameBuffer {
+                        buffer_id: bid,
+                        current_name: bname,
+                    };
+                    cx.stop_propagation();
+                    cx.notify();
+                    return;
+                }
+            }
+        }
+
+        // Soft-wrap cross-block Up/Down + Vim modal routing when a block editor is focused
+        if self.active_modal == ActiveModal::None {
+            if let Some(focused_id) = self.focused_block_id.clone() {
+                if let Some(&lid) = self.id_map.get(&focused_id) {
+                    if let Some(editor) = self.editor_pool.get(lid).cloned() {
+                        let (is_composing, cursor, pos, total_lines, text_val) = editor.read_with(cx, |s, _| {
+                            let val = s.value().to_string();
+                            let lines = val.split('\n').count().max(1);
+                            (s.is_composing(), s.cursor(), s.cursor_position(), lines, val)
+                        });
+                        if is_composing {
+                            return;
+                        }
+                        let at_top = pos.line == 0;
+                        let at_bottom = (pos.line as usize) + 1 >= total_lines;
+
+                        if self.vim.enabled {
+                            let cmd = self.vim.handle_key(
+                                key,
+                                m.shift,
+                                m.control,
+                                m.platform,
+                                m.alt,
+                                false,
+                                cursor,
+                                at_top,
+                                at_bottom,
+                            );
+                            if self.apply_vim_command(
+                                cmd,
+                                &focused_id,
+                                &editor,
+                                &text_val,
+                                cursor,
+                                window,
+                                cx,
+                            ) {
+                                cx.stop_propagation();
+                                cx.notify();
+                                return;
+                            }
+                        } else if !m.platform && !m.control && !m.alt && !m.shift {
+                            if key == "up" && at_top {
+                                self.goal_column = Some(pos.character as usize);
+                                self.focus_adjacent_block(-1, window, cx);
+                                cx.stop_propagation();
+                                return;
+                            } else if key == "down" && at_bottom {
+                                self.goal_column = Some(pos.character as usize);
+                                self.focus_adjacent_block(1, window, cx);
+                                cx.stop_propagation();
+                                return;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn handle_capture_key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.active_modal != ActiveModal::None || self.find_bar.open {
+            return;
+        }
+        let Some(focused_id) = self.focused_block_id.clone() else {
+            return;
+        };
+        let Some(&lid) = self.id_map.get(&focused_id) else {
+            return;
+        };
+        let Some(editor) = self.editor_pool.get(lid).cloned() else {
+            return;
+        };
+        let (is_composing, cursor, pos, total_lines, text_val) = editor.read_with(cx, |s, _| {
+            let val = s.value().to_string();
+            let lines = val.split('\n').count().max(1);
+            (s.is_composing(), s.cursor(), s.cursor_position(), lines, val)
+        });
+        if is_composing {
+            return;
+        }
+        let ks = &event.keystroke;
+        let key = ks.key.as_str();
+        let m = &ks.modifiers;
+        let at_top = pos.line == 0;
+        let at_bottom = (pos.line as usize) + 1 >= total_lines;
+
+        if self.vim.enabled && !matches!(self.vim.mode, VimMode::Insert) {
+            if !m.platform && !m.control && !m.alt {
+                let cmd = self.vim.handle_key(
+                    key, m.shift, m.control, m.platform, m.alt, false, cursor, at_top, at_bottom,
+                );
+                if self.apply_vim_command(
+                    cmd,
+                    &focused_id,
+                    &editor,
+                    &text_val,
+                    cursor,
+                    window,
+                    cx,
+                ) {
+                    cx.stop_propagation();
+                    cx.notify();
+                    return;
+                }
+            }
+        } else if !m.platform && !m.control && !m.alt && !m.shift {
+            if key == "up" && at_top {
+                self.goal_column = Some(pos.character as usize);
+                self.focus_adjacent_block(-1, window, cx);
+                cx.stop_propagation();
+                return;
+            } else if key == "down" && at_bottom {
+                self.goal_column = Some(pos.character as usize);
+                self.focus_adjacent_block(1, window, cx);
+                cx.stop_propagation();
+                return;
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn apply_vim_command(
+        &mut self,
+        cmd: VimCommand,
+        block_id: &str,
+        editor: &Entity<gpui_kit::component::input::EditorState>,
+        text: &str,
+        cursor: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        match cmd {
+            VimCommand::PassThrough => false,
+            VimCommand::ConsumePending => true,
+            VimCommand::MoveLeft => {
+                editor.update(cx, |state, cx| {
+                    let pos = state.cursor_position();
+                    if pos.character > 0 {
+                        state.set_cursor_position(Position::new(pos.line, pos.character - 1), window, cx);
+                    }
+                });
+                true
+            }
+            VimCommand::MoveRight => {
+                editor.update(cx, |state, cx| {
+                    let pos = state.cursor_position();
+                    state.set_cursor_position(Position::new(pos.line, pos.character + 1), window, cx);
+                });
+                true
+            }
+            VimCommand::MoveUp { cross_block } => {
+                if cross_block {
+                    self.focus_adjacent_block(-1, window, cx);
+                } else {
+                    editor.update(cx, |state, cx| {
+                        let pos = state.cursor_position();
+                        if pos.line > 0 {
+                            state.set_cursor_position(Position::new(pos.line - 1, pos.character), window, cx);
+                        }
+                    });
+                }
+                true
+            }
+            VimCommand::MoveDown { cross_block } => {
+                if cross_block {
+                    self.focus_adjacent_block(1, window, cx);
+                } else {
+                    editor.update(cx, |state, cx| {
+                        let pos = state.cursor_position();
+                        state.set_cursor_position(Position::new(pos.line + 1, pos.character), window, cx);
+                    });
+                }
+                true
+            }
+            VimCommand::MoveLineStart => {
+                editor.update(cx, |state, cx| {
+                    let pos = state.cursor_position();
+                    state.set_cursor_position(Position::new(pos.line, 0), window, cx);
+                });
+                true
+            }
+            VimCommand::MoveLineEnd => {
+                editor.update(cx, |state, cx| {
+                    let pos = state.cursor_position();
+                    let line_len = text
+                        .split('\n')
+                        .nth(pos.line as usize)
+                        .map(|l| l.chars().count() as u32)
+                        .unwrap_or(0);
+                    state.set_cursor_position(Position::new(pos.line, line_len), window, cx);
+                });
+                true
+            }
+            VimCommand::MoveDocStart => {
+                editor.update(cx, |state, cx| {
+                    state.set_cursor_position(Position::new(0, 0), window, cx);
+                });
+                true
+            }
+            VimCommand::MoveDocEnd => {
+                let last_line = text.split('\n').count().saturating_sub(1) as u32;
+                editor.update(cx, |state, cx| {
+                    state.set_cursor_position(Position::new(last_line, 0), window, cx);
+                });
+                true
+            }
+            VimCommand::YankSelection | VimCommand::DeleteSelection => {
+                let range = editor.read(cx).selected_range();
+                if range.end <= text.len() && range.start <= range.end {
+                    let slice = text[range.clone()].to_string();
+                    self.vim.yank_register = slice.clone();
+                    cx.write_to_clipboard(ClipboardItem::new_string(slice));
+                    if cmd == VimCommand::DeleteSelection {
+                        let mut updated = text.to_string();
+                        updated.replace_range(range.clone(), "");
+                        editor.update(cx, |state, cx| state.set_value(updated.clone(), window, cx));
+                        self.on_editor_text_changed(block_id, updated);
+                    }
+                }
+                true
+            }
+            VimCommand::YankLine | VimCommand::DeleteLine => {
+                let pos = editor.read(cx).cursor_position();
+                let mut lines: Vec<String> = text.split('\n').map(ToOwned::to_owned).collect();
+                let idx = pos.line as usize;
+                if let Some(line) = lines.get(idx).cloned() {
+                    self.vim.yank_register = line.clone();
+                    cx.write_to_clipboard(ClipboardItem::new_string(line));
+                    if cmd == VimCommand::DeleteLine {
+                        lines.remove(idx);
+                        let updated = lines.join("\n");
+                        editor.update(cx, |state, cx| state.set_value(updated.clone(), window, cx));
+                        self.on_editor_text_changed(block_id, updated);
+                    }
+                }
+                true
+            }
+            VimCommand::PasteAfter => {
+                if !self.vim.yank_register.is_empty() {
+                    let mut updated = text.to_string();
+                    let insert_at = cursor.min(updated.len());
+                    updated.insert_str(insert_at, &self.vim.yank_register);
+                    editor.update(cx, |state, cx| state.set_value(updated.clone(), window, cx));
+                    self.on_editor_text_changed(block_id, updated);
+                }
+                true
+            }
+            VimCommand::EnterInsertBefore
+            | VimCommand::EnterInsertAfter
+            | VimCommand::OpenLineBelow
+            | VimCommand::OpenLineAbove
+            | VimCommand::EnterVisual
+            | VimCommand::ExitToNormal
+            | VimCommand::DeleteChar
+            | VimCommand::MoveWordForward
+            | VimCommand::MoveWordBackward
+            | VimCommand::Undo
+            | VimCommand::Redo => true,
+        }
+    }
+
+    fn build_clipboard_panel_actions(&self, cx: &mut Context<Self>) -> ClipboardPanelActions {
+        let e1 = cx.entity().clone();
+        let e2 = cx.entity().clone();
+        let e3 = cx.entity().clone();
+        let e4 = cx.entity().clone();
+        let e5 = cx.entity().clone();
+        let e6 = cx.entity().clone();
+        let e7 = cx.entity().clone();
+        let e8 = cx.entity().clone();
+        let e9 = cx.entity().clone();
+        let e10 = cx.entity().clone();
+        let e11 = cx.entity().clone();
+
+        ClipboardPanelActions {
+            search_input: Some(self.clip_search_input.clone()),
+            on_filter_kind: Some(Rc::new(move |kind, _win, cx| {
+                e1.update(cx, |this, cx| {
+                    this.clipboard_drawer.filter_kind = kind.clone();
+                    this.bridge.send(BgCommand::LoadClipboard {
+                        before_id: None,
+                        kind,
+                        query: (!this.clipboard_drawer.search_query.is_empty())
+                            .then(|| this.clipboard_drawer.search_query.clone()),
+                        append: false,
+                    });
+                    cx.notify();
+                });
+            })),
+            on_load_more: Some(Rc::new(move |cursor, _win, cx| {
+                e2.update(cx, |this, _| {
+                    this.bridge.send(BgCommand::LoadClipboard {
+                        before_id: Some(cursor),
+                        kind: this.clipboard_drawer.filter_kind.clone(),
+                        query: (!this.clipboard_drawer.search_query.is_empty())
+                            .then(|| this.clipboard_drawer.search_query.clone()),
+                        append: true,
+                    });
+                });
+            })),
+            on_promote: Some(Rc::new(move |clip_id, _win, cx| {
+                e3.update(cx, |this, _| {
+                    let active = this.sync.active_buffer_id().map(ToOwned::to_owned);
+                    this.bridge.send(BgCommand::ClipPromote {
+                        clip_id,
+                        buffer_id: active,
+                    });
+                });
+            })),
+            on_apply_copy: Some(Rc::new(move |clip_id, _win, cx| {
+                e4.update(cx, |this, cx| {
+                    if let Some(item) = this
+                        .clipboard_drawer
+                        .items
+                        .iter()
+                        .find(|i| i.clip_id == clip_id)
+                    {
+                        if let Some(ref txt) = item.text_preview {
+                            cx.write_to_clipboard(ClipboardItem::new_string(txt.clone()));
+                        }
+                    }
+                    this.bridge.send(BgCommand::ClipApply { clip_id });
+                });
+            })),
+            on_delete: Some(Rc::new(move |clip_id, _win, cx| {
+                e5.update(cx, |this, _| {
+                    this.bridge.send(BgCommand::ClipDelete { clip_id });
+                });
+            })),
+            on_undo: Some(Rc::new(move |_win, cx| {
+                e6.update(cx, |this, _| {
+                    this.bridge.send(BgCommand::ClipUndo);
+                });
+            })),
+            on_toggle_watch_enabled: Some(Rc::new(move |enabled, _win, cx| {
+                e7.update(cx, |this, _| {
+                    this.bridge.send(BgCommand::ClipPatchWatch {
+                        request: PatchClipWatchRequest {
+                            enabled: Some(enabled),
+                            paused: None,
+                            auto_apply_mirror: None,
+                        },
+                    });
+                });
+            })),
+            on_toggle_watch_paused: Some(Rc::new(move |paused, _win, cx| {
+                e8.update(cx, |this, _| {
+                    this.bridge.send(BgCommand::ClipPatchWatch {
+                        request: PatchClipWatchRequest {
+                            enabled: None,
+                            paused: Some(paused),
+                            auto_apply_mirror: None,
+                        },
+                    });
+                });
+            })),
+            on_open_lightbox: Some(Rc::new(move |clip_id, _win, cx| {
+                e9.update(cx, |this, cx| {
+                    this.clipboard_drawer.lightbox_clip_id = clip_id.clone();
+                    this.clipboard_drawer.lightbox_error = None;
+                    if let Some(cid) = clip_id {
+                        if this.clipboard_drawer.full_image_cache.get(&cid).is_some() {
+                            this.clipboard_drawer.lightbox_loading = false;
+                        } else {
+                            this.clipboard_drawer.lightbox_loading = true;
+                            this.bridge.send(BgCommand::LoadClipBlob { clip_id: cid });
+                        }
+                    } else {
+                        this.clipboard_drawer.lightbox_loading = false;
+                    }
+                    cx.notify();
+                });
+            })),
+            on_refresh: Some(Rc::new(move |_win, cx| {
+                e10.update(cx, |this, _| {
+                    this.bridge.send(BgCommand::LoadClipboard {
+                        before_id: None,
+                        kind: this.clipboard_drawer.filter_kind.clone(),
+                        query: None,
+                        append: false,
+                    });
+                });
+            })),
+            on_close: Some(Rc::new(move |_win, cx| {
+                e11.update(cx, |this, cx| {
+                    this.active_drawer = ActiveDrawer::None;
+                    cx.notify();
+                });
+            })),
+            ..Default::default()
+        }
+    }
+
+    fn build_history_panel_actions(&self, cx: &mut Context<Self>) -> HistoryPanelActions {
+        let e1 = cx.entity().clone();
+        let e2 = cx.entity().clone();
+        let e3 = cx.entity().clone();
+        let e4 = cx.entity().clone();
+        HistoryPanelActions {
+            on_select_op: Some(Rc::new(move |op_id, _win, cx| {
+                e1.update(cx, |this, _| {
+                    if let Some(bid) = this.history_panel.block_id.clone() {
+                        let is_locked = this.history_panel.is_locked_block;
+                        this.bridge.send(BgCommand::LoadBlockHistoryOp {
+                            block_id: bid,
+                            op_id,
+                            is_locked,
+                        });
+                    }
+                });
+            })),
+            on_revert_to_op: Some(Rc::new(move |op_id, _win, cx| {
+                e2.update(cx, |this, _| {
+                    if let Some(bid) = this.history_panel.block_id.clone() {
+                        if let Some(entry) = this.sync.block(&bid).cloned() {
+                            if entry.is_locked() {
+                                if let Some(target_text) =
+                                    this.history_panel.selected_snapshot_text.as_deref()
+                                {
+                                    if let Ok(rekey) =
+                                        this.vault.seal_fresh_rekey_payload(&bid, target_text)
+                                    {
+                                        let req = RevertBlockRequest {
+                                            to_op_id: Some(op_id),
+                                            undo_actor: Some("human".to_string()),
+                                            expected_heads: Some(entry.confirmed.head_op_ids),
+                                            op_id: Some(rekey.op_id),
+                                            key_id: Some(rekey.key_id),
+                                            mnb1_b64: Some(rekey.mnb1_b64),
+                                            mnw1_b64: rekey.mnw1_b64,
+                                        };
+                                        this.bridge.send(BgCommand::RevertBlock {
+                                            block_id: bid,
+                                            request: req,
+                                        });
+                                    }
+                                }
+                            } else {
+                                let req = RevertBlockRequest {
+                                    to_op_id: Some(op_id),
+                                    undo_actor: Some("human".to_string()),
+                                    expected_heads: Some(entry.confirmed.head_op_ids),
+                                    ..Default::default()
+                                };
+                                this.bridge.send(BgCommand::RevertBlock {
+                                    block_id: bid,
+                                    request: req,
+                                });
+                            }
+                        }
+                    }
+                });
+            })),
+            on_refresh: Some(Rc::new(move |_win, cx| {
+                e3.update(cx, |this, _| {
+                    if let Some(bid) = this.history_panel.block_id.clone() {
+                        let is_locked = this.history_panel.is_locked_block;
+                        this.bridge.send(BgCommand::LoadBlockHistory {
+                            block_id: bid,
+                            is_locked,
+                        });
+                    }
+                });
+            })),
+            on_close: Some(Rc::new(move |_win, cx| {
+                e4.update(cx, |this, cx| {
+                    this.active_drawer = ActiveDrawer::None;
+                    cx.notify();
+                });
+            })),
+        }
+    }
+
+    fn build_trash_panel_actions(&self, cx: &mut Context<Self>) -> TrashPanelActions {
+        let e1 = cx.entity().clone();
+        let e2 = cx.entity().clone();
+        let e3 = cx.entity().clone();
+        let e4 = cx.entity().clone();
+        let e5 = cx.entity().clone();
+        let e6 = cx.entity().clone();
+        TrashPanelActions {
+            on_restore: Some(Rc::new(move |block_id, is_locked, win, cx| {
+                e1.update(cx, |this, cx| {
+                    if is_locked {
+                        this.push_toast("受保护块恢复请通过回收站详情解锁后操作", win, cx);
+                    } else {
+                        this.bridge.send(BgCommand::TrashRestoreTier1 { block_id });
+                    }
+                });
+            })),
+            on_prepare_shred: Some(Rc::new(move |action, block_ids, _win, cx| {
+                e2.update(cx, |this, _| {
+                    let ids_opt = (!block_ids.is_empty()).then_some(block_ids.clone());
+                    this.bridge.send(BgCommand::TrashPrepare {
+                        request: TrashActionPrepareRequest {
+                            action,
+                            block_ids: ids_opt,
+                            grace_ms: None,
+                        },
+                        target_block_ids: block_ids,
+                    });
+                });
+            })),
+            on_commit_pending: Some(Rc::new(move |confirm, _win, cx| {
+                e3.update(cx, |this, cx| {
+                    let _ = this.trash_panel.take_pending_nonce();
+                    this.bridge.send(BgCommand::TrashCommit {
+                        request: TrashActionCommitRequest {
+                            confirm_nonce: confirm.confirm_nonce,
+                            expected_heads: None,
+                            tier2: None,
+                        },
+                    });
+                    cx.notify();
+                });
+            })),
+            on_cancel_pending: Some(Rc::new(move |_win, cx| {
+                e4.update(cx, |this, cx| {
+                    this.trash_panel.pending_confirm = None;
+                    cx.notify();
+                });
+            })),
+            on_refresh: Some(Rc::new(move |_win, cx| {
+                e5.update(cx, |this, _| {
+                    this.bridge.send(BgCommand::LoadTrash);
+                });
+            })),
+            on_close: Some(Rc::new(move |_win, cx| {
+                e6.update(cx, |this, cx| {
+                    this.active_drawer = ActiveDrawer::None;
+                    cx.notify();
+                });
+            })),
+        }
+    }
+
+    fn build_devices_panel_actions(&self, cx: &mut Context<Self>) -> DevicesPanelActions {
+        let e1 = cx.entity().clone();
+        let e2 = cx.entity().clone();
+        let e3 = cx.entity().clone();
+        let e4 = cx.entity().clone();
+        let e5 = cx.entity().clone();
+        let e6 = cx.entity().clone();
+        let e7 = cx.entity().clone();
+        let e8 = cx.entity().clone();
+        let e9 = cx.entity().clone();
+        let e10 = cx.entity().clone();
+        let e11 = cx.entity().clone();
+        let e12 = cx.entity().clone();
+        let e13 = cx.entity().clone();
+        let e14 = cx.entity().clone();
+
+        DevicesPanelActions {
+            invite_code_input: Some(self.device_invite_input.clone()),
+            device_name_input: Some(self.device_name_input.clone()),
+            pairing_code_input: Some(self.device_pairing_input.clone()),
+            space_locator_input: Some(self.device_locator_input.clone()),
+            recovery_words_input: Some(self.device_recovery_input.clone()),
+            revoke_existing_on_recover: self.devices_panel.revoke_confirm_self,
+            on_select_onboard_tab: Some(Rc::new(move |tab, _win, cx| {
+                e1.update(cx, |this, cx| {
+                    this.devices_panel.active_onboard_tab = tab;
+                    cx.notify();
+                });
+            })),
+            on_prepare_space_create: Some(Rc::new(move |invite_code, device_name, _win, cx| {
+                e2.update(cx, |this, _| {
+                    this.bridge.send(BgCommand::SpaceCreate {
+                        request: SpaceCreateRequest {
+                            confirm_nonce: "ui-create".to_string(),
+                            invite_code,
+                            device_name,
+                        },
+                    });
+                });
+            })),
+            on_prepare_space_claim: Some(Rc::new(move |pairing_code, _win, cx| {
+                e3.update(cx, |this, _| {
+                    this.bridge.send(BgCommand::SpaceClaim {
+                        request: SpaceClaimRequest {
+                            confirm_nonce: "ui-claim".to_string(),
+                            pairing_code,
+                        },
+                    });
+                });
+            })),
+            on_prepare_space_recover: Some(Rc::new(
+                move |space_locator, recovery_words, device_name, revoke_existing, _win, cx| {
+                    e4.update(cx, |this, _| {
+                        this.bridge.send(BgCommand::SpaceRecover {
+                            request: SpaceRecoverRequest {
+                                confirm_nonce: "ui-recover".to_string(),
+                                space_locator,
+                                recovery_words,
+                                device_name,
+                                revoke_existing,
+                            },
+                        });
+                    });
+                },
+            )),
+            on_prepare_add_device: Some(Rc::new(move |device_name, scope, _win, cx| {
+                e5.update(cx, |this, _| {
+                    this.bridge.send(BgCommand::DevicePrepare {
+                        request: DeviceActionPrepareRequest {
+                            action: "add_device".to_string(),
+                            device_id: None,
+                            device_name: Some(device_name),
+                            scope: Some(scope),
+                            reason: None,
+                            confirm_self: false,
+                        },
+                    });
+                });
+            })),
+            on_prepare_revoke_device: Some(Rc::new(
+                move |device_id, reason, confirm_self, _win, cx| {
+                    e6.update(cx, |this, _| {
+                        this.bridge.send(BgCommand::DevicePrepare {
+                            request: DeviceActionPrepareRequest {
+                                action: "revoke_device".to_string(),
+                                device_id: Some(device_id),
+                                device_name: None,
+                                scope: None,
+                                reason: Some(reason),
+                                confirm_self,
+                            },
+                        });
+                    });
+                },
+            )),
+            on_commit_pending: Some(Rc::new(move |confirm, _win, cx| {
+                e7.update(cx, |this, cx| {
+                    this.devices_panel.pending_confirm = None;
+                    this.bridge.send(BgCommand::DeviceCommit {
+                        request: DeviceActionCommitRequest {
+                            confirm_nonce: confirm.confirm_nonce,
+                        },
+                    });
+                    cx.notify();
+                });
+            })),
+            on_cancel_pending: Some(Rc::new(move |_win, cx| {
+                e8.update(cx, |this, cx| {
+                    this.devices_panel.pending_confirm = None;
+                    cx.notify();
+                });
+            })),
+            on_clear_transient_secrets: Some(Rc::new(move |_win, cx| {
+                e9.update(cx, |this, cx| {
+                    this.devices_panel.clear_sensitive();
+                    cx.notify();
+                });
+            })),
+            on_toggle_revoke_existing: Some(Rc::new(move |v, _win, cx| {
+                e10.update(cx, |this, cx| {
+                    this.devices_panel.revoke_confirm_self = v;
+                    cx.notify();
+                });
+            })),
+            on_toggle_revoke_confirm_self: Some(Rc::new(move |v, _win, cx| {
+                e11.update(cx, |this, cx| {
+                    this.devices_panel.revoke_confirm_self = v;
+                    cx.notify();
+                });
+            })),
+            on_toggle_show_revoked: Some(Rc::new({
+                let e_rev = cx.entity().clone();
+                move |_win, cx| {
+                    e_rev.update(cx, |this, cx| {
+                        this.devices_panel.show_revoked = !this.devices_panel.show_revoked;
+                        cx.notify();
+                    });
+                }
+            })),
+            on_sync_now: Some(Rc::new(move |_win, cx| {
+                e12.update(cx, |this, _| {
+                    this.bridge.send(BgCommand::SyncNow);
+                });
+            })),
+            on_refresh: Some(Rc::new(move |_win, cx| {
+                e13.update(cx, |this, cx| {
+                    this.devices_panel.loading = true;
+                    this.bridge.send(BgCommand::LoadDevices);
+                    cx.notify();
+                });
+            })),
+            on_close: Some(Rc::new(move |win, cx| {
+                e14.update(cx, |this, cx| {
+                    this.active_drawer = ActiveDrawer::None;
+                    if this.active_modal == ActiveModal::DevicesAndSpace {
+                        this.active_modal = ActiveModal::None;
+                    }
+                    this.restore_editor_focus(win, cx);
+                    cx.notify();
+                });
+            })),
+        }
+    }
+
+    fn build_plugin_manager_actions(&self, cx: &mut Context<Self>) -> PluginManagerActions {
+        let e1 = cx.entity().clone();
+        let e2 = cx.entity().clone();
+        let e3 = cx.entity().clone();
+        let e4 = cx.entity().clone();
+        let e5 = cx.entity().clone();
+        let e6 = cx.entity().clone();
+        let e7 = cx.entity().clone();
+        let e8 = cx.entity().clone();
+        let e9 = cx.entity().clone();
+        PluginManagerActions {
+            search_input: Some(self.plugin_search_input.clone()),
+            option_inputs: self.plugin_option_inputs.clone(),
+            secret_inputs: self.plugin_secret_inputs.clone(),
+            on_select_plugin: Some(Rc::new(move |pid, win, cx| {
+                e1.update(cx, |this, cx| {
+                    this.plugin_manager.select_plugin(&pid);
+                    this.sync_plugin_option_inputs(win, cx);
+                    this.bridge.send(BgCommand::LoadPluginOptions {
+                        plugin_id: pid,
+                    });
+                    cx.notify();
+                });
+            })),
+            on_refresh_catalog: Some(Rc::new(move |_win, cx| {
+                e2.update(cx, |this, _| {
+                    this.bridge.send(BgCommand::LoadPluginCatalog);
+                });
+            })),
+            on_toggle_bool_option: Some(Rc::new(move |pid, key, val, _win, cx| {
+                e3.update(cx, |this, cx| {
+                    this.plugin_manager
+                        .draft_values
+                        .insert(key, serde_json::Value::Bool(val));
+                    this.bridge.send(BgCommand::SavePluginOptions {
+                        plugin_id: pid,
+                        request: PutPluginOptionsRequest {
+                            values: this.plugin_manager.draft_values.clone(),
+                            secrets: BTreeMap::new(),
+                            unset: vec![],
+                        },
+                    });
+                    cx.notify();
+                });
+            })),
+            on_save_options: Some(Rc::new(move |pid, vals, secrets, unset, win, cx| {
+                e4.update(cx, |this, cx| {
+                    this.plugin_manager.saving_options = true;
+                    this.bridge.send(BgCommand::SavePluginOptions {
+                        plugin_id: pid,
+                        request: PutPluginOptionsRequest {
+                            values: vals,
+                            secrets,
+                            unset,
+                        },
+                    });
+                    for inp in this.plugin_secret_inputs.values() {
+                        inp.update(cx, |st, cx| st.set_value("", win, cx));
+                    }
+                    cx.notify();
+                });
+            })),
+            on_unset_secret: Some(Rc::new(move |pid, key, _win, cx| {
+                e5.update(cx, |this, _| {
+                    this.bridge.send(BgCommand::SavePluginOptions {
+                        plugin_id: pid,
+                        request: PutPluginOptionsRequest {
+                            values: BTreeMap::new(),
+                            secrets: BTreeMap::new(),
+                            unset: vec![key],
+                        },
+                    });
+                });
+            })),
+            on_execute_action: Some(Rc::new(move |pid, slot, action_id, win, cx| {
+                e6.update(cx, |this, cx| {
+                    let target = this
+                        .focused_block_id
+                        .clone()
+                        .or_else(|| this.sync.ordered_blocks().first().map(|e| e.confirmed.id.clone()));
+                    if let Some(bid) = target {
+                        this.active_modal = ActiveModal::None;
+                        this.invoke_plugin_for_block(&bid, &pid, slot, &action_id, false, win, cx);
+                    }
+                });
+            })),
+            on_scenario_step: Some(Rc::new(move |pid, step_idx, step, win, cx| {
+                e8.update(cx, |this, cx| {
+                    this.plugin_manager.active_scenario_step = (step_idx + 1).min(2);
+                    if step_idx == 0 {
+                        // Insert a real sample block into the active buffer so user can try immediately.
+                        if let Some(buf_id) = this.sync.active_buffer_id().map(str::to_string) {
+                            let req = crate::protocol::CreateBlockRequest::tier1(
+                                buf_id,
+                                step.sample_lang.clone(),
+                                step.sample_content.clone(),
+                            );
+                            this.bridge.send(BgCommand::CreateTier2Block { request: req });
+                            this.push_toast(
+                                if this.prefs.locale == Locale::ZhCn {
+                                    "已插入试玩示例块，可继续点击第 2 步运行"
+                                } else {
+                                    "Sample block inserted; run step 2 next"
+                                },
+                                win,
+                                cx,
+                            );
+                        }
+                    } else {
+                        let target = this
+                            .focused_block_id
+                            .clone()
+                            .or_else(|| {
+                                this.sync
+                                    .ordered_blocks()
+                                    .last()
+                                    .map(|e| e.confirmed.id.clone())
+                            });
+                        if let Some(bid) = target {
+                            this.active_modal = ActiveModal::None;
+                            this.invoke_plugin_for_block(
+                                &bid,
+                                &pid,
+                                step.slot,
+                                &step.action_id,
+                                false,
+                                win,
+                                cx,
+                            );
+                        }
+                    }
+                    cx.notify();
+                });
+            })),
+            on_copy_dir: Some(Rc::new(move |_dir, win, cx| {
+                e9.update(cx, |this, cx| {
+                    this.push_toast(
+                        if this.prefs.locale == Locale::ZhCn {
+                            "已复制插件目录路径"
+                        } else {
+                            "Copied plugins directory path"
+                        },
+                        win,
+                        cx,
+                    );
+                });
+            })),
+            on_close: Some(Rc::new(move |win, cx| {
+                e7.update(cx, |this, cx| {
+                    this.active_modal = ActiveModal::None;
+                    this.restore_editor_focus(win, cx);
+                    cx.notify();
+                });
+            })),
+        }
+    }
+
+    fn render_cards(
+        &mut self,
+        range: std::ops::Range<usize>,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let pal = EditorialPalette::from_cx(cx);
+        let s = t(self.prefs.locale);
+        let ordered_meta: Vec<(String, bool, bool)> = self
+            .sync
+            .ordered_blocks()
+            .into_iter()
+            .map(|e| {
+                let is_sealed = e.is_locked() && self.vault.is_locked();
+                let is_focused = self.focused_block_id.as_deref() == Some(e.confirmed.id.as_str());
+                let is_card = is_sealed
+                    || (!is_focused
+                        && !e.draft_text.trim().is_empty()
+                        && is_code_language(&e.confirmed.lang));
+                (e.confirmed.id.clone(), is_sealed, is_card)
+            })
+            .collect();
+        let find_active = self.find_bar.open && !self.find_bar.query.is_empty();
+        let active_find_block = find_active
+            .then(|| self.find_bar.matches.get(self.find_bar.current_idx))
+            .flatten()
+            .map(|m| m.block_id.clone());
+
         let mut out = Vec::with_capacity(range.len());
 
         for ix in range {
-            let Some(block_id) = ordered_ids.get(ix).cloned() else {
+            if ix == ordered_meta.len() {
+                out.push(
+                    div()
+                        .id("stream-add-footer-row")
+                        .w_full()
+                        .h(px(48.0))
+                        .px_6()
+                        .pt(px(8.0))
+                        .flex()
+                        .items_start()
+                        .justify_center()
+                        .child(
+                            div()
+                                .w_full()
+                                .max_w(px(780.0))
+                                .flex()
+                                .items_center()
+                                .child(
+                                    div()
+                                        .id("stream-add-below")
+                                        .flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .py(px(4.0))
+                                        .pr(px(8.0))
+                                        .rounded(px(6.0))
+                                        .cursor_pointer()
+                                        .text_color(pal.text_secondary)
+                                        .hover(|h| h.text_color(pal.text))
+                                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                            cx.stop_propagation();
+                                        })
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            let after_last = this
+                                                .sync
+                                                .ordered_blocks()
+                                                .last()
+                                                .map(|e| e.confirmed.id.clone());
+                                            this.create_new_block_after(after_last, cx);
+                                        }))
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap(px(5.0))
+                                                .text_xs()
+                                                .child(IconName::Plus)
+                                                .child(s.block_add_below_stream),
+                                        )
+                                        .child(render_keycap(format_shortcut("Mod+Enter"), &pal)),
+                                ),
+                        )
+                        .into_any_element(),
+                );
+                continue;
+            }
+            let Some((block_id, _, cur_is_card)) = ordered_meta.get(ix).cloned() else {
                 continue;
             };
+            let next_is_card = ordered_meta.get(ix + 1).is_some_and(|(_, _, c)| *c);
+            let is_last_block = ix + 1 == ordered_meta.len();
+            let _draw_bottom_divider = !cur_is_card && !next_is_card && !(is_last_block && cur_is_card);
             let lid = self.local_id_for(&block_id);
             let Some(entry) = self.sync.block(&block_id).cloned() else {
                 continue;
             };
             let is_focused = self.focused_block_id.as_deref() == Some(block_id.as_str());
-            let view_mode = *self
-                .view_modes
-                .get(&block_id)
-                .unwrap_or(&BlockViewMode::Source);
-
+            let is_overflow_open =
+                self.overflow_menu_block_id.as_deref() == Some(block_id.as_str());
             let is_sealed_locked = entry.is_locked() && self.vault.is_locked();
+            let show_header_bar = (is_focused || is_overflow_open) && !is_sealed_locked;
+            let is_find_hit = find_active
+                && self
+                    .find_bar
+                    .matches
+                    .iter()
+                    .any(|m| m.block_id == block_id);
+            let is_find_current = active_find_block.as_deref() == Some(block_id.as_str());
+
+            let view_mode = self.effective_view_mode(&entry);
+            let has_plugin_out = !is_sealed_locked
+                && (self.vault.plugin_output(&block_id).is_some()
+                    || self.tier1_plugin_outputs.contains_key(&block_id));
+
+            let pane_w = self.compute_center_pane_width(self.last_viewport_width);
             let height_px = estimate_daemon_block_height(
                 &entry,
                 view_mode,
-                self.last_viewport_width,
+                pane_w,
                 is_sealed_locked,
+                is_focused,
+                show_header_bar,
+                has_plugin_out,
             );
 
-            let status_tag = if is_sealed_locked {
-                "保险库已锁定"
-            } else if entry.is_locked() {
-                if entry.in_flight.is_some() {
-                    "受保护块 · 加密保存中..."
-                } else if entry.is_dirty() {
-                    "受保护块 · 待加密保存"
-                } else {
-                    "受保护块 · 已解锁"
-                }
+            // Quiet status badge (rendered only for non-nominal/locked states, never tied to hover).
+            let quiet_status: Option<(&'static str, gpui_kit::Hsla)> = if is_sealed_locked {
+                None
             } else if entry.conflict.is_some() {
-                "并发冲突 · 需手动确认"
-            } else if entry.in_flight.is_some() {
-                "保存中..."
-            } else if entry.is_dirty() {
-                if self.sync.daemon_connected() {
-                    "待保存"
-                } else {
-                    "尚未保存到本机"
-                }
+                Some((s.conflict_badge, pal.red))
+            } else if entry.unknown_outcome {
+                Some((s.block_dirty_save_failed, pal.red))
+            } else if entry.in_flight.is_some() || entry.is_dirty() {
+                Some((s.block_dirty_unsaved, pal.text_muted))
+            } else if entry.is_locked() {
+                Some((s.vault_badge_unlocked, pal.amber))
             } else {
-                "已同步"
+                None
             };
 
-            let header = div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .px_3()
-                .py_1()
-                .bg(if entry.is_locked() {
-                    rgb(0xfef3c7)
-                } else {
-                    rgb(0xf1f5f9)
-                })
-                .border_b_1()
-                .border_color(rgb(0xe2e8f0))
-                .child(
+            let b_lang = block_id.clone();
+            let b_mode_src = block_id.clone();
+            let b_mode_prv = block_id.clone();
+            let b_mode_spl = block_id.clone();
+            let b_fmt = block_id.clone();
+            let b_copy = block_id.clone();
+            let b_more = block_id.clone();
+            let b_more_measure = block_id.clone();
+            let anchor_map = self.overflow_anchor_bounds.clone();
+            let weak_for_anchor = cx.entity().downgrade();
+
+            let supports_rich_views = supports_rich_view_mode(&entry.confirmed.lang);
+            let block_header_bar = if !show_header_bar {
+                None
+            } else {
+                Some(
                     div()
+                        .id(("blk-hdr-bar", lid.0))
+                        .w_full()
+                        .h(px(32.0))
+                        .flex_shrink_0()
+                        .px(px(BLOCK_HEADER_PX))
                         .flex()
                         .items_center()
+                        .justify_between()
                         .gap_2()
-                        .text_xs()
-                        .text_color(rgb(0x334155))
-                        .child(block_id.clone())
-                        .child(format!("· {}", entry.confirmed.lang))
-                        .child(format!("· {status_tag}")),
-                )
-                .child(
-                    if is_sealed_locked {
-                        div().into_any_element()
-                    } else {
-                        let toggle_id = block_id.clone();
-                        Button::new(("d-mode", lid.0))
-                            .ghost()
-                            .label(view_mode.label())
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                let cur = *this
-                                    .view_modes
-                                    .get(&toggle_id)
-                                    .unwrap_or(&BlockViewMode::Source);
-                                this.view_modes.insert(toggle_id.clone(), cur.next());
-                                cx.notify();
-                            }))
-                            .into_any_element()
-                    },
-                );
-
-            let conflict_bar = match &entry.conflict {
-                Some(ConflictState::SingleLeafStale { remote_content, .. }) => {
-                    let b_over = block_id.clone();
-                    let b_merge = block_id.clone();
-                    let merged_payload = format!("{}\n---\n{}", entry.draft_text, remote_content);
-                    Some(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .px_3()
-                            .py_1()
-                            .bg(rgb(0xfef3c7))
-                            .border_b_1()
-                            .border_color(rgb(0xf59e0b))
-                            .text_xs()
-                            .text_color(rgb(0x92400e))
-                            .child(format!("远端已有新版本：{}", excerpt(remote_content, 48)))
-                            .child(
-                                div()
-                                    .flex()
-                                    .gap_2()
-                                    .child(
-                                        Button::new(("overwrite", lid.0))
-                                            .ghost()
-                                            .label("覆盖远端")
+                        .border_b_1()
+                        .border_color(pal.border_subtle)
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                            cx.stop_propagation();
+                        })
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.0))
+                                .child(
+                                    Button::new(("blk-lang", lid.0))
+                                        .ghost()
+                                        .xsmall()
+                                        .tooltip(s.block_lang_label)
+                                        .label(lang_display_name(&entry.confirmed.lang))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            this.overflow_menu_block_id = None;
+                                            this.active_modal = ActiveModal::LanguagePicker {
+                                                block_id: b_lang.clone(),
+                                            };
+                                            cx.notify();
+                                        })),
+                                )
+                                .when(supports_rich_views, |el| {
+                                    let seg = |id_prefix: &'static str,
+                                               label: &'static str,
+                                               active: bool,
+                                               target: BlockViewMode,
+                                               b_target: String| {
+                                        div()
+                                            .id((id_prefix, lid.0))
+                                            .px(px(7.0))
+                                            .py(px(2.0))
+                                            .rounded(px(4.0))
+                                            .text_xs()
+                                            .cursor_pointer()
+                                            .when(active, |el| {
+                                                el.bg(pal.bg_card)
+                                                    .border_1()
+                                                    .border_color(pal.border)
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(pal.text)
+                                            })
+                                            .when(!active, |el| {
+                                                el.text_color(pal.text_muted)
+                                                    .hover(|h| h.text_color(pal.text))
+                                            })
                                             .on_click(cx.listener(move |this, _, _, cx| {
-                                                if let Ok(dispatch) =
-                                                    this.sync.confirm_single_leaf_overwrite(&b_over)
-                                                {
-                                                    this.bridge.send(BgCommand::SaveBlock(dispatch));
-                                                    cx.notify();
-                                                }
-                                            })),
+                                                this.overflow_menu_block_id = None;
+                                                this.view_modes.insert(b_target.clone(), target);
+                                                cx.notify();
+                                            }))
+                                            .child(label)
+                                    };
+                                    el.child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(2.0))
+                                            .rounded(px(5.0))
+                                            .bg(pal.bg_inset)
+                                            .p(px(2.0))
+                                            .child(seg(
+                                                "blk-src",
+                                                s.block_mode_source,
+                                                view_mode == BlockViewMode::Source,
+                                                BlockViewMode::Source,
+                                                b_mode_src.clone(),
+                                            ))
+                                            .child(seg(
+                                                "blk-prv",
+                                                s.block_mode_preview,
+                                                view_mode == BlockViewMode::Preview,
+                                                BlockViewMode::Preview,
+                                                b_mode_prv.clone(),
+                                            ))
+                                            .child(seg(
+                                                "blk-spl",
+                                                s.block_mode_split,
+                                                view_mode == BlockViewMode::Split,
+                                                BlockViewMode::Split,
+                                                b_mode_spl.clone(),
+                                            )),
                                     )
-                                    .child(
-                                        Button::new(("merge-resolve", lid.0))
-                                            .primary()
-                                            .label("合并解决 (/resolve)")
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.resolve_conflict_merge(
-                                                    &b_merge,
-                                                    merged_payload.clone(),
+                                }),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(2.0))
+                                .when_some(quiet_status, |el, (label, color)| {
+                                    el.child(
+                                        div()
+                                            .mr_1p5()
+                                            .flex()
+                                            .items_center()
+                                            .gap_1()
+                                            .text_xs()
+                                            .whitespace_nowrap()
+                                            .text_color(color)
+                                            .when(entry.is_locked(), |s| {
+                                                s.child(IconName::ShieldCheck)
+                                            })
+                                            .child(label),
+                                    )
+                                })
+                                .child(
+                                    Button::new(("blk-fmt", lid.0))
+                                        .ghost()
+                                        .xsmall()
+                                        .icon(IconName::Code)
+                                        .tooltip(s.block_format)
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            cx.stop_propagation();
+                                            this.overflow_menu_block_id = None;
+                                            this.format_any_block_in_memory(&b_fmt, window, cx);
+                                        })),
+                                )
+                                .child(
+                                    Button::new(("blk-copy", lid.0))
+                                        .ghost()
+                                        .xsmall()
+                                        .icon(IconName::Copy)
+                                        .tooltip(s.block_copy)
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            cx.stop_propagation();
+                                            this.overflow_menu_block_id = None;
+                                            if let Some(e) = this.sync.block(&b_copy) {
+                                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                                    e.draft_text.clone(),
+                                                ));
+                                                this.push_toast(
+                                                    t(this.prefs.locale).block_toast_copied,
+                                                    window,
                                                     cx,
                                                 );
-                                            })),
-                                    ),
-                            ),
-                    )
-                }
-                Some(ConflictState::MultiLeafFork { versions, .. }) => {
-                    let b_merge = block_id.clone();
-                    let combined = versions
-                        .iter()
-                        .filter_map(|v| v.content.as_deref())
-                        .collect::<Vec<_>>()
-                        .join("\n---\n");
-                    let merged_payload = format!("{}\n---\n{}", entry.draft_text, combined);
-                    Some(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .px_3()
-                            .py_1()
-                            .bg(rgb(0xfee2e2))
-                            .border_b_1()
-                            .border_color(rgb(0xef4444))
-                            .text_xs()
-                            .text_color(rgb(0x991b1b))
-                            .child(format!(
-                                "多叶并发分叉（{} 个叶版本，禁止自动选叶）",
-                                versions.len()
-                            ))
-                            .child(
-                                Button::new(("fork-resolve", lid.0))
-                                    .primary()
-                                    .label("显式合并 (/resolve)")
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.resolve_conflict_merge(
-                                            &b_merge,
-                                            merged_payload.clone(),
-                                            cx,
-                                        );
-                                    })),
-                            ),
-                    )
-                }
-                Some(ConflictState::RemoteDeleted) => Some(
-                    div()
-                        .px_3()
-                        .py_1()
-                        .bg(rgb(0xfee2e2))
-                        .text_xs()
-                        .text_color(rgb(0x991b1b))
-                        .child("该块已被远端删除；本地草稿已保留，可复制内容另存为新块。"),
-                ),
-                None => None,
+                                            }
+                                        })),
+                                )
+                                .child(
+                                    div()
+                                        .relative()
+                                        .child(
+                                            canvas(
+                                                move |bounds, window, _| {
+                                                    let mut map = anchor_map.borrow_mut();
+                                                    let prev = map.insert(
+                                                        b_more_measure.clone(),
+                                                        bounds,
+                                                    );
+                                                    if is_overflow_open {
+                                                        let viewport_h =
+                                                            window.viewport_size().height;
+                                                        let out_of_stream = bounds.bottom()
+                                                            < px(44.0)
+                                                            || bounds.top()
+                                                                > viewport_h - px(28.0);
+                                                        let moved = prev.map_or(true, |p| {
+                                                            (p.origin.x - bounds.origin.x).abs()
+                                                                > px(0.5)
+                                                                || (p.origin.y - bounds.origin.y)
+                                                                    .abs()
+                                                                    > px(0.5)
+                                                        });
+                                                        if out_of_stream {
+                                                            let weak = weak_for_anchor.clone();
+                                                            let expected = b_more_measure.clone();
+                                                            window.on_next_frame(move |_, cx| {
+                                                                let _ = weak.update(cx, |this, cx| {
+                                                                    if this
+                                                                        .overflow_menu_block_id
+                                                                        .as_deref()
+                                                                        == Some(expected.as_str())
+                                                                    {
+                                                                        this.overflow_menu_block_id =
+                                                                            None;
+                                                                        this.overflow_menu_open_scroll_y =
+                                                                            None;
+                                                                        cx.notify();
+                                                                    }
+                                                                });
+                                                            });
+                                                        } else if moved {
+                                                            window.request_animation_frame();
+                                                        }
+                                                    }
+                                                },
+                                                |_, _, _, _| {},
+                                            )
+                                            .absolute()
+                                            .size_full()
+                                            .top_0()
+                                            .left_0(),
+                                        )
+                                        .child(
+                                            Button::new(("blk-more", lid.0))
+                                                .ghost()
+                                                .xsmall()
+                                                .icon(IconName::Ellipsis)
+                                                .tooltip(s.block_more)
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    cx.stop_propagation();
+                                                    this.sidebar_menu_buffer_id = None;
+                                                    if this.overflow_menu_block_id.as_deref()
+                                                        == Some(b_more.as_str())
+                                                    {
+                                                        this.overflow_menu_block_id = None;
+                                                        this.overflow_menu_open_scroll_y = None;
+                                                    } else {
+                                                        this.overflow_menu_block_id =
+                                                            Some(b_more.clone());
+                                                        this.overflow_menu_open_scroll_y =
+                                                            Some(this.scroll_handle.offset().y);
+                                                    }
+                                                    cx.notify();
+                                                })),
+                                        ),
+                                ),
+                        ),
+                )
             };
 
-            let body_h = (height_px - if conflict_bar.is_some() { 82.0 } else { 48.0 }).max(56.0);
-            let body = if is_sealed_locked {
+            if is_sealed_locked {
                 let bio_ready = self.vault.has_vault_header()
                     && self.bridge.vault_panel.availability.available
                     && self.bridge.vault_panel.enrolled;
                 let bio_label = self.bridge.vault_panel.availability.unlock_label;
                 let bio_loading = self.bridge.vault_panel.auth_in_flight.is_some();
-                let mut locked_box = div()
+                let hint_title = entry
+                    .confirmed
+                    .public_hint
+                    .as_deref()
+                    .filter(|h| !h.trim().is_empty())
+                    .unwrap_or(s.vault_badge_locked)
+                    .to_string();
+
+                out.push(
+                    div()
+                        .id(("d-card", lid.0))
+                        .w_full()
+                        .h(px(height_px))
+                        .px_6()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            div()
+                                .w_full()
+                                .max_w(px(780.0))
+                                .py(px(2.0))
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                    cx.stop_propagation();
+                                })
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .px(px(BLOCK_BODY_PX))
+                                        .py_3()
+                                        .rounded(px(8.0))
+                                        .bg(pal.vault_tint)
+                                        .border_1()
+                                        .border_color(pal.vault_border)
+                                        .border_l_4()
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap_3()
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .flex()
+                                                .items_center()
+                                                .gap_2()
+                                                .min_w_0()
+                                                .child(
+                                                    div()
+                                                        .text_sm()
+                                                        .text_color(pal.amber)
+                                                        .flex_shrink_0()
+                                                        .child(IconName::Lock),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .min_w_0()
+                                                        .overflow_hidden()
+                                                        .text_ellipsis()
+                                                        .whitespace_nowrap()
+                                                        .text_sm()
+                                                        .font_weight(FontWeight::MEDIUM)
+                                                        .text_color(pal.text)
+                                                        .child(hint_title),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .flex_shrink_0()
+                                                        .whitespace_nowrap()
+                                                        .text_xs()
+                                                        .text_color(pal.text_secondary)
+                                                        .child(format!("· {}", s.block_locked_card)),
+                                                ),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap_1p5()
+                                                .flex_shrink_0()
+                                                .when(bio_ready, |el| {
+                                                    el.child(
+                                                        Button::new(("blk-bio-unlock", lid.0))
+                                                            .outline()
+                                                            .xsmall()
+                                                            .bg(pal.bg_card)
+                                                            .border_color(pal.border)
+                                                            .label(bio_label)
+                                                            .loading(bio_loading)
+                                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                                let _ = this.trigger_biometric_unlock(cx);
+                                                            })),
+                                                    )
+                                                })
+                                                .child(
+                                                    Button::new(("blk-pass-unlock", lid.0))
+                                                        .with_variant(if bio_ready {
+                                                            ButtonVariant::Ghost
+                                                        } else {
+                                                            ButtonVariant::Default
+                                                        })
+                                                        .when(!bio_ready, |b| {
+                                                            b.outline()
+                                                                .bg(pal.bg_card)
+                                                                .border_color(pal.border)
+                                                        })
+                                                        .xsmall()
+                                                        .label(s.vault_unlock_action)
+                                                        .on_click(cx.listener(|this, _, window, cx| {
+                                                            this.open_vault_panel(window, cx);
+                                                        })),
+                                                ),
+                                        ),
+                                ),
+                        )
+                        .into_any_element(),
+                );
+                continue;
+            }
+
+            let status_strip = if show_header_bar {
+                None
+            } else {
+                quiet_status.map(|(label, color)| {
+                    div()
+                        .h(px(22.0))
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .px(px(BLOCK_BODY_PX))
+                        .pt(px(4.0))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .text_xs()
+                                .text_color(color)
+                                .when(entry.is_locked(), |el| el.child(IconName::ShieldCheck))
+                                .child(label),
+                        )
+                })
+            };
+
+            let tier2_out = self
+                .vault
+                .plugin_output(&block_id)
+                .map(|p| (p.plugin_id.clone(), p.result.clone()));
+            let tier1_out = self.tier1_plugin_outputs.get(&block_id).cloned();
+            let active_plugin_out = tier2_out.or(tier1_out);
+
+            let conflict_bar = self.render_conflict_bar(&entry, lid.0, &pal, cx);
+            let is_unfocused_code_card = !is_focused
+                && view_mode == BlockViewMode::Source
+                && !entry.draft_text.trim().is_empty()
+                && is_code_language(&entry.confirmed.lang)
+                && !entry.confirmed.lang.trim().eq_ignore_ascii_case("mermaid");
+            let code_surface_bg = if pal.is_dark { pal.bg_card } else { pal.bg_inset };
+
+            let body = if view_mode == BlockViewMode::Preview {
+                self.render_block_preview(lid.0, &entry, is_focused, &pal, cx)
+            } else if view_mode == BlockViewMode::Split {
+                let editor_pane = self.render_block_editor_or_lightweight(
+                    lid,
+                    &entry,
+                    show_header_bar,
+                    &pal,
+                    cx,
+                );
+                let preview_pane = self.render_block_preview(lid.0, &entry, is_focused, &pal, cx);
+                div()
+                    .flex_1()
+                    .min_h_0()
                     .w_full()
-                    .h(px(body_h))
-                    .p_3()
                     .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
                     .child(
                         div()
-                            .text_sm()
-                            .text_color(rgb(0x64748b))
-                            .child(format!(
-                                "受保护块已锁定（提示：{}）。解锁保险库前禁止编辑、预览或触发插件。",
-                                entry.confirmed.public_hint.as_deref().unwrap_or("无公开提示")
-                            )),
-                    );
-                let mut actions = div().flex().items_center().gap_2();
-                if bio_ready {
-                    actions = actions.child(
-                        Button::new(("blk-bio-unlock", lid.0))
-                            .primary()
-                            .label(bio_label)
-                            .loading(bio_loading)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                let _ = this.trigger_biometric_unlock(cx);
-                            })),
-                    );
-                }
-                actions = actions.child(
-                    Button::new(("blk-pass-unlock", lid.0))
-                        .ghost()
-                        .label(if bio_ready { "口令解锁" } else { "解锁保险库" })
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.open_vault_panel(window, cx);
-                        })),
-                );
-                locked_box = locked_box.child(actions);
-                locked_box.into_any_element()
-            } else if view_mode == BlockViewMode::Preview {
-                div()
-                    .w_full()
-                    .h(px(body_h))
-                    .p_3()
-                    .overflow_hidden()
-                    .child(
-                        build_safe_markdown_view(
-                            ("d-preview", lid.0),
-                            entry.draft_text.clone(),
-                            self.mermaid_cache.clone(),
-                            self.security_audit.clone(),
-                        )
-                        .scrollable(true),
+                            .flex_1()
+                            .min_w_0()
+                            .min_h_0()
+                            .h_full()
+                            .flex()
+                            .flex_col()
+                            .child(editor_pane),
                     )
-                    .into_any_element()
-            } else if let Some(editor_state) = self.editor_pool.get(lid).cloned() {
-                let focus_id = block_id.clone();
-                div()
-                    .id(("d-ed-host", lid.0))
-                    .w_full()
-                    .h(px(body_h))
-                    .p_1()
-                    .on_mouse_down(
-                        gpui_kit::MouseButton::Left,
-                        cx.listener(move |this, _, window, cx| {
-                            if this.focused_block_id.as_deref() != Some(focus_id.as_str()) {
-                                this.focus_block(&focus_id, window, cx);
-                            }
-                        }),
-                    )
+                    .child(attach_test_card_probe(
+                        div()
+                            .id(("d-split-div", lid.0))
+                            .relative()
+                            .w(px(1.0))
+                            .h_full()
+                            .bg(pal.border_subtle),
+                        &format!("{block_id}:split-div"),
+                    ))
                     .child(
-                        Editor::new(&editor_state)
-                            .bordered(false)
-                            .h(px((body_h - 8.0).max(44.0))),
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .min_h_0()
+                            .h_full()
+                            .flex()
+                            .flex_col()
+                            .child(preview_pane),
                     )
                     .into_any_element()
             } else {
-                let click_id = block_id.clone();
-                div()
-                    .id(("d-light", lid.0))
-                    .w_full()
-                    .h(px(body_h))
-                    .p_3()
-                    .cursor_text()
-                    .text_sm()
-                    .text_color(rgb(0x1e293b))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.focus_block(&click_id, window, cx);
-                    }))
-                    .child(if entry.draft_text.is_empty() {
-                        SharedString::from("点击此处编辑...")
-                    } else {
-                        SharedString::from(excerpt(&entry.draft_text, 640))
-                    })
-                    .into_any_element()
+                self.render_block_editor_or_lightweight(lid, &entry, show_header_bar, &pal, cx)
             };
 
-            let mut card_inner = div()
+            let show_find_bar = is_find_current || is_find_hit;
+            let find_border = if is_find_current {
+                pal.amber
+            } else {
+                pal.amber.opacity(0.45)
+            };
+
+            let mut row_inner = div()
+                .id(("row-hov", lid.0))
+                .relative()
                 .w_full()
+                .max_w(px(780.0))
                 .h_full()
                 .flex()
                 .flex_col()
+                .overflow_hidden()
                 .rounded(px(8.0))
-                .bg(if is_focused {
-                    rgb(0xffffff)
+                .bg(if entry.is_locked() {
+                    pal.vault_tint
+                } else if is_unfocused_code_card {
+                    code_surface_bg
                 } else {
-                    rgb(0xf8fafc)
+                    pal.bg_card
                 })
                 .border_1()
-                .border_color(if is_focused {
-                    rgb(0x2563eb)
+                .border_color(if is_find_current {
+                    pal.amber
+                } else if is_focused {
+                    pal.border_focus
+                } else if entry.is_locked() {
+                    pal.vault_border
                 } else {
-                    rgb(0xe2e8f0)
+                    pal.border
                 })
-                .overflow_hidden()
-                .child(header);
+                .when(is_focused, |el| el.shadow_sm())
+                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                    cx.stop_propagation();
+                })
+                .when(show_find_bar, |el| {
+                    el.child(
+                        div()
+                            .absolute()
+                            .left(px(0.0))
+                            .top(px(6.0))
+                            .bottom(px(6.0))
+                            .w(px(3.0))
+                            .rounded(px(2.0))
+                            .bg(find_border),
+                    )
+                });
+
+            if let Some(hdr) = block_header_bar {
+                row_inner = row_inner.child(hdr);
+            }
+            if let Some(st) = status_strip {
+                row_inner = row_inner.child(st);
+            }
             if let Some(bar) = conflict_bar {
-                card_inner = card_inner.child(bar);
+                row_inner = row_inner.child(bar);
             }
-            card_inner = card_inner.child(body);
-            if !is_sealed_locked {
-                if let Some(plugin_out) = self.vault.plugin_output(&block_id) {
-                    card_inner = card_inner.child(render_declarative_plugin_result(
-                        lid.0,
-                        &plugin_out.plugin_id,
-                        &plugin_out.result,
-                        self.mermaid_cache.clone(),
-                        self.security_audit.clone(),
-                    ));
-                }
+            row_inner = row_inner.child(body);
+
+            // Render declarative plugin output (Tier 2 sandboxed or Tier 1)
+            if let Some((pid, result)) = active_plugin_out {
+                let callbacks = self.build_plugin_output_callbacks(&block_id, &pid, cx);
+                row_inner = row_inner.child(
+                    div().px(px(BLOCK_BODY_PX)).pb_3().flex_shrink_0().child(
+                        render_declarative_plugin_result_interactive(
+                            lid.0,
+                            &pid,
+                            &result,
+                            self.mermaid_cache.clone(),
+                            self.security_audit.clone(),
+                            callbacks,
+                        ),
+                    ),
+                );
             }
+
+            row_inner = attach_test_card_probe(row_inner, &block_id);
 
             out.push(
                 div()
                     .id(("d-card", lid.0))
                     .w_full()
                     .h(px(height_px))
-                    .pb_2()
-                    .child(card_inner)
+                    .px_6()
+                    .flex()
+                    .justify_center()
+                    .child(
+                        div()
+                            .w_full()
+                            .max_w(px(780.0))
+                            .h_full()
+                            .py(px(4.0))
+                            .child(row_inner),
+                    )
                     .into_any_element(),
             );
         }
         out
     }
 
-    fn render_vault_panel(&self, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
-        let is_locked = self.vault.is_locked();
-        let has_header = self.vault.has_vault_header();
-        let avail = &self.bridge.vault_panel.availability;
-        let enrolled = self.bridge.vault_panel.enrolled;
-        let auth_loading = self.bridge.vault_panel.auth_in_flight.is_some();
-        let enroll_after = self.bridge.vault_panel.enroll_on_passphrase_unlock;
+    fn attach_inline_task_toggle(
+        &self,
+        md_view: gpui_kit::base::text::TextView,
+        block_id: String,
+        enabled: bool,
+        cx: &Context<Self>,
+    ) -> gpui_kit::base::text::TextView {
+        if !enabled {
+            return md_view;
+        }
+        let weak_self = cx.entity().downgrade();
+        md_view.on_task_toggle(move |ev, window, app| {
+            let Some(entity) = weak_self.upgrade() else {
+                return;
+            };
+            let marker_range = ev.marker_range();
+            let next_checked = ev.checked();
+            entity.update(app, |this, cx| {
+                let Some(cur) = this.sync.block(&block_id) else {
+                    return;
+                };
+                let text = &cur.draft_text;
+                if marker_range.start < marker_range.end
+                    && marker_range.end <= text.len()
+                    && text.is_char_boundary(marker_range.start)
+                    && text.is_char_boundary(marker_range.end)
+                    && matches!(
+                        &text[marker_range.start..marker_range.end],
+                        "[ ]" | "[x]" | "[X]"
+                    )
+                {
+                    let replacement = if next_checked { "[x]" } else { "[ ]" };
+                    let mut updated = String::with_capacity(text.len() + 3);
+                    updated.push_str(&text[..marker_range.start]);
+                    updated.push_str(replacement);
+                    updated.push_str(&text[marker_range.end..]);
+                    if this.sync.on_local_edit(&block_id, updated.clone()) {
+                        if let Some(&eid) = this.id_map.get(&block_id) {
+                            if let Some(ed) = this.editor_pool.get(eid).cloned() {
+                                ed.update(cx, |st, cx| st.set_value(updated, window, cx));
+                            }
+                        }
+                        this.dispatch_save_for_block(&block_id);
+                        cx.notify();
+                    }
+                }
+            });
+        })
+    }
 
-        let mut panel = div()
-            .id("vault-biometric-panel")
-            .w_full()
+    fn render_block_editor_or_lightweight(
+        &self,
+        lid: BlockId,
+        entry: &BlockSyncEntry,
+        has_header_bar: bool,
+        pal: &EditorialPalette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let block_id = entry.confirmed.id.clone();
+        let is_focused = self.focused_block_id.as_deref() == Some(block_id.as_str());
+        let pooled_active = self.editor_pool.get(lid).cloned().filter(|ed| {
+            is_focused || ed.read(cx).is_composing()
+        });
+        if let Some(editor_state) = pooled_active {
+            let focus_id = block_id;
+            let is_code = is_code_language(&entry.confirmed.lang);
+            let mut ed = gpui_kit::component::input::Editor::new(&editor_state)
+                .appearance(false)
+                .bordered(false)
+                .h(relative(1.0));
+            if !is_code {
+                ed = ed
+                    .gutter_style(GutterStyle::default().with_gap(px(0.0)))
+                    .font_family(cx.theme().font_family.clone())
+                    .text_base()
+                    .line_height(relative(1.6));
+            }
+            div()
+                .id(("d-ed-host", lid.0))
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .flex()
+                .flex_col()
+                .pl(px(if is_code {
+                    EDITOR_HOST_CODE_PL
+                } else {
+                    EDITOR_HOST_PROSE_PL
+                }))
+                .pr(px(EDITOR_HOST_PR))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        if this.focused_block_id.as_deref() != Some(focus_id.as_str()) {
+                            this.focus_block(&focus_id, window, cx);
+                        }
+                    }),
+                )
+                .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
+                    if matches!(
+                        ev.keystroke.key.as_str(),
+                        "up" | "down" | "enter" | "pageup" | "pagedown" | "home" | "end"
+                    ) {
+                        this.pending_scroll_caret_into_view = true;
+                        cx.notify();
+                    }
+                }))
+                .child(ed)
+                .into_any_element()
+        } else {
+            let click_id = block_id.clone();
+            let lang_lower = entry.confirmed.lang.trim().to_ascii_lowercase();
+            let is_code = is_code_language(&lang_lower);
+            let is_markdown_or_mermaid =
+                matches!(lang_lower.as_str(), "markdown" | "md" | "mermaid");
+
+            if entry.draft_text.trim().is_empty() {
+                attach_test_content_probe(
+                    div()
+                        .id(("d-light", lid.0))
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .px(px(BLOCK_BODY_PX))
+                        .py(px(BLOCK_BODY_PY))
+                        .overflow_hidden()
+                        .cursor_text()
+                        .text_base()
+                        .line_height(relative(1.6))
+                        .text_color(pal.text_muted)
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.focus_block(&click_id, window, cx);
+                            }),
+                        ),
+                    &block_id,
+                )
+                .child(block_editor_placeholder(self.prefs.locale))
+                .into_any_element()
+            } else if is_markdown_or_mermaid {
+                let full_md = if lang_lower == "mermaid" {
+                    wrap_fenced_code("mermaid", &excerpt(&entry.draft_text, 65_536))
+                } else {
+                    excerpt(&entry.draft_text, 65_536)
+                };
+                let can_toggle_tasks = lang_lower != "mermaid" && entry.draft_text.len() <= 65_536;
+                let md_view = build_safe_markdown_view_themed(
+                    ("d-light-md", lid.0),
+                    full_md,
+                    self.mermaid_cache.clone(),
+                    self.security_audit.clone(),
+                    pal.is_dark,
+                )
+                .selectable(false);
+                let probe_id = block_id.clone();
+                let md_view =
+                    self.attach_inline_task_toggle(md_view, block_id, can_toggle_tasks, cx);
+                attach_test_content_probe(
+                    div()
+                        .id(("d-light", lid.0))
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .px(px(BLOCK_BODY_PX))
+                        .py(px(BLOCK_BODY_PY))
+                        .overflow_hidden()
+                        .cursor_text()
+                        .text_base()
+                        .line_height(relative(1.6))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                            cx.stop_propagation();
+                        })
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.focus_block(&click_id, window, cx);
+                        })),
+                    &probe_id,
+                )
+                .child(md_view)
+                .into_any_element()
+            } else if is_code {
+                let display_code = excerpt(&entry.draft_text, 65_536);
+                let fenced = wrap_fenced_code(&lang_lower, &display_code);
+                let code_bg = if pal.is_dark { pal.bg_card } else { pal.bg_inset };
+                let inner_code_style = gpui_kit::StyleRefinement::default()
+                    .border_0()
+                    .rounded_none()
+                    .py(px(BLOCK_BODY_PY))
+                    .px(px(BLOCK_BODY_PX))
+                    .text_size(cx.theme().mono_font_size)
+                    .line_height(relative(1.5));
+                let tv_style = gpui_kit::base::text::TextViewStyle::default()
+                    .with_foreground(pal.text)
+                    .with_muted_foreground(pal.text_muted)
+                    .with_code_background(code_bg)
+                    .with_border(gpui_kit::transparent_black())
+                    .with_dark(pal.is_dark)
+                    .with_code_block(inner_code_style);
+                let mut code_view = gpui_kit::base::text::TextView::markdown(
+                    ("d-light-code", lid.0),
+                    fenced,
+                )
+                .style(tv_style)
+                .selectable(false)
+                .code_block_actions(|_, _, _| div().into_any_element());
+                if lang_lower == "json" {
+                    let pal_hl = *pal;
+                    code_view = code_view.code_block_highlighter(move |cb| {
+                        highlight_json_tokens(cb.code().as_ref(), &pal_hl)
+                    });
+                }
+                let code_hdr_probe = format!("{block_id}:code-hdr");
+                div()
+                    .id(("d-light", lid.0))
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .overflow_hidden()
+                    .flex()
+                    .flex_col()
+                    .cursor_text()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.focus_block(&click_id, window, cx);
+                        }),
+                    )
+                    .when(!has_header_bar, |el| {
+                        el.child(
+                            div()
+                                .id(("d-light-code-hdr", lid.0))
+                                .h(px(28.0))
+                                .flex_shrink_0()
+                                .px(px(BLOCK_BODY_PX))
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .border_b_1()
+                                .border_color(pal.border_subtle)
+                                .child(attach_test_card_probe(
+                                    div()
+                                        .id(("d-light-code-hdr-lbl", lid.0))
+                                        .relative()
+                                        .text_xs()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(pal.text_muted)
+                                        .child(lang_display_name(&entry.confirmed.lang)),
+                                    &code_hdr_probe,
+                                )),
+                        )
+                    })
+                    .child(div().flex_1().min_h_0().overflow_hidden().child(code_view))
+                    .into_any_element()
+            } else {
+                let display_text = excerpt(&entry.draft_text, 65_536);
+                attach_test_content_probe(
+                    div()
+                        .id(("d-light", lid.0))
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .px(px(BLOCK_BODY_PX))
+                        .py(px(BLOCK_BODY_PY))
+                        .overflow_hidden()
+                        .cursor_text()
+                        .text_base()
+                        .line_height(relative(1.6))
+                        .text_color(pal.text)
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.focus_block(&click_id, window, cx);
+                            }),
+                        ),
+                    &block_id,
+                )
+                .child(display_text)
+                .into_any_element()
+            }
+        }
+    }
+
+    fn render_block_preview(
+        &self,
+        seed: u64,
+        entry: &BlockSyncEntry,
+        is_focused: bool,
+        pal: &EditorialPalette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let block_id = entry.confirmed.id.clone();
+        let click_id = block_id.clone();
+        let lang_lower = entry.confirmed.lang.trim().to_ascii_lowercase();
+        let draft = excerpt(&entry.draft_text, 65_536);
+
+        let attach_preview_focus =
+            |el: gpui_kit::Stateful<gpui_kit::Div>, target_id: String, cx: &mut Context<Self>| {
+                el.when(!is_focused, |el| {
+                    el.cursor_pointer()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                            cx.stop_propagation();
+                        })
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.focus_block(&target_id, window, cx);
+                        }))
+                })
+            };
+
+        if lang_lower == "mermaid" {
+            let wrapped = wrap_fenced_code("mermaid", &draft);
+            return attach_test_content_probe(
+                attach_preview_focus(
+                    div()
+                        .id(("d-prev-wrap", seed))
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .px(px(BLOCK_BODY_PX))
+                        .py(px(BLOCK_BODY_PY))
+                        .overflow_hidden()
+                        .text_base()
+                        .line_height(relative(1.6)),
+                    click_id,
+                    cx,
+                ),
+                &block_id,
+            )
+            .child(
+                build_safe_markdown_view_themed(
+                    ("d-preview", seed),
+                    wrapped,
+                    self.mermaid_cache.clone(),
+                    self.security_audit.clone(),
+                    pal.is_dark,
+                )
+                .selectable(is_focused),
+            )
+            .into_any_element();
+        }
+
+        if is_code_language(&lang_lower) {
+            let wrapped = wrap_fenced_code(&lang_lower, &draft);
+            let inner_code_style = gpui_kit::StyleRefinement::default()
+                .border_0()
+                .rounded_none()
+                .p(px(0.0))
+                .text_size(cx.theme().mono_font_size)
+                .line_height(relative(1.5));
+            let tv_style = gpui_kit::base::text::TextViewStyle::default()
+                .with_foreground(pal.text)
+                .with_muted_foreground(pal.text_muted)
+                .with_code_background(gpui_kit::transparent_black())
+                .with_border(gpui_kit::transparent_black())
+                .with_dark(pal.is_dark)
+                .with_code_block(inner_code_style);
+            return attach_test_content_probe(
+                attach_preview_focus(
+                    div()
+                        .id(("d-prev-wrap", seed))
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .px(px(BLOCK_BODY_PX))
+                        .py(px(BLOCK_BODY_PY))
+                        .overflow_hidden(),
+                    click_id,
+                    cx,
+                ),
+                &block_id,
+            )
+            .child(
+                gpui_kit::base::text::TextView::markdown(("d-code-prev", seed), wrapped)
+                    .style(tv_style)
+                    .selectable(is_focused)
+                    .code_block_actions(|_, _, _| div().into_any_element()),
+            )
+            .into_any_element();
+        }
+
+        let can_toggle_tasks = entry.draft_text.len() <= 65_536;
+        let md_view = build_safe_markdown_view_themed(
+            ("d-preview", seed),
+            draft,
+            self.mermaid_cache.clone(),
+            self.security_audit.clone(),
+            pal.is_dark,
+        )
+        .selectable(is_focused);
+        let probe_id = block_id.clone();
+        let md_view = self.attach_inline_task_toggle(md_view, block_id, can_toggle_tasks, cx);
+
+        attach_test_content_probe(
+            attach_preview_focus(
+                div()
+                    .id(("d-prev-wrap", seed))
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .px(px(BLOCK_BODY_PX))
+                    .py(px(BLOCK_BODY_PY))
+                    .overflow_hidden()
+                    .text_base()
+                    .line_height(relative(1.6)),
+                click_id,
+                cx,
+            ),
+            &probe_id,
+        )
+        .child(md_view)
+        .into_any_element()
+    }
+
+    fn render_conflict_bar(
+        &mut self,
+        entry: &BlockSyncEntry,
+        seed: u64,
+        pal: &EditorialPalette,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let s = t(self.prefs.locale);
+        let block_id = entry.confirmed.id.clone();
+        match &entry.conflict {
+            Some(ConflictState::SingleLeafStale { remote_content, .. }) => {
+                let remote_text = if entry.is_locked() {
+                    if let Some(leaf) = entry.confirmed.versions.last() {
+                        self.vault
+                            .decrypt_version(&block_id, leaf)
+                            .map(|z| z.as_str().to_string())
+                            .unwrap_or_else(|_| remote_content.clone())
+                    } else {
+                        remote_content.clone()
+                    }
+                } else {
+                    remote_content.clone()
+                };
+                let b_mine = block_id.clone();
+                let b_merge = block_id.clone();
+                let b_remote = block_id;
+                let merged_payload = format!("{}\n---\n{}", entry.draft_text, remote_text);
+                let remote_keep = remote_text.clone();
+                let diff = compute_inline_word_diff(&remote_text, &entry.draft_text);
+
+                Some(
+                    div()
+                        .mx_3()
+                        .my_1()
+                        .p_3()
+                        .rounded(px(8.0))
+                        .bg(pal.amber_soft)
+                        .border_1()
+                        .border_color(pal.amber.opacity(0.45))
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(pal.amber)
+                                        .child(s.mismatch_notice),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_1()
+                                        .child(
+                                            Button::new(("cf-mine", seed))
+                                                .xsmall()
+                                                .ghost()
+                                                .label(s.mismatch_save_over)
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    if this
+                                                        .sync
+                                                        .confirm_single_leaf_overwrite(&b_mine)
+                                                        .is_ok()
+                                                    {
+                                                        // Route cleanly via dispatch_save_for_block so Tier 2 re-encrypts!
+                                                        let _ = this.sync.on_local_edit(
+                                                            &b_mine,
+                                                            this.sync
+                                                                .block(&b_mine)
+                                                                .map(|e| e.draft_text.clone())
+                                                                .unwrap_or_default(),
+                                                        );
+                                                        this.dispatch_save_for_block(&b_mine);
+                                                        cx.notify();
+                                                    }
+                                                })),
+                                        )
+                                        .child(
+                                            Button::new(("cf-merge", seed))
+                                                .xsmall()
+                                                .primary()
+                                                .label(s.conflict_commit_merged)
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.resolve_conflict_merge(
+                                                        &b_merge,
+                                                        merged_payload.clone(),
+                                                        cx,
+                                                    );
+                                                })),
+                                        )
+                                        .child(
+                                            Button::new(("cf-remote", seed))
+                                                .xsmall()
+                                                .ghost()
+                                                .label(s.mismatch_discard_reload)
+                                                .on_click(cx.listener(move |this, _, window, cx| {
+                                                    let rk = remote_keep.clone();
+                                                    let _ = this.sync.on_local_edit(&b_remote, rk.clone());
+                                                    if let Some(&lid) = this.id_map.get(&b_remote) {
+                                                        if let Some(ed) = this.editor_pool.get(lid).cloned() {
+                                                            ed.update(cx, |st, cx| st.set_value(rk.clone(), window, cx));
+                                                        }
+                                                    }
+                                                    if this
+                                                        .sync
+                                                        .confirm_single_leaf_overwrite(&b_remote)
+                                                        .is_ok()
+                                                    {
+                                                        this.dispatch_save_for_block(&b_remote);
+                                                    }
+                                                    cx.notify();
+                                                })),
+                                        ),
+                                ),
+                        )
+                        .child(render_inline_word_diff_lines(
+                            seed + 7,
+                            &diff,
+                            Some(s.conflict_other_device),
+                            Some(s.conflict_shown),
+                            cx,
+                        ))
+                        .into_any_element(),
+                )
+            }
+            Some(ConflictState::MultiLeafFork { versions, .. }) => {
+                let mut parts: Vec<String> = Vec::new();
+                for v in versions {
+                    if v.is_locked {
+                        if let Ok(pt) = self.vault.decrypt_version(&block_id, v) {
+                            parts.push(pt.as_str().to_string());
+                        }
+                    } else if let Some(ref text) = v.content {
+                        parts.push(text.clone());
+                    }
+                }
+                let combined = if parts.is_empty() {
+                    s.conflict_unavailable.to_string()
+                } else {
+                    parts.join("\n---\n")
+                };
+                let b_merge = block_id;
+                let merged_payload = if entry.draft_text.is_empty() {
+                    combined.clone()
+                } else {
+                    format!("{}\n---\n{}", entry.draft_text, combined)
+                };
+                let diff = compute_inline_word_diff(&combined, &entry.draft_text);
+
+                Some(
+                    div()
+                        .mx_3()
+                        .my_1()
+                        .p_3()
+                        .rounded(px(8.0))
+                        .bg(pal.red_soft)
+                        .border_1()
+                        .border_color(pal.red.opacity(0.45))
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(pal.red)
+                                        .child(format!(
+                                            "{} ({})",
+                                            s.conflict_title,
+                                            versions.len()
+                                        )),
+                                )
+                                .child(
+                                    Button::new(("fork-resolve", seed))
+                                        .xsmall()
+                                        .primary()
+                                        .label(s.conflict_commit_merged)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.resolve_conflict_merge(
+                                                &b_merge,
+                                                merged_payload.clone(),
+                                                cx,
+                                            );
+                                        })),
+                                ),
+                        )
+                        .child(render_inline_word_diff_lines(
+                            seed + 13,
+                            &diff,
+                            Some(s.conflict_other_device),
+                            Some(s.conflict_shown),
+                            cx,
+                        ))
+                        .into_any_element(),
+                )
+            }
+            Some(ConflictState::RemoteDeleted) => Some(
+                div()
+                    .mx_3()
+                    .my_1()
+                    .px_3()
+                    .py_2()
+                    .rounded(px(6.0))
+                    .bg(pal.red_soft)
+                    .text_xs()
+                    .text_color(pal.red)
+                    .child("该块已被其他设备删除；本地内容仍保留，可复制另存。".to_string())
+                    .into_any_element(),
+            ),
+            None => None,
+        }
+    }
+
+    fn build_plugin_output_callbacks(
+        &self,
+        block_id: &str,
+        _plugin_id: &str,
+        cx: &mut Context<Self>,
+    ) -> PluginActionCallbacks {
+        let e1 = cx.entity().clone();
+        let e2 = cx.entity().clone();
+        let e3 = cx.entity().clone();
+        let e4 = cx.entity().clone();
+        let b_rep = block_id.to_string();
+        let b_ins = block_id.to_string();
+        let b_dis = block_id.to_string();
+
+        PluginActionCallbacks::default()
+            .with_apply_replace(move |new_content, new_lang, window, cx| {
+                let target = b_rep.clone();
+                e1.update(cx, |this, cx| {
+                    if this.sync.on_local_edit(&target, new_content.clone()) {
+                        if let Some(&lid) = this.id_map.get(&target) {
+                            if let Some(ed) = this.editor_pool.get(lid).cloned() {
+                                ed.update(cx, |st, cx| st.set_value(new_content, window, cx));
+                            }
+                        }
+                        this.dispatch_save_for_block(&target);
+                    }
+                    if let Some(ref lang) = new_lang {
+                        this.bridge.send(BgCommand::PatchBlockLang {
+                            block_id: target.clone(),
+                            lang: lang.clone(),
+                        });
+                    }
+                    cx.notify();
+                });
+            })
+            .with_insert_block(move |_title, lang, content, _pos, _win, cx| {
+                let target = b_ins.clone();
+                e2.update(cx, |this, _| {
+                    if let Some(buf_id) = this.sync.active_buffer_id().map(ToOwned::to_owned) {
+                        this.bridge.send(BgCommand::CreateBlock {
+                            buffer_id: buf_id,
+                            lang: lang.unwrap_or_else(|| "markdown".to_string()),
+                            after_id: Some(target.clone()),
+                            focus_after: true,
+                        });
+                        let _ = content;
+                    }
+                });
+            })
+            .with_dismiss(move |_win, cx| {
+                let target = b_dis.clone();
+                e3.update(cx, |this, cx| {
+                    this.tier1_plugin_outputs.remove(&target);
+                    cx.notify();
+                });
+            })
+            .with_copied(move |_text, window, cx| {
+                e4.update(cx, |this, cx| {
+                    this.push_toast(t(this.prefs.locale).common_copied, window, cx);
+                });
+            })
+    }
+
+    fn render_sidebar(
+        &self,
+        buffers: &[crate::protocol::BufferDto],
+        active_buf: Option<&str>,
+        pal: &EditorialPalette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let s = t(self.prefs.locale);
+        let trash_badge = if self.sync.trash_pending_confirm() > 0 {
+            self.sync.trash_pending_confirm()
+        } else {
+            self.sync.trash_count()
+        };
+
+        let sidebar_w = self.prefs.sidebar_width.clamp(180.0, 320.0);
+        div()
+            .id("editorial-sidebar")
+            .w(px(sidebar_w))
+            .h_full()
+            .flex_shrink_0()
             .flex()
             .flex_col()
-            .gap_2()
-            .px_4()
-            .py_3()
-            .bg(rgb(0xf8fafc))
-            .border_b_1()
-            .border_color(rgb(0xcbd5e1))
+            .bg(pal.bg_elev)
+            .border_r_1()
+            .border_color(pal.border_subtle)
             .child(
                 div()
                     .flex()
                     .items_center()
                     .justify_between()
+                    .pl(px(18.0))
+                    .pr(px(14.0))
+                    .py_2()
                     .child(
                         div()
-                            .text_sm()
-                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                            .text_color(rgb(0x0f172a))
-                            .child(if is_locked {
-                                "保险库解锁"
-                            } else {
-                                "保险库与触控 ID 设置"
-                            }),
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(pal.text_muted)
+                            .child(s.sidebar_title),
                     )
                     .child(
-                        Button::new("vault-panel-close")
-                            .ghost()
-                            .label("关闭")
+                        div()
+                            .id("sb-new-buf")
+                            .p(px(4.0))
+                            .rounded(px(5.0))
+                            .cursor_pointer()
+                            .text_xs()
+                            .text_color(pal.text_secondary)
+                            .hover(|h| h.bg(pal.bg_hover).text_color(pal.text))
                             .on_click(cx.listener(|this, _, window, cx| {
-                                this.close_vault_panel(window, cx);
-                            })),
+                                this.open_new_buffer_modal(window, cx);
+                            }))
+                            .child(IconName::Plus),
                     ),
-            );
-
-        if is_locked {
-            if !has_header {
-                panel = panel.child(
-                    div()
-                        .text_xs()
-                        .text_color(rgb(0x475569))
-                        .child("当前空间尚未初始化 VaultHeaderV1，创建首个受保护块时将初始化保险库。"),
-                );
-            } else {
-                let mut row = div().flex().flex_wrap().items_center().gap_2();
-                if avail.available && enrolled {
-                    row = row.child(
-                        Button::new("vault-panel-bio-unlock")
-                            .primary()
-                            .label(avail.unlock_label)
-                            .loading(auth_loading)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                let _ = this.trigger_biometric_unlock(cx);
-                            })),
-                    );
-                }
-                row = row
-                    .child(
-                        div().w(px(280.0)).child(
-                            Input::new(&self.bridge.vault_passphrase_input)
-                                .mask_toggle()
-                                .content_type(InputContentType::Password),
-                        ),
-                    )
-                    .child(
-                        Button::new("vault-panel-pass-unlock")
-                            .primary()
-                            .label("口令解锁")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                let pass = Zeroizing::new(
-                                    this.bridge
-                                        .vault_passphrase_input
-                                        .read(cx)
-                                        .value()
-                                        .to_string(),
-                                );
-                                let enable_bio =
-                                    this.bridge.vault_panel.enroll_on_passphrase_unlock;
-                                let _ = this.unlock_vault_with_passphrase_and_biometric(
-                                    &pass, enable_bio, window, cx,
-                                );
-                            })),
-                    );
-                if avail.available && !enrolled {
-                    row = row.child(
-                        Button::new("vault-panel-enroll-toggle")
-                            .ghost()
-                            .label(if enroll_after {
-                                "[x] 解锁后启用触控 ID / 系统认证"
-                            } else {
-                                "[ ] 解锁后启用触控 ID / 系统认证"
-                            })
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.bridge.vault_panel.enroll_on_passphrase_unlock =
-                                    !this.bridge.vault_panel.enroll_on_passphrase_unlock;
-                                cx.notify();
-                            })),
-                    );
-                }
-                panel = panel.child(row);
-                if !avail.available {
-                    if let Some(reason) = &avail.unavailable_reason {
-                        panel = panel.child(
-                            div()
-                                .text_xs()
-                                .text_color(rgb(0x64748b))
-                                .child(format!("系统生物识别/认证不可用：{reason}")),
-                        );
-                    }
-                }
-            }
-        } else {
-            let status_text = if !avail.available {
-                format!(
-                    "系统认证不可用（{}）",
-                    avail
-                        .unavailable_reason
-                        .as_deref()
-                        .unwrap_or("仅支持口令解锁")
-                )
-            } else if enrolled {
-                format!("{}：已启用（凭据保存在本机登录钥匙串）", avail.unlock_label)
-            } else {
-                format!("{}：未启用", avail.unlock_label)
-            };
-
-            let mut row = div().flex().flex_wrap().items_center().gap_2().child(
+            )
+            .child(
                 div()
-                    .text_xs()
-                    .text_color(rgb(0x334155))
-                    .child(status_text),
-            );
-            if enrolled {
-                row = row.child(
-                    Button::new("vault-panel-bio-disable")
-                        .ghost()
-                        .label("关闭触控 ID 解锁")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.disable_biometric_unlock(cx);
-                        })),
-                );
-            } else if avail.available && has_header {
-                row = row
-                    .child(
-                        div().w(px(260.0)).child(
-                            Input::new(&self.bridge.vault_passphrase_input)
-                                .mask_toggle()
-                                .content_type(InputContentType::Password),
-                        ),
-                    )
-                    .child(
-                        Button::new("vault-panel-bio-enable")
-                            .primary()
-                            .label("验证口令并启用")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                let pass = Zeroizing::new(
-                                    this.bridge
-                                        .vault_passphrase_input
-                                        .read(cx)
-                                        .value()
-                                        .to_string(),
-                                );
-                                let _ = this.enroll_biometric_with_passphrase(&pass, window, cx);
-                            })),
-                    );
-            }
-            row = row.child(
-                Button::new("vault-panel-lock-now")
-                    .ghost()
-                    .label("锁定并清零")
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        let _ = this.hide_or_lock_atomic(window, cx);
+                    .id("sb-buffers-scroll")
+                    .flex_1()
+                    .overflow_y_scrollbar()
+                    .px_2()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .children(buffers.iter().enumerate().map(|(ix, buf)| {
+                        let is_active = active_buf == Some(buf.id.as_str());
+                        let is_menu_open =
+                            self.sidebar_menu_buffer_id.as_deref() == Some(buf.id.as_str());
+                        let bid = buf.id.clone();
+                        let bid_rclick = buf.id.clone();
+                        let bid_more = buf.id.clone();
+                        let bid_measure = buf.id.clone();
+                        let count = buf.block_count.unwrap_or(0);
+                        let sb_anchor_map = self.sidebar_anchor_bounds.clone();
+                        let weak_sb = cx.entity().downgrade();
+                        let group_name = SharedString::from(format!("sb-buf-grp-{ix}"));
+
+                        div()
+                            .id(("sb-buf-row", ix))
+                            .group(group_name.clone())
+                            .relative()
+                            .w_full()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_1()
+                            .px(px(10.0))
+                            .py(px(6.0))
+                            .rounded(px(6.0))
+                            .cursor_pointer()
+                            .bg(if is_active { pal.bg_active } else { pal.bg_elev })
+                            .hover(|h| h.bg(pal.bg_hover))
+                            .on_mouse_down(
+                                MouseButton::Right,
+                                cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.overflow_menu_block_id = None;
+                                    this.sidebar_menu_buffer_id = Some(bid_rclick.clone());
+                                    cx.notify();
+                                }),
+                            )
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.switch_buffer(bid.clone(), cx);
+                            }))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .whitespace_nowrap()
+                                    .text_sm()
+                                    .font_weight(if is_active {
+                                        FontWeight::MEDIUM
+                                    } else {
+                                        FontWeight::NORMAL
+                                    })
+                                    .text_color(if is_active {
+                                        pal.text
+                                    } else {
+                                        pal.text_secondary
+                                    })
+                                    .child(buf.name.clone()),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .flex_shrink_0()
+                                    .child(
+                                        div()
+                                            .relative()
+                                            .child(
+                                                canvas(
+                                                    move |bounds, window, _| {
+                                                        let mut map = sb_anchor_map.borrow_mut();
+                                                        let prev =
+                                                            map.insert(bid_measure.clone(), bounds);
+                                                        if is_menu_open {
+                                                            let scrolled_y = prev.is_some_and(|p| {
+                                                                (p.origin.y - bounds.origin.y).abs()
+                                                                    > px(2.0)
+                                                            });
+                                                            let moved_x = prev.map_or(true, |p| {
+                                                                (p.origin.x - bounds.origin.x).abs()
+                                                                    > px(0.5)
+                                                            });
+                                                            if scrolled_y {
+                                                                let weak = weak_sb.clone();
+                                                                let expected = bid_measure.clone();
+                                                                window.on_next_frame(move |_, cx| {
+                                                                    let _ = weak.update(cx, |this, cx| {
+                                                                        if this
+                                                                            .sidebar_menu_buffer_id
+                                                                            .as_deref()
+                                                                            == Some(expected.as_str())
+                                                                        {
+                                                                            this.sidebar_menu_buffer_id =
+                                                                                None;
+                                                                            cx.notify();
+                                                                        }
+                                                                    });
+                                                                });
+                                                            } else if moved_x {
+                                                                window.request_animation_frame();
+                                                            }
+                                                        }
+                                                    },
+                                                    |_, _, _, _| {},
+                                                )
+                                                .absolute()
+                                                .size_full()
+                                                .top_0()
+                                                .left_0(),
+                                            )
+                                            .child(
+                                                div()
+                                                    .id(("sb-buf-more", ix))
+                                                    .p(px(2.0))
+                                                    .rounded(px(4.0))
+                                                    .text_xs()
+                                                    .text_color(pal.text_muted)
+                                                    .when(!is_menu_open && !is_active, |el| {
+                                                        el.opacity(0.0).group_hover(
+                                                            group_name.clone(),
+                                                            |s| s.opacity(1.0),
+                                                        )
+                                                    })
+                                                    .hover(|h| {
+                                                        h.bg(pal.bg_active).text_color(pal.text)
+                                                    })
+                                                    .on_mouse_down(
+                                                        MouseButton::Left,
+                                                        |_, _, cx| {
+                                                            cx.stop_propagation();
+                                                        },
+                                                    )
+                                                    .on_click(cx.listener(
+                                                        move |this, _, _, cx| {
+                                                            cx.stop_propagation();
+                                                            this.overflow_menu_block_id = None;
+                                                            this.sidebar_menu_buffer_id = if this
+                                                                .sidebar_menu_buffer_id
+                                                                .as_deref()
+                                                                == Some(bid_more.as_str())
+                                                            {
+                                                                None
+                                                            } else {
+                                                                Some(bid_more.clone())
+                                                            };
+                                                            cx.notify();
+                                                        },
+                                                    ))
+                                                    .child(IconName::Ellipsis),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(pal.text_muted)
+                                            .font_features(tnum_features())
+                                            .child(count.to_string()),
+                                    ),
+                            )
                     })),
-            );
-            panel = panel.child(row);
-        }
+            )
+            .child({
+                let trash_label = if trash_badge > 0 {
+                    format_count(s.topbar_trash_count, trash_badge)
+                } else {
+                    s.topbar_trash.to_string()
+                };
+                let trash_active = self.active_drawer == ActiveDrawer::Trash;
+                let plugins_active = self.active_modal == ActiveModal::PluginsManager;
+                let devices_active = self.active_modal == ActiveModal::DevicesAndSpace
+                    || self.active_drawer == ActiveDrawer::DevicesAndSpace;
+                let shortcuts_active = self.active_modal == ActiveModal::Shortcuts;
 
-        if let Some(err) = &self.bridge.vault_panel.error_message {
-            panel = panel.child(
-                div()
-                    .text_xs()
-                    .text_color(rgb(0xb91c1c))
-                    .child(err.clone()),
-            );
-        } else if let Some(info) = &self.bridge.vault_panel.info_message {
-            panel = panel.child(
-                div()
-                    .text_xs()
-                    .text_color(rgb(0x15803d))
-                    .child(info.clone()),
-            );
-        }
+                let nav_row = |id: &'static str,
+                               icon: IconName,
+                               label: String,
+                               badge: Option<String>,
+                               active: bool,
+                               badge_warn: bool| {
+                    div()
+                        .id(id)
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .px(px(10.0))
+                        .py(px(6.0))
+                        .rounded(px(6.0))
+                        .cursor_pointer()
+                        .bg(if active { pal.bg_active } else { pal.bg_elev })
+                        .hover(|h| h.bg(pal.bg_hover))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .w(px(16.0))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .flex_shrink_0()
+                                        .text_sm()
+                                        .text_color(if active {
+                                            pal.text
+                                        } else {
+                                            pal.text_muted
+                                        })
+                                        .child(icon),
+                                )
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_weight(if active {
+                                            FontWeight::MEDIUM
+                                        } else {
+                                            FontWeight::NORMAL
+                                        })
+                                        .text_color(if active {
+                                            pal.text
+                                        } else {
+                                            pal.text_secondary
+                                        })
+                                        .child(label),
+                                ),
+                        )
+                        .when_some(badge, |el, b| {
+                            el.child(
+                                div()
+                                    .text_xs()
+                                    .font_features(tnum_features())
+                                    .text_color(if badge_warn { pal.amber } else { pal.text_muted })
+                                    .child(b),
+                            )
+                        })
+                };
 
-        panel.into_any_element()
+                let _ = trash_label;
+                div()
+                    .px_2()
+                    .pt_2()
+                    .pb(px(28.0))
+                    .border_t_1()
+                    .border_color(pal.border_subtle)
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .child(
+                        nav_row(
+                            "sb-nav-trash",
+                            IconName::Trash,
+                            s.topbar_trash.to_string(),
+                            (trash_badge > 0).then(|| trash_badge.to_string()),
+                            trash_active,
+                            self.sync.trash_pending_confirm() > 0,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.open_drawer(ActiveDrawer::Trash, cx);
+                        })),
+                    )
+                    .child(
+                        nav_row(
+                            "sb-nav-plugins",
+                            IconName::Puzzle,
+                            s.topbar_plugins.to_string(),
+                            None,
+                            plugins_active,
+                            false,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.open_plugins_modal(cx);
+                        })),
+                    )
+                    .child(
+                        nav_row(
+                            "sb-nav-devices",
+                            IconName::Laptop,
+                            s.devices_title.to_string(),
+                            None,
+                            devices_active,
+                            false,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.open_drawer(ActiveDrawer::DevicesAndSpace, cx);
+                        })),
+                    )
+                    .child(
+                        nav_row(
+                            "sb-nav-shortcuts",
+                            IconName::Keyboard,
+                            s.topbar_shortcuts.to_string(),
+                            None,
+                            shortcuts_active,
+                            false,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.overflow_menu_block_id = None;
+                            this.sidebar_menu_buffer_id = None;
+                            this.active_modal = ActiveModal::Shortcuts;
+                            cx.notify();
+                        })),
+                    )
+            })
+            .into_any_element()
+    }
+
+    fn render_overflow_menu_overlay(
+        &mut self,
+        pal: &EditorialPalette,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let block_id = self.overflow_menu_block_id.clone()?;
+        if let Some(open_y) = self.overflow_menu_open_scroll_y {
+            if (self.scroll_handle.offset().y - open_y).abs() > px(2.0) {
+                self.overflow_menu_block_id = None;
+                self.overflow_menu_open_scroll_y = None;
+                return None;
+            }
+        }
+        let (is_first_block, is_last_block, is_blk_locked, heads) = {
+            let ordered = self.sync.ordered_blocks();
+            let ix = ordered
+                .iter()
+                .position(|entry| entry.confirmed.id == block_id)?;
+            let entry = ordered[ix];
+            if entry.is_locked() && self.vault.is_locked() {
+                return None;
+            }
+            (
+                ix == 0,
+                ix + 1 == ordered.len(),
+                entry.is_locked(),
+                entry.confirmed.head_op_ids.clone(),
+            )
+        };
+        let trigger_bounds = self
+            .overflow_anchor_bounds
+            .borrow()
+            .get(&block_id)
+            .copied()
+            .filter(|b| b.size.width > px(0.0) && b.size.height > px(0.0))?;
+
+        let s = t(self.prefs.locale);
+        let lid = self.local_id_for(&block_id);
+
+        let b_hist = block_id.clone();
+        let b_lock = block_id.clone();
+        let b_up = block_id.clone();
+        let b_dn = block_id.clone();
+        let b_new = block_id.clone();
+        let b_del = block_id.clone();
+        let b_out = block_id;
+
+        let menu_panel = div()
+            .id(("ov-popover", lid.0))
+            .w(px(208.0))
+            .flex()
+            .flex_col()
+            .gap(px(2.0))
+            .p_1p5()
+            .rounded(px(8.0))
+            .bg(pal.bg_card)
+            .border_1()
+            .border_color(pal.border)
+            .shadow_md()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                cx.stop_propagation();
+            })
+            .on_mouse_down_out(cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                if !trigger_bounds.contains(&ev.position)
+                    && this.overflow_menu_block_id.as_deref() == Some(b_out.as_str())
+                {
+                    this.overflow_menu_block_id = None;
+                    cx.notify();
+                }
+            }))
+            .child(
+                render_menu_item(
+                    ("ov-hist", lid.0),
+                    IconName::Clock,
+                    s.block_history,
+                    false,
+                    false,
+                    pal,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.overflow_menu_block_id = None;
+                    this.focused_block_id = Some(b_hist.clone());
+                    this.active_drawer = ActiveDrawer::History;
+                    this.bridge.send(BgCommand::LoadBlockHistory {
+                        block_id: b_hist.clone(),
+                        is_locked: is_blk_locked,
+                    });
+                    cx.notify();
+                })),
+            )
+            .child(
+                render_menu_item(
+                    ("ov-lock", lid.0),
+                    if is_blk_locked {
+                        IconName::LockOpen
+                    } else {
+                        IconName::Lock
+                    },
+                    if is_blk_locked {
+                        s.block_unlock_to_standard
+                    } else {
+                        s.block_lock
+                    },
+                    false,
+                    false,
+                    pal,
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.overflow_menu_block_id = None;
+                    if is_blk_locked {
+                        this.unlock_block_to_tier1(&b_lock, window, cx);
+                    } else {
+                        this.lock_block_by_id(&b_lock, window, cx);
+                    }
+                })),
+            )
+            .child(div().w_full().h(px(1.0)).my(px(2.0)).bg(pal.border_subtle))
+            .child(
+                render_menu_item(
+                    ("ov-up", lid.0),
+                    IconName::ArrowUp,
+                    s.block_move_up,
+                    false,
+                    is_first_block,
+                    pal,
+                )
+                .when(!is_first_block, |el| {
+                    el.on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.overflow_menu_block_id = None;
+                        this.move_block_relative(&b_up, -1);
+                        cx.notify();
+                    }))
+                }),
+            )
+            .child(
+                render_menu_item(
+                    ("ov-dn", lid.0),
+                    IconName::ArrowDown,
+                    s.block_move_down,
+                    false,
+                    is_last_block,
+                    pal,
+                )
+                .when(!is_last_block, |el| {
+                    el.on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.overflow_menu_block_id = None;
+                        this.move_block_relative(&b_dn, 1);
+                        cx.notify();
+                    }))
+                }),
+            )
+            .child(
+                render_menu_item(
+                    ("ov-new", lid.0),
+                    IconName::Plus,
+                    s.block_new_below,
+                    false,
+                    false,
+                    pal,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.overflow_menu_block_id = None;
+                    this.create_new_block_after(Some(b_new.clone()), cx);
+                })),
+            )
+            .child(div().w_full().h(px(1.0)).my(px(2.0)).bg(pal.border_subtle))
+            .child(
+                render_menu_item(
+                    ("ov-del", lid.0),
+                    IconName::Trash,
+                    s.block_trash,
+                    true,
+                    false,
+                    pal,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.overflow_menu_block_id = None;
+                    this.bridge.send(BgCommand::DeleteBlock {
+                        block_id: b_del.clone(),
+                        expected_heads: heads.clone(),
+                    });
+                    cx.notify();
+                })),
+            );
+
+        Some(
+            deferred(
+                Positioner::side(trigger_bounds)
+                    .placement(Placement::Bottom)
+                    .align(Align::End)
+                    .offset(px(4.0))
+                    .margin(px(8.0))
+                    .occlude()
+                    .child(menu_panel),
+            )
+            .with_priority(POPUP_PRIORITY)
+            .into_any_element(),
+        )
+    }
+
+    fn render_sidebar_menu_overlay(
+        &self,
+        buffers: &[crate::protocol::BufferDto],
+        pal: &EditorialPalette,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let buffer_id = self.sidebar_menu_buffer_id.clone()?;
+        let ix = buffers.iter().position(|b| b.id == buffer_id)?;
+        let buf = &buffers[ix];
+        let trigger_bounds = self
+            .sidebar_anchor_bounds
+            .borrow()
+            .get(&buffer_id)
+            .copied()
+            .filter(|b| b.size.width > px(0.0) && b.size.height > px(0.0))?;
+
+        let s = t(self.prefs.locale);
+        let is_first = ix == 0;
+        let is_last = ix + 1 == buffers.len();
+        let can_delete = buffers.len() > 1;
+        let count = buf.block_count.unwrap_or(0);
+        let bid_rename = buf.id.clone();
+        let bid_up = buf.id.clone();
+        let bid_dn = buf.id.clone();
+        let bid_del = buf.id.clone();
+        let bid_out = buf.id.clone();
+        let name_rename = buf.name.clone();
+        let name_del = buf.name.clone();
+        let prev_buf_id = if ix > 0 {
+            Some(buffers[ix - 1].id.clone())
+        } else {
+            None
+        };
+        let next_buf_id = if ix + 1 < buffers.len() {
+            Some(buffers[ix + 1].id.clone())
+        } else {
+            None
+        };
+
+        let menu_panel = div()
+            .id(("sb-buf-popover", ix))
+            .w(px(184.0))
+            .flex()
+            .flex_col()
+            .gap(px(2.0))
+            .p_1p5()
+            .rounded(px(8.0))
+            .bg(pal.bg_card)
+            .border_1()
+            .border_color(pal.border)
+            .shadow_md()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                cx.stop_propagation();
+            })
+            .on_mouse_down_out(cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                if !trigger_bounds.contains(&ev.position)
+                    && this.sidebar_menu_buffer_id.as_deref() == Some(bid_out.as_str())
+                {
+                    this.sidebar_menu_buffer_id = None;
+                    cx.notify();
+                }
+            }))
+            .child(
+                render_menu_item(
+                    ("sb-ov-rename", ix),
+                    IconName::Pencil,
+                    s.sidebar_rename,
+                    false,
+                    false,
+                    pal,
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.sidebar_menu_buffer_id = None;
+                    this.buffer_name_input.update(cx, |st, cx| {
+                        st.set_value(name_rename.clone(), window, cx);
+                        st.focus(window, cx);
+                    });
+                    this.active_modal = ActiveModal::RenameBuffer {
+                        buffer_id: bid_rename.clone(),
+                        current_name: name_rename.clone(),
+                    };
+                    cx.notify();
+                })),
+            )
+            .child(
+                render_menu_item(
+                    ("sb-ov-up", ix),
+                    IconName::ArrowUp,
+                    s.sidebar_move_up,
+                    false,
+                    is_first,
+                    pal,
+                )
+                .when(!is_first, |el| {
+                    el.on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.sidebar_menu_buffer_id = None;
+                        if let Some(before_id) = prev_buf_id.clone() {
+                            this.bridge.send(BgCommand::PatchBuffer {
+                                buffer_id: bid_up.clone(),
+                                request: PatchBufferRequest {
+                                    name: None,
+                                    before_id: Some(before_id),
+                                    after_id: None,
+                                },
+                            });
+                        }
+                        cx.notify();
+                    }))
+                }),
+            )
+            .child(
+                render_menu_item(
+                    ("sb-ov-dn", ix),
+                    IconName::ArrowDown,
+                    s.sidebar_move_down,
+                    false,
+                    is_last,
+                    pal,
+                )
+                .when(!is_last, |el| {
+                    el.on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.sidebar_menu_buffer_id = None;
+                        if let Some(after_id) = next_buf_id.clone() {
+                            this.bridge.send(BgCommand::PatchBuffer {
+                                buffer_id: bid_dn.clone(),
+                                request: PatchBufferRequest {
+                                    name: None,
+                                    before_id: None,
+                                    after_id: Some(after_id),
+                                },
+                            });
+                        }
+                        cx.notify();
+                    }))
+                }),
+            )
+            .child(div().w_full().h(px(1.0)).my(px(2.0)).bg(pal.border_subtle))
+            .child(
+                render_menu_item(
+                    ("sb-ov-del", ix),
+                    IconName::Trash,
+                    s.sidebar_delete,
+                    true,
+                    !can_delete,
+                    pal,
+                )
+                .when(can_delete, |el| {
+                    el.on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.sidebar_menu_buffer_id = None;
+                        this.active_modal = ActiveModal::ConfirmDeleteBuffer {
+                            buffer_id: bid_del.clone(),
+                            name: name_del.clone(),
+                            block_count: count,
+                        };
+                        cx.notify();
+                    }))
+                }),
+            );
+
+        Some(
+            deferred(
+                Positioner::side(trigger_bounds)
+                    .placement(Placement::Bottom)
+                    .align(Align::Start)
+                    .offset(px(4.0))
+                    .margin(px(8.0))
+                    .occlude()
+                    .child(menu_panel),
+            )
+            .with_priority(POPUP_PRIORITY)
+            .into_any_element(),
+        )
+    }
+
+    fn compute_center_pane_width(&self, viewport_w: f32) -> f32 {
+        let sidebar_w = if self.sidebar_open && viewport_w >= 860.0 {
+            self.prefs.sidebar_width.clamp(180.0, 320.0)
+        } else {
+            0.0
+        };
+        let drawer_w = if self.active_drawer != ActiveDrawer::None {
+            420.0
+        } else {
+            0.0
+        };
+        (viewport_w - sidebar_w - drawer_w).max(480.0)
     }
 }
 
 impl Render for DaemonWorkbenchView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let pal = EditorialPalette::from_cx(cx);
+        let s = t(self.prefs.locale);
         let viewport_w = f32::from(window.viewport_size().width).max(640.0);
         self.last_viewport_width = viewport_w;
 
         let active_buf = self.sync.active_buffer_id().map(ToOwned::to_owned);
         let buffers = self.sync.buffers().to_vec();
         let ordered = self.sync.ordered_blocks();
-        let item_sizes: Rc<Vec<Size<Pixels>>> = Rc::new(
-            ordered
-                .iter()
-                .map(|entry| {
-                    let vm = *self
-                        .view_modes
-                        .get(&entry.confirmed.id)
-                        .unwrap_or(&BlockViewMode::Source);
-                    let is_sealed_locked = entry.is_locked() && self.vault.is_locked();
-                    size(
-                        px(viewport_w - 32.0),
-                        px(estimate_daemon_block_height(
-                            entry,
-                            vm,
-                            viewport_w,
-                            is_sealed_locked,
-                        )),
-                    )
-                })
-                .collect(),
-        );
+        let sidebar_visible = self.sidebar_open && viewport_w >= 860.0;
+        let pane_w = self.compute_center_pane_width(viewport_w);
 
-        let exit_label = match self.exit_guard() {
-            ExitGuard::Clean => "退出安全",
-            ExitGuard::PendingInFlight { .. } => "有在途保存（禁止静默退出）",
-            ExitGuard::PendingSealedCommits { .. } => "有待提交密文草稿（禁止静默退出）",
-            ExitGuard::UnsavedDrafts { .. } => "存在未落盘草稿",
+        let mut sizes: Vec<Size<Pixels>> = ordered
+            .iter()
+            .map(|entry| {
+                let vm = self.effective_view_mode(entry);
+                let is_sealed_locked = entry.is_locked() && self.vault.is_locked();
+                let is_focused = self.focused_block_id.as_deref() == Some(entry.confirmed.id.as_str());
+                let is_ov = self.overflow_menu_block_id.as_deref()
+                    == Some(entry.confirmed.id.as_str());
+                let has_header_bar = (is_focused || is_ov) && !is_sealed_locked;
+                let has_plugin = !is_sealed_locked
+                    && (self.vault.plugin_output(&entry.confirmed.id).is_some()
+                        || self.tier1_plugin_outputs.contains_key(&entry.confirmed.id));
+                size(
+                    px(pane_w),
+                    px(estimate_daemon_block_height(
+                        entry,
+                        vm,
+                        pane_w,
+                        is_sealed_locked,
+                        is_focused,
+                        has_header_bar,
+                        has_plugin,
+                    )),
+                )
+            })
+            .collect();
+        if !ordered.is_empty() {
+            sizes.push(size(px(pane_w), px(48.0)));
+        }
+        let item_sizes: Rc<Vec<Size<Pixels>>> = Rc::new(sizes);
+
+        let sync_dto = self.sync.sync_status();
+        let sync_state = sync_dto.sync_state.clone();
+        let is_local_only = self.sync.daemon_connected()
+            && (sync_state == "unconfigured"
+                || sync_state.contains("local")
+                || (sync_state == "pending_offline"
+                    && sync_dto.epoch.is_none()
+                    && sync_dto.last_seq == 0));
+        let transient_pending_push = self.sync.daemon_connected()
+            && !is_local_only
+            && sync_state == "pending_offline"
+            && self
+                .pending_offline_since
+                .is_some_and(|since| since.elapsed() < Duration::from_secs(6));
+        let sync_dot_color = if self.sync.upgrade_required() || self.sync.device_revoked() {
+            pal.red
+        } else if !self.sync.daemon_connected() {
+            pal.amber
+        } else if is_local_only || sync_state.contains("syncing") || transient_pending_push {
+            pal.text_muted
+        } else if sync_state.contains("offline") {
+            pal.amber
+        } else {
+            pal.green
+        };
+        let sync_label: SharedString = if self.sync.upgrade_gate().update_available {
+            SharedString::from(s.sync_update_available_badge)
+        } else if !self.sync.daemon_connected() {
+            SharedString::from(s.sync_offline)
+        } else if is_local_only {
+            SharedString::from(s.sync_local_only)
+        } else if transient_pending_push || sync_state.contains("syncing") {
+            SharedString::from(s.sync_syncing)
+        } else if sync_state.contains("offline") {
+            if sync_dto.pending_ops > 0 {
+                SharedString::from(format_count(s.sync_offline_pending, sync_dto.pending_ops))
+            } else {
+                SharedString::from(s.sync_offline)
+            }
+        } else if sync_state.contains("conflict") {
+            SharedString::from(s.sync_conflict)
+        } else {
+            SharedString::from(s.sync_synced)
         };
 
-        let toolbar = div()
-            .w_full()
+        let bio_enrolled_ready = self.vault.is_locked()
+            && self.vault.has_vault_header()
+            && self.bridge.vault_panel.availability.available
+            && self.bridge.vault_panel.enrolled;
+
+        let active_buf_name = active_buf
+            .as_deref()
+            .and_then(|id| buffers.iter().find(|b| b.id == id))
+            .map(|b| b.name.clone())
+            .unwrap_or_else(|| s.sidebar_title.to_string());
+
+        let sidebar_w = self.prefs.sidebar_width.clamp(180.0, 320.0);
+        let titlebar_left_inset = if cfg!(target_os = "macos") {
+            80.0
+        } else {
+            12.0
+        };
+        let sidebar_tb_width = (sidebar_w - titlebar_left_inset).max(96.0);
+        let vault_locked_callout = self.vault.is_locked() && self.vault.has_vault_header();
+        let active_buf_pill = div()
+            .id("tb-active-buf")
+            .max_w_full()
+            .min_w_0()
             .flex()
-            .flex_wrap()
+            .items_center()
+            .gap_1()
+            .px_2()
+            .py(px(3.0))
+            .rounded(px(5.0))
+            .cursor_pointer()
+            .hover(|h| h.bg(pal.bg_hover))
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.open_buffer_switcher(window, cx);
+            }))
+            .child(
+                div()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .text_xs()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(pal.text)
+                    .whitespace_nowrap()
+                    .child(active_buf_name),
+            )
+            .when(!sidebar_visible, |el| {
+                el.child(
+                    div()
+                        .flex_shrink_0()
+                        .text_xs()
+                        .text_color(pal.text_muted)
+                        .child(IconName::ChevronDown),
+                )
+            });
+
+        let trailing_divider_color = if pal.is_dark {
+            gpui_kit::Hsla::from(gpui_kit::rgb(0x383530))
+        } else {
+            pal.border
+        };
+        let compact_topbar = viewport_w < 920.0;
+
+        // Integrated 40px TitleBar (continuous sidebar under traffic lights + canvas-centered pill)
+        let title_bar = TitleBar::new()
+            .h(px(40.0))
+            .bg(pal.bg_elev)
+            .border_b_0()
+            .child(
+                div()
+                    .w_full()
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .child(
+                        div()
+                            .when(sidebar_visible, |el| {
+                                el.w(px(sidebar_tb_width))
+                                    .flex_shrink_0()
+                                    .border_r_1()
+                                    .border_color(pal.border_subtle)
+                            })
+                            .when(!sidebar_visible, |el| {
+                                el.h_full()
+                                    .border_b_1()
+                                    .border_color(pal.border_subtle)
+                                    .pr_2()
+                            })
+                            .h_full()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .id("tb-sidebar-toggle")
+                                    .p(px(5.0))
+                                    .rounded(px(5.0))
+                                    .cursor_pointer()
+                                    .text_sm()
+                                    .text_color(pal.text_secondary)
+                                    .hover(|h| h.bg(pal.bg_hover).text_color(pal.text))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.overflow_menu_block_id = None;
+                                        this.sidebar_menu_buffer_id = None;
+                                        this.sidebar_open = !this.sidebar_open;
+                                        this.prefs.sidebar_collapsed = !this.sidebar_open;
+                                        this.prefs.save();
+                                        cx.notify();
+                                    }))
+                                    .child(IconName::PanelLeft),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .h_full()
+                            .min_w_0()
+                            .pl_3()
+                            .pr_3()
+                            .border_b_1()
+                            .border_color(pal.border_subtle)
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .flex()
+                                    .items_center()
+                                    .child(active_buf_pill),
+                            )
+                            .child(
+                                div()
+                                    .id("tb-cmd-pill")
+                                    .flex_1()
+                                    .min_w(px(120.0))
+                                    .max_w(px(280.0))
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap_2()
+                                    .px_2p5()
+                                    .py(px(4.0))
+                                    .rounded(px(6.0))
+                                    .bg(if pal.is_dark { pal.bg } else { pal.bg_card })
+                                    .border_1()
+                                    .border_color(pal.border)
+                                    .cursor_pointer()
+                                    .hover(|h| h.bg(pal.bg_hover))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.open_command_palette(window, cx);
+                                    }))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .flex()
+                                            .items_center()
+                                            .gap_1p5()
+                                            .child(
+                                                div()
+                                                    .flex_shrink_0()
+                                                    .text_xs()
+                                                    .text_color(pal.text_muted)
+                                                    .child(IconName::Command),
+                                            )
+                                            .child(
+                                                div()
+                                                    .min_w_0()
+                                                    .overflow_hidden()
+                                                    .text_ellipsis()
+                                                    .whitespace_nowrap()
+                                                    .text_xs()
+                                                    .text_color(pal.text_secondary)
+                                                    .child(s.cmd_filter_placeholder),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .child(render_keycap(format_shortcut("Mod+K"), &pal)),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .flex()
+                                    .items_center()
+                                    .justify_end()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .id("tb-sync-pill")
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(5.0))
+                                            .px_2()
+                                            .py(px(3.0))
+                                            .rounded(px(5.0))
+                                            .cursor_pointer()
+                                            .hover(|h| h.bg(pal.bg_hover))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                if this.sync.daemon_connected() {
+                                                    this.bridge.send(BgCommand::SyncNow);
+                                                }
+                                                this.open_drawer(ActiveDrawer::DevicesAndSpace, cx);
+                                            }))
+                                            .when(is_local_only, |el| {
+                                                el.child(
+                                                    div()
+                                                        .text_xs()
+                                                        .text_color(pal.text_secondary)
+                                                        .child(IconName::Laptop),
+                                                )
+                                            })
+                                            .when(!is_local_only, |el| {
+                                                el.child(
+                                                    div()
+                                                        .w(px(6.0))
+                                                        .h(px(6.0))
+                                                        .rounded(px(3.0))
+                                                        .bg(sync_dot_color),
+                                                )
+                                            })
+                                            .when(!compact_topbar, |el| {
+                                                el.child(
+                                                    div()
+                                                        .text_xs()
+                                                        .whitespace_nowrap()
+                                                        .text_color(pal.text_secondary)
+                                                        .child(sync_label),
+                                                )
+                                            }),
+                                    )
+                                    .child(
+                                        div()
+                                            .w(px(1.0))
+                                            .h(px(12.0))
+                                            .mx(px(2.0))
+                                            .bg(pal.border_subtle),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("tb-vault-smart")
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(5.0))
+                                            .px_2()
+                                            .py(px(3.0))
+                                            .rounded(px(5.0))
+                                            .cursor_pointer()
+                                            .hover(|h| h.bg(pal.bg_hover))
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                if !this.vault.is_locked() {
+                                                    this.open_vault_panel(window, cx);
+                                                } else if bio_enrolled_ready {
+                                                    let _ = this.trigger_biometric_unlock(cx);
+                                                } else {
+                                                    this.open_vault_panel(window, cx);
+                                                }
+                                            }))
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(if vault_locked_callout {
+                                                        pal.amber
+                                                    } else if !self.vault.is_locked() {
+                                                        pal.green
+                                                    } else {
+                                                        pal.text_secondary
+                                                    })
+                                                    .child(if self.vault.is_locked() {
+                                                        if bio_enrolled_ready {
+                                                            IconName::ShieldCheck
+                                                        } else {
+                                                            IconName::Lock
+                                                        }
+                                                    } else {
+                                                        IconName::LockOpen
+                                                    }),
+                                            )
+                                            .when(!compact_topbar, |el| {
+                                                el.child(
+                                                    div()
+                                                        .text_xs()
+                                                        .whitespace_nowrap()
+                                                        .text_color(pal.text_secondary)
+                                                        .child(if !self.vault.is_locked() {
+                                                            if self.prefs.locale == Locale::ZhCn {
+                                                                "保险库 · 已解锁"
+                                                            } else {
+                                                                "Vault · Unlocked"
+                                                            }
+                                                        } else if bio_enrolled_ready {
+                                                            self.bridge
+                                                                .vault_panel
+                                                                .availability
+                                                                .unlock_label
+                                                        } else if vault_locked_callout {
+                                                            if self.prefs.locale == Locale::ZhCn {
+                                                                "保险库 · 已锁定"
+                                                            } else {
+                                                                "Vault · Locked"
+                                                            }
+                                                        } else {
+                                                            s.vault_badge_locked
+                                                        }),
+                                                )
+                                            }),
+                                    )
+                                    .when(bio_enrolled_ready, |el| {
+                                        el.child(
+                                            Button::new("tb-vault-pass-btn")
+                                                .ghost()
+                                                .xsmall()
+                                                .icon(IconName::Key)
+                                                .tooltip(s.vault_unlock_action)
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.open_vault_panel(window, cx);
+                                                })),
+                                        )
+                                    })
+                                    .child(
+                                        div()
+                                            .w(px(1.0))
+                                            .h(px(14.0))
+                                            .mx(px(4.0))
+                                            .bg(trailing_divider_color),
+                                    )
+                                    .child(
+                                        Button::new("tb-new-block")
+                                            .ghost()
+                                            .xsmall()
+                                            .icon(IconName::Plus)
+                                            .tooltip(s.topbar_new_block)
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.create_new_block(cx);
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new("tb-find-toggle")
+                                            .ghost()
+                                            .xsmall()
+                                            .icon(IconName::Search)
+                                            .tooltip(s.topbar_find)
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.toggle_find_bar_action(window, cx);
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new("tb-clip-toggle")
+                                            .ghost()
+                                            .xsmall()
+                                            .icon(IconName::Clipboard)
+                                            .tooltip(s.topbar_clipboard)
+                                            .when(self.clipboard_drawer.total_count > 0, |b| {
+                                                b.label(format!(
+                                                    "{}",
+                                                    self.clipboard_drawer.total_count
+                                                ))
+                                            })
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.open_drawer(ActiveDrawer::Clipboard, cx);
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new("tb-appearance")
+                                            .ghost()
+                                            .xsmall()
+                                            .icon(IconName::SlidersHorizontal)
+                                            .tooltip(if self.prefs.locale == Locale::ZhCn {
+                                                "偏好设置"
+                                            } else {
+                                                "Preferences"
+                                            })
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.overflow_menu_block_id = None;
+                                                this.sidebar_menu_buffer_id = None;
+                                                this.active_modal =
+                                                    if this.active_modal == ActiveModal::AppearancePopover {
+                                                        ActiveModal::None
+                                                    } else {
+                                                        ActiveModal::AppearancePopover
+                                                    };
+                                                cx.notify();
+                                            })),
+                                    ),
+                            ),
+                    ),
+            );
+
+        // Main Center Column (Banners + FindBar + Stream)
+        let mut center_col = div().flex_1().h_full().min_w_0().flex().flex_col();
+
+        if self.sync.upgrade_required() {
+            let e_copy = cx.entity().clone();
+            center_col = center_col.child(render_upgrade_gate_banner(
+                self.sync.upgrade_gate(),
+                self.prefs.locale,
+                Some(Rc::new(move |cmd, window, cx| {
+                    e_copy.update(cx, |this, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(cmd));
+                        this.push_toast(t(this.prefs.locale).sync_copied_upgrade_cmd, window, cx);
+                    });
+                })),
+                cx,
+            ));
+        }
+
+        if let Some(alert) = &self.alert_banner {
+            center_col = center_col.child(
+                div()
+                    .w_full()
+                    .px_4()
+                    .py_2()
+                    .bg(pal.red_soft)
+                    .border_b_1()
+                    .border_color(pal.red.opacity(0.45))
+                    .text_xs()
+                    .text_color(pal.red)
+                    .child(alert.clone()),
+            );
+        }
+
+        if self.sync.trash_pending_confirm() > 0 {
+            center_col = center_col.child(
+                div()
+                    .w_full()
+                    .px_4()
+                    .py_2()
+                    .bg(pal.amber_soft)
+                    .border_b_1()
+                    .border_color(pal.amber.opacity(0.45))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(pal.amber)
+                            .child(s.alert_shred_pending_confirm),
+                    )
+                    .child(
+                        Button::new("cta-review-trash")
+                            .xsmall()
+                            .primary()
+                            .label(s.alert_review_trash)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.open_drawer(ActiveDrawer::Trash, cx);
+                            })),
+                    ),
+            );
+        }
+
+        if let Some(nudge_bid) = self.secret_nudge_block_id.clone() {
+            let bid_lock = nudge_bid.clone();
+            let bid_dis = nudge_bid;
+            center_col = center_col.child(
+                div()
+                    .w_full()
+                    .px_4()
+                    .py_2()
+                    .bg(pal.amber_soft)
+                    .border_b_1()
+                    .border_color(pal.amber.opacity(0.4))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(div().text_xs().text_color(pal.amber).child(s.alert_secret_nudge))
+                    .child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .child(
+                                Button::new("sec-nudge-lock")
+                                    .xsmall()
+                                    .primary()
+                                    .label(s.alert_lock_block)
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.lock_block_by_id(&bid_lock, window, cx);
+                                    })),
+                            )
+                            .child(
+                                Button::new("sec-nudge-dismiss")
+                                    .xsmall()
+                                    .ghost()
+                                    .label(s.alert_dismiss)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.dismissed_secret_blocks.insert(bid_dis.clone());
+                                        this.secret_nudge_block_id = None;
+                                        cx.notify();
+                                    })),
+                            ),
+                    ),
+            );
+        }
+
+        if self.find_bar.open {
+            let e1 = cx.entity().clone();
+            let e2 = cx.entity().clone();
+            let e3 = cx.entity().clone();
+            let e4 = cx.entity().clone();
+            let e5 = cx.entity().clone();
+            let e6 = cx.entity().clone();
+            center_col = center_col.child(render_find_bar(
+                &self.find_bar,
+                self.prefs.locale,
+                FindBarActions {
+                    find_input: Some(self.find_input.clone()),
+                    replace_input: Some(self.replace_input.clone()),
+                    on_prev: Some(Rc::new(move |win, cx| {
+                        e1.update(cx, |this, cx| this.jump_find_match(false, win, cx));
+                    })),
+                    on_next: Some(Rc::new(move |win, cx| {
+                        e2.update(cx, |this, cx| this.jump_find_match(true, win, cx));
+                    })),
+                    on_toggle_case: Some(Rc::new(move |_, cx| {
+                        e3.update(cx, |this, cx| {
+                            this.find_bar.case_sensitive = !this.find_bar.case_sensitive;
+                            this.recompute_find_matches();
+                            cx.notify();
+                        });
+                    })),
+                    on_toggle_replace: Some(Rc::new(move |_, cx| {
+                        e4.update(cx, |this, cx| {
+                            this.find_bar.replace_open = !this.find_bar.replace_open;
+                            cx.notify();
+                        });
+                    })),
+                    on_replace_all: Some(Rc::new(move |win, cx| {
+                        e5.update(cx, |this, cx| this.replace_all_find_matches(win, cx));
+                    })),
+                    on_close: Some(Rc::new(move |_, cx| {
+                        e6.update(cx, |this, cx| {
+                            this.find_bar.open = false;
+                            cx.notify();
+                        });
+                    })),
+                },
+                cx,
+            ));
+        }
+
+        if self.fresh_onboarding {
+            let e1 = cx.entity().clone();
+            let e2 = cx.entity().clone();
+            let e3 = cx.entity().clone();
+            let e4 = cx.entity().clone();
+            center_col = center_col.child(render_fresh_onboarding_view(
+                &self.data_dir.display().to_string(),
+                self.prefs.locale,
+                OnboardingActions {
+                    on_start_local: Some(Rc::new(move |_, cx| {
+                        e1.update(cx, |this, cx| {
+                            let conn_gen = this.sync.generation();
+                            this.bridge.send(BgCommand::StartLocalWorkspace { conn_gen });
+                            this.status_note = SharedString::from(t(this.prefs.locale).onboard_creating);
+                            cx.notify();
+                        });
+                    })),
+                    on_open_pair: Some(Rc::new(move |_, cx| {
+                        e2.update(cx, |this, cx| {
+                            this.devices_panel.unclaimed_fresh = true;
+                            this.devices_panel.active_onboard_tab =
+                                crate::workbench_panels::SpaceOnboardTab::Claim;
+                            this.open_drawer(ActiveDrawer::DevicesAndSpace, cx);
+                        });
+                    })),
+                    on_open_recover: Some(Rc::new(move |_, cx| {
+                        e3.update(cx, |this, cx| {
+                            this.devices_panel.unclaimed_fresh = true;
+                            this.devices_panel.active_onboard_tab =
+                                crate::workbench_panels::SpaceOnboardTab::Recover;
+                            this.open_drawer(ActiveDrawer::DevicesAndSpace, cx);
+                        });
+                    })),
+                    on_retry_connect: Some(Rc::new(move |_, cx| {
+                        e4.update(cx, |this, cx| this.retry_connect(cx));
+                    })),
+                },
+                cx,
+            ));
+        } else {
+            if let Some(guidance) = &self.offline_guidance {
+                center_col = center_col.child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .px_4()
+                        .py_2()
+                        .bg(pal.amber_soft)
+                        .border_b_1()
+                        .border_color(pal.amber.opacity(0.4))
+                        .text_xs()
+                        .text_color(pal.amber)
+                        .child(format!("{} · {guidance}", self.data_dir.display()))
+                        .child(
+                            Button::new("offline-retry")
+                                .xsmall()
+                                .primary()
+                                .label(if self.prefs.locale == Locale::ZhCn {
+                                    "重连"
+                                } else {
+                                    "Reconnect"
+                                })
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.retry_connect(cx);
+                                })),
+                        ),
+                );
+            }
+
+            if ordered.is_empty() && self.connected_port.is_some() {
+                center_col = center_col.child(
+                    div()
+                        .flex_1()
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .justify_center()
+                        .gap_3()
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(pal.text_muted)
+                                .child(s.block_empty_stream),
+                        )
+                        .child(
+                            Button::new("empty-new-block")
+                                .primary()
+                                .icon(IconName::Plus)
+                                .label(s.topbar_new_block)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.create_new_block(cx);
+                                })),
+                        ),
+                );
+            } else {
+                let list = v_virtual_list(
+                    cx.entity().clone(),
+                    "stage-b-block-list",
+                    item_sizes,
+                    |this, range, window, cx| this.render_cards(range, window, cx),
+                )
+                .track_scroll(&self.scroll_handle)
+                .size_full()
+                .pt_3()
+                .pb_2();
+
+                let stream_bounds_ref = self.stream_canvas_bounds.clone();
+                let need_caret_scroll = self.pending_scroll_caret_into_view;
+                let weak_caret = cx.entity().downgrade();
+                center_col = center_col.child(
+                    div()
+                        .id("stage-b-stream-canvas")
+                        .relative()
+                        .flex_1()
+                        .w_full()
+                        .min_h_0()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, window, cx| {
+                                this.blur_focused_block(window, cx);
+                            }),
+                        )
+                        .on_scroll(cx.listener(|this, _, _, cx| {
+                            if this.overflow_menu_block_id.is_some() {
+                                this.overflow_menu_block_id = None;
+                                this.overflow_menu_open_scroll_y = None;
+                                cx.notify();
+                            }
+                        }))
+                        .child(list)
+                        .child(
+                            canvas(
+                                move |bounds, window, cx| {
+                                    *stream_bounds_ref.borrow_mut() = Some(bounds);
+                                    if need_caret_scroll {
+                                        let weak = weak_caret.clone();
+                                        window.defer(cx, move |_, cx| {
+                                            let _ = weak.update(cx, |this, cx| {
+                                                this.adjust_scroll_for_focused_caret(cx);
+                                            });
+                                        });
+                                    }
+                                },
+                                |_, _, _, _| {},
+                            )
+                            .absolute()
+                            .size_full()
+                            .top_0()
+                            .left_0(),
+                        )
+                        .vertical_scrollbar(&self.scroll_handle),
+                );
+            }
+        }
+
+        // Minimal 26px StatusBar scoped to center column (allows full-height sidebar divider)
+        let block_count_text = if ordered.len() == 1 {
+            s.sidebar_block_count_one.to_string()
+        } else {
+            format_count(s.sidebar_block_count, ordered.len())
+        };
+
+        let exit_diag = if self.prefs.show_diagnostics {
+            let exit_label: String = match self.exit_guard() {
+                ExitGuard::Clean => "clean".to_string(),
+                ExitGuard::PendingInFlight { count } => format!("in_flight:{count}"),
+                ExitGuard::PendingSealedCommits { count } => format!("sealed:{count}"),
+                ExitGuard::UnsavedDrafts { block_ids } => format!("drafts:{}", block_ids.len()),
+            };
+            Some(format!(
+                " · WS Δ {} · Refetch {} · {exit_label}",
+                self.sync.ws_delta_merges(),
+                self.sync.full_refetch_count()
+            ))
+        } else {
+            None
+        };
+
+        let footer_hint = if !self.vim.enabled && self.status_note.is_empty() {
+            let k_sc = format_shortcut("Mod+K");
+            let enter_sc = format_shortcut("Mod+Enter");
+            if self.prefs.locale == Locale::ZhCn {
+                format!("{k_sc} 命令面板 · {enter_sc} 新建块")
+            } else {
+                format!("{k_sc} Commands · {enter_sc} New Block")
+            }
+        } else {
+            String::new()
+        };
+
+        let status_bar = div()
+            .w_full()
+            .h(px(26.0))
+            .flex()
             .items_center()
             .justify_between()
-            .gap_2()
             .px_4()
-            .py_2()
-            .bg(rgb(0xf8fafc))
-            .border_b_1()
-            .border_color(rgb(0xe2e8f0))
+            .bg(pal.bg_elev)
+            .border_t_1()
+            .border_color(pal.border_subtle)
+            .text_xs()
+            .text_color(pal.text_muted)
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                            .text_color(rgb(0x0f172a))
-                            .child("my-note GPUI 全工作台"),
-                    )
-                    .children(buffers.into_iter().enumerate().map(|(ix, buf)| {
-                        let is_active = active_buf.as_deref() == Some(buf.id.as_str());
-                        let bid = buf.id.clone();
-                        let btn = Button::new(("buf-tab", ix)).label(buf.name);
-                        let btn = if is_active { btn.primary() } else { btn.ghost() };
-                        btn.on_click(cx.listener(move |this, _, _, cx| {
-                            this.switch_buffer(bid.clone(), cx);
-                        }))
-                    })),
+                    .when(self.vim.enabled, |el| {
+                        let op = self.vim.pending_operator();
+                        let label = if let Some(ch) = op {
+                            format!("{} · {ch}", self.vim.mode.label())
+                        } else {
+                            self.vim.mode.label().to_string()
+                        };
+                        el.child(
+                            div()
+                                .px(px(6.0))
+                                .py(px(1.0))
+                                .rounded(px(4.0))
+                                .bg(pal.bg_active)
+                                .text_color(pal.accent)
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(label),
+                        )
+                    })
+                    .when(!self.status_note.is_empty(), |el| {
+                        el.child(self.status_note.clone())
+                    })
+                    .when(!footer_hint.is_empty(), |el| el.child(footer_hint)),
             )
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(
-                        Button::new("new-block")
-                            .primary()
-                            .label("新建块")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.create_new_block(cx);
-                            })),
-                    )
-                    .child(
-                        Button::new("drawer-clip")
-                            .ghost()
-                            .label("剪贴板")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.open_drawer(ActiveDrawer::Clipboard, cx);
-                            })),
-                    )
-                    .child(
-                        Button::new("drawer-history")
-                            .ghost()
-                            .label("历史")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.open_drawer(ActiveDrawer::History, cx);
-                            })),
-                    )
-                    .child(
-                        Button::new("drawer-trash")
-                            .ghost()
-                            .label("回收站")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.open_drawer(ActiveDrawer::Trash, cx);
-                            })),
-                    )
-                    .child(
-                        Button::new("drawer-devices")
-                            .ghost()
-                            .label("设备/空间")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.open_drawer(ActiveDrawer::DevicesAndSpace, cx);
-                            })),
-                    )
-                    .children(
-                        (self.vault.is_locked()
-                            && self.vault.has_vault_header()
-                            && self.bridge.vault_panel.availability.available
-                            && self.bridge.vault_panel.enrolled)
-                            .then(|| {
-                                let label = self.bridge.vault_panel.availability.unlock_label;
-                                let loading = self.bridge.vault_panel.auth_in_flight.is_some();
-                                Button::new("vault-biometric-unlock")
-                                    .primary()
-                                    .label(label)
-                                    .loading(loading)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        let _ = this.trigger_biometric_unlock(cx);
-                                    }))
-                            }),
-                    )
-                    .child(
-                        Button::new("vault-lock")
-                            .ghost()
-                            .label(if self.vault.is_locked() {
-                                "解锁保险库"
-                            } else {
-                                "锁定并清零"
-                            })
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                if !this.vault.is_locked() {
-                                    let _ = this.hide_or_lock_atomic(window, cx);
-                                } else if this.bridge.vault_panel.open {
-                                    this.close_vault_panel(window, cx);
-                                } else {
-                                    this.open_vault_panel(window, cx);
-                                }
-                            })),
-                    )
-                    .children((!self.vault.is_locked()).then(|| {
-                        Button::new("vault-settings")
-                            .ghost()
-                            .label("保险库设置")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                if this.bridge.vault_panel.open {
-                                    this.close_vault_panel(window, cx);
-                                } else {
-                                    this.open_vault_panel(window, cx);
-                                }
-                            }))
-                    }))
-                    .child(
-                        Button::new("retry-daemon")
-                            .ghost()
-                            .label("重连")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.retry_connect(cx);
-                            })),
-                    ),
+                    .font_features(tnum_features())
+                    .child(block_count_text)
+                    .when_some(exit_diag, |el, diag| el.child(diag)),
             );
 
-        let mut root = div()
+        center_col = center_col.child(status_bar);
+
+        // Workspace = Full-Height Left Sidebar + Center Stream + Optional Interactive Right Drawer
+        let mut workspace = div().flex_1().w_full().flex().min_h_0();
+        if sidebar_visible {
+            workspace = workspace.child(self.render_sidebar(&buffers, active_buf.as_deref(), &pal, cx));
+        }
+        workspace = workspace.child(center_col);
+
+        let right_drawer: Option<AnyElement> = match self.active_drawer {
+            ActiveDrawer::None => None,
+            ActiveDrawer::Clipboard => Some(render_clipboard_panel(
+                100,
+                &self.clipboard_drawer,
+                self.build_clipboard_panel_actions(cx),
+            )),
+            ActiveDrawer::History => Some(render_history_panel(
+                200,
+                &self.history_panel,
+                self.build_history_panel_actions(cx),
+            )),
+            ActiveDrawer::Trash => Some(render_trash_panel(
+                300,
+                &self.trash_panel,
+                self.build_trash_panel_actions(cx),
+            )),
+            ActiveDrawer::DevicesAndSpace => Some(render_devices_panel(
+                400,
+                &self.devices_panel,
+                self.build_devices_panel_actions(cx),
+            )),
+        };
+        if let Some(drawer) = right_drawer {
+            workspace = workspace.child(
+                div()
+                    .w(px(420.0))
+                    .h_full()
+                    .flex_shrink_0()
+                    .border_l_1()
+                    .border_color(pal.border_subtle)
+                    .bg(pal.bg_elev)
+                    .child(drawer),
+            );
+        }
+
+        // Modal / Overlay layer
+        let active_modal_layer: Option<AnyElement> = match &self.active_modal {
+            ActiveModal::None => {
+                if let Some(clip_id) = self.clipboard_drawer.lightbox_clip_id.clone() {
+                    let e_close = cx.entity().clone();
+                    let e_close_btn = cx.entity().clone();
+                    let e_copy_btn = cx.entity().clone();
+                    let copy_clip_id = clip_id.clone();
+                    let item_meta = self
+                        .clipboard_drawer
+                        .items
+                        .iter()
+                        .find(|i| i.clip_id == clip_id)
+                        .cloned();
+                    let full_img = self.clipboard_drawer.full_image_cache.get(&clip_id);
+                    let is_full_res = full_img.is_some();
+                    let display_img = full_img.or_else(|| {
+                        item_meta.as_ref().and_then(|i| {
+                            self.clipboard_drawer
+                                .thumb_cache
+                                .get_or_decode(&i.clip_id, i.thumb_data_url.as_deref())
+                        })
+                    });
+                    let viewport_h = f32::from(window.viewport_size().height).max(480.0);
+                    let avail_w = (viewport_w - 96.0).max(320.0);
+                    let avail_h = (viewport_h - 160.0).max(240.0);
+                    let is_zh = self.prefs.locale == Locale::ZhCn;
+
+                    let meta_text = {
+                        let dims = display_img
+                            .as_ref()
+                            .filter(|_| is_full_res)
+                            .map(|(_, w, h)| (*w, *h))
+                            .or_else(|| {
+                                item_meta
+                                    .as_ref()
+                                    .and_then(|i| i.width.zip(i.height))
+                            });
+                        let bytes_str = item_meta
+                            .as_ref()
+                            .and_then(|i| i.blob_bytes)
+                            .filter(|&b| b > 0)
+                            .map(|b| {
+                                let bf = b as f64;
+                                if bf >= 1024.0 * 1024.0 {
+                                    format!("{:.1} MiB", bf / (1024.0 * 1024.0))
+                                } else if bf >= 1024.0 {
+                                    format!("{:.1} KiB", bf / 1024.0)
+                                } else {
+                                    format!("{b} B")
+                                }
+                            });
+                        let mut parts = Vec::new();
+                        if let Some((w, h)) = dims {
+                            parts.push(format!("{w} × {h}"));
+                        }
+                        if let Some(sz) = bytes_str {
+                            parts.push(sz);
+                        }
+                        if self.clipboard_drawer.lightbox_loading && !is_full_res {
+                            parts.push(if is_zh {
+                                "加载原图中...".to_string()
+                            } else {
+                                "Loading original...".to_string()
+                            });
+                        } else if let Some(ref err) = self.clipboard_drawer.lightbox_error {
+                            parts.push(if is_zh {
+                                format!("原图不可用（{err}）")
+                            } else {
+                                format!("Original unavailable ({err})")
+                            });
+                        }
+                        if parts.is_empty() {
+                            if is_zh {
+                                "图片预览".to_string()
+                            } else {
+                                "Image Preview".to_string()
+                            }
+                        } else {
+                            parts.join(" · ")
+                        }
+                    };
+
+                    Some(
+                        div()
+                            .id("clip-lightbox-backdrop")
+                            .absolute()
+                            .inset_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .p_6()
+                            .bg(cx.theme().overlay)
+                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                                e_close.update(cx, |this, cx| {
+                                    this.clipboard_drawer.lightbox_clip_id = None;
+                                    this.clipboard_drawer.lightbox_loading = false;
+                                    this.clipboard_drawer.lightbox_error = None;
+                                    cx.notify();
+                                });
+                            })
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_2p5()
+                                    .p_3()
+                                    .rounded(px(10.0))
+                                    .bg(pal.bg_card)
+                                    .border_1()
+                                    .border_color(pal.border)
+                                    .shadow_lg()
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation();
+                                    })
+                                    .child(
+                                        div()
+                                            .w_full()
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .gap_4()
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .font_features(tnum_features())
+                                                    .text_color(pal.text_secondary)
+                                                    .child(meta_text),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap_1p5()
+                                                    .child(
+                                                        Button::new("clip-lb-copy")
+                                                            .xsmall()
+                                                            .ghost()
+                                                            .label(if is_zh {
+                                                                "应用复制"
+                                                            } else {
+                                                                "Copy"
+                                                            })
+                                                            .on_click(move |_, _, cx| {
+                                                                let cid = copy_clip_id.clone();
+                                                                e_copy_btn.update(cx, |this, _| {
+                                                                    this.bridge.send(
+                                                                        BgCommand::ClipApply {
+                                                                            clip_id: cid,
+                                                                        },
+                                                                    );
+                                                                });
+                                                            }),
+                                                    )
+                                                    .child(
+                                                        Button::new("clip-lb-close")
+                                                            .xsmall()
+                                                            .ghost()
+                                                            .icon(IconName::Close)
+                                                            .on_click(move |_, _, cx| {
+                                                                e_close_btn.update(
+                                                                    cx,
+                                                                    |this, cx| {
+                                                                        this.clipboard_drawer
+                                                                            .lightbox_clip_id =
+                                                                            None;
+                                                                        this.clipboard_drawer
+                                                                            .lightbox_loading =
+                                                                            false;
+                                                                        this.clipboard_drawer
+                                                                            .lightbox_error = None;
+                                                                        cx.notify();
+                                                                    },
+                                                                );
+                                                            }),
+                                                    ),
+                                            ),
+                                    )
+                                    .when_some(display_img, |el, (render_img, w, h)| {
+                                        let target_w = if is_full_res {
+                                            w.max(1) as f32
+                                        } else {
+                                            item_meta
+                                                .as_ref()
+                                                .and_then(|i| i.width)
+                                                .unwrap_or(w)
+                                                .max(1) as f32
+                                        };
+                                        let target_h = if is_full_res {
+                                            h.max(1) as f32
+                                        } else {
+                                            item_meta
+                                                .as_ref()
+                                                .and_then(|i| i.height)
+                                                .unwrap_or(h)
+                                                .max(1) as f32
+                                        };
+                                        let scale = (avail_w / target_w)
+                                            .min(avail_h / target_h)
+                                            .min(1.0);
+                                        let disp_w = (target_w * scale).round().max(64.0);
+                                        let disp_h = (target_h * scale).round().max(48.0);
+                                        el.child(
+                                            div()
+                                                .rounded(px(6.0))
+                                                .overflow_hidden()
+                                                .bg(pal.bg_inset)
+                                                .border_1()
+                                                .border_color(pal.image_outline)
+                                                .child(
+                                                    gpui_kit::img(render_img)
+                                                        .w(px(disp_w))
+                                                        .h(px(disp_h)),
+                                                ),
+                                        )
+                                    }),
+                            )
+                            .into_any_element(),
+                    )
+                } else {
+                    None
+                }
+            }
+            ActiveModal::CommandPalette => {
+                let e_exec = cx.entity().clone();
+                let e_close = cx.entity().clone();
+                let e_plugins = cx.entity().clone();
+                Some(render_command_palette_modal(
+                    &self.command_palette,
+                    self.prefs.locale,
+                    CommandPaletteActions {
+                        query_input: Some(self.cmd_palette_input.clone()),
+                        plugin_count: self.plugin_manager.catalog.len(),
+                        on_open_plugins: Some(Rc::new(move |_, cx| {
+                            e_plugins.update(cx, |this, cx| {
+                                this.open_plugins_modal(cx);
+                            });
+                        })),
+                        on_execute: Some(Rc::new(move |act, win, cx| {
+                            e_exec.update(cx, |this, cx| {
+                                this.execute_command_palette_action(act, win, cx);
+                            });
+                        })),
+                        on_close: Some(Rc::new(move |win, cx| {
+                            e_close.update(cx, |this, cx| {
+                                this.active_modal = ActiveModal::None;
+                                this.restore_editor_focus(win, cx);
+                                cx.notify();
+                            });
+                        })),
+                    },
+                    cx,
+                ))
+            }
+            ActiveModal::BufferSwitcher => {
+                let e1 = cx.entity().clone();
+                let e2 = cx.entity().clone();
+                let e3 = cx.entity().clone();
+                let e4 = cx.entity().clone();
+                let e5 = cx.entity().clone();
+                let e6 = cx.entity().clone();
+                Some(render_buffer_switcher_modal(
+                    &self.buffer_switcher,
+                    &buffers,
+                    active_buf.as_deref(),
+                    self.prefs.locale,
+                    BufferSwitcherActions {
+                        query_input: Some(self.buffer_switcher_input.clone()),
+                        on_select_buffer: Some(Rc::new(move |bid, _, cx| {
+                            e1.update(cx, |this, cx| {
+                                this.active_modal = ActiveModal::None;
+                                this.switch_buffer(bid, cx);
+                            });
+                        })),
+                        on_create_buffer: Some(Rc::new(move |name, _, cx| {
+                            e2.update(cx, |this, cx| {
+                                this.active_modal = ActiveModal::None;
+                                this.bridge.send(BgCommand::CreateBuffer { name });
+                                cx.notify();
+                            });
+                        })),
+                        on_rename_buffer: Some(Rc::new(move |bid, name, win, cx| {
+                            e3.update(cx, |this, cx| {
+                                this.buffer_name_input.update(cx, |st, cx| {
+                                    st.set_value(name.clone(), win, cx);
+                                    st.focus(win, cx);
+                                });
+                                this.active_modal = ActiveModal::RenameBuffer {
+                                    buffer_id: bid,
+                                    current_name: name,
+                                };
+                                cx.notify();
+                            });
+                        })),
+                        on_move_buffer: Some(Rc::new(move |bid, dir, _, cx| {
+                            e4.update(cx, |this, _| {
+                                let bufs = this.sync.buffers();
+                                if let Some(ix) = bufs.iter().position(|b| b.id == bid) {
+                                    let req = if dir < 0 && ix > 0 {
+                                        PatchBufferRequest {
+                                            name: None,
+                                            before_id: Some(bufs[ix - 1].id.clone()),
+                                            after_id: None,
+                                        }
+                                    } else if dir > 0 && ix + 1 < bufs.len() {
+                                        PatchBufferRequest {
+                                            name: None,
+                                            before_id: None,
+                                            after_id: Some(bufs[ix + 1].id.clone()),
+                                        }
+                                    } else {
+                                        return;
+                                    };
+                                    this.bridge.send(BgCommand::PatchBuffer {
+                                        buffer_id: bid,
+                                        request: req,
+                                    });
+                                }
+                            });
+                        })),
+                        on_delete_buffer: Some(Rc::new(move |bid, name, count, _, cx| {
+                            e5.update(cx, |this, cx| {
+                                this.active_modal = ActiveModal::ConfirmDeleteBuffer {
+                                    buffer_id: bid,
+                                    name,
+                                    block_count: count,
+                                };
+                                cx.notify();
+                            });
+                        })),
+                        on_close: Some(Rc::new(move |_, cx| {
+                            e6.update(cx, |this, cx| {
+                                this.active_modal = ActiveModal::None;
+                                cx.notify();
+                            });
+                        })),
+                    },
+                    cx,
+                ))
+            }
+            ActiveModal::Shortcuts => {
+                let e_close = cx.entity().clone();
+                Some(render_shortcuts_modal(
+                    self.prefs.locale,
+                    Some(Rc::new(move |_, cx| {
+                        e_close.update(cx, |this, cx| {
+                            this.active_modal = ActiveModal::None;
+                            cx.notify();
+                        });
+                    })),
+                    cx,
+                ))
+            }
+            ActiveModal::PluginsManager => {
+                let panel = render_plugin_manager_panel(
+                    500,
+                    &self.plugin_manager,
+                    self.build_plugin_manager_actions(cx),
+                    self.mermaid_cache.clone(),
+                    self.security_audit.clone(),
+                );
+                let e_close = cx.entity().clone();
+                Some(crate::workbench_overlays::render_modal_backdrop(
+                    "modal-plugins-manager",
+                    920.0,
+                    Some(Rc::new(move |win, cx| {
+                        e_close.update(cx, |this, cx| {
+                            this.active_modal = ActiveModal::None;
+                            this.restore_editor_focus(win, cx);
+                            cx.notify();
+                        });
+                    })),
+                    div().w_full().h(px(600.0)).child(panel).into_any_element(),
+                    cx,
+                ))
+            }
+            ActiveModal::DevicesAndSpace => {
+                let panel = render_devices_panel(
+                    400,
+                    &self.devices_panel,
+                    self.build_devices_panel_actions(cx),
+                );
+                let e_close = cx.entity().clone();
+                Some(crate::workbench_overlays::render_modal_backdrop(
+                    "modal-devices-and-space",
+                    680.0,
+                    Some(Rc::new(move |win, cx| {
+                        e_close.update(cx, |this, cx| {
+                            this.active_modal = ActiveModal::None;
+                            this.restore_editor_focus(win, cx);
+                            cx.notify();
+                        });
+                    })),
+                    div().w_full().h(px(580.0)).child(panel).into_any_element(),
+                    cx,
+                ))
+            }
+            ActiveModal::AppearancePopover => {
+                let e1 = cx.entity().clone();
+                let e2 = cx.entity().clone();
+                let e3 = cx.entity().clone();
+                let e4 = cx.entity().clone();
+                let e5 = cx.entity().clone();
+                let e6 = cx.entity().clone();
+                let e7 = cx.entity().clone();
+                let e8 = cx.entity().clone();
+                let e9 = cx.entity().clone();
+                let e10 = cx.entity().clone();
+                Some(render_appearance_popover(
+                    &self.prefs,
+                    AppearancePopoverActions {
+                        on_set_theme: Some(Rc::new(move |pref, win, cx| {
+                            e1.update(cx, |this, cx| this.apply_theme_pref(pref, win, cx));
+                        })),
+                        on_set_locale: Some(Rc::new(move |loc, win, cx| {
+                            e2.update(cx, |this, cx| this.apply_locale_pref(loc, win, cx));
+                        })),
+                        on_toggle_vim: Some(Rc::new(move |_, cx| {
+                            e3.update(cx, |this, cx| {
+                                let next = !this.prefs.vim_enabled;
+                                this.prefs.vim_enabled = next;
+                                this.prefs.save();
+                                this.vim.set_enabled(next);
+                                cx.notify();
+                            });
+                        })),
+                        on_set_hotkey: Some(Rc::new(move |preset, _, cx| {
+                            e4.update(cx, |this, cx| {
+                                this.prefs.hotkey_preset = preset;
+                                this.prefs.save();
+                                #[cfg(target_os = "macos")]
+                                crate::macos_shell::update_hotkey_preset(preset);
+                                cx.notify();
+                            });
+                        })),
+                        on_toggle_hide_dock: Some(Rc::new(move |_, cx| {
+                            e5.update(cx, |this, cx| {
+                                let next = !this.prefs.hide_dock_icon;
+                                this.prefs.hide_dock_icon = next;
+                                this.prefs.save();
+                                cx.set_activation_policy(if next {
+                                    gpui_kit::ActivationPolicy::Accessory
+                                } else {
+                                    gpui_kit::ActivationPolicy::Regular
+                                });
+                                cx.notify();
+                            });
+                        })),
+                        on_toggle_diagnostics: Some(Rc::new(move |_, cx| {
+                            e6.update(cx, |this, cx| {
+                                this.prefs.show_diagnostics = !this.prefs.show_diagnostics;
+                                this.prefs.save();
+                                cx.notify();
+                            });
+                        })),
+                        on_open_shortcuts: Some(Rc::new(move |_, cx| {
+                            e7.update(cx, |this, cx| {
+                                this.active_modal = ActiveModal::Shortcuts;
+                                cx.notify();
+                            });
+                        })),
+                        on_open_plugins: Some(Rc::new(move |_, cx| {
+                            e8.update(cx, |this, cx| this.open_plugins_modal(cx));
+                        })),
+                        on_open_devices: Some(Rc::new(move |_, cx| {
+                            e9.update(cx, |this, cx| {
+                                this.active_modal = ActiveModal::None;
+                                this.open_drawer(ActiveDrawer::DevicesAndSpace, cx);
+                            });
+                        })),
+                        on_close: Some(Rc::new(move |_, cx| {
+                            e10.update(cx, |this, cx| {
+                                this.active_modal = ActiveModal::None;
+                                cx.notify();
+                            });
+                        })),
+                    },
+                    cx,
+                ))
+            }
+            ActiveModal::VaultDialog => {
+                let e1 = cx.entity().clone();
+                let e2 = cx.entity().clone();
+                let e3 = cx.entity().clone();
+                let e4 = cx.entity().clone();
+                let e5 = cx.entity().clone();
+                let e6 = cx.entity().clone();
+                let e7 = cx.entity().clone();
+                let e8 = cx.entity().clone();
+                let e9 = cx.entity().clone();
+                let e10 = cx.entity().clone();
+                let e11 = cx.entity().clone();
+                let e12 = cx.entity().clone();
+                Some(render_vault_dialog(
+                    self.vault.is_locked(),
+                    self.vault.has_vault_header(),
+                    self.vault_dialog_tab,
+                    &self.bridge.vault_panel,
+                    &self.blocked_ops,
+                    self.prefs.locale,
+                    VaultDialogActions {
+                        passphrase_input: Some(self.bridge.vault_passphrase_input.clone()),
+                        new_passphrase_input: Some(self.vault_new_pass_input.clone()),
+                        confirm_passphrase_input: Some(self.vault_confirm_pass_input.clone()),
+                        recovery_words_input: Some(self.vault_recovery_input.clone()),
+                        on_select_tab: Some(Rc::new(move |tab, _, cx| {
+                            e1.update(cx, |this, cx| {
+                                this.vault_dialog_tab = tab;
+                                this.bridge.vault_panel.error_message = None;
+                                this.bridge.vault_panel.info_message = None;
+                                cx.notify();
+                            });
+                        })),
+                        on_biometric_unlock: Some(Rc::new(move |_, cx| {
+                            e2.update(cx, |this, cx| {
+                                let _ = this.trigger_biometric_unlock(cx);
+                            });
+                        })),
+                        on_passphrase_unlock: Some(Rc::new(move |enable_bio, win, cx| {
+                            e3.update(cx, |this, cx| {
+                                let pass = Zeroizing::new(
+                                    this.bridge
+                                        .vault_passphrase_input
+                                        .read(cx)
+                                        .value()
+                                        .to_string(),
+                                );
+                                let _ = this.unlock_vault_with_passphrase_and_biometric(
+                                    &pass, enable_bio, win, cx,
+                                );
+                            });
+                        })),
+                        on_toggle_enroll_checkbox: Some(Rc::new(move |checked, _, cx| {
+                            e4.update(cx, |this, cx| {
+                                this.bridge.vault_panel.enroll_on_passphrase_unlock = checked;
+                                cx.notify();
+                            });
+                        })),
+                        on_init_vault: Some(Rc::new(move |win, cx| {
+                            e5.update(cx, |this, cx| {
+                                let pass = Zeroizing::new(
+                                    this.bridge
+                                        .vault_passphrase_input
+                                        .read(cx)
+                                        .value()
+                                        .to_string(),
+                                );
+                                let confirm = Zeroizing::new(
+                                    this.vault_confirm_pass_input
+                                        .read(cx)
+                                        .value()
+                                        .to_string(),
+                                );
+                                if pass.chars().count() < 8 {
+                                    this.bridge.vault_panel.error_message = Some(
+                                        if this.prefs.locale == Locale::ZhCn {
+                                            "口令长度至少需要 8 位字符".to_string()
+                                        } else {
+                                            "Passphrase must be at least 8 characters".to_string()
+                                        },
+                                    );
+                                    cx.notify();
+                                    return;
+                                }
+                                if pass.as_str() != confirm.as_str() {
+                                    this.bridge.vault_panel.error_message =
+                                        Some(t(this.prefs.locale).vault_err_mismatch.to_string());
+                                    cx.notify();
+                                    return;
+                                }
+                                if let Err(err) = this.initialize_vault_header(&pass, cx) {
+                                    this.bridge.vault_panel.error_message =
+                                        Some(err.message().to_string());
+                                } else {
+                                    this.clear_vault_passphrase_input(win, cx);
+                                    this.close_vault_panel(win, cx);
+                                }
+                                cx.notify();
+                            });
+                        })),
+                        on_change_passphrase: Some(Rc::new(move |win, cx| {
+                            e6.update(cx, |this, cx| {
+                                let p1 = Zeroizing::new(
+                                    this.vault_new_pass_input.read(cx).value().to_string(),
+                                );
+                                let p2 = Zeroizing::new(
+                                    this.vault_confirm_pass_input.read(cx).value().to_string(),
+                                );
+                                if p1.as_str() != p2.as_str() {
+                                    this.bridge.vault_panel.error_message =
+                                        Some(t(this.prefs.locale).vault_err_mismatch.to_string());
+                                    cx.notify();
+                                    return;
+                                }
+                                match this.change_vault_passphrase(&p1, cx) {
+                                    Ok(()) => {
+                                        this.clear_vault_passphrase_input(win, cx);
+                                        this.close_vault_panel(win, cx);
+                                    }
+                                    Err(err) => {
+                                        this.bridge.vault_panel.error_message =
+                                            Some(err.message().to_string());
+                                    }
+                                }
+                                cx.notify();
+                            });
+                        })),
+                        on_recover_with_words: Some(Rc::new(move |win, cx| {
+                            e7.update(cx, |this, cx| {
+                                let words = Zeroizing::new(
+                                    this.vault_recovery_input.read(cx).value().to_string(),
+                                );
+                                if let Err(err) = this.unlock_vault_with_recovery(&words, win, cx) {
+                                    this.bridge.vault_panel.error_message =
+                                        Some(err.message().to_string());
+                                }
+                                cx.notify();
+                            });
+                        })),
+                        on_enroll_biometric: Some(Rc::new(move |win, cx| {
+                            e8.update(cx, |this, cx| {
+                                let pass = Zeroizing::new(
+                                    this.bridge
+                                        .vault_passphrase_input
+                                        .read(cx)
+                                        .value()
+                                        .to_string(),
+                                );
+                                let _ = this.enroll_biometric_with_passphrase(&pass, win, cx);
+                            });
+                        })),
+                        on_disable_biometric: Some(Rc::new(move |_, cx| {
+                            e9.update(cx, |this, cx| this.disable_biometric_unlock(cx));
+                        })),
+                        on_lock_now: Some(Rc::new(move |win, cx| {
+                            e10.update(cx, |this, cx| {
+                                let _ = this.hide_or_lock_atomic(win, cx);
+                            });
+                        })),
+                        on_rekey_blocked_ops: Some(Rc::new(move |_, cx| {
+                            e11.update(cx, |this, cx| {
+                                for op in this.blocked_ops.clone() {
+                                    let Some(ref mnw) = op.mnw1_b64 else {
+                                        continue;
+                                    };
+                                    if let Ok(pt) = this.vault.decrypt_raw_b64(
+                                        &op.block_id,
+                                        &op.op_id,
+                                        &op.old_key_id,
+                                        &op.mnb1_b64,
+                                        mnw,
+                                    ) {
+                                        if let Ok(rekey) =
+                                            this.vault.seal_fresh_rekey_payload(&op.block_id, &pt)
+                                        {
+                                            this.bridge.send(BgCommand::RekeyBlockedOp {
+                                                op_id: op.op_id,
+                                                request: Tier2RekeyPayload {
+                                                    op_id: rekey.op_id,
+                                                    key_id: rekey.key_id,
+                                                    mnb1_b64: rekey.mnb1_b64,
+                                                    mnw1_b64: rekey.mnw1_b64,
+                                                },
+                                            });
+                                        }
+                                    }
+                                }
+                                this.bridge.send(BgCommand::LoadBlockedOps);
+                                cx.notify();
+                            });
+                        })),
+                        on_close: Some(Rc::new(move |win, cx| {
+                            e12.update(cx, |this, cx| this.close_vault_panel(win, cx));
+                        })),
+                    },
+                    cx,
+                ))
+            }
+            ActiveModal::NewBuffer | ActiveModal::RenameBuffer { .. } => {
+                let is_rename = matches!(self.active_modal, ActiveModal::RenameBuffer { .. });
+                let e_sub = cx.entity().clone();
+                let e_cls = cx.entity().clone();
+                Some(render_buffer_name_modal(
+                    is_rename,
+                    &self.buffer_name_input,
+                    self.prefs.locale,
+                    Some(Rc::new(move |win, cx| {
+                        e_sub.update(cx, |this, cx| this.submit_buffer_name_modal(win, cx));
+                    })),
+                    Some(Rc::new(move |_, cx| {
+                        e_cls.update(cx, |this, cx| {
+                            this.active_modal = ActiveModal::None;
+                            cx.notify();
+                        });
+                    })),
+                    cx,
+                ))
+            }
+            ActiveModal::ConfirmDeleteBuffer {
+                buffer_id,
+                name,
+                block_count,
+            } => {
+                let bid = buffer_id.clone();
+                let e_ok = cx.entity().clone();
+                let e_cls = cx.entity().clone();
+                Some(render_confirm_delete_buffer_modal(
+                    name,
+                    *block_count,
+                    self.prefs.locale,
+                    Some(Rc::new(move |_, cx| {
+                        let target = bid.clone();
+                        e_ok.update(cx, |this, cx| {
+                            this.active_modal = ActiveModal::None;
+                            this.bridge.send(BgCommand::DeleteBuffer { buffer_id: target });
+                            cx.notify();
+                        });
+                    })),
+                    Some(Rc::new(move |_, cx| {
+                        e_cls.update(cx, |this, cx| {
+                            this.active_modal = ActiveModal::None;
+                            cx.notify();
+                        });
+                    })),
+                    cx,
+                ))
+            }
+            ActiveModal::LanguagePicker { block_id } => {
+                let current_lang = self
+                    .sync
+                    .block(block_id)
+                    .map(|b| b.confirmed.lang.clone())
+                    .unwrap_or_else(|| "markdown".to_string());
+                let bid = block_id.clone();
+                let e_sel = cx.entity().clone();
+                let e_cls = cx.entity().clone();
+                Some(render_language_picker_modal(
+                    &current_lang,
+                    self.prefs.locale,
+                    Some(Rc::new(move |lang, _, cx| {
+                        let target = bid.clone();
+                        e_sel.update(cx, |this, cx| {
+                            this.active_modal = ActiveModal::None;
+                            if !supports_rich_view_mode(lang) {
+                                this.view_modes.remove(&target);
+                            }
+                            this.bridge.send(BgCommand::PatchBlockLang {
+                                block_id: target,
+                                lang: lang.to_string(),
+                            });
+                            cx.notify();
+                        });
+                    })),
+                    Some(Rc::new(move |_, cx| {
+                        e_cls.update(cx, |this, cx| {
+                            this.active_modal = ActiveModal::None;
+                            cx.notify();
+                        });
+                    })),
+                    cx,
+                ))
+            }
+        };
+
+        let mut root_shell = div()
             .id("stage-b-daemon-root")
+            .track_focus(&self.focus_handle)
             .size_full()
+            .relative()
             .flex()
             .flex_col()
-            .bg(rgb(0xffffff))
-            .child(toolbar);
-
-        if let Some(alert) = &self.alert_banner {
-            root = root.child(
-                div()
-                    .w_full()
-                    .px_4()
-                    .py_2()
-                    .bg(rgb(0xfee2e2))
-                    .border_b_1()
-                    .border_color(rgb(0xef4444))
-                    .text_xs()
-                    .text_color(rgb(0x991b1b))
-                    .child(alert.clone()),
-            );
-        }
-
-        if let Some(guidance) = &self.offline_guidance {
-            root = root.child(
-                div()
-                    .w_full()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .px_4()
-                    .py_2()
-                    .bg(rgb(0xfef3c7))
-                    .border_b_1()
-                    .border_color(rgb(0xf59e0b))
-                    .text_xs()
-                    .text_color(rgb(0x92400e))
-                    .child(format!(
-                        "数据目录 {} · {}",
-                        self.data_dir.display(),
-                        guidance
-                    ))
-                    .child(
-                        Button::new("offline-retry")
-                            .primary()
-                            .label("重试连接")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.retry_connect(cx);
-                            })),
-                    ),
-            );
-        }
-
-        if self.bridge.vault_panel.open {
-            root = root.child(self.render_vault_panel(cx));
-        }
-
-        let list = v_virtual_list(
-            cx.entity().clone(),
-            "stage-b-block-list",
-            item_sizes,
-            |this, range, window, cx| this.render_cards(range, window, cx),
-        )
-        .track_scroll(&self.scroll_handle)
-        .flex_1()
-        .w_full()
-        .px_4()
-        .py_3();
-
-        let status_bar = div()
-            .w_full()
-            .flex()
-            .items_center()
-            .justify_between()
-            .px_4()
-            .py_1()
-            .bg(rgb(0xf1f5f9))
-            .border_t_1()
-            .border_color(rgb(0xe2e8f0))
-            .text_xs()
-            .text_color(rgb(0x475569))
-            .child(self.status_note.clone())
-            .child(format!(
-                "块 {} | WS 增量归并 {} | 全量拉取 {} | 回收站 {} | 状态 {} | {}",
-                ordered.len(),
-                self.sync.ws_delta_merges(),
-                self.sync.full_refetch_count(),
-                self.sync.trash_count(),
-                if self.sync.sync_status().sync_state.is_empty() {
-                    "offline"
+            .bg(pal.bg)
+            .text_color(pal.text)
+            .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                this.handle_capture_key_down(event, window, cx);
+            }))
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                this.handle_root_key_down(event, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleCommandPalette, window, cx| {
+                if this.active_modal == ActiveModal::CommandPalette {
+                    this.active_modal = ActiveModal::None;
+                    this.restore_editor_focus(window, cx);
+                    cx.notify();
                 } else {
-                    self.sync.sync_status().sync_state.as_str()
-                },
-                exit_label
-            ));
+                    this.open_command_palette(window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &ToggleBufferSwitcher, window, cx| {
+                if this.active_modal == ActiveModal::BufferSwitcher {
+                    this.active_modal = ActiveModal::None;
+                    this.restore_editor_focus(window, cx);
+                    cx.notify();
+                } else {
+                    this.open_buffer_switcher(window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| {
+                this.overflow_menu_block_id = None;
+                this.sidebar_menu_buffer_id = None;
+                this.sidebar_open = !this.sidebar_open;
+                this.prefs.sidebar_collapsed = !this.sidebar_open;
+                this.prefs.save();
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &ToggleFindBar, window, cx| {
+                this.toggle_find_bar_action(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &FindNextMatch, window, cx| {
+                this.jump_find_match(true, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &FindPrevMatch, window, cx| {
+                this.jump_find_match(false, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleClipboardDrawer, _, cx| {
+                this.open_drawer(ActiveDrawer::Clipboard, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleShortcutsDialog, _, cx| {
+                this.overflow_menu_block_id = None;
+                this.sidebar_menu_buffer_id = None;
+                this.active_modal = if this.active_modal == ActiveModal::Shortcuts {
+                    ActiveModal::None
+                } else {
+                    ActiveModal::Shortcuts
+                };
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &ToggleVaultDialog, window, cx| {
+                if this.active_modal == ActiveModal::VaultDialog {
+                    this.close_vault_panel(window, cx);
+                } else if !this.vault.is_locked() {
+                    if let Some(bid) = this.focused_block_id.clone() {
+                        let is_already_locked = this
+                            .sync
+                            .block(&bid)
+                            .is_some_and(|e| e.is_locked());
+                        if !is_already_locked {
+                            this.lock_block_by_id(&bid, window, cx);
+                            return;
+                        }
+                    }
+                    this.open_vault_panel(window, cx);
+                } else {
+                    this.open_vault_panel(window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &NewBlockBelow, _, cx| {
+                if this.active_modal != ActiveModal::None {
+                    return;
+                }
+                this.create_new_block(cx);
+            }))
+            .on_action(cx.listener(|this, _: &NewBuffer, window, cx| {
+                this.open_new_buffer_modal(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SaveNow, _, cx| {
+                if this.active_modal != ActiveModal::None {
+                    return;
+                }
+                this.flush_dirty_blocks();
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &FormatFocusedBlock, window, cx| {
+                if this.active_modal != ActiveModal::None {
+                    return;
+                }
+                this.dismiss_menus();
+                if let Some(bid) = this.focused_block_id.clone() {
+                    this.format_any_block_in_memory(&bid, window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &CopyFocusedBlock, window, cx| {
+                if this.active_modal != ActiveModal::None {
+                    return;
+                }
+                this.dismiss_menus();
+                if let Some(bid) = this.focused_block_id.clone() {
+                    if let Some(entry) = this.sync.block(&bid) {
+                        if !(entry.is_locked() && this.vault.is_locked()) {
+                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                entry.draft_text.clone(),
+                            ));
+                            this.push_toast(t(this.prefs.locale).block_toast_copied, window, cx);
+                        }
+                    }
+                }
+            }))
+            .on_action(cx.listener(|this, _: &CycleViewMode, _, cx| {
+                if this.active_modal != ActiveModal::None {
+                    return;
+                }
+                let dismissed = this.dismiss_menus();
+                if let Some(bid) = this.focused_block_id.clone() {
+                    let supports_rich = this
+                        .sync
+                        .block(&bid)
+                        .is_some_and(|e| supports_rich_view_mode(&e.confirmed.lang));
+                    if supports_rich {
+                        let cur = *this.view_modes.get(&bid).unwrap_or(&BlockViewMode::Source);
+                        this.view_modes.insert(bid, cur.next());
+                        cx.notify();
+                        return;
+                    }
+                }
+                if dismissed {
+                    cx.notify();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &OpenLanguagePicker, _, cx| {
+                if this.active_modal != ActiveModal::None {
+                    return;
+                }
+                this.dismiss_menus();
+                if let Some(bid) = this.focused_block_id.clone() {
+                    this.active_modal = ActiveModal::LanguagePicker { block_id: bid };
+                    cx.notify();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &FocusPrevBlock, window, cx| {
+                if this.active_modal != ActiveModal::None {
+                    return;
+                }
+                this.focus_adjacent_block(-1, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &FocusNextBlock, window, cx| {
+                if this.active_modal != ActiveModal::None {
+                    return;
+                }
+                this.focus_adjacent_block(1, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &MoveBlockUp, _, cx| {
+                this.dismiss_menus();
+                if let Some(bid) = this.focused_block_id.clone() {
+                    this.move_block_relative(&bid, -1);
+                    cx.notify();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &MoveBlockDown, _, cx| {
+                this.dismiss_menus();
+                if let Some(bid) = this.focused_block_id.clone() {
+                    this.move_block_relative(&bid, 1);
+                    cx.notify();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &SelectAllOrBuffer, window, cx| {
+                if let Some(bid) = this.focused_block_id.clone() {
+                    if let Some(&lid) = this.id_map.get(&bid) {
+                        if let Some(ed) = this.editor_pool.get(lid).cloned() {
+                            ed.update(cx, |st, cx| st.select_all(window, cx));
+                        }
+                    }
+                }
+            }))
+            .on_action(cx.listener(|this, _: &DismissTopOverlay, window, cx| {
+                this.handle_dismiss_top_overlay(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenHistorySheet, _, cx| {
+                this.open_drawer(ActiveDrawer::History, cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenTrashSheet, _, cx| {
+                this.open_drawer(ActiveDrawer::Trash, cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenDevicesDialog, _, cx| {
+                this.open_drawer(ActiveDrawer::DevicesAndSpace, cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenPluginsDialog, _, cx| {
+                this.open_plugins_modal(cx);
+            }))
+            .on_action(cx.listener(|this, _: &TriggerSyncNow, _, cx| {
+                this.bridge.send(BgCommand::SyncNow);
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &SwitchThemeSystem, window, cx| {
+                this.apply_theme_pref(ThemePreference::System, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SwitchThemeLight, window, cx| {
+                this.apply_theme_pref(ThemePreference::Light, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SwitchThemeDark, window, cx| {
+                this.apply_theme_pref(ThemePreference::Dark, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleLocale, window, cx| {
+                let next = match this.prefs.locale {
+                    Locale::ZhCn => Locale::En,
+                    Locale::En => Locale::ZhCn,
+                };
+                this.apply_locale_pref(next, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleVimMode, _, cx| {
+                let next = !this.prefs.vim_enabled;
+                this.prefs.vim_enabled = next;
+                this.prefs.save();
+                this.vim.set_enabled(next);
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &PrevBuffer, _, cx| {
+                let bufs = this.sync.buffers();
+                if bufs.len() > 1 {
+                    let cur = this
+                        .sync
+                        .active_buffer_id()
+                        .and_then(|id| bufs.iter().position(|b| b.id == id))
+                        .unwrap_or(0);
+                    let prev = if cur == 0 { bufs.len() - 1 } else { cur - 1 };
+                    let target = bufs[prev].id.clone();
+                    this.switch_buffer(target, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &NextBuffer, _, cx| {
+                let bufs = this.sync.buffers();
+                if bufs.len() > 1 {
+                    let cur = this
+                        .sync
+                        .active_buffer_id()
+                        .and_then(|id| bufs.iter().position(|b| b.id == id))
+                        .unwrap_or(0);
+                    let next = (cur + 1) % bufs.len();
+                    let target = bufs[next].id.clone();
+                    this.switch_buffer(target, cx);
+                }
+            }))
+            .child(title_bar)
+            .child(workspace);
 
-        let mut workspace = div().flex_1().w_full().flex().min_h_0().child(list);
-        if let Some(drawer) = render_active_drawer(
-            self.active_drawer,
-            &self.clipboard_drawer,
-            &self.history_panel,
-            &self.trash_panel,
-            &self.devices_panel,
-        ) {
-            workspace = workspace.child(drawer);
+        let overflow_menu_layer = self.render_overflow_menu_overlay(&pal, cx);
+        let sidebar_menu_layer = self.render_sidebar_menu_overlay(&buffers, &pal, cx);
+
+        if let Some(menu) = overflow_menu_layer {
+            root_shell = root_shell.child(menu);
+        }
+        if let Some(menu) = sidebar_menu_layer {
+            root_shell = root_shell.child(menu);
+        }
+        if let Some(modal) = active_modal_layer {
+            root_shell = root_shell.child(modal);
         }
 
-        // Keep ScrollStrategy imported for future jump-to-block focus calls.
-        let _ = ScrollStrategy::Nearest;
-
-        root.child(workspace).child(status_bar)
+        window_border().child(root_shell)
     }
 }
 
+fn evaluate_window_close_wrapper(quit_requested: bool, exit_guard: ExitGuard) -> LifecycleDecision {
+    crate::platform_shell::evaluate_window_close(quit_requested, exit_guard)
+}
+
+fn replace_occurrences(
+    haystack: &str,
+    needle: &str,
+    replacement: &str,
+    case_sensitive: bool,
+) -> (String, usize) {
+    if needle.is_empty() {
+        return (haystack.to_string(), 0);
+    }
+    if case_sensitive {
+        let count = haystack.matches(needle).count();
+        if count == 0 {
+            return (haystack.to_string(), 0);
+        }
+        return (haystack.replace(needle, replacement), count);
+    }
+    let lower_h = haystack.to_lowercase();
+    let lower_n = needle.to_lowercase();
+    let mut out = String::with_capacity(haystack.len());
+    let mut last = 0usize;
+    let mut count = 0usize;
+    let mut cursor = 0usize;
+    while let Some(pos) = lower_h[cursor..].find(&lower_n) {
+        let abs = cursor + pos;
+        let end = (abs + lower_n.len()).min(haystack.len());
+        if haystack.is_char_boundary(abs) && haystack.is_char_boundary(end) {
+            out.push_str(&haystack[last..abs]);
+            out.push_str(replacement);
+            last = end;
+            count += 1;
+        }
+        cursor = end.max(cursor + 1);
+    }
+    out.push_str(&haystack[last..]);
+    (out, count)
+}
+
+fn lang_display_name(lang: &str) -> &'static str {
+    for &(id, label) in SUPPORTED_LANGUAGES {
+        if id.eq_ignore_ascii_case(lang) {
+            return label;
+        }
+    }
+    "Plain Text"
+}
+
+fn supports_rich_view_mode(lang: &str) -> bool {
+    matches!(
+        lang.trim().to_ascii_lowercase().as_str(),
+        "markdown" | "md" | "mermaid" | "html"
+    )
+}
+
+fn block_editor_placeholder(locale: Locale) -> &'static str {
+    match locale {
+        Locale::ZhCn => "点击开始记录...",
+        Locale::En => "Click to write...",
+    }
+}
+
+/// Wrap `code` in a fenced code block whose backtick run is strictly longer than
+/// any contiguous run of backticks inside `code`, so nested ```` ``` ```` fences
+/// never break rendering.
+fn wrap_fenced_code(lang: &str, code: &str) -> String {
+    let mut max_run = 0usize;
+    let mut cur_run = 0usize;
+    for b in code.bytes() {
+        if b == b'`' {
+            cur_run += 1;
+            if cur_run > max_run {
+                max_run = cur_run;
+            }
+        } else {
+            cur_run = 0;
+        }
+    }
+    let clean_lang: String = lang
+        .chars()
+        .filter(|&c| c != '`' && c != '\r' && c != '\n')
+        .collect();
+    let fence = "`".repeat((max_run + 1).max(3));
+    if code.ends_with('\n') {
+        format!("{fence}{clean_lang}\n{code}{fence}")
+    } else {
+        format!("{fence}{clean_lang}\n{code}\n{fence}")
+    }
+}
+
+/// Build a left-aligned dropdown menu item with a fixed `16px` icon slot.
+fn render_menu_item(
+    id: impl Into<gpui_kit::ElementId>,
+    icon: IconName,
+    label: &'static str,
+    danger: bool,
+    disabled: bool,
+    pal: &EditorialPalette,
+) -> gpui_kit::Stateful<gpui_kit::Div> {
+    let fg = if disabled {
+        pal.text_muted.opacity(0.45)
+    } else if danger {
+        pal.red
+    } else {
+        pal.text
+    };
+    let icon_fg = if disabled {
+        pal.text_muted.opacity(0.45)
+    } else if danger {
+        pal.red
+    } else {
+        pal.text_muted
+    };
+    let hover_bg = if danger { pal.red_soft } else { pal.bg_hover };
+
+    div()
+        .id(id)
+        .w_full()
+        .flex()
+        .items_center()
+        .justify_start()
+        .gap_2()
+        .px_2()
+        .py(px(5.0))
+        .rounded(px(5.0))
+        .text_xs()
+        .text_color(fg)
+        .when(disabled, |el| el.cursor_default())
+        .when(!disabled, |el| {
+            el.cursor_pointer().hover(move |h| h.bg(hover_bg))
+        })
+        .child(
+            div()
+                .w(px(16.0))
+                .h(px(16.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .flex_shrink_0()
+                .text_color(icon_fg)
+                .child(icon),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_left()
+                .overflow_hidden()
+                .text_ellipsis()
+                .whitespace_nowrap()
+                .child(label),
+        )
+}
+
+/// Estimate visual column units for a single Markdown line rendered in reading mode,
+/// stripping hidden URL targets (`[label](url)` -> `label`), inline syntax markers
+/// (`**`, `__`, `~~`, `` ` ``), and leading block syntax (`### `, `> `, `- [ ] `).
+fn markdown_reading_visual_units(raw_line: &str) -> f32 {
+    let mut s = raw_line.trim_start();
+    // Strip leading blockquote markers
+    while let Some(rest) = s.strip_prefix('>') {
+        s = rest.trim_start();
+    }
+    // Strip ATX heading prefix (`# ` .. `###### `)
+    let hashes = s.bytes().take_while(|&b| b == b'#').count();
+    if (1..=6).contains(&hashes) {
+        if let Some(rest) = s[hashes..].strip_prefix(' ') {
+            s = rest.trim_start();
+        }
+    }
+    // Strip unordered/task list prefix (`- [ ] `, `* `, etc.)
+    if let Some(rest) = s
+        .strip_prefix("- [ ] ")
+        .or_else(|| s.strip_prefix("- [x] "))
+        .or_else(|| s.strip_prefix("- [X] "))
+        .or_else(|| s.strip_prefix("* [ ] "))
+        .or_else(|| s.strip_prefix("* [x] "))
+        .or_else(|| s.strip_prefix("* [X] "))
+    {
+        s = rest;
+    } else if let Some(rest) = s
+        .strip_prefix("- ")
+        .or_else(|| s.strip_prefix("* "))
+        .or_else(|| s.strip_prefix("+ "))
+    {
+        s = rest;
+    }
+
+    // Strip inline Markdown link/image URL payloads and formatting markers.
+    let bytes = s.as_bytes();
+    let mut i = 0usize;
+    let mut units = 0.0f32;
+    while i < bytes.len() {
+        // Inline link `[text](url)` or image `![alt](url)`
+        let is_img = bytes[i] == b'!' && i + 1 < bytes.len() && bytes[i + 1] == b'[';
+        if is_img || bytes[i] == b'[' {
+            let open_bracket = if is_img { i + 1 } else { i };
+            if let Some(rel_close) = s[open_bracket + 1..].find(']') {
+                let close_bracket = open_bracket + 1 + rel_close;
+                if close_bracket + 1 < bytes.len() && bytes[close_bracket + 1] == b'(' {
+                    if let Some(rel_paren) = s[close_bracket + 2..].find(')') {
+                        let label = &s[open_bracket + 1..close_bracket];
+                        for ch in label.chars() {
+                            units += if ch.is_ascii() { 1.0 } else { 1.9 };
+                        }
+                        if is_img {
+                            // Blocked external image pill adds a compact badge overhead
+                            units += 12.0;
+                        }
+                        i = close_bracket + 2 + rel_paren + 1;
+                        continue;
+                    }
+                }
+            }
+        }
+        // Skip paired emphasis / inline code delimiters
+        if bytes[i] == b'`' || bytes[i] == b'*' || bytes[i] == b'~' {
+            i += 1;
+            continue;
+        }
+        let ch = s[i..].chars().next().unwrap_or(' ');
+        units += if ch.is_ascii() { 1.0 } else { 1.9 };
+        i += ch.len_utf8();
+    }
+    units
+}
+
+fn estimate_wrapped_lines(
+    text: &str,
+    col_w: f32,
+    char_px: f32,
+    reading_markdown: bool,
+) -> (f32, f32) {
+    let approx_units_per_line = (col_w / char_px).max(24.0);
+    let mut wrapped_lines = 0.0f32;
+    let mut heading_extra = 0.0f32;
+    let mut in_fence = false;
+    let mut seen_non_empty = false;
+
+    for raw_line in text.split('\n') {
+        let trimmed = raw_line.trim();
+        if reading_markdown {
+            if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+                in_fence = !in_fence;
+                wrapped_lines += 0.6;
+                seen_non_empty = true;
+                continue;
+            }
+            if trimmed.is_empty() {
+                // Markdown collapses empty lines into paragraph spacing (~0.45 line).
+                wrapped_lines += 0.45;
+                continue;
+            }
+            if !in_fence {
+                let is_hr = trimmed.len() >= 3
+                    && (trimmed.bytes().all(|b| b == b'-' || b == b' ')
+                        && trimmed.bytes().filter(|&b| b == b'-').count() >= 3
+                        || trimmed.bytes().all(|b| b == b'*' || b == b' ')
+                            && trimmed.bytes().filter(|&b| b == b'*').count() >= 3
+                        || trimmed.bytes().all(|b| b == b'_' || b == b' ')
+                            && trimmed.bytes().filter(|&b| b == b'_').count() >= 3);
+                if is_hr {
+                    // Horizontal rule adds top + bottom rule_space (~2 lines).
+                    wrapped_lines += 2.0;
+                    seen_non_empty = true;
+                    continue;
+                }
+                let hashes = trimmed.bytes().take_while(|&b| b == b'#').count();
+                if (1..=6).contains(&hashes) && trimmed[hashes..].starts_with(' ') {
+                    // TextView adds top section_gap on non-first headings plus font-height delta & bottom gap.
+                    heading_extra += if seen_non_empty {
+                        match hashes {
+                            1 => 34.0,
+                            2 => 30.0,
+                            _ => 22.0,
+                        }
+                    } else {
+                        match hashes {
+                            1 => 16.0,
+                            2 => 10.0,
+                            _ => 6.0,
+                        }
+                    };
+                }
+            }
+            let visual_units = if in_fence {
+                raw_line
+                    .chars()
+                    .map(|ch| if ch.is_ascii() { 1.0 } else { 1.9 })
+                    .sum()
+            } else {
+                markdown_reading_visual_units(raw_line)
+            };
+            wrapped_lines += (visual_units / approx_units_per_line).ceil().max(1.0);
+            seen_non_empty = true;
+        } else {
+            let visual_units: f32 = raw_line
+                .chars()
+                .map(|ch| if ch.is_ascii() { 1.0 } else { 1.9 })
+                .sum();
+            wrapped_lines += (visual_units / approx_units_per_line).ceil().max(1.0);
+        }
+    }
+
+    (wrapped_lines.clamp(1.0, 500.0), heading_extra)
+}
+
 fn estimate_daemon_block_height(
-    entry: &crate::sync_engine::BlockSyncEntry,
+    entry: &BlockSyncEntry,
     mode: BlockViewMode,
-    viewport_w: f32,
+    pane_w: f32,
     is_sealed_locked: bool,
+    is_focused: bool,
+    show_header_bar: bool,
+    has_plugin_out: bool,
 ) -> f32 {
     if is_sealed_locked {
-        return 116.0;
+        return 68.0;
     }
-    let lines = entry.draft_text.split('\n').count().clamp(2, 20) as f32;
-    let extra = if entry.conflict.is_some() { 38.0 } else { 0.0 };
-    let mode_extra = if mode == BlockViewMode::Preview {
-        36.0
-    } else {
-        0.0
+
+    let card_w = (pane_w - 48.0).clamp(320.0, 780.0);
+    // Card inner padding is 16px each side + 2px border = 34px.
+    let content_w = (card_w - 34.0).max(240.0);
+    let is_code = is_code_language(&entry.confirmed.lang);
+    let lang_lower = entry.confirmed.lang.trim().to_ascii_lowercase();
+    let is_markdown = matches!(lang_lower.as_str(), "markdown" | "md");
+    let is_empty = entry.draft_text.trim().is_empty();
+
+    let has_status_strip = !show_header_bar
+        && (entry.conflict.is_some()
+            || entry.unknown_outcome
+            || entry.in_flight.is_some()
+            || entry.is_dirty()
+            || entry.is_locked());
+    let chrome_extra: f32 = if entry.conflict.is_some() { 116.0 } else { 0.0 }
+        + if has_status_strip { 22.0 } else { 0.0 }
+        + if show_header_bar { 32.0 } else { 0.0 }
+        + if has_plugin_out { 128.0 } else { 0.0 };
+
+    // Outer card py(4) = 8px, border = 2px, inner body py(8) = 16px -> 26px base vertical chrome.
+    if is_empty {
+        let base_empty: f32 = 26.0 + 22.4 + chrome_extra;
+        return base_empty.clamp(48.0, 14_000.0);
+    }
+
+    if lang_lower == "mermaid" && (mode != BlockViewMode::Source || !is_focused) {
+        return (26.0_f32 + 220.0 + chrome_extra).clamp(240.0, 14_000.0);
+    }
+
+    if is_code {
+        // Focused code editor includes ~46px line-number gutter; unfocused code has a 28px lang bar.
+        let code_col_w = if is_focused {
+            (content_w - 46.0).max(180.0)
+        } else {
+            content_w
+        };
+        let (wrapped_lines, _) = estimate_wrapped_lines(&entry.draft_text, code_col_w, 7.5, false);
+        let unfocused_lang_bar = if !show_header_bar { 28.0 } else { 0.0 };
+        let body_h = 28.0 + unfocused_lang_bar + wrapped_lines * 19.0 + chrome_extra;
+        return body_h.clamp(56.0, 14_000.0);
+    }
+
+    // Prose / Markdown at 14px (rem_size=14px), line_height 1.6 -> 22.4px per line.
+    let line_h = 22.4f32;
+    let body_content_h = match mode {
+        BlockViewMode::Split => {
+            let split_col_w = ((card_w - 1.0) * 0.5 - 32.0).max(160.0);
+            let (src_lines, _) = estimate_wrapped_lines(&entry.draft_text, split_col_w, 7.4, false);
+            let (prv_lines, prv_head) =
+                estimate_wrapped_lines(&entry.draft_text, split_col_w, 7.4, is_markdown);
+            (src_lines * line_h).max(prv_lines * line_h + prv_head)
+        }
+        BlockViewMode::Preview => {
+            let (lines, head) =
+                estimate_wrapped_lines(&entry.draft_text, content_w, 7.4, is_markdown);
+            lines * line_h + head
+        }
+        BlockViewMode::Source => {
+            // Unfocused Markdown renders as reading view; focused Source renders raw editor text.
+            let reading = !is_focused && is_markdown;
+            let (lines, head) =
+                estimate_wrapped_lines(&entry.draft_text, content_w, 7.4, reading);
+            lines * line_h + if reading { head } else { 0.0 }
+        }
     };
-    let _ = viewport_w;
-    (60.0 + lines * 22.0 + extra + mode_extra).clamp(118.0, 520.0)
+
+    let min_h = if show_header_bar { 82.0 } else { 48.0 };
+    (28.0 + body_content_h + chrome_extra).clamp(min_h, 14_000.0)
+}
+
+fn render_keycap(label: impl Into<SharedString>, pal: &EditorialPalette) -> gpui_kit::Div {
+    div()
+        .px(px(5.0))
+        .py(px(1.0))
+        .rounded(px(4.0))
+        .bg(pal.bg_inset)
+        .border_1()
+        .border_color(pal.border)
+        .text_xs()
+        .text_color(pal.text_secondary)
+        .font_features(tnum_features())
+        .whitespace_nowrap()
+        .child(label.into())
+}
+
+fn highlight_json_tokens(
+    code: &str,
+    pal: &EditorialPalette,
+) -> Vec<(std::ops::Range<usize>, gpui_kit::HighlightStyle)> {
+    let bytes = code.as_bytes();
+    let len = bytes.len();
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    let key_style = gpui_kit::HighlightStyle {
+        color: Some(pal.accent),
+        ..Default::default()
+    };
+    let str_style = gpui_kit::HighlightStyle {
+        color: Some(if pal.is_dark {
+            gpui_kit::Hsla::from(gpui_kit::rgb(0x7BC49E))
+        } else {
+            pal.green
+        }),
+        ..Default::default()
+    };
+    let num_style = gpui_kit::HighlightStyle {
+        color: Some(pal.amber),
+        ..Default::default()
+    };
+    let punct_style = gpui_kit::HighlightStyle {
+        color: Some(pal.text_muted),
+        ..Default::default()
+    };
+
+    while i < len {
+        let b = bytes[i];
+        if b == b'"' {
+            let start = i;
+            i += 1;
+            while i < len {
+                if bytes[i] == b'\\' && i + 1 < len {
+                    i += 2;
+                    continue;
+                }
+                if bytes[i] == b'"' {
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            let mut j = i;
+            while j < len && bytes[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            let is_key = j < len && bytes[j] == b':';
+            out.push((start..i, if is_key { key_style } else { str_style }));
+        } else if b.is_ascii_digit() || (b == b'-' && i + 1 < len && bytes[i + 1].is_ascii_digit()) {
+            let start = i;
+            i += 1;
+            while i < len
+                && (bytes[i].is_ascii_alphanumeric()
+                    || matches!(bytes[i], b'.' | b'+' | b'-'))
+            {
+                i += 1;
+            }
+            out.push((start..i, num_style));
+        } else if code[i..].starts_with("true") {
+            out.push((i..i + 4, num_style));
+            i += 4;
+        } else if code[i..].starts_with("false") {
+            out.push((i..i + 5, num_style));
+            i += 5;
+        } else if code[i..].starts_with("null") {
+            out.push((i..i + 4, num_style));
+            i += 4;
+        } else if matches!(b, b'{' | b'}' | b'[' | b']' | b':' | b',') {
+            out.push((i..i + 1, punct_style));
+            i += 1;
+        } else {
+            let ch_len = code[i..].chars().next().map_or(1, char::len_utf8);
+            i += ch_len;
+        }
+    }
+    out
 }
 
 fn leak_or_static_lang(lang: &str) -> &'static str {
@@ -3015,6 +8796,13 @@ fn leak_or_static_lang(lang: &str) -> &'static str {
         "bash" | "sh" => "bash",
         "yaml" | "yml" => "yaml",
         "toml" => "toml",
+        "json" => "json",
+        "text" | "txt" => "text",
+        "html" => "html",
+        "css" => "css",
+        "go" => "go",
+        "mermaid" => "mermaid",
+        "calc" => "calc",
         _ => "markdown",
     }
 }
@@ -3029,4 +8817,1238 @@ fn excerpt(text: &str, max_chars: usize) -> String {
         out.push(ch);
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_entry(lang: &str, text: &str) -> BlockSyncEntry {
+        let dto = BlockDto {
+            id: "blk-test".to_string(),
+            buffer_id: "buf-1".to_string(),
+            buffer_name: Some("Inbox".to_string()),
+            position: "a0".to_string(),
+            lang: lang.to_string(),
+            is_locked: false,
+            has_unlocked_concurrent_version: false,
+            public_hint: None,
+            head_op_ids: vec!["op-1".to_string()],
+            display_op_id: Some("op-1".to_string()),
+            has_conflict: false,
+            content: Some(text.to_string()),
+            versions: vec![],
+            updated_at_ms: 0,
+        };
+        BlockSyncEntry::from_dto(dto)
+    }
+
+    #[test]
+    fn wrap_fenced_code_uses_longer_fence_when_code_contains_backticks() {
+        let simple = wrap_fenced_code("rust", "let x = 1;");
+        assert!(simple.starts_with("```rust\n"));
+        assert!(simple.ends_with("\n```"));
+
+        let trailing_nl = wrap_fenced_code("rust", "let x = 1;\n");
+        assert_eq!(trailing_nl, "```rust\nlet x = 1;\n```");
+
+        let dirty_lang = wrap_fenced_code("ru`st\n", "let x = 1;");
+        assert_eq!(dirty_lang, "```rust\nlet x = 1;\n```");
+
+        let nested = wrap_fenced_code("markdown", "```json\n{}\n```");
+        assert!(nested.starts_with("````markdown\n"));
+        assert!(nested.ends_with("\n````"));
+
+        let four = wrap_fenced_code("md", "````\nhi\n````");
+        assert!(four.starts_with("`````md\n"));
+        assert!(four.ends_with("\n`````"));
+    }
+
+    #[test]
+    fn supports_rich_view_mode_excludes_code_languages() {
+        assert!(supports_rich_view_mode("markdown"));
+        assert!(supports_rich_view_mode("md"));
+        assert!(supports_rich_view_mode("mermaid"));
+        assert!(supports_rich_view_mode("html"));
+        assert!(!supports_rich_view_mode("rust"));
+        assert!(!supports_rich_view_mode("json"));
+        assert!(!supports_rich_view_mode("python"));
+        assert!(!supports_rich_view_mode("text"));
+    }
+
+    #[test]
+    fn block_editor_placeholder_respects_locale() {
+        assert_eq!(block_editor_placeholder(Locale::ZhCn), "点击开始记录...");
+        assert_eq!(block_editor_placeholder(Locale::En), "Click to write...");
+    }
+
+    #[test]
+    fn markdown_reading_visual_units_strips_hidden_urls_and_syntax() {
+        let plain = markdown_reading_visual_units("Docs");
+        let with_url = markdown_reading_visual_units(
+            "[Docs](https://example.com/very/long/path/that/should/not/inflate/height?a=1&b=2)",
+        );
+        assert!((plain - with_url).abs() < 0.01);
+
+        let heading_plain = markdown_reading_visual_units("Hello");
+        let heading_md = markdown_reading_visual_units("### **Hello**");
+        assert!((heading_plain - heading_md).abs() < 0.01);
+    }
+
+    #[test]
+    fn estimate_daemon_block_height_eliminates_dead_whitespace_and_heading_inflation_in_source() {
+        let empty = make_entry("markdown", "");
+        let empty_unfocused =
+            estimate_daemon_block_height(&empty, BlockViewMode::Source, 900.0, false, false, false, false);
+        assert!(
+            (48.0..=56.0).contains(&empty_unfocused),
+            "empty unfocused block height should stay compact (48..=56), got {empty_unfocused}"
+        );
+
+        let url_md = make_entry(
+            "markdown",
+            "- [Design Doc](https://example.com/extremely/long/url/segment/one/two/three/four/five/six/seven/eight)",
+        );
+        let reading_h =
+            estimate_daemon_block_height(&url_md, BlockViewMode::Source, 900.0, false, false, false, false);
+        assert!(
+            reading_h < 80.0,
+            "single-line Markdown link in reading mode must not wrap from hidden URL, got {reading_h}"
+        );
+
+        let headings = make_entry("markdown", "# H1\n## H2\n### H3\n#### H4\n##### H5");
+        let focused_source_h =
+            estimate_daemon_block_height(&headings, BlockViewMode::Source, 900.0, false, true, true, false);
+        let reading_headings_h =
+            estimate_daemon_block_height(&headings, BlockViewMode::Source, 900.0, false, false, false, false);
+        // Focused Source has +32px header bar, but must NOT add reading heading_extra on top of uniform lines.
+        let expected_focused_body = 28.0 + 5.0 * 22.4 + 32.0;
+        assert!(
+            (focused_source_h - expected_focused_body).abs() < 1.0,
+            "focused Source should not add heading_count*14 inflation: got {focused_source_h}, expected ~{expected_focused_body}"
+        );
+        // Reading mode accounts for TextView section gaps between stacked headings so bottom headings are not clipped.
+        assert!(
+            reading_headings_h >= 240.0,
+            "stacked headings in reading mode need section-gap headroom, got {reading_headings_h}"
+        );
+    }
+
+    struct PrefsBackupGuard {
+        path: Option<PathBuf>,
+        original: Option<Vec<u8>>,
+    }
+
+    impl PrefsBackupGuard {
+        fn capture() -> Self {
+            let path = crate::prefs::desktop_prefs_path();
+            let original = path.as_ref().and_then(|p| std::fs::read(p).ok());
+            Self { path, original }
+        }
+    }
+
+    impl Drop for PrefsBackupGuard {
+        fn drop(&mut self) {
+            if let Some(ref p) = self.path {
+                match &self.original {
+                    Some(bytes) => {
+                        let _ = std::fs::write(p, bytes);
+                    }
+                    None => {
+                        let _ = std::fs::remove_file(p);
+                    }
+                }
+            }
+        }
+    }
+
+    #[gpui_kit::test]
+    fn daemon_workbench_ui_fixes_render_focus_menu_cycle_scroll_and_locale(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::component::Root;
+
+        let _prefs_guard = PrefsBackupGuard::capture();
+        cx.update(gpui_kit::init);
+        cx.update(|cx| {
+            crate::actions::register_default_keybindings(cx);
+            crate::theme::apply_editorial_theme(ThemePreference::Light, None, cx);
+        });
+
+        let dir = std::env::temp_dir().join(format!(
+            "mn-ui-fixes-test-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::create_dir_all(&dir);
+
+        let view_slot: Rc<std::cell::RefCell<Option<Entity<DaemonWorkbenchView>>>> =
+            Rc::new(std::cell::RefCell::new(None));
+        let slot_init = view_slot.clone();
+        let (root_handle, vcx) = cx.add_window_view(|window, cx| {
+            let v = cx.new(|cx| DaemonWorkbenchView::new(dir.clone(), window, cx));
+            *slot_init.borrow_mut() = Some(v.clone());
+            Root::new(v, window, cx)
+        });
+        let _ = root_handle;
+        let view = view_slot.borrow().clone().expect("view created");
+
+        // Populate a realistic 2-buffer workspace with empty, markdown+tasks, JSON with ```, plain text, and locked vault block.
+        vcx.update(|window, cx| {
+            window.resize(size(px(1080.0), px(720.0)));
+            view.update(cx, |this, cx| {
+                this.connected_port = Some(19876);
+                let conn_gen = this.sync.generation();
+                let _ = this.sync.on_ws_frame(
+                    conn_gen,
+                    crate::protocol::LocalWsFrame::BuffersChanged {
+                        upserted: vec![
+                            crate::protocol::BufferDto {
+                                id: "buf-1".to_string(),
+                                name: "Inbox With A Fairly Long Notebook Name For Narrow Window Check".to_string(),
+                                position: "a0".to_string(),
+                                block_count: Some(5),
+                                updated_at_ms: 1,
+                            },
+                            crate::protocol::BufferDto {
+                                id: "buf-2".to_string(),
+                                name: "Scratch".to_string(),
+                                position: "a1".to_string(),
+                                block_count: Some(0),
+                                updated_at_ms: 2,
+                            },
+                        ],
+                        deleted_ids: vec![],
+                    },
+                );
+                let (cg, seq) = this.sync.begin_buffer_load("buf-1".to_string());
+                let blocks = vec![
+                    BlockDto {
+                        id: "blk-empty".to_string(),
+                        buffer_id: "buf-1".to_string(),
+                        buffer_name: Some("Inbox".to_string()),
+                        position: "a0".to_string(),
+                        lang: "markdown".to_string(),
+                        is_locked: false,
+                        has_unlocked_concurrent_version: false,
+                        public_hint: None,
+                        head_op_ids: vec!["op-1".to_string()],
+                        display_op_id: Some("op-1".to_string()),
+                        has_conflict: false,
+                        content: Some(String::new()),
+                        versions: vec![],
+                        updated_at_ms: 1,
+                    },
+                    BlockDto {
+                        id: "blk-md".to_string(),
+                        buffer_id: "buf-1".to_string(),
+                        buffer_name: Some("Inbox".to_string()),
+                        position: "a1".to_string(),
+                        lang: "markdown".to_string(),
+                        is_locked: false,
+                        has_unlocked_concurrent_version: false,
+                        public_hint: None,
+                        head_op_ids: vec!["op-2".to_string()],
+                        display_op_id: Some("op-2".to_string()),
+                        has_conflict: false,
+                        content: Some("# Heading\n- [ ] Task one\n- [x] Task two\n[Spec](https://example.com/long/url)".to_string()),
+                        versions: vec![],
+                        updated_at_ms: 2,
+                    },
+                    BlockDto {
+                        id: "blk-json".to_string(),
+                        buffer_id: "buf-1".to_string(),
+                        buffer_name: Some("Inbox".to_string()),
+                        position: "a2".to_string(),
+                        lang: "json".to_string(),
+                        is_locked: false,
+                        has_unlocked_concurrent_version: false,
+                        public_hint: None,
+                        head_op_ids: vec!["op-3".to_string()],
+                        display_op_id: Some("op-3".to_string()),
+                        has_conflict: false,
+                        content: Some("{\"code\":\"```rust\\nfn main() {}\\n```\",\"ok\":true}".to_string()),
+                        versions: vec![],
+                        updated_at_ms: 3,
+                    },
+                    BlockDto {
+                        id: "blk-txt".to_string(),
+                        buffer_id: "buf-1".to_string(),
+                        buffer_name: Some("Inbox".to_string()),
+                        position: "a3".to_string(),
+                        lang: "text".to_string(),
+                        is_locked: false,
+                        has_unlocked_concurrent_version: false,
+                        public_hint: None,
+                        head_op_ids: vec!["op-4".to_string()],
+                        display_op_id: Some("op-4".to_string()),
+                        has_conflict: false,
+                        content: Some("Plain text line for typography parity".to_string()),
+                        versions: vec![],
+                        updated_at_ms: 4,
+                    },
+                    BlockDto {
+                        id: "blk-locked".to_string(),
+                        buffer_id: "buf-1".to_string(),
+                        buffer_name: Some("Inbox".to_string()),
+                        position: "a4".to_string(),
+                        lang: "markdown".to_string(),
+                        is_locked: true,
+                        has_unlocked_concurrent_version: false,
+                        public_hint: Some("Very long public hint title that must truncate cleanly with ellipsis instead of pushing buttons off screen".to_string()),
+                        head_op_ids: vec!["op-5".to_string()],
+                        display_op_id: Some("op-5".to_string()),
+                        has_conflict: false,
+                        content: None,
+                        versions: vec![],
+                        updated_at_ms: 5,
+                    },
+                    BlockDto {
+                        id: "blk-mermaid".to_string(),
+                        buffer_id: "buf-1".to_string(),
+                        buffer_name: Some("Inbox".to_string()),
+                        position: "a5".to_string(),
+                        lang: "mermaid".to_string(),
+                        is_locked: false,
+                        has_unlocked_concurrent_version: false,
+                        public_hint: None,
+                        head_op_ids: vec!["op-6".to_string()],
+                        display_op_id: Some("op-6".to_string()),
+                        has_conflict: false,
+                        content: Some("flowchart LR\n  A --> B".to_string()),
+                        versions: vec![],
+                        updated_at_ms: 6,
+                    },
+                ];
+                let _ = this.sync.apply_buffer_blocks(cg, "buf-1", seq, blocks);
+                this.apply_theme_pref(ThemePreference::Light, window, cx);
+                cx.notify();
+            });
+        });
+        vcx.run_until_parked();
+
+        // Measure unfocused card & body content bounds under real `rem_size = 14px` before focusing.
+        let (unfocused_empty, unfocused_md, unfocused_txt, unfocused_json_hdr, unfocused_mermaid) =
+            vcx.update(|window, cx| {
+                TEST_CARD_BOUNDS.with(|m| m.borrow_mut().clear());
+                TEST_BODY_CONTENT_BOUNDS.with(|m| m.borrow_mut().clear());
+                window.refresh();
+                window.draw(cx).clear(cx);
+                assert_eq!(
+                    window.rem_size(),
+                    px(14.0),
+                    "theme font_size=14 must set window rem_size=14px (where px_4 would wrongly be 14px)"
+                );
+                let grab = |id: &str| {
+                    let card = TEST_CARD_BOUNDS
+                        .with(|m| m.borrow().get(id).copied())
+                        .unwrap_or_else(|| panic!("missing unfocused card bounds for {id}"));
+                    let body = TEST_BODY_CONTENT_BOUNDS
+                        .with(|m| m.borrow().get(id).copied())
+                        .unwrap_or_else(|| panic!("missing unfocused body bounds for {id}"));
+                    (card, body)
+                };
+                let json_card = TEST_CARD_BOUNDS
+                    .with(|m| m.borrow().get("blk-json").copied())
+                    .expect("missing unfocused card bounds for blk-json");
+                let json_hdr_lbl = TEST_CARD_BOUNDS
+                    .with(|m| m.borrow().get("blk-json:code-hdr").copied())
+                    .expect("missing unfocused code header label bounds for blk-json");
+                assert!(
+                    view.read(cx).mermaid_cache().stats().entry_count >= 1,
+                    "unfocused lang=mermaid block must render offline Mermaid diagram instead of being shadowed by is_code"
+                );
+                (
+                    grab("blk-empty"),
+                    grab("blk-md"),
+                    grab("blk-txt"),
+                    (json_card, json_hdr_lbl),
+                    grab("blk-mermaid"),
+                )
+            });
+
+        assert_eq!(
+            unfocused_json_hdr.1.left() - unfocused_json_hdr.0.left(),
+            px(BLOCK_BODY_PX),
+            "unfocused code header label must sit at exact {BLOCK_BODY_PX}px left inset"
+        );
+
+        for (label, (card, body)) in [
+            ("blk-empty", unfocused_empty),
+            ("blk-md", unfocused_md),
+            ("blk-txt", unfocused_txt),
+            ("blk-mermaid", unfocused_mermaid),
+        ] {
+            let left_inset = body.left() - card.left();
+            let right_inset = card.right() - body.right();
+            let top_inset = body.top() - card.top();
+            assert_eq!(
+                left_inset,
+                px(BLOCK_BODY_PX),
+                "{label} unfocused left inset from card padding-box must be exact {BLOCK_BODY_PX}px, got {:?}",
+                left_inset
+            );
+            assert_eq!(
+                right_inset,
+                px(BLOCK_BODY_PX),
+                "{label} unfocused right inset from card padding-box must be exact {BLOCK_BODY_PX}px, got {:?}",
+                right_inset
+            );
+            assert_eq!(
+                top_inset,
+                px(BLOCK_BODY_PY),
+                "{label} unfocused top inset from card padding-box must be exact {BLOCK_BODY_PY}px, got {:?}",
+                top_inset
+            );
+        }
+
+        // Verify focusing empty block (`blk-empty`) & plain-text block (`blk-txt`) produce 0.0px horizontal shift & exact right/top inset parity.
+        for (block_id, unfocused) in [("blk-empty", unfocused_empty), ("blk-txt", unfocused_txt)] {
+            vcx.update(|window, cx| {
+                view.update(cx, |this, cx| {
+                    assert!(this.focus_block(block_id, window, cx).is_some());
+                    cx.notify();
+                });
+            });
+            vcx.run_until_parked();
+            vcx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+                view.update(cx, |this, cx| {
+                    let lid = this.local_id_for(block_id);
+                    let ed_state = this.editor_pool.get(lid).unwrap().read(cx);
+                    let caret = ed_state
+                        .prepaint_caret_geometry()
+                        .unwrap_or_else(|| panic!("focused {block_id} editor prepainted caret geometry"));
+                    let card = TEST_CARD_BOUNDS
+                        .with(|m| m.borrow().get(block_id).copied())
+                        .unwrap_or_else(|| panic!("{block_id} focused card bounds"));
+                    assert_eq!(
+                        caret.cursor_bounds().left(),
+                        unfocused.1.left(),
+                        "focusing {block_id} must have 0.0px horizontal text shift"
+                    );
+                    assert_eq!(
+                        caret.cursor_bounds().left() - card.left(),
+                        px(BLOCK_BODY_PX),
+                        "focused {block_id} caret left inset from card must match {BLOCK_BODY_PX}px"
+                    );
+                    assert_eq!(
+                        card.right() - caret.input_bounds().right(),
+                        px(BLOCK_BODY_PX),
+                        "focused {block_id} right inset from card must match {BLOCK_BODY_PX}px"
+                    );
+                    assert_eq!(
+                        caret.input_bounds().top() - (card.top() + px(32.0)),
+                        px(BLOCK_BODY_PY),
+                        "focused {block_id} top inset below 32px header must match {BLOCK_BODY_PY}px"
+                    );
+                });
+            });
+        }
+
+        // Focus blk-md, verify prose Editor has 0.0px horizontal shift relative to unfocused Markdown & card bounds.
+        vcx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                let ed = this.focus_block("blk-md", window, cx);
+                assert!(ed.is_some());
+                cx.notify();
+            });
+        });
+        vcx.run_until_parked();
+
+        let (md_trigger_bounds, md_body_center) = vcx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+            view.update(cx, |this, cx| {
+                let md_lid = this.local_id_for("blk-md");
+                let ed_state = this.editor_pool.get(md_lid).unwrap().read(cx);
+                let ed_bounds = ed_state.input_bounds();
+                assert!(
+                    ed_bounds.size.width > px(300.0),
+                    "focused editor width collapsed: {:?}",
+                    ed_bounds
+                );
+                assert!(
+                    ed_bounds.size.height > px(40.0),
+                    "focused editor height collapsed: {:?}",
+                    ed_bounds
+                );
+                // Prove prose Editor has line_number_width == 0 AND exact 16px left/right + 8px top inset parity:
+                // `d-ed-host.pl(10px) + editor_paddings.left(6px) = 16px`,
+                // `d-ed-host.pr(6px) + editor_paddings.right(10px) = 16px`,
+                // `editor_paddings.top(8px) = 8px`.
+                let caret = ed_state
+                    .prepaint_caret_geometry()
+                    .expect("focused prose editor prepainted caret geometry");
+                let caret_offset_x = caret.cursor_bounds().left() - caret.input_bounds().left();
+                assert_eq!(
+                    caret_offset_x,
+                    px(0.0),
+                    "prose editor must have zero hidden gutter gap (0px inside padded input_bounds), got {:?}",
+                    caret_offset_x
+                );
+                let md_card = TEST_CARD_BOUNDS
+                    .with(|m| m.borrow().get("blk-md").copied())
+                    .expect("blk-md focused card bounds");
+                assert_eq!(
+                    caret.cursor_bounds().left(),
+                    unfocused_md.1.left(),
+                    "focusing Markdown block must have 0.0px horizontal text shift (focused caret {:?} vs unfocused {:?})",
+                    caret.cursor_bounds().left(),
+                    unfocused_md.1.left()
+                );
+                assert_eq!(
+                    caret.cursor_bounds().left() - md_card.left(),
+                    px(BLOCK_BODY_PX),
+                    "focused Markdown caret left inset from card must match exact {BLOCK_BODY_PX}px"
+                );
+                assert_eq!(
+                    caret.input_bounds().right(),
+                    unfocused_md.1.right(),
+                    "focusing Markdown block must preserve exact right edge / wrap width"
+                );
+                assert_eq!(
+                    md_card.right() - caret.input_bounds().right(),
+                    px(BLOCK_BODY_PX),
+                    "focused Markdown right inset from card must match exact {BLOCK_BODY_PX}px"
+                );
+                assert_eq!(
+                    caret.input_bounds().top() - (md_card.top() + px(32.0)),
+                    px(BLOCK_BODY_PY),
+                    "focused Markdown top inset below 32px header must match exact {BLOCK_BODY_PY}px"
+                );
+
+                // Anchor bounds for blk-md `...` trigger must have been captured during prepaint.
+                let captured = this
+                    .overflow_anchor_bounds
+                    .borrow()
+                    .get("blk-md")
+                    .copied()
+                    .expect("blk-md overflow anchor bounds captured");
+                assert!(captured.size.width > px(0.0));
+                assert!(captured.size.height > px(0.0));
+                (captured, ed_bounds.center())
+            })
+        });
+
+        // Real pointer click on `...` opens the top-level deferred menu on a non-first block
+        // (ix > 0) and MUST stay open across multiple consecutive frames (never self-dismissed
+        // by VirtualList::measure_item's 0..1 layout probe).
+        vcx.simulate_click(md_trigger_bounds.center(), gpui_kit::Modifiers::default());
+        vcx.run_until_parked();
+        for frame in 0..3 {
+            vcx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+                assert_eq!(
+                    view.read(cx).overflow_menu_block_id.as_deref(),
+                    Some("blk-md"),
+                    "overflow menu on non-first block must stay open on frame {frame}"
+                );
+            });
+            vcx.run_until_parked();
+        }
+
+        // Clicking `...` a second time toggles the menu closed cleanly.
+        vcx.simulate_click(md_trigger_bounds.center(), gpui_kit::Modifiers::default());
+        vcx.run_until_parked();
+        vcx.update(|_, cx| {
+            assert_eq!(
+                view.read(cx).overflow_menu_block_id,
+                None,
+                "clicking `...` a second time must toggle overflow menu closed"
+            );
+        });
+
+        // Scrolling the stream after opening the overflow menu dismisses it.
+        vcx.simulate_click(md_trigger_bounds.center(), gpui_kit::Modifiers::default());
+        vcx.run_until_parked();
+        vcx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+            assert_eq!(
+                view.read(cx).overflow_menu_block_id.as_deref(),
+                Some("blk-md")
+            );
+            view.update(cx, |this, cx| {
+                this.scroll_handle.set_offset(point(px(0.0), px(-24.0)));
+                cx.notify();
+            });
+            window.refresh();
+            window.draw(cx).clear(cx);
+            assert_eq!(
+                view.read(cx).overflow_menu_block_id,
+                None,
+                "scrolling the block stream must dismiss open overflow menu"
+            );
+            view.update(cx, |this, cx| {
+                this.scroll_handle.set_offset(point(px(0.0), px(0.0)));
+                cx.notify();
+            });
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        vcx.run_until_parked();
+
+        // Open `...` again, then click empty canvas margin -> must dismiss menu AND blur focused block.
+        vcx.simulate_click(md_trigger_bounds.center(), gpui_kit::Modifiers::default());
+        vcx.run_until_parked();
+        vcx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+            assert_eq!(
+                view.read(cx).overflow_menu_block_id.as_deref(),
+                Some("blk-md")
+            );
+        });
+
+        // Switch blk-md to Preview mode, then click empty right margin inside stage-b-stream-canvas to blur.
+        vcx.update(|_, cx| {
+            view.update(cx, |this, cx| {
+                this.view_modes
+                    .insert("blk-md".to_string(), BlockViewMode::Preview);
+                cx.notify();
+            });
+        });
+        vcx.run_until_parked();
+        vcx.update(|window, cx| {
+            TEST_BODY_CONTENT_BOUNDS.with(|m| m.borrow_mut().remove("blk-md"));
+            window.refresh();
+            window.draw(cx).clear(cx);
+            let preview_md = TEST_BODY_CONTENT_BOUNDS
+                .with(|m| m.borrow().get("blk-md").copied())
+                .expect("blk-md preview body bounds");
+            let preview_card = TEST_CARD_BOUNDS
+                .with(|m| m.borrow().get("blk-md").copied())
+                .expect("blk-md preview card bounds");
+            assert_eq!(
+                preview_md.left(),
+                unfocused_md.1.left(),
+                "Preview mode left edge must align with unfocused & focused prose text"
+            );
+            assert_eq!(
+                preview_md.right(),
+                unfocused_md.1.right(),
+                "Preview mode right edge must align with unfocused & focused prose text"
+            );
+            assert_eq!(
+                preview_md.top() - (preview_card.top() + px(32.0)),
+                px(BLOCK_BODY_PY),
+                "Preview mode top inset below 32px header must match {BLOCK_BODY_PY}px"
+            );
+        });
+
+        // Click empty canvas margin below the cards inside stage-b-stream-canvas -> blurs blk-md and dismisses overflow menu.
+        let canvas_empty_pt = vcx.update(|window, _| {
+            let vp = window.viewport_size();
+            point(vp.width - px(22.0), vp.height - px(60.0))
+        });
+        vcx.simulate_click(canvas_empty_pt, gpui_kit::Modifiers::default());
+        vcx.run_until_parked();
+        vcx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+            assert_eq!(view.read(cx).overflow_menu_block_id, None);
+            assert_eq!(view.read(cx).focused_block_id, None);
+        });
+
+        // Real pointer click on the unfocused Preview block card must re-focus it (never trapped!).
+        vcx.simulate_click(md_body_center, gpui_kit::Modifiers::default());
+        vcx.run_until_parked();
+        vcx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+            assert_eq!(
+                view.read(cx).focused_block_id.as_deref(),
+                Some("blk-md"),
+                "clicking an unfocused Preview block must re-focus it"
+            );
+        });
+
+        // Focusing another block auto-dismisses menu, and CycleViewMode must NOT trap code blocks.
+        vcx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                this.overflow_menu_block_id = Some("blk-md".to_string());
+                let ed_json = this.focus_block("blk-json", window, cx);
+                assert!(ed_json.is_some());
+                assert_eq!(this.overflow_menu_block_id, None);
+                assert_eq!(this.focused_block_id.as_deref(), Some("blk-json"));
+
+                window.dispatch_action(Box::new(CycleViewMode), cx);
+            });
+        });
+        vcx.run_until_parked();
+
+        vcx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+            view.update(cx, |this, cx| {
+                assert_eq!(this.view_modes.get("blk-json"), None);
+                let json_lid = this.local_id_for("blk-json");
+                let json_caret = this
+                    .editor_pool
+                    .get(json_lid)
+                    .unwrap()
+                    .read(cx)
+                    .prepaint_caret_geometry()
+                    .expect("focused code editor prepainted caret geometry");
+                let json_card = TEST_CARD_BOUNDS
+                    .with(|m| m.borrow().get("blk-json").copied())
+                    .expect("blk-json focused card bounds");
+                assert_eq!(
+                    json_card.right() - json_caret.input_bounds().right(),
+                    px(BLOCK_BODY_PX),
+                    "focused code block right inset from card must match {BLOCK_BODY_PX}px"
+                );
+                assert_eq!(
+                    json_caret.input_bounds().top() - (json_card.top() + px(32.0)),
+                    px(BLOCK_BODY_PY),
+                    "focused code block top inset below 32px header must match {BLOCK_BODY_PY}px"
+                );
+
+                // Even if view_modes ever held Preview for a block whose lang changes to json via BlockUpdated,
+                // effective_view_mode clamps to Source and BlockUpdated evicts stale Preview mode.
+                this.view_modes
+                    .insert("blk-md".to_string(), BlockViewMode::Preview);
+                let mut updated_dto = this.sync.block("blk-md").unwrap().confirmed.clone();
+                updated_dto.lang = "json".to_string();
+                this.handle_bg_event(BgEvent::BlockUpdated { dto: updated_dto }, window, cx);
+                assert_eq!(this.view_modes.get("blk-md"), None);
+                assert_eq!(
+                    this.effective_view_mode(this.sync.block("blk-md").unwrap()),
+                    BlockViewMode::Source
+                );
+
+                // Restore blk-md to markdown, mount its refreshed Editor into the dispatch tree,
+                // then verify OpenLanguagePicker action dismisses open overflow menu.
+                let mut restored_dto = this.sync.block("blk-md").unwrap().confirmed.clone();
+                restored_dto.lang = "markdown".to_string();
+                this.handle_bg_event(BgEvent::BlockUpdated { dto: restored_dto }, window, cx);
+                let _ = this.focus_block("blk-md", window, cx);
+                this.overflow_menu_block_id = Some("blk-md".to_string());
+                cx.notify();
+            });
+            window.refresh();
+            window.draw(cx).clear(cx);
+            window.dispatch_action(Box::new(OpenLanguagePicker), cx);
+        });
+        vcx.run_until_parked();
+
+        vcx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                assert_eq!(
+                    this.overflow_menu_block_id, None,
+                    "OpenLanguagePicker action must dismiss open overflow menu"
+                );
+                assert_eq!(
+                    this.active_modal,
+                    ActiveModal::LanguagePicker {
+                        block_id: "blk-md".to_string()
+                    }
+                );
+                this.active_modal = ActiveModal::None;
+
+                this.view_modes
+                    .insert("blk-md".to_string(), BlockViewMode::Split);
+                cx.notify();
+            });
+            TEST_CARD_BOUNDS.with(|m| m.borrow_mut().remove("blk-md:split-div"));
+            TEST_BODY_CONTENT_BOUNDS.with(|m| m.borrow_mut().remove("blk-md"));
+            window.refresh();
+            window.draw(cx).clear(cx);
+            view.update(cx, |this, cx| {
+                // Verify Split view left (Editor) & right (Preview) panes both enforce exact 16px/8px insets.
+                let split_card = TEST_CARD_BOUNDS
+                    .with(|m| m.borrow().get("blk-md").copied())
+                    .expect("blk-md split card bounds");
+                let split_div = TEST_CARD_BOUNDS
+                    .with(|m| m.borrow().get("blk-md:split-div").copied())
+                    .expect("blk-md split divider bounds");
+                let split_preview = TEST_BODY_CONTENT_BOUNDS
+                    .with(|m| m.borrow().get("blk-md").copied())
+                    .expect("blk-md split preview pane bounds");
+                let md_lid = this.local_id_for("blk-md");
+                let split_caret = this
+                    .editor_pool
+                    .get(md_lid)
+                    .unwrap()
+                    .read(cx)
+                    .prepaint_caret_geometry()
+                    .expect("focused Split left editor prepainted caret geometry");
+                assert_eq!(
+                    split_caret.cursor_bounds().left() - split_card.left(),
+                    px(BLOCK_BODY_PX),
+                    "Split left editor pane must have exact {BLOCK_BODY_PX}px left inset"
+                );
+                assert_eq!(
+                    split_div.left() - split_caret.input_bounds().right(),
+                    px(BLOCK_BODY_PX),
+                    "Split left editor pane must have exact {BLOCK_BODY_PX}px right inset before divider"
+                );
+                assert_eq!(
+                    split_caret.input_bounds().top() - (split_card.top() + px(32.0)),
+                    px(BLOCK_BODY_PY),
+                    "Split left editor pane must have exact {BLOCK_BODY_PY}px top inset"
+                );
+                assert_eq!(
+                    split_preview.left() - split_div.right(),
+                    px(BLOCK_BODY_PX),
+                    "Split right preview pane must have exact {BLOCK_BODY_PX}px left inset after divider"
+                );
+                assert_eq!(
+                    split_card.right() - split_preview.right(),
+                    px(BLOCK_BODY_PX),
+                    "Split right preview pane must have exact {BLOCK_BODY_PX}px right inset"
+                );
+                assert_eq!(
+                    split_preview.top() - (split_card.top() + px(32.0)),
+                    px(BLOCK_BODY_PY),
+                    "Split right preview pane must have exact {BLOCK_BODY_PY}px top inset"
+                );
+
+                this.apply_theme_pref(ThemePreference::Dark, window, cx);
+
+                // Locale switch updates warm pooled editors' placeholders too.
+                this.apply_locale_pref(Locale::En, window, cx);
+                let md_lid = this.local_id_for("blk-md");
+                let ph_en = this
+                    .editor_pool
+                    .get(md_lid)
+                    .unwrap()
+                    .read(cx)
+                    .presentation()
+                    .placeholder()
+                    .to_string();
+                assert_eq!(ph_en, "Click to write...");
+
+                this.apply_locale_pref(Locale::ZhCn, window, cx);
+                let ph_zh = this
+                    .editor_pool
+                    .get(md_lid)
+                    .unwrap()
+                    .read(cx)
+                    .presentation()
+                    .placeholder()
+                    .to_string();
+                assert_eq!(ph_zh, "点击开始记录...");
+
+                // Open sidebar notebook menu & render it, plus narrow window check (640px).
+                this.sidebar_menu_buffer_id = Some("buf-1".to_string());
+                cx.notify();
+            });
+            window.resize(size(px(640.0), px(520.0)));
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        vcx.run_until_parked();
+
+        vcx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                // Canvas blur clears focused block and open menus.
+                this.blur_focused_block(window, cx);
+                assert_eq!(this.focused_block_id, None);
+                assert_eq!(this.overflow_menu_block_id, None);
+                assert_eq!(this.sidebar_menu_buffer_id, None);
+
+                // Buffer switch resets scroll offset to top.
+                this.scroll_handle.set_offset(point(px(0.0), px(-180.0)));
+                this.switch_buffer("buf-2".to_string(), cx);
+                assert_eq!(this.scroll_handle.offset().y, px(0.0));
+                assert_eq!(
+                    this.pending_scroll_reset_buffer_id.as_deref(),
+                    Some("buf-2")
+                );
+            });
+        });
+        vcx.run_until_parked();
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[gpui_kit::test]
+    fn text_view_markdown_and_code_glyphs_align_to_exact_block_body_insets_under_14px_rem(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::base::text::{CaretAffinity, TextView, TextViewState, TextViewStyle};
+        use gpui_kit::component::Root;
+        use gpui_kit::{AppContext, Entity, IntoElement, ParentElement, Render, Styled, Window, div, px, relative, size};
+
+        struct ProbeView {
+            para: Entity<TextViewState>,
+            heading: Entity<TextViewState>,
+            unfocused_code: Entity<TextViewState>,
+            preview_code: Entity<TextViewState>,
+            boxes: std::rc::Rc<std::cell::RefCell<HashMap<&'static str, Bounds<Pixels>>>>,
+        }
+
+        impl Render for ProbeView {
+            fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let pal = EditorialPalette::from_cx(cx);
+                let record = |key: &'static str, boxes: std::rc::Rc<std::cell::RefCell<HashMap<&'static str, Bounds<Pixels>>>>| {
+                    canvas(
+                        move |bounds, _, _| {
+                            boxes.borrow_mut().insert(key, bounds);
+                        },
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .inset_0()
+                };
+
+                let unfocused_code_style = gpui_kit::StyleRefinement::default()
+                    .border_0()
+                    .rounded_none()
+                    .py(px(BLOCK_BODY_PY))
+                    .px(px(BLOCK_BODY_PX))
+                    .text_size(cx.theme().mono_font_size)
+                    .line_height(relative(1.5));
+                let unfocused_tv_style = TextViewStyle::default()
+                    .with_foreground(pal.text)
+                    .with_muted_foreground(pal.text_muted)
+                    .with_code_background(pal.bg_inset)
+                    .with_border(gpui_kit::transparent_black())
+                    .with_dark(pal.is_dark)
+                    .with_code_block(unfocused_code_style);
+
+                let preview_code_style = gpui_kit::StyleRefinement::default()
+                    .border_0()
+                    .rounded_none()
+                    .p(px(0.0))
+                    .text_size(cx.theme().mono_font_size)
+                    .line_height(relative(1.5));
+                let preview_tv_style = TextViewStyle::default()
+                    .with_foreground(pal.text)
+                    .with_muted_foreground(pal.text_muted)
+                    .with_code_background(gpui_kit::transparent_black())
+                    .with_border(gpui_kit::transparent_black())
+                    .with_dark(pal.is_dark)
+                    .with_code_block(preview_code_style);
+
+                div()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(
+                        div()
+                            .relative()
+                            .w(px(500.0))
+                            .px(px(BLOCK_BODY_PX))
+                            .py(px(BLOCK_BODY_PY))
+                            .text_base()
+                            .line_height(relative(1.6))
+                            .child(record("para", self.boxes.clone()))
+                            .child(TextView::new(&self.para).selectable(false)),
+                    )
+                    .child(
+                        div()
+                            .relative()
+                            .w(px(500.0))
+                            .px(px(BLOCK_BODY_PX))
+                            .py(px(BLOCK_BODY_PY))
+                            .text_base()
+                            .line_height(relative(1.6))
+                            .child(record("heading", self.boxes.clone()))
+                            .child(TextView::new(&self.heading).selectable(false)),
+                    )
+                    .child(
+                        div()
+                            .relative()
+                            .w(px(500.0))
+                            .child(record("unfocused_code", self.boxes.clone()))
+                            .child(
+                                TextView::new(&self.unfocused_code)
+                                    .style(unfocused_tv_style)
+                                    .selectable(false)
+                                    .code_block_actions(|_, _, _| div().into_any_element()),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .relative()
+                            .w(px(500.0))
+                            .px(px(BLOCK_BODY_PX))
+                            .py(px(BLOCK_BODY_PY))
+                            .child(record("preview_code", self.boxes.clone()))
+                            .child(
+                                TextView::new(&self.preview_code)
+                                    .style(preview_tv_style)
+                                    .selectable(false)
+                                    .code_block_actions(|_, _, _| div().into_any_element()),
+                            ),
+                    )
+            }
+        }
+
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            apply_editorial_theme(ThemePreference::Light, None, cx);
+        });
+
+        let boxes = std::rc::Rc::new(std::cell::RefCell::new(HashMap::new()));
+        let mut probe_view: Option<Entity<ProbeView>> = None;
+        let (_root, vcx) = cx.add_window_view(|window, cx| {
+            let para = cx.new(|cx| TextViewState::markdown("Plain paragraph line", cx).hit_testable(true));
+            let heading = cx.new(|cx| TextViewState::markdown("# Heading\nBody", cx).hit_testable(true));
+            let fenced = wrap_fenced_code("json", "{\"ok\":true}");
+            let unfocused_code = cx.new(|cx| TextViewState::markdown(&fenced, cx).hit_testable(true));
+            let preview_code = cx.new(|cx| TextViewState::markdown(&fenced, cx).hit_testable(true));
+            let pv = cx.new(|_| ProbeView {
+                para,
+                heading,
+                unfocused_code,
+                preview_code,
+                boxes: boxes.clone(),
+            });
+            probe_view = Some(pv.clone());
+            Root::new(pv, window, cx)
+        });
+        let pv = probe_view.unwrap();
+        vcx.run_until_parked();
+
+        vcx.update(|window, cx| {
+            window.resize(size(px(800.0), px(600.0)));
+            window.refresh();
+            window.draw(cx).clear(cx);
+            assert_eq!(window.rem_size(), px(14.0));
+
+            let view = pv.read(cx);
+            let measured = boxes.borrow();
+
+            let check_glyph = |key: &str, state: &Entity<TextViewState>, offset: usize| {
+                let container = *measured.get(key).unwrap_or_else(|| panic!("missing box for {key}"));
+                let glyph = state
+                    .read(cx)
+                    .bounds_for_source_offset(offset, CaretAffinity::Downstream)
+                    .unwrap_or_else(|| panic!("missing painted glyph bounds for {key} at offset {offset}"));
+                assert_eq!(
+                    glyph.left() - container.left(),
+                    px(BLOCK_BODY_PX),
+                    "{key} actual painted glyph left inset must be exact {BLOCK_BODY_PX}px, got {:?}",
+                    glyph.left() - container.left()
+                );
+                assert_eq!(
+                    glyph.top() - container.top(),
+                    px(BLOCK_BODY_PY),
+                    "{key} actual painted glyph top inset must be exact {BLOCK_BODY_PY}px, got {:?}",
+                    glyph.top() - container.top()
+                );
+            };
+
+            check_glyph("para", &view.para, 0);
+            // "# Heading" -> 'H' is at byte offset 2.
+            check_glyph("heading", &view.heading, 2);
+            // "```json\n{\"ok\":true}\n```" -> '{' is at byte offset 8.
+            check_glyph("unfocused_code", &view.unfocused_code, 8);
+            check_glyph("preview_code", &view.preview_code, 8);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn focused_dirty_no_bounce_and_caret_autoscroll_and_sync_grace(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::component::Root;
+
+        let _prefs_guard = PrefsBackupGuard::capture();
+        cx.update(gpui_kit::init);
+        cx.update(|cx| {
+            crate::actions::register_default_keybindings(cx);
+            crate::theme::apply_editorial_theme(ThemePreference::Light, None, cx);
+        });
+
+        let dir = std::env::temp_dir().join(format!(
+            "mynote-desktop-caret-scroll-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::create_dir_all(&dir);
+
+        let view_slot: Rc<std::cell::RefCell<Option<Entity<DaemonWorkbenchView>>>> =
+            Rc::new(std::cell::RefCell::new(None));
+        let slot_init = view_slot.clone();
+        let (_root_handle, vcx) = cx.add_window_view(|window, cx| {
+            let v = cx.new(|cx| DaemonWorkbenchView::new_desktop(dir.clone(), false, window, cx));
+            *slot_init.borrow_mut() = Some(v.clone());
+            Root::new(v, window, cx)
+        });
+        let view = view_slot.borrow().clone().expect("view created");
+
+        // Seed 14 multi-line blocks (~1400px total) so the bottom block genuinely overflows the viewport.
+        let blocks: Vec<BlockDto> = (0..14)
+            .map(|i| BlockDto {
+                id: format!("blk-{i}"),
+                buffer_id: "buf-1".to_string(),
+                buffer_name: Some("Main".to_string()),
+                lang: "markdown".to_string(),
+                content: Some(format!("Line {i}-1\nLine {i}-2\nLine {i}-3")),
+                position: format!("a{i:02}"),
+                is_locked: false,
+                has_unlocked_concurrent_version: false,
+                public_hint: None,
+                head_op_ids: vec![format!("op-{i}")],
+                display_op_id: Some(format!("op-{i}")),
+                has_conflict: false,
+                versions: vec![],
+                updated_at_ms: 0,
+            })
+            .collect();
+
+        vcx.update(|window, cx| {
+            window.resize(size(px(1000.0), px(460.0)));
+            view.update(cx, |this, cx| {
+                this.connected_port = Some(19876);
+                let conn_gen = this.sync.generation();
+                let _ = this.sync.on_ws_frame(
+                    conn_gen,
+                    crate::protocol::LocalWsFrame::BuffersChanged {
+                        upserted: vec![crate::protocol::BufferDto {
+                            id: "buf-1".to_string(),
+                            name: "Main".to_string(),
+                            position: "a0".to_string(),
+                            block_count: Some(blocks.len()),
+                            updated_at_ms: 1,
+                        }],
+                        deleted_ids: vec![],
+                    },
+                );
+                let (cg, seq) = this.sync.begin_buffer_load("buf-1".to_string());
+                this.handle_bg_event(
+                    BgEvent::BufferBlocksOk {
+                        conn_gen: cg,
+                        buffer_id: "buf-1".to_string(),
+                        req_seq: seq,
+                        blocks,
+                    },
+                    window,
+                    cx,
+                );
+
+                // 1) Focused block height MUST NOT jump by 22px when becoming dirty ("未保存").
+                let entry_clean = this.sync.block("blk-13").unwrap().clone();
+                let h_clean = estimate_daemon_block_height(
+                    &entry_clean,
+                    BlockViewMode::Source,
+                    800.0,
+                    false,
+                    true,
+                    true,
+                    false,
+                );
+                let mut entry_dirty = entry_clean;
+                entry_dirty.draft_text.push('x');
+                let h_dirty = estimate_daemon_block_height(
+                    &entry_dirty,
+                    BlockViewMode::Source,
+                    800.0,
+                    false,
+                    true,
+                    true,
+                    false,
+                );
+                assert!(
+                    (h_clean - h_dirty).abs() < 0.01,
+                    "focused header inline status must not bounce card height: clean={h_clean}, dirty={h_dirty}"
+                );
+
+                // 2) Entering `pending_offline` from `synced` during normal save starts 6s grace
+                // (so topbar shows syncing instead of flashing amber Offline).
+                this.handle_bg_event(
+                    BgEvent::WsFrame {
+                        conn_gen: this.sync.generation(),
+                        frame: crate::protocol::LocalWsFrame::SyncStatus {
+                            state: "pending_offline".to_string(),
+                            last_seq: 10,
+                            pending_ops: Some(1),
+                            latest_client_version: None,
+                            min_client_version: None,
+                            update_available: None,
+                            upgrade_required: None,
+                        },
+                    },
+                    window,
+                    cx,
+                );
+                assert!(
+                    this.pending_offline_since
+                        .is_some_and(|t| t.elapsed() < Duration::from_secs(6)),
+                    "normal post-save pending_offline must enter transient grace window"
+                );
+
+                // 3) Focus bottom block blk-13, scroll to bottom, then append 8 new lines and place
+                // caret at end -> outer virtual list must auto-scroll so caret stays inside viewport.
+                let _ = this.focus_block("blk-13", window, cx).unwrap();
+                this.scroll_handle
+                    .scroll_to_item(13, ScrollStrategy::Bottom);
+                cx.notify();
+            });
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        vcx.run_until_parked();
+
+        let scroll_before = vcx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+            let before = view.read(cx).scroll_handle.offset().y;
+            view.update(cx, |this, cx| {
+                let lid = this.local_id_for("blk-13");
+                let ed = this.editor_pool.get(lid).unwrap().clone();
+                let grown = "Line 13-1\nLine 13-2\nLine 13-3\nNew4\nNew5\nNew6\nNew7\nNew8\nNew9\nNew10\nNew11";
+                ed.update(cx, |st, cx| {
+                    st.set_value(grown, window, cx);
+                    st.set_cursor_position(
+                        gpui_kit::component::input::Position::new(10, 5),
+                        window,
+                        cx,
+                    );
+                });
+                this.on_editor_text_changed("blk-13", grown.to_string());
+                cx.notify();
+            });
+            before
+        });
+        vcx.run_until_parked();
+
+        // Render frames so prepaint captures grown caret & deferred callback adjusts outer scroll.
+        for _ in 0..3 {
+            vcx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+            vcx.run_until_parked();
+        }
+
+        vcx.update(|_, cx| {
+            let this = view.read(cx);
+            let scroll_after = this.scroll_handle.offset().y;
+            let stream_bounds = *this.stream_canvas_bounds.borrow();
+            let lid = this.id_map.get("blk-13").copied().unwrap();
+            let caret = this
+                .editor_pool
+                .get(lid)
+                .unwrap()
+                .read(cx)
+                .prepaint_caret_geometry()
+                .map(|g| g.cursor_bounds());
+            assert!(
+                scroll_after < scroll_before - px(40.0),
+                "outer virtual list must auto-scroll down as bottom block grows: before={scroll_before:?}, after={scroll_after:?}, blocks={}, stream={stream_bounds:?}, caret={caret:?}, pending={}",
+                this.sync.ordered_blocks().len(),
+                this.pending_scroll_caret_into_view,
+            );
+            let stream_bounds = stream_bounds.expect("stream bounds captured");
+            let caret = caret.expect("caret geometry painted");
+            assert!(
+                caret.bottom() <= stream_bounds.bottom(),
+                "caret bottom ({:?}) must stay inside stream viewport bottom ({:?})",
+                caret.bottom(),
+                stream_bounds.bottom()
+            );
+        });
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

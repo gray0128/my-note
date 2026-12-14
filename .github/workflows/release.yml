@@ -151,7 +151,7 @@ jobs:
           TARGET: ${{ matrix.target }}
         run: |
           STAGE="dist/mynote-${TARGET}"
-          mkdir -p "$STAGE/skill" "$STAGE/deploy/launchd" "$STAGE/deploy/systemd" "$STAGE/deploy/hyprland" "$STAGE/deploy/ios-shortcuts" "$STAGE/plugins"
+          mkdir -p "$STAGE/skill" "$STAGE/deploy/launchd" "$STAGE/deploy/systemd" "$STAGE/deploy/hyprland" "$STAGE/deploy/linux" "$STAGE/deploy/ios-shortcuts" "$STAGE/plugins"
           install -m 755 target/release/mynote "$STAGE/mynote"
           install -m 755 crates/mynote-desktop/target/release/mynote-desktop "$STAGE/mynote-desktop"
           install -m 755 deploy/install.sh "$STAGE/deploy/install.sh"
@@ -159,6 +159,8 @@ jobs:
           install -m 644 deploy/launchd/com.mynote.daemon.plist "$STAGE/deploy/launchd/com.mynote.daemon.plist"
           install -m 644 deploy/systemd/mynote-daemon.service "$STAGE/deploy/systemd/mynote-daemon.service"
           install -m 644 deploy/hyprland/mynote.conf "$STAGE/deploy/hyprland/mynote.conf"
+          install -m 644 deploy/linux/dev.mynote.desktop.desktop "$STAGE/deploy/linux/dev.mynote.desktop.desktop"
+          install -m 644 deploy/linux/dev.mynote.desktop.svg "$STAGE/deploy/linux/dev.mynote.desktop.svg"
           install -m 644 deploy/ios-shortcuts/mynote-clip-push.js "$STAGE/deploy/ios-shortcuts/mynote-clip-push.js"
           install -m 755 deploy/ios-shortcuts/build-shortcuts.py "$STAGE/deploy/ios-shortcuts/build-shortcuts.py"
           install -m 644 deploy/ios-shortcuts/README.md "$STAGE/deploy/ios-shortcuts/README.md"
@@ -316,7 +318,7 @@ jobs:
           name: bundle-${{ matrix.target }}
           path: dist/mynote-${{ matrix.target }}.zip
           retention-days: 1
-      - name: Build, verify & package optional macOS native Swift shell (MyNote.app)
+      - name: Build, verify & package GPUI macOS app (MyNote.app)
         if: runner.os == 'macOS'
         shell: bash
         env:
@@ -324,7 +326,7 @@ jobs:
           TAG: ${{ needs.build-web.outputs.tag }}
         run: |
           TAG_VER="${TAG#v}"
-          ./apps/macos/build.sh --version "$TAG_VER" --arch arm64 --out dist/macos-app
+          ./apps/macos/build.sh --version "$TAG_VER" --arch arm64 --bin ./crates/mynote-desktop/target/release/mynote-desktop --out dist/macos-app
           MYNOTE_BIN=./target/release/mynote ./apps/macos/verify.sh --no-build --app dist/macos-app/MyNote.app
           ditto -c -k --sequesterRsrc --keepParent dist/macos-app/MyNote.app "dist/MyNote-${TARGET}.zip"
           ls -lh "dist/MyNote-${TARGET}.zip"

@@ -219,10 +219,27 @@ jobs:
         run: |
           cargo build --bin mynote
           ./evals/golden/run_golden.sh
-      - name: Build & verify optional macOS Swift shell (apps/macos)
+      - name: Install Linux native GUI build dependencies for mynote-desktop
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config cmake clang \
+            libfontconfig1-dev libfreetype-dev \
+            libxkbcommon-dev libxkbcommon-x11-dev \
+            libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+            libwayland-dev libx11-dev libvulkan-dev
+      - name: Install Rust 1.100.1 toolchain for mynote-desktop (GPUI / Edition 2024)
+        run: rustup toolchain install 1.100.1 --profile minimal
+      - name: Test GPUI desktop crate (mynote-desktop)
+        run: |
+          cargo build --bin mynote
+          (cd crates/mynote-desktop && cargo test --locked)
+      - name: Build & verify GPUI macOS app (apps/macos)
         if: runner.os == 'macOS'
         run: |
-          ./apps/macos/build.sh
+          (cd crates/mynote-desktop && cargo build --release --locked --bin mynote-desktop)
+          ./apps/macos/build.sh --bin ./crates/mynote-desktop/target/release/mynote-desktop
           MYNOTE_BIN=./target/debug/mynote ./apps/macos/verify.sh --no-build
       - name: Build & verify Windows release binary, ZIP bundle, and daemon deploy E2E
         if: runner.os == 'Windows'

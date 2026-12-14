@@ -1,13 +1,16 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as B64;
 use gpui_kit::base::text::markdown_ast::Node;
 use gpui_kit::base::text::{
     MarkdownExtensions, MarkdownNode, MarkdownParseContext, MarkdownPlugin, TextView,
 };
+use gpui_kit::component::theme::{Theme, ThemeColor};
 use gpui_kit::{
     App, ElementId, ImageSource, IntoElement, ParentElement, RenderImage, SharedString, Styled,
-    Window, div, img, px, rgb,
+    Window, div, hsla, img, px, rgb,
 };
 use image::{Frame, RgbaImage};
 
@@ -83,6 +86,171 @@ fn transparent_placeholder_image() -> Arc<RenderImage> {
     }))
 }
 
+/// Decode a safe inline `data:image/{png,jpeg,webp,gif};base64,...` URI into a
+/// BGRA `gpui::RenderImage` in memory, enforcing the SEC-06 URI allowlist.
+pub fn decode_inline_data_image(uri: &str) -> Option<Arc<RenderImage>> {
+    let trimmed = uri.trim();
+    if is_blocked_image_uri(trimmed) {
+        return None;
+    }
+    let (meta, payload) = trimmed.split_once(',')?;
+    let meta_lower = meta.to_ascii_lowercase();
+    if !meta_lower.split(';').any(|part| part.trim() == "base64") {
+        return None;
+    }
+    let clean_b64: String = payload.chars().filter(|c| !c.is_ascii_whitespace()).collect();
+    if clean_b64.is_empty() {
+        return None;
+    }
+    let bytes = B64.decode(&clean_b64).ok()?;
+    let mut rgba = image::load_from_memory(&bytes).ok()?.to_rgba8();
+    if rgba.width() == 0 || rgba.height() == 0 {
+        return None;
+    }
+    // GPUI RenderImage expects BGRA byte order.
+    for pixel in rgba.chunks_exact_mut(4) {
+        pixel.swap(0, 2);
+    }
+    Some(Arc::new(RenderImage::new(vec![Frame::new(rgba)])))
+}
+
+/// Toggle the `index`-th (0-based) Markdown task list checkbox (`[ ]` <-> `[x]` / `[X]`)
+/// outside fenced code blocks, returning `None` if `index` is out of range.
+pub fn toggle_nth_task_checkbox(markdown: &str, index: usize) -> Option<String> {
+    let mut seen = 0usize;
+    let mut offset = 0usize;
+    let mut in_fence: Option<(char, usize)> = None;
+
+    for line in markdown.split_inclusive('\n') {
+        let line_no_eol = line.trim_end_matches(['\r', '\n']);
+        let trimmed_start = line_no_eol.trim_start_matches([' ', '\t']);
+
+        if let Some((fence_ch, fence_len)) = in_fence {
+            let close_len = trimmed_start.chars().take_while(|&c| c == fence_ch).count();
+            if close_len >= fence_len && trimmed_start[close_len..].trim().is_empty() {
+                in_fence = None;
+            }
+            offset += line.len();
+            continue;
+        }
+
+        if let Some(first) = trimmed_start.chars().next() {
+            if first == '`' || first == '~' {
+                let fence_len = trimmed_start.chars().take_while(|&c| c == first).count();
+                if fence_len >= 3 {
+                    in_fence = Some((first, fence_len));
+                    offset += line.len();
+                    continue;
+                }
+            }
+        }
+
+        if let Some(state_byte_rel) = find_task_checkbox_state_offset(line_no_eol) {
+            if seen == index {
+                let abs_pos = offset + state_byte_rel;
+                let current = markdown.as_bytes()[abs_pos];
+                let replacement = if current == b' ' { 'x' } else { ' ' };
+                let mut out = String::with_capacity(markdown.len());
+                out.push_str(&markdown[..abs_pos]);
+                out.push(replacement);
+                out.push_str(&markdown[abs_pos + 1..]);
+                return Some(out);
+            }
+            seen += 1;
+        }
+
+        offset += line.len();
+    }
+
+    None
+}
+
+fn find_task_checkbox_state_offset(line: &str) -> Option<usize> {
+    let bytes = line.as_bytes();
+    let mut i = 0usize;
+
+    // Skip indentation and optional blockquote prefixes (`>`).
+    loop {
+        while i < bytes.len() && (bytes[i] == b' ' || bytes[i] == b'\t') {
+            i += 1;
+        }
+        if i < bytes.len() && bytes[i] == b'>' {
+            i += 1;
+            continue;
+        }
+        break;
+    }
+
+    if i >= bytes.len() {
+        return None;
+    }
+
+    // Match unordered (`-`, `*`, `+`) or ordered (`1.`, `1)`) list marker.
+    if matches!(bytes[i], b'-' | b'*' | b'+') {
+        i += 1;
+    } else if bytes[i].is_ascii_digit() {
+        let start_digits = i;
+        while i < bytes.len() && bytes[i].is_ascii_digit() && (i - start_digits) < 9 {
+            i += 1;
+        }
+        if i >= bytes.len() || !matches!(bytes[i], b'.' | b')') {
+            return None;
+        }
+        i += 1;
+    } else {
+        return None;
+    }
+
+    // Require at least one space/tab after list marker.
+    let ws_start = i;
+    while i < bytes.len() && (bytes[i] == b' ' || bytes[i] == b'\t') {
+        i += 1;
+    }
+    if i == ws_start || i + 3 > bytes.len() {
+        return None;
+    }
+
+    if bytes[i] == b'['
+        && matches!(bytes[i + 1], b' ' | b'x' | b'X')
+        && bytes[i + 2] == b']'
+        && (i + 3 == bytes.len() || matches!(bytes[i + 3], b' ' | b'\t'))
+    {
+        Some(i + 1)
+    } else {
+        None
+    }
+}
+
+fn truncate_chars(text: &str, max_chars: usize) -> String {
+    let mut chars = text.chars();
+    let prefix: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_none() {
+        prefix
+    } else if max_chars <= 3 {
+        prefix
+    } else {
+        let mut trimmed: String = text.chars().take(max_chars - 3).collect();
+        trimmed.push_str("...");
+        trimmed
+    }
+}
+
+fn resolve_theme(forced_dark: Option<bool>, cx: &App) -> (bool, ThemeColor) {
+    match (forced_dark, cx.try_global::<Theme>()) {
+        (Some(dark), Some(theme)) if theme.mode.is_dark() == dark => (dark, theme.colors),
+        (Some(dark), _) => (
+            dark,
+            if dark {
+                *ThemeColor::dark()
+            } else {
+                *ThemeColor::light()
+            },
+        ),
+        (None, Some(theme)) => (theme.mode.is_dark(), theme.colors),
+        (None, None) => (false, *ThemeColor::light()),
+    }
+}
+
 #[derive(Clone)]
 struct BlockedImagePayload {
     alt: SharedString,
@@ -93,6 +261,7 @@ struct BlockedImagePayload {
 /// and renders an explicit blocked-resource pill instead of issuing a network request.
 struct BlockedImagePlugin {
     audit: MarkdownSecurityAudit,
+    forced_dark: Option<bool>,
 }
 
 impl MarkdownPlugin for BlockedImagePlugin {
@@ -123,7 +292,7 @@ impl MarkdownPlugin for BlockedImagePlugin {
                 self.name(),
                 BlockedImagePayload {
                     alt: alt.into(),
-                    url: image.url.clone().into(),
+                    url: truncate_chars(image.url.trim(), 64).into(),
                 },
             )
             .text(label),
@@ -134,10 +303,15 @@ impl MarkdownPlugin for BlockedImagePlugin {
         &self,
         node: &MarkdownNode,
         _window: &mut Window,
-        _cx: &mut App,
+        cx: &mut App,
     ) -> impl IntoElement {
+        let (is_dark, colors) = resolve_theme(self.forced_dark, cx);
         let text = if let Some(payload) = node.data::<BlockedImagePayload>() {
-            format!("已拦截外链图片：{} ({})", payload.alt, payload.url)
+            format!(
+                "已拦截外链图片：{} ({})",
+                payload.alt,
+                truncate_chars(payload.url.as_ref(), 64)
+            )
         } else {
             node.as_text().to_string()
         };
@@ -145,10 +319,10 @@ impl MarkdownPlugin for BlockedImagePlugin {
             .px_2()
             .py(px(2.0))
             .rounded(px(4.0))
-            .bg(rgb(0xfef3c7))
+            .bg(colors.warning.opacity(if is_dark { 0.14 } else { 0.12 }))
             .border_1()
-            .border_color(rgb(0xf59e0b))
-            .text_color(rgb(0x92400e))
+            .border_color(colors.warning.opacity(if is_dark { 0.40 } else { 0.50 }))
+            .text_color(colors.foreground)
             .text_xs()
             .child(text)
     }
@@ -158,6 +332,7 @@ impl MarkdownPlugin for BlockedImagePlugin {
 struct MermaidBlockPlugin {
     cache: MermaidTextureCache,
     max_width_px: u32,
+    forced_dark: Option<bool>,
 }
 
 impl MarkdownPlugin for MermaidBlockPlugin {
@@ -187,37 +362,42 @@ impl MarkdownPlugin for MermaidBlockPlugin {
         &self,
         node: &MarkdownNode,
         _window: &mut Window,
-        _cx: &mut App,
+        cx: &mut App,
     ) -> impl IntoElement {
+        let (is_dark, colors) = resolve_theme(self.forced_dark, cx);
+        let outline = if is_dark {
+            hsla(0., 0., 1., 0.1)
+        } else {
+            hsla(0., 0., 0., 0.1)
+        };
         let source = node
             .data::<SharedString>()
             .map(|s| s.as_ref())
             .unwrap_or_else(|| node.as_text());
-        match self.cache.render_or_cached(source, self.max_width_px) {
+        match self
+            .cache
+            .render_or_cached_themed(source, self.max_width_px, is_dark)
+        {
             Ok(rendered) => {
-                // Convert 2x HiDPI raster back to logical pixels capped cleanly to container.
-                let logical_w = (rendered.width_px as f32 / 1.5).clamp(160.0, 680.0);
-                let logical_h =
-                    (rendered.height_px as f32 * (logical_w / rendered.width_px as f32))
-                        .clamp(72.0, 460.0);
+                let scale = rendered.scale_factor.max(0.5);
+                let nat_w = rendered.width_px as f32 / scale;
+                let nat_h = rendered.height_px as f32 / scale;
+                let fit = (680.0 / nat_w).min(520.0 / nat_h).min(1.0);
+                let logical_w = (nat_w * fit).max(1.0);
+                let logical_h = (nat_h * fit).max(1.0);
+                let card_bg = if is_dark {
+                    rgb(0x131210)
+                } else {
+                    rgb(0xfaf8f4)
+                };
                 div()
                     .flex()
                     .flex_col()
-                    .gap_1()
                     .p_2()
                     .rounded(px(6.0))
-                    .bg(rgb(0xfafafc))
+                    .bg(card_bg)
                     .border_1()
-                    .border_color(rgb(0xe2e8f0))
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(rgb(0x64748b))
-                            .child(format!(
-                                "Mermaid 离线渲染 ({}x{} px, SVG {} B)",
-                                rendered.width_px, rendered.height_px, rendered.svg_bytes
-                            )),
-                    )
+                    .border_color(outline)
                     .child(
                         img(ImageSource::Render(rendered.image))
                             .w(px(logical_w))
@@ -227,44 +407,162 @@ impl MarkdownPlugin for MermaidBlockPlugin {
             Err(err) => div()
                 .p_2()
                 .rounded(px(6.0))
-                .bg(rgb(0xfef2f2))
+                .bg(colors.danger.opacity(0.12))
                 .border_1()
-                .border_color(rgb(0xfca5a5))
+                .border_color(colors.danger.opacity(0.45))
                 .text_xs()
-                .text_color(rgb(0x991b1b))
+                .text_color(colors.foreground)
                 .child(format!("Mermaid 离线渲染失败：{err}")),
         }
     }
 }
 
+fn build_safe_markdown_view_inner(
+    id: impl Into<ElementId>,
+    markdown: impl Into<SharedString>,
+    mermaid_cache: MermaidTextureCache,
+    audit: MarkdownSecurityAudit,
+    forced_dark: Option<bool>,
+) -> TextView {
+    let extensions = MarkdownExtensions::default()
+        .plugin(BlockedImagePlugin {
+            audit: audit.clone(),
+            forced_dark,
+        })
+        .plugin(MermaidBlockPlugin {
+            cache: mermaid_cache,
+            max_width_px: 1024,
+            forced_dark,
+        });
+
+    let fallback_audit = audit;
+    let is_dark = forced_dark.unwrap_or(false);
+    let pal = crate::theme::EditorialPalette::for_dark(is_dark);
+    let inline_code_fg: gpui_kit::Hsla = if is_dark {
+        rgb(0xE89E84).into()
+    } else {
+        rgb(0x9E4A2E).into()
+    };
+    let inline_code_bg: gpui_kit::Hsla = if is_dark {
+        hsla(0.0, 0.0, 1.0, 0.075)
+    } else {
+        pal.bg_inset
+    };
+    let tv_style = gpui_kit::base::text::TextViewStyle::default()
+        .with_foreground(pal.text)
+        .with_muted_foreground(pal.text_muted)
+        .with_link(pal.accent)
+        .with_link_hover(pal.border_focus)
+        .with_code_background(pal.bg_inset)
+        .with_border(pal.border)
+        .with_dark(is_dark)
+        .with_inline_code(gpui_kit::HighlightStyle {
+            color: Some(inline_code_fg),
+            background_color: Some(inline_code_bg),
+            ..Default::default()
+        });
+    TextView::markdown(id, markdown)
+        .style(tv_style)
+        .markdown_raw_html(false)
+        .markdown_extensions(extensions)
+        .selectable(true)
+        .image_source(move |uri| {
+            let raw = uri.as_ref();
+            if is_blocked_image_uri(raw) {
+                fallback_audit.record_fallback_hit();
+                ImageSource::Render(transparent_placeholder_image())
+            } else {
+                ImageSource::Render(
+                    decode_inline_data_image(raw).unwrap_or_else(transparent_placeholder_image),
+                )
+            }
+        })
+}
+
 /// Build a SEC-06 compliant Markdown `TextView` with raw HTML disabled, external
 /// images blocked at both AST and `image_source` layers, and offline Mermaid enabled.
+///
+/// Resolves dark/light theme dynamically from `cx.theme()` during rendering.
 pub fn build_safe_markdown_view(
     id: impl Into<ElementId>,
     markdown: impl Into<SharedString>,
     mermaid_cache: MermaidTextureCache,
     audit: MarkdownSecurityAudit,
 ) -> TextView {
-    let extensions = MarkdownExtensions::default()
-        .plugin(BlockedImagePlugin {
-            audit: audit.clone(),
-        })
-        .plugin(MermaidBlockPlugin {
-            cache: mermaid_cache,
-            max_width_px: 1024,
-        });
+    build_safe_markdown_view_inner(id, markdown, mermaid_cache, audit, None)
+}
 
-    let fallback_audit = audit;
-    TextView::markdown(id, markdown)
-        .markdown_raw_html(false)
-        .markdown_extensions(extensions)
-        .selectable(true)
-        .image_source(move |uri| {
-            if is_blocked_image_uri(uri.as_ref()) {
-                fallback_audit.record_fallback_hit();
-                ImageSource::Render(transparent_placeholder_image())
-            } else {
-                ImageSource::Render(transparent_placeholder_image())
-            }
-        })
+/// Theme-explicit variant of [`build_safe_markdown_view`].
+pub fn build_safe_markdown_view_themed(
+    id: impl Into<ElementId>,
+    markdown: impl Into<SharedString>,
+    mermaid_cache: MermaidTextureCache,
+    audit: MarkdownSecurityAudit,
+    is_dark: bool,
+) -> TextView {
+    build_safe_markdown_view_inner(id, markdown, mermaid_cache, audit, Some(is_dark))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Valid 1x1 transparent PNG bytes.
+    const TINY_PNG_BYTES: &[u8] = &[
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F,
+        0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0x00,
+        0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00, 0x00, 0x00, 0x00, 0x49,
+        0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+    ];
+
+    #[test]
+    fn decode_inline_data_image_accepts_raster_and_rejects_svg_or_external() {
+        let valid_uri = format!("data:image/png;base64,{}", B64.encode(TINY_PNG_BYTES));
+        let rendered = decode_inline_data_image(&valid_uri).expect("decodes valid png data uri");
+        assert_eq!(rendered.as_bytes(0).unwrap().len(), 4);
+
+        assert!(decode_inline_data_image("https://example.com/a.png").is_none());
+        assert!(decode_inline_data_image("data:image/svg+xml;base64,PHN2Zy8+").is_none());
+        assert!(decode_inline_data_image("data:image/png;base64,!!!invalid!!!").is_none());
+        assert!(decode_inline_data_image("data:image/png;utf8,hello").is_none());
+    }
+
+    #[test]
+    fn toggle_nth_task_checkbox_toggles_expected_item_and_skips_code_fences() {
+        let md = concat!(
+            "# Tasks\n",
+            "```markdown\n",
+            "- [ ] inside fence should be ignored\n",
+            "```\n",
+            "- [ ] first task\n",
+            "  * [x] second task\n",
+            "1. [X] third task\n",
+            "> - [ ] fourth quoted task\n"
+        );
+
+        let toggled0 = toggle_nth_task_checkbox(md, 0).expect("toggle index 0");
+        assert!(toggled0.contains("- [x] first task"));
+        assert!(toggled0.contains("- [ ] inside fence should be ignored"));
+
+        let toggled1 = toggle_nth_task_checkbox(md, 1).expect("toggle index 1");
+        assert!(toggled1.contains("  * [ ] second task"));
+
+        let toggled2 = toggle_nth_task_checkbox(md, 2).expect("toggle index 2");
+        assert!(toggled2.contains("1. [ ] third task"));
+
+        let toggled3 = toggle_nth_task_checkbox(md, 3).expect("toggle index 3");
+        assert!(toggled3.contains("> - [x] fourth quoted task"));
+
+        assert!(toggle_nth_task_checkbox(md, 4).is_none());
+    }
+
+    #[test]
+    fn truncate_chars_caps_blocked_urls_at_64_chars() {
+        let long = format!("https://example.invalid/{}", "a".repeat(80));
+        let truncated = truncate_chars(&long, 64);
+        assert_eq!(truncated.chars().count(), 64);
+        assert!(truncated.ends_with("..."));
+        assert_eq!(truncate_chars("https://a.test/x.png", 64), "https://a.test/x.png");
+    }
 }

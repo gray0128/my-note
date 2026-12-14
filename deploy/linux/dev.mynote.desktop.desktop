@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=MyNote
+Comment=Local-first E2EE scratchpad workbench
+Exec=mynote-desktop --activate
+Icon=dev.mynote.desktop
+StartupWMClass=dev.mynote.desktop
+Terminal=false
+Categories=Utility;Office;TextEditor;
+StartupNotify=true

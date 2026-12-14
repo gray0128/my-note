@@ -7,6 +7,7 @@ REPO_ROOT="$(cd "$ROOT/../.." && pwd)"
 OUT_DIR="$ROOT/build"
 VERSION=""
 ARCH="$(uname -m)"
+DESKTOP_BIN=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -22,8 +23,12 @@ while [[ $# -gt 0 ]]; do
       ARCH="$2"
       shift 2
       ;;
+    --bin)
+      DESKTOP_BIN="$2"
+      shift 2
+      ;;
     *)
-      echo "Usage: $0 [--version X.Y.Z] [--out DIR] [--arch arm64|x86_64]" >&2
+      echo "Usage: $0 [--version X.Y.Z] [--out DIR] [--arch arm64|x86_64] [--bin PATH/TO/mynote-desktop]" >&2
       exit 2
       ;;
   esac
@@ -39,10 +44,12 @@ fi
 
 case "$ARCH" in
   arm64|aarch64)
-    SWIFT_TARGET="arm64-apple-macosx14.0"
+    MACOS_TARGET="arm64-apple-macosx14.0"
+    RUST_TARGET="aarch64-apple-darwin"
     ;;
   x86_64)
-    SWIFT_TARGET="x86_64-apple-macosx14.0"
+    MACOS_TARGET="x86_64-apple-macosx14.0"
+    RUST_TARGET="x86_64-apple-darwin"
     ;;
   *)
     echo "ERROR: unsupported arch '$ARCH' (expected arm64 or x86_64)" >&2
@@ -60,19 +67,23 @@ mkdir -p "$MACOS_DIR" "$RES_DIR"
 
 START_NS=$(python3 -c 'import time; print(time.monotonic_ns())')
 
-swiftc \
-  -O \
-  -target "$SWIFT_TARGET" \
-  -framework AppKit \
-  -framework WebKit \
-  -framework Carbon \
-  -framework CryptoKit \
-  -o "$MACOS_DIR/MyNote" \
-  "$ROOT/Sources/MyNoteShell/DaemonClient.swift" \
-  "$ROOT/Sources/MyNoteShell/HotKeyManager.swift" \
-  "$ROOT/Sources/MyNoteShell/AppDelegate.swift" \
-  "$ROOT/Sources/MyNoteShell/SelfTest.swift" \
-  "$ROOT/Sources/MyNoteShell/main.swift"
+if [[ -n "$DESKTOP_BIN" ]]; then
+  if [[ ! -f "$DESKTOP_BIN" ]]; then
+    echo "ERROR: --bin executable not found: $DESKTOP_BIN" >&2
+    exit 1
+  fi
+  install -m 755 "$DESKTOP_BIN" "$MACOS_DIR/MyNote"
+else
+  (
+    cd "$REPO_ROOT/crates/mynote-desktop"
+    cargo build --release --locked --bin mynote-desktop --target "$RUST_TARGET"
+  )
+  BUILT_BIN="$REPO_ROOT/crates/mynote-desktop/target/$RUST_TARGET/release/mynote-desktop"
+  if [[ ! -f "$BUILT_BIN" ]]; then
+    BUILT_BIN="$REPO_ROOT/crates/mynote-desktop/target/release/mynote-desktop"
+  fi
+  install -m 755 "$BUILT_BIN" "$MACOS_DIR/MyNote"
+fi
 
 END_NS=$(python3 -c 'import time; print(time.monotonic_ns())')
 COMPILE_MS=$(( (END_NS - START_NS) / 1000000 ))
@@ -163,16 +174,18 @@ cat > "$CONTENTS/Info.plist" <<PLIST
 <dict>
     <key>CFBundleDevelopmentRegion</key>
     <string>en</string>
+    <key>CFBundleDisplayName</key>
+    <string>MyNote</string>
     <key>CFBundleExecutable</key>
     <string>MyNote</string>
     <key>CFBundleIconFile</key>
     <string>AppIcon</string>
     <key>CFBundleIdentifier</key>
-    <string>dev.mynote.macos-shell</string>
+    <string>dev.mynote.desktop</string>
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
     <key>CFBundleName</key>
-    <string>my-note</string>
+    <string>MyNote</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
@@ -192,13 +205,13 @@ cat > "$CONTENTS/Info.plist" <<PLIST
 </plist>
 PLIST
 
-# Ad-hoc sign so macOS validates bundle integrity cleanly
-codesign --force --deep --sign - "$APP_DIR"
+# Ad-hoc sign with zero restricted entitlements so macOS Login Keychain / amfid accept the bundle cleanly
+codesign --force --deep --sign - -i dev.mynote.desktop "$APP_DIR"
 codesign --verify --deep --strict "$APP_DIR"
 
 BIN_BYTES=$(stat -f%z "$MACOS_DIR/MyNote")
 APP_KB=$(du -sk "$APP_DIR" | awk '{print $1}')
-echo "Built: $APP_DIR (v${VERSION}, ${SWIFT_TARGET})"
-echo "Compile time: ${COMPILE_MS} ms"
+echo "Built: $APP_DIR (v${VERSION}, ${MACOS_TARGET})"
+echo "Bundle time: ${COMPILE_MS} ms"
 echo "Mach-O binary: ${BIN_BYTES} bytes"
 echo "Total .app bundle: ${APP_KB} KiB"

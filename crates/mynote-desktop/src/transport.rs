@@ -14,13 +14,16 @@ use tokio_tungstenite::tungstenite::Message;
 use crate::local_ipc_client::{self, IpcError};
 use crate::protocol::{
     ApiEnvelope, ApiErrorBody, ApplyClipResponse, BlockDto, BlockHistoryContentDto,
-    BlockedTier2OpDto, BootstrapResponse, BufferDto, ClipListResponse, ClipWatchConfigDto,
-    CreateBlockRequest, DeleteBlockRequest, DeviceActionCommitRequest, DeviceActionPrepareRequest,
-    DeviceActionPrepareResponse, HistoryEntryDto, InvokeTier1PluginRequest, LocalWsFrame,
-    LockBlockRequest, PatchBlockRequest, PatchClipWatchRequest, PluginDiscoveryReportDto,
-    PostClipRequest, PromoteClipRequest, PromoteClipResponse, PutPluginOptionsRequest,
-    PutVaultHeaderRequest, ResolveBlockRequest, RevertBlockRequest, SessionCookie,
-    SpaceClaimRequest, SpaceCreateRequest, SpaceRecoverRequest, Tier2RekeyPayload,
+    BlockedTier2OpDto, BootstrapResponse, BufferDto, ClipClearResponse, ClipListResponse,
+    ClipPruneRequest, ClipPruneResponse, ClipWatchConfigDto, CreateBlockRequest,
+    CreateBufferRequest, DeleteBlockRequest, DeleteBufferResponse, DeviceActionCommitRequest,
+    DeviceActionPrepareRequest, DeviceActionPrepareResponse, DevicesListResponse, HistoryEntryDto,
+    InvokeTier1PluginRequest, LocalWsFrame, LockBlockRequest, PatchBlockRequest,
+    PatchBufferRequest, PatchClipWatchRequest, PluginDiscoveryReportDto, PluginOptionsResponse,
+    PluginUninstallResponse, PostClipRequest, PromoteClipRequest, PromoteClipResponse,
+    PurgeHistoryRequest, PurgeHistoryResponse, PutPluginOptionsRequest, PutVaultHeaderRequest,
+    RekeyBlockedOpRequest, ResolveBlockRequest, RevertBlockRequest, SessionCookie,
+    SpaceClaimRequest, SpaceCreateRequest, SpaceRecoverRequest, SyncNowResponse, Tier2RekeyPayload,
     TrashActionCommitRequest, TrashActionPrepareRequest, TrashActionPrepareResponse, TrashItemDto,
     TrashTier2BlobDto, UndoClipResponse, UnlockBlockRequest, VaultHeaderDto, VaultHeaderResponse,
     extract_session_cookie,
@@ -32,10 +35,26 @@ pub enum TransportError {
     RedirectRefused { status: u16 },
     Unauthorized,
     Forbidden { code: String, message: String },
+    UpgradeRequired(ApiErrorBody),
     HeadMismatch(ApiErrorBody),
     Api { status: u16, body: ApiErrorBody },
     Network(String),
     Protocol(String),
+}
+
+impl TransportError {
+    pub fn is_upgrade_required(&self) -> bool {
+        matches!(self, Self::UpgradeRequired(_))
+    }
+
+    pub fn api_error(&self) -> Option<&ApiErrorBody> {
+        match self {
+            Self::UpgradeRequired(body) | Self::HeadMismatch(body) | Self::Api { body, .. } => {
+                Some(body)
+            }
+            _ => None,
+        }
+    }
 }
 
 impl fmt::Display for TransportError {
@@ -47,6 +66,9 @@ impl fmt::Display for TransportError {
             }
             Self::Unauthorized => write!(f, "本地会话已失效 (HTTP 401)，需要重新经 IPC 取票"),
             Self::Forbidden { code, message } => write!(f, "SEC-05 拒绝访问 [{code}]：{message}"),
+            Self::UpgradeRequired(body) => {
+                write!(f, "客户端版本不满足最低要求 (HTTP 426 [{}]): {}", body.code, body.message)
+            }
             Self::HeadMismatch(body) => write!(f, "版本冲突 [{}]: {}", body.code, body.message),
             Self::Api { status, body } => {
                 write!(f, "Daemon API 错误 HTTP {status} [{}]: {}", body.code, body.message)
@@ -260,26 +282,8 @@ impl LocalDaemonClient {
             let err_body = parsed_env
                 .ok()
                 .and_then(|env| env.error)
-                .unwrap_or_else(|| ApiErrorBody {
-                    code: format!("HTTP_{}", status.as_u16()),
-                    message: format!("HTTP {}", status.as_u16()),
-                    hint: None,
-                    retryable: None,
-                    details: None,
-                });
-            if status == StatusCode::FORBIDDEN {
-                return Err(TransportError::Forbidden {
-                    code: err_body.code,
-                    message: err_body.message,
-                });
-            }
-            if err_body.code == "HEAD_MISMATCH" || status == StatusCode::CONFLICT {
-                return Err(TransportError::HeadMismatch(err_body));
-            }
-            return Err(TransportError::Api {
-                status: status.as_u16(),
-                body: err_body,
-            });
+                .unwrap_or_else(|| fallback_api_error(status));
+            return Err(map_http_error(status, err_body));
         }
 
         let env = parsed_env.map_err(|e| {
@@ -371,6 +375,57 @@ impl LocalDaemonClient {
         .await
     }
 
+    pub async fn patch_block_lang(
+        &self,
+        block_id: &str,
+        lang: &str,
+    ) -> Result<BlockDto, TransportError> {
+        #[derive(serde::Serialize)]
+        struct LangBody<'a> {
+            lang: &'a str,
+            actor: &'static str,
+        }
+        let encoded = url::form_urlencoded::byte_serialize(block_id.as_bytes()).collect::<String>();
+        let body = LangBody {
+            lang,
+            actor: "human",
+        };
+        self.request_json_once(
+            Method::PATCH,
+            &format!("/v1/local/blocks/{encoded}"),
+            Some(&body),
+        )
+        .await
+    }
+
+    pub async fn move_block(
+        &self,
+        block_id: &str,
+        after_id: Option<&str>,
+        before_id: Option<&str>,
+    ) -> Result<BlockDto, TransportError> {
+        #[derive(serde::Serialize)]
+        struct MoveBody<'a> {
+            #[serde(skip_serializing_if = "Option::is_none")]
+            after_id: Option<&'a str>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            before_id: Option<&'a str>,
+            actor: &'static str,
+        }
+        let encoded = url::form_urlencoded::byte_serialize(block_id.as_bytes()).collect::<String>();
+        let body = MoveBody {
+            after_id,
+            before_id,
+            actor: "human",
+        };
+        self.request_json_once(
+            Method::PATCH,
+            &format!("/v1/local/blocks/{encoded}"),
+            Some(&body),
+        )
+        .await
+    }
+
     pub async fn delete_block(
         &self,
         block_id: &str,
@@ -387,9 +442,38 @@ impl LocalDaemonClient {
     }
 
     pub async fn create_buffer(&self, name: &str) -> Result<BufferDto, TransportError> {
-        let body = serde_json::json!({ "name": name });
+        let body = CreateBufferRequest {
+            name: name.to_string(),
+        };
         self.request_json_once(Method::POST, "/v1/local/buffers", Some(&body))
             .await
+    }
+
+    pub async fn patch_buffer(
+        &self,
+        buffer_id: &str,
+        req: &PatchBufferRequest,
+    ) -> Result<BufferDto, TransportError> {
+        let encoded = url::form_urlencoded::byte_serialize(buffer_id.as_bytes()).collect::<String>();
+        self.request_json_once(
+            Method::PATCH,
+            &format!("/v1/local/buffers/{encoded}"),
+            Some(req),
+        )
+        .await
+    }
+
+    pub async fn delete_buffer(
+        &self,
+        buffer_id: &str,
+    ) -> Result<DeleteBufferResponse, TransportError> {
+        let encoded = url::form_urlencoded::byte_serialize(buffer_id.as_bytes()).collect::<String>();
+        self.request_json_once::<(), DeleteBufferResponse>(
+            Method::DELETE,
+            &format!("/v1/local/buffers/{encoded}"),
+            None,
+        )
+        .await
     }
 
     pub async fn get_block(&self, block_id: &str) -> Result<BlockDto, TransportError> {
@@ -483,7 +567,7 @@ impl LocalDaemonClient {
     pub async fn rekey_blocked_op(
         &self,
         op_id: &str,
-        req: &Tier2RekeyPayload,
+        req: &RekeyBlockedOpRequest,
     ) -> Result<BlockDto, TransportError> {
         let encoded = url::form_urlencoded::byte_serialize(op_id.as_bytes()).collect::<String>();
         self.request_json_once(
@@ -508,6 +592,16 @@ impl LocalDaemonClient {
             .await
     }
 
+    pub async fn get_plugin_options_typed(
+        &self,
+        plugin_id: &str,
+    ) -> Result<PluginOptionsResponse, TransportError> {
+        let encoded =
+            url::form_urlencoded::byte_serialize(plugin_id.as_bytes()).collect::<String>();
+        self.get_json(&format!("/v1/local/plugins/{encoded}/options"))
+            .await
+    }
+
     pub async fn put_plugin_options(
         &self,
         plugin_id: &str,
@@ -521,6 +615,43 @@ impl LocalDaemonClient {
             Some(req),
         )
         .await
+    }
+
+    pub async fn put_plugin_options_typed(
+        &self,
+        plugin_id: &str,
+        req: &PutPluginOptionsRequest,
+    ) -> Result<PluginOptionsResponse, TransportError> {
+        let encoded =
+            url::form_urlencoded::byte_serialize(plugin_id.as_bytes()).collect::<String>();
+        self.request_json_once(
+            Method::PUT,
+            &format!("/v1/local/plugins/{encoded}/options"),
+            Some(req),
+        )
+        .await
+    }
+
+    pub async fn uninstall_plugin(
+        &self,
+        id: &str,
+    ) -> Result<PluginUninstallResponse, TransportError> {
+        self.uninstall_plugin_with_purge(id, false).await
+    }
+
+    pub async fn uninstall_plugin_with_purge(
+        &self,
+        id: &str,
+        purge_config: bool,
+    ) -> Result<PluginUninstallResponse, TransportError> {
+        let encoded = url::form_urlencoded::byte_serialize(id.as_bytes()).collect::<String>();
+        let path = if purge_config {
+            format!("/v1/local/plugins/{encoded}?purge_config=true")
+        } else {
+            format!("/v1/local/plugins/{encoded}")
+        };
+        self.request_json_once::<(), PluginUninstallResponse>(Method::DELETE, &path, None)
+            .await
     }
 
     pub async fn invoke_tier1_plugin(
@@ -592,6 +723,18 @@ impl LocalDaemonClient {
             .await
     }
 
+    pub async fn get_clip_blob(&self, clip_id: &str) -> Result<(String, Vec<u8>), TransportError> {
+        let encoded = url::form_urlencoded::byte_serialize(clip_id.as_bytes()).collect::<String>();
+        let path = format!("/v1/local/clip/{encoded}/blob");
+        match self.get_bytes_with_content_type_once(&path).await {
+            Err(TransportError::Unauthorized) => {
+                self.authenticate().await?;
+                self.get_bytes_with_content_type_once(&path).await
+            }
+            other => other,
+        }
+    }
+
     pub async fn delete_clip(&self, clip_id: &str) -> Result<serde_json::Value, TransportError> {
         let encoded = url::form_urlencoded::byte_serialize(clip_id.as_bytes()).collect::<String>();
         self.request_json_once::<(), serde_json::Value>(
@@ -600,6 +743,31 @@ impl LocalDaemonClient {
             None,
         )
         .await
+    }
+
+    pub async fn clear_clips(&self, scope: &str) -> Result<ClipClearResponse, TransportError> {
+        let path = {
+            let mut qs = url::form_urlencoded::Serializer::new(String::new());
+            if !scope.trim().is_empty() {
+                qs.append_pair("scope", scope.trim());
+            }
+            let encoded = qs.finish();
+            if encoded.is_empty() {
+                "/v1/local/clip".to_string()
+            } else {
+                format!("/v1/local/clip?{encoded}")
+            }
+        };
+        self.request_json_once::<(), ClipClearResponse>(Method::DELETE, &path, None)
+            .await
+    }
+
+    pub async fn prune_clips(
+        &self,
+        req: &ClipPruneRequest,
+    ) -> Result<ClipPruneResponse, TransportError> {
+        self.request_json_once(Method::POST, "/v1/local/clip/prune", Some(req))
+            .await
     }
 
     pub async fn apply_clip(&self, clip_id: &str) -> Result<ApplyClipResponse, TransportError> {
@@ -677,6 +845,20 @@ impl LocalDaemonClient {
         .await
     }
 
+    pub async fn purge_block_history(
+        &self,
+        block_id: &str,
+        req: &PurgeHistoryRequest,
+    ) -> Result<PurgeHistoryResponse, TransportError> {
+        let encoded = url::form_urlencoded::byte_serialize(block_id.as_bytes()).collect::<String>();
+        self.request_json_once(
+            Method::POST,
+            &format!("/v1/local/blocks/{encoded}/purge-history"),
+            Some(req),
+        )
+        .await
+    }
+
     pub async fn list_trash(&self) -> Result<Vec<TrashItemDto>, TransportError> {
         self.get_json("/v1/local/trash").await
     }
@@ -693,6 +875,15 @@ impl LocalDaemonClient {
 
     pub async fn list_devices(&self) -> Result<serde_json::Value, TransportError> {
         self.get_json("/v1/local/devices").await
+    }
+
+    pub async fn list_devices_typed(&self) -> Result<DevicesListResponse, TransportError> {
+        self.get_json("/v1/local/devices").await
+    }
+
+    pub async fn sync_now(&self) -> Result<SyncNowResponse, TransportError> {
+        self.request_json_once::<(), SyncNowResponse>(Method::POST, "/v1/local/sync/now", None)
+            .await
     }
 
     pub async fn prepare_device_action(
@@ -740,16 +931,20 @@ impl LocalDaemonClient {
     pub async fn fetch_plugin_wasm(&self, plugin_id: &str) -> Result<Vec<u8>, TransportError> {
         let encoded = url::form_urlencoded::byte_serialize(plugin_id.as_bytes()).collect::<String>();
         let path = format!("/v1/local/plugins/{encoded}/module.wasm");
-        match self.get_bytes_once(&path).await {
+        let (_content_type, bytes) = match self.get_bytes_with_content_type_once(&path).await {
             Err(TransportError::Unauthorized) => {
                 self.authenticate().await?;
-                self.get_bytes_once(&path).await
+                self.get_bytes_with_content_type_once(&path).await?
             }
-            other => other,
-        }
+            other => other?,
+        };
+        Ok(bytes)
     }
 
-    async fn get_bytes_once(&self, path: &str) -> Result<Vec<u8>, TransportError> {
+    async fn get_bytes_with_content_type_once(
+        &self,
+        path: &str,
+    ) -> Result<(String, Vec<u8>), TransportError> {
         let sess = self.require_session()?;
         let url = format!("http://localhost:{}{}", sess.port, path);
         let mut headers = HeaderMap::new();
@@ -773,7 +968,7 @@ impl LocalDaemonClient {
             .headers(headers)
             .send()
             .await
-            .map_err(|e| TransportError::Network(format!("拉取插件 WASM 失败: {e}")))?;
+            .map_err(|e| TransportError::Network(format!("拉取本地二进制资源失败: {e}")))?;
         let status = resp.status();
         if status.is_redirection() {
             return Err(TransportError::RedirectRefused {
@@ -788,29 +983,20 @@ impl LocalDaemonClient {
             let err_body = serde_json::from_str::<ApiEnvelope<serde_json::Value>>(&text)
                 .ok()
                 .and_then(|e| e.error)
-                .unwrap_or_else(|| ApiErrorBody {
-                    code: format!("HTTP_{}", status.as_u16()),
-                    message: format!("HTTP {}", status.as_u16()),
-                    hint: None,
-                    retryable: None,
-                    details: None,
-                });
-            if status == StatusCode::FORBIDDEN {
-                return Err(TransportError::Forbidden {
-                    code: err_body.code,
-                    message: err_body.message,
-                });
-            }
-            return Err(TransportError::Api {
-                status: status.as_u16(),
-                body: err_body,
-            });
+                .unwrap_or_else(|| fallback_api_error(status));
+            return Err(map_http_error(status, err_body));
         }
+        let content_type = resp
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("application/octet-stream")
+            .to_string();
         let bytes = resp
             .bytes()
             .await
-            .map_err(|e| TransportError::Network(format!("读取 WASM 二进制失败: {e}")))?;
-        Ok(bytes.to_vec())
+            .map_err(|e| TransportError::Network(format!("读取本地二进制响应失败: {e}")))?;
+        Ok((content_type, bytes.to_vec()))
     }
 
     /// Raw probe used only by negative security tests (verifies Daemon rejects Tier 2 format/invoke).
@@ -883,5 +1069,86 @@ impl LocalDaemonClient {
             }
         }
         None
+    }
+}
+
+fn fallback_api_error(status: StatusCode) -> ApiErrorBody {
+    ApiErrorBody {
+        code: format!("HTTP_{}", status.as_u16()),
+        message: format!("HTTP {}", status.as_u16()),
+        hint: None,
+        retryable: None,
+        details: None,
+    }
+}
+
+fn map_http_error(status: StatusCode, err_body: ApiErrorBody) -> TransportError {
+    if status == StatusCode::FORBIDDEN {
+        return TransportError::Forbidden {
+            code: err_body.code,
+            message: err_body.message,
+        };
+    }
+    if status == StatusCode::UPGRADE_REQUIRED || err_body.code == "CLIENT_UPGRADE_REQUIRED" {
+        return TransportError::UpgradeRequired(err_body);
+    }
+    if err_body.code == "HEAD_MISMATCH" || status == StatusCode::CONFLICT {
+        return TransportError::HeadMismatch(err_body);
+    }
+    TransportError::Api {
+        status: status.as_u16(),
+        body: err_body,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn http_426_surfaces_upgrade_required_cleanly() {
+        let body = ApiErrorBody {
+            code: "CLIENT_UPGRADE_REQUIRED".to_string(),
+            message: "please upgrade to >= 0.8.0".to_string(),
+            hint: Some("run brew upgrade mynote".to_string()),
+            retryable: Some(false),
+            details: None,
+        };
+        let err = map_http_error(StatusCode::UPGRADE_REQUIRED, body);
+        assert!(err.is_upgrade_required());
+        assert_eq!(
+            err.api_error().map(|b| b.code.as_str()),
+            Some("CLIENT_UPGRADE_REQUIRED")
+        );
+        let msg = err.to_string();
+        assert!(msg.contains("426"));
+        assert!(msg.contains("CLIENT_UPGRADE_REQUIRED"));
+    }
+
+    #[test]
+    fn head_mismatch_and_forbidden_mapping_preserved() {
+        let conflict = map_http_error(
+            StatusCode::CONFLICT,
+            ApiErrorBody {
+                code: "HEAD_MISMATCH".to_string(),
+                message: "stale".to_string(),
+                hint: None,
+                retryable: None,
+                details: None,
+            },
+        );
+        assert!(matches!(conflict, TransportError::HeadMismatch(_)));
+
+        let forbidden = map_http_error(
+            StatusCode::FORBIDDEN,
+            ApiErrorBody {
+                code: "AUTH_REQUIRED".to_string(),
+                message: "bad origin".to_string(),
+                hint: None,
+                retryable: None,
+                details: None,
+            },
+        );
+        assert!(matches!(forbidden, TransportError::Forbidden { .. }));
     }
 }

@@ -204,7 +204,7 @@ end
 
   url "{dl_base}/{ASSET_MACOS_APP}"
   name "MyNote"
-  desc "Optional pure Swift WKWebView macOS shell for my-note"
+  desc "Native GPUI desktop workbench for my-note"
   homepage "{homepage}"
 
   depends_on arch: :arm64
@@ -220,11 +220,12 @@ end
 
   caveats <<~EOS
     MyNote.app connects to the local mynote daemon over 0600 daemon.sock.
-    Install the CLI and daemon with:
+    Install the CLI and background daemon with:
       brew install gray0128/tap/mynote
   EOS
 
   zap trash: [
+    "~/Library/Application Support/dev.mynote.desktop",
     "~/Library/Preferences/com.mynote.shell.plist",
   ]
 end
@@ -265,6 +266,12 @@ package() {{
   install -Dm755 "${{_stage}}/mynote" "${{pkgdir}}/usr/bin/mynote"
   if [ -f "${{_stage}}/mynote-desktop" ]; then
     install -Dm755 "${{_stage}}/mynote-desktop" "${{pkgdir}}/usr/bin/mynote-desktop"
+  fi
+  if [ -f "${{_stage}}/deploy/linux/dev.mynote.desktop.desktop" ]; then
+    install -Dm644 "${{_stage}}/deploy/linux/dev.mynote.desktop.desktop" "${{pkgdir}}/usr/share/applications/dev.mynote.desktop.desktop"
+  fi
+  if [ -f "${{_stage}}/deploy/linux/dev.mynote.desktop.svg" ]; then
+    install -Dm644 "${{_stage}}/deploy/linux/dev.mynote.desktop.svg" "${{pkgdir}}/usr/share/icons/hicolor/scalable/apps/dev.mynote.desktop.svg"
   fi
   install -Dm644 "${{_stage}}/deploy/systemd/mynote-daemon.service" "${{pkgdir}}/usr/lib/systemd/user/mynote-daemon.service"
   install -Dm644 "${{_stage}}/deploy/hyprland/mynote.conf" "${{pkgdir}}/usr/share/mynote/hyprland/mynote.conf"

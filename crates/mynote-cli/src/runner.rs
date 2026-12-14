@@ -146,43 +146,7 @@ pub(crate) fn store_meta(store: &LocalStore, started: Instant, redacted_override
 }
 
 pub fn resolve_data_dir(cli_override: Option<PathBuf>) -> PathBuf {
-    if let Some(p) = cli_override {
-        return p;
-    }
-    if let Ok(env_dir) = std::env::var("MYNOTE_DATA_DIR") {
-        if !env_dir.trim().is_empty() {
-            return PathBuf::from(env_dir);
-        }
-    }
-    #[cfg(windows)]
-    {
-        if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
-            if !local_app_data.trim().is_empty() {
-                return PathBuf::from(local_app_data).join("mynote");
-            }
-        }
-        if let Ok(user_profile) = std::env::var("USERPROFILE") {
-            if !user_profile.trim().is_empty() {
-                return PathBuf::from(user_profile)
-                    .join("AppData")
-                    .join("Local")
-                    .join("mynote");
-            }
-        }
-        PathBuf::from(".mynote")
-    }
-    #[cfg(not(windows))]
-    {
-        if let Ok(xdg) = std::env::var("XDG_DATA_HOME") {
-            if !xdg.trim().is_empty() {
-                return PathBuf::from(xdg).join("mynote");
-            }
-        }
-        if let Ok(home) = std::env::var("HOME") {
-            return PathBuf::from(home).join(".local").join("share").join("mynote");
-        }
-        PathBuf::from(".mynote")
-    }
+    mynote_ipc_client::resolve_data_dir(cli_override)
 }
 
 pub(crate) fn is_exec_plugin_subproc() -> bool {
@@ -960,7 +924,8 @@ fn handle_version(data_dir: &Path, mode: OutputMode, started: Instant) -> i32 {
 /// Locate an installed `mynote-desktop` native binary:
 /// 1. Explicit `MYNOTE_DESKTOP_BIN` override (when set and non-empty);
 /// 2. Sibling binary beside the currently running `mynote` executable;
-/// 3. Executable on `PATH`.
+/// 3. Executable on `PATH`;
+/// 4. On macOS, `/Applications/MyNote.app` or `~/Applications/MyNote.app`.
 pub fn resolve_desktop_binary() -> Option<PathBuf> {
     if let Ok(explicit) = std::env::var("MYNOTE_DESKTOP_BIN") {
         let trimmed = explicit.trim();
@@ -987,6 +952,19 @@ pub fn resolve_desktop_binary() -> Option<PathBuf> {
             let candidate = dir.join(bin_name);
             if candidate.is_file() {
                 return Some(candidate);
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let system_app = PathBuf::from("/Applications/MyNote.app/Contents/MacOS/MyNote");
+        if system_app.is_file() {
+            return Some(system_app);
+        }
+        if let Some(home) = std::env::var_os("HOME") {
+            let user_app = PathBuf::from(home).join("Applications/MyNote.app/Contents/MacOS/MyNote");
+            if user_app.is_file() {
+                return Some(user_app);
             }
         }
     }
@@ -1038,7 +1016,8 @@ fn handle_open(
                 "web_fallback"
             };
 
-            if mode == OutputMode::Human && std::env::var("MYNOTE_NO_BROWSER").is_err() {
+            let no_browser = std::env::var("MYNOTE_NO_BROWSER").is_ok();
+            if mode == OutputMode::Human && !no_browser {
                 if let Some(bin) = &desktop_bin {
                     if let Err(err) = spawn_desktop_client(bin, data_dir) {
                         return emit_error(&err, mode, empty_meta(started), quiet);
@@ -1060,7 +1039,9 @@ fn handle_open(
                     empty_meta(started),
                 ),
                 OutputMode::Human => {
-                    if let Some(bin) = &desktop_bin {
+                    if no_browser {
+                        println!("{url}");
+                    } else if let Some(bin) = &desktop_bin {
                         println!("mynote-desktop ({})", bin.display());
                     } else {
                         println!("{url}");

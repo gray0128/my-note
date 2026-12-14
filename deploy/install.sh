@@ -450,11 +450,39 @@ printf 'Installed %s\n' "$TARGET_BIN"
 
 if [ -f "${STAGE_DIR}/mynote-desktop" ] && [ -s "${STAGE_DIR}/mynote-desktop" ]; then
   DESKTOP_BIN="${BIN_DIR}/mynote-desktop"
+  if [ "$IS_INITIALIZED" -eq 1 ] && [ -f "$DESKTOP_BIN" ]; then
+    BACKUP_DIR="${DATA_DIR}/backups"
+    mkdir -p "$BACKUP_DIR"
+    chmod 700 "$BACKUP_DIR" 2>/dev/null || true
+    DESKTOP_BACKUP_TMP="${BACKUP_DIR}/.mynote-desktop.prev.tmp.$$"
+    cp -p "$DESKTOP_BIN" "$DESKTOP_BACKUP_TMP"
+    chmod 755 "$DESKTOP_BACKUP_TMP"
+    mv -f "$DESKTOP_BACKUP_TMP" "${BACKUP_DIR}/mynote-desktop.prev"
+  fi
   DESKTOP_TMP="${BIN_DIR}/.mynote-desktop.new.$$"
   cp "${STAGE_DIR}/mynote-desktop" "$DESKTOP_TMP"
   chmod 755 "$DESKTOP_TMP"
   mv -f "$DESKTOP_TMP" "$DESKTOP_BIN"
   printf 'Installed %s\n' "$DESKTOP_BIN"
+
+  if [ "$OS_NAME" = "Linux" ] && [ -f "${STAGE_DIR}/deploy/linux/dev.mynote.desktop.desktop" ]; then
+    XDG_APP_BASE="${XDG_DATA_HOME:-${HOME%/}/.local/share}"
+    APPS_XDG_DIR="${XDG_APP_BASE%/}/applications"
+    ICONS_XDG_DIR="${XDG_APP_BASE%/}/icons/hicolor/scalable/apps"
+    mkdir -p "$APPS_XDG_DIR" "$ICONS_XDG_DIR"
+    DESKTOP_ENTRY_TMP="${APPS_XDG_DIR}/.dev.mynote.desktop.desktop.new.$$"
+    awk -v bin_path="$DESKTOP_BIN" '
+      BEGIN { gsub(/\\/, "\\\\", bin_path); gsub(/&/, "\\&", bin_path) }
+      { gsub(/^Exec=mynote-desktop/, "Exec=" bin_path); print }
+    ' "${STAGE_DIR}/deploy/linux/dev.mynote.desktop.desktop" > "$DESKTOP_ENTRY_TMP"
+    chmod 644 "$DESKTOP_ENTRY_TMP"
+    mv -f "$DESKTOP_ENTRY_TMP" "${APPS_XDG_DIR}/dev.mynote.desktop.desktop"
+    if [ -f "${STAGE_DIR}/deploy/linux/dev.mynote.desktop.svg" ]; then
+      cp "${STAGE_DIR}/deploy/linux/dev.mynote.desktop.svg" "${ICONS_XDG_DIR}/dev.mynote.desktop.svg"
+      chmod 644 "${ICONS_XDG_DIR}/dev.mynote.desktop.svg"
+    fi
+    printf 'Installed desktop entry %s/dev.mynote.desktop.desktop\n' "$APPS_XDG_DIR"
+  fi
 fi
 
 # Refresh ONLY already-installed official plugins; never force-install unchosen plugins

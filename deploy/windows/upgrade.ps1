@@ -360,6 +360,16 @@ try {
     $stagedDesktopExe = Join-Path $stageDir 'mynote-desktop.exe'
     if ((Test-Path -LiteralPath $stagedDesktopExe -PathType Leaf) -and ((Get-Item -LiteralPath $stagedDesktopExe).Length -gt 0)) {
         $targetDesktopExe = Join-Path $resolvedInstallDir 'mynote-desktop.exe'
+        if ($dbExists -and (Test-Path -LiteralPath $targetDesktopExe -PathType Leaf)) {
+            $backupsDir = Join-Path $resolvedDataDir 'backups'
+            if (-not (Test-Path -LiteralPath $backupsDir -PathType Container)) {
+                New-Item -ItemType Directory -Path $backupsDir -Force | Out-Null
+            }
+            Set-OwnerOnlyAcl -TargetPath $backupsDir -UserSid $currentUserSidObj -IsDirectory
+            $backupDesktopExe = Join-Path $backupsDir 'mynote-desktop.prev.exe'
+            Copy-Item -LiteralPath $targetDesktopExe -Destination $backupDesktopExe -Force
+            Set-OwnerOnlyAcl -TargetPath $backupDesktopExe -UserSid $currentUserSidObj
+        }
         $tmpDesktopExe = Join-Path $resolvedInstallDir ("mynote-desktop.new." + $PID + ".exe")
         Copy-Item -LiteralPath $stagedDesktopExe -Destination $tmpDesktopExe -Force
         Move-Item -LiteralPath $tmpDesktopExe -Destination $targetDesktopExe -Force

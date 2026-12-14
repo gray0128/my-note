@@ -1,12 +1,15 @@
 //! Cross-platform desktop shell lifecycle, single-instance window activation, hotkey policy
-//! (including Wayland fallback), and macOS / Windows / Linux delivery helpers (Stage D).
+//! (including Wayland fallback), safe existing-daemon autostart, and OS delivery helpers.
 
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
+use std::time::{Duration, Instant};
 
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::sync_engine::ExitGuard;
@@ -35,9 +38,59 @@ impl DesktopOs {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HotkeyPreset {
+    CtrlOptSpace,
+    OptSpace,
+    OptCmdN,
+    CtrlOptN,
+    Disabled,
+}
+
+impl HotkeyPreset {
+    pub fn default_for_os() -> Self {
+        Self::CtrlOptSpace
+    }
+
+    pub fn all_macos() -> [Self; 5] {
+        [
+            Self::CtrlOptSpace,
+            Self::OptSpace,
+            Self::OptCmdN,
+            Self::CtrlOptN,
+            Self::Disabled,
+        ]
+    }
+
+    pub fn macos_label(self) -> &'static str {
+        match self {
+            Self::CtrlOptSpace => "⌃⌥Space",
+            Self::OptSpace => "⌥Space",
+            Self::OptCmdN => "⌥⌘N",
+            Self::CtrlOptN => "⌃⌥N",
+            Self::Disabled => "已关闭",
+        }
+    }
+}
+
+/// Commands dispatched from OS-level hooks (Carbon hotkey, NSStatusItem, UDS/Named Pipe activator)
+/// across an async MPSC bus to the GPUI main thread without ever touching `AppCell` from callbacks.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ShellCommand {
+    ActivateWindow,
+    ToggleWindow,
+    NewBlock,
+    OpenClipboard,
+    LockVault,
+    SetHotkeyPreset(HotkeyPreset),
+    SetHideDockIcon(bool),
+    RequestQuit,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HotkeyCapability {
-    /// Global OS shortcut available (macOS Cocoa hotkey / Windows RegisterHotKey / Linux X11).
+    /// Global OS shortcut available (macOS Cocoa/Carbon hotkey / Windows RegisterHotKey / Linux X11).
     NativeGlobalShortcut {
         backend: &'static str,
         default_chord: &'static str,
@@ -83,7 +136,7 @@ impl DesktopPlatformPolicy {
                 is_wayland: false,
                 hotkey: HotkeyCapability::NativeGlobalShortcut {
                     backend: "macos-carbon-hotkey",
-                    default_chord: "Option+Space",
+                    default_chord: "Ctrl+Option+Space",
                 },
                 hide_keeps_process_resident: true,
                 supports_system_tray: true,
@@ -94,7 +147,7 @@ impl DesktopPlatformPolicy {
                 is_wayland: false,
                 hotkey: HotkeyCapability::NativeGlobalShortcut {
                     backend: "win32-register-hotkey",
-                    default_chord: "Alt+Space",
+                    default_chord: "Ctrl+Alt+Space",
                 },
                 hide_keeps_process_resident: true,
                 supports_system_tray: true,
@@ -204,6 +257,8 @@ pub fn render_linux_desktop_entry(bin_path: &str) -> String {
          Name=my-note\n\
          Comment=Local-first E2EE scratchpad workbench\n\
          Exec={bin_path} --activate\n\
+         Icon=dev.mynote.desktop\n\
+         StartupWMClass=dev.mynote.desktop\n\
          Terminal=false\n\
          Categories=Utility;Office;TextEditor;\n\
          StartupNotify=true\n"
@@ -213,7 +268,7 @@ pub fn render_linux_desktop_entry(bin_path: &str) -> String {
 /// Generate macOS LaunchAgent / upgrade handoff metadata descriptor.
 pub fn render_macos_activation_spec(bin_path: &str) -> String {
     format!(
-        "label=io.mynote.desktop\n\
+        "label=dev.mynote.desktop\n\
          program={bin_path}\n\
          activate_arg=--activate\n\
          hide_keeps_resident=true\n\
@@ -240,8 +295,8 @@ impl SingleInstanceActivator {
         let Ok(mut stream) = UnixStream::connect(&path) else {
             return Ok(false);
         };
-        stream.set_read_timeout(Some(std::time::Duration::from_secs(2)))?;
-        stream.set_write_timeout(Some(std::time::Duration::from_secs(2)))?;
+        stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+        stream.set_write_timeout(Some(Duration::from_secs(2)))?;
         stream.write_all(b"ACTIVATE\n")?;
         stream.flush()?;
         let mut reader = BufReader::new(stream);
@@ -277,7 +332,12 @@ impl SingleInstanceActivator {
                 while !stop_bg.load(Ordering::Relaxed) {
                     match listener.accept() {
                         Ok((mut stream, _)) => {
-                            let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(500)));
+                            // On macOS/BSD, accepted sockets inherit O_NONBLOCK from a nonblocking
+                            // listener; restore blocking mode so read_line honors read_timeout
+                            // instead of failing immediately with WouldBlock.
+                            let _ = stream.set_nonblocking(false);
+                            let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+                            let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
                             let mut line = String::new();
                             let mut reader = BufReader::new(&stream);
                             if reader.read_line(&mut line).is_ok() && line.trim() == "ACTIVATE" {
@@ -287,7 +347,7 @@ impl SingleInstanceActivator {
                             }
                         }
                         Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                            thread::sleep(std::time::Duration::from_millis(25));
+                            thread::sleep(Duration::from_millis(25));
                         }
                         Err(_) => break,
                     }
@@ -316,4 +376,258 @@ impl Drop for SingleInstanceActivator {
         }
         let _ = std::fs::remove_file(&self.socket_path);
     }
+}
+
+/// Cross-platform helper: try waking an already-running `mynote-desktop` for `data_dir`.
+pub fn try_activate_existing_any(data_dir: &Path) -> std::io::Result<bool> {
+    #[cfg(unix)]
+    {
+        SingleInstanceActivator::try_activate_existing(data_dir)
+    }
+    #[cfg(windows)]
+    {
+        use std::fs::OpenOptions;
+        use windows_sys::Win32::System::Pipes::WaitNamedPipeW;
+        let pipe_name = windows_activation_pipe_name(data_dir);
+        let pipe_w: Vec<u16> = pipe_name.encode_utf16().chain(core::iter::once(0)).collect();
+        let ready = unsafe { WaitNamedPipeW(pipe_w.as_ptr(), 150) };
+        if ready == 0 {
+            return Ok(false);
+        }
+        let Ok(mut pipe) = OpenOptions::new().read(true).write(true).open(&pipe_name) else {
+            return Ok(false);
+        };
+        pipe.write_all(b"ACTIVATE\n")?;
+        pipe.flush()?;
+        let mut reader = BufReader::new(pipe);
+        let mut line = String::new();
+        let n = reader.read_line(&mut line)?;
+        Ok(n > 0 && line.trim() == "OK")
+    }
+}
+
+#[cfg(windows)]
+pub struct WindowsSingleInstanceActivator {
+    stop: Arc<AtomicBool>,
+    handle: Option<thread::JoinHandle<()>>,
+}
+
+#[cfg(windows)]
+impl WindowsSingleInstanceActivator {
+    pub fn bind<F>(data_dir: &Path, on_activate: F) -> std::io::Result<Self>
+    where
+        F: Fn() + Send + Sync + 'static,
+    {
+        use std::os::windows::io::FromRawHandle;
+        use windows_sys::Win32::Foundation::{CloseHandle, ERROR_PIPE_CONNECTED, INVALID_HANDLE_VALUE};
+        use windows_sys::Win32::Storage::FileSystem::PIPE_ACCESS_DUPLEX;
+        use windows_sys::Win32::System::Pipes::{
+            ConnectNamedPipe, CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS,
+            PIPE_TYPE_BYTE, PIPE_WAIT,
+        };
+
+        let pipe_name = windows_activation_pipe_name(data_dir);
+        let pipe_w: Vec<u16> = pipe_name.encode_utf16().chain(core::iter::once(0)).collect();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = stop.clone();
+        let cb = Arc::new(on_activate);
+
+        let first_handle = unsafe {
+            CreateNamedPipeW(
+                pipe_w.as_ptr(),
+                PIPE_ACCESS_DUPLEX,
+                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+                1,
+                512,
+                512,
+                50,
+                std::ptr::null(),
+            )
+        };
+        if first_handle == INVALID_HANDLE_VALUE {
+            return Err(std::io::Error::last_os_error());
+        }
+
+        let raw_first = first_handle as usize;
+        let handle = thread::Builder::new()
+            .name("gpui-win-single-instance".to_string())
+            .spawn(move || {
+                let mut current = raw_first as windows_sys::Win32::Foundation::HANDLE;
+                while !stop_bg.load(Ordering::Relaxed) {
+                    if current == INVALID_HANDLE_VALUE {
+                        current = unsafe {
+                            CreateNamedPipeW(
+                                pipe_w.as_ptr(),
+                                PIPE_ACCESS_DUPLEX,
+                                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+                                1,
+                                512,
+                                512,
+                                50,
+                                std::ptr::null(),
+                            )
+                        };
+                        if current == INVALID_HANDLE_VALUE {
+                            thread::sleep(Duration::from_millis(50));
+                            continue;
+                        }
+                    }
+                    let connected = unsafe { ConnectNamedPipe(current, std::ptr::null_mut()) } != 0
+                        || std::io::Error::last_os_error().raw_os_error()
+                            == Some(ERROR_PIPE_CONNECTED as i32);
+                    if connected && !stop_bg.load(Ordering::Relaxed) {
+                        let mut file = unsafe { std::fs::File::from_raw_handle(current as *mut _) };
+                        let mut reader = BufReader::new(&file);
+                        let mut line = String::new();
+                        if reader.read_line(&mut line).is_ok() && line.trim() == "ACTIVATE" {
+                            cb();
+                            let _ = file.write_all(b"OK\n");
+                            let _ = file.flush();
+                        }
+                        drop(file);
+                        current = INVALID_HANDLE_VALUE;
+                    } else {
+                        unsafe {
+                            CloseHandle(current);
+                        }
+                        current = INVALID_HANDLE_VALUE;
+                    }
+                }
+                if current != INVALID_HANDLE_VALUE {
+                    unsafe {
+                        CloseHandle(current);
+                    }
+                }
+            })
+            .expect("spawn windows single-instance thread");
+
+        Ok(Self {
+            stop,
+            handle: Some(handle),
+        })
+    }
+}
+
+#[cfg(windows)]
+impl Drop for WindowsSingleInstanceActivator {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        let _ = self.handle.take();
+    }
+}
+
+pub enum SingleInstanceGuard {
+    #[cfg(unix)]
+    Unix(SingleInstanceActivator),
+    #[cfg(windows)]
+    Windows(WindowsSingleInstanceActivator),
+}
+
+pub fn bind_single_instance<F>(data_dir: &Path, on_activate: F) -> std::io::Result<SingleInstanceGuard>
+where
+    F: Fn() + Send + Sync + 'static,
+{
+    #[cfg(unix)]
+    {
+        SingleInstanceActivator::bind(data_dir, on_activate).map(SingleInstanceGuard::Unix)
+    }
+    #[cfg(windows)]
+    {
+        WindowsSingleInstanceActivator::bind(data_dir, on_activate).map(SingleInstanceGuard::Windows)
+    }
+}
+
+/// Locate the `mynote` CLI binary for auto-starting an ALREADY-INITIALIZED local daemon.
+pub fn resolve_mynote_cli_binary() -> Option<PathBuf> {
+    if let Ok(explicit) = std::env::var("MYNOTE_BIN") {
+        let trimmed = explicit.trim();
+        if !trimmed.is_empty() {
+            let p = PathBuf::from(trimmed);
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+    }
+    let bin_name = if cfg!(windows) { "mynote.exe" } else { "mynote" };
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let sibling = dir.join(bin_name);
+            if sibling.is_file() {
+                return Some(sibling);
+            }
+        }
+    }
+    for fixed in [
+        "/opt/homebrew/bin/mynote",
+        "/usr/local/bin/mynote",
+        "/usr/bin/mynote",
+    ] {
+        let p = PathBuf::from(fixed);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    if let Some(paths) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&paths) {
+            let cand = dir.join(bin_name);
+            if cand.is_file() {
+                return Some(cand);
+            }
+        }
+    }
+    None
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DaemonAutostartOutcome {
+    AlreadyRunning,
+    SpawnedAndReady,
+    FreshUninitialized,
+    DaemonBinaryNotFound,
+    SpawnFailed(String),
+}
+
+/// Safely ensure the local daemon is running WITHOUT ever creating an orphan `mynote.db` on fresh machines:
+/// - If `ping(data_dir)` already succeeds, returns `AlreadyRunning`.
+/// - If `<data_dir>/mynote.db` does NOT exist yet, returns `FreshUninitialized` without spawning anything.
+/// - Only when `mynote.db` ALREADY exists and the daemon is stopped, spawns `mynote daemon --data-dir <dir>`
+///   detached and waits briefly for `ping` readiness.
+pub fn ensure_existing_daemon_running(data_dir: &Path) -> DaemonAutostartOutcome {
+    if crate::local_ipc_client::ping(data_dir).is_ok() {
+        return DaemonAutostartOutcome::AlreadyRunning;
+    }
+    if !data_dir.join("mynote.db").is_file() {
+        return DaemonAutostartOutcome::FreshUninitialized;
+    }
+    let Some(cli_bin) = resolve_mynote_cli_binary() else {
+        return DaemonAutostartOutcome::DaemonBinaryNotFound;
+    };
+
+    let mut cmd = Command::new(&cli_bin);
+    cmd.arg("--data-dir")
+        .arg(data_dir)
+        .arg("daemon")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        const DETACHED_PROCESS: u32 = 0x0000_0008;
+        cmd.creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS);
+    }
+
+    if let Err(err) = cmd.spawn() {
+        return DaemonAutostartOutcome::SpawnFailed(err.to_string());
+    }
+
+    let deadline = Instant::now() + Duration::from_millis(2500);
+    while Instant::now() < deadline {
+        if crate::local_ipc_client::ping(data_dir).is_ok() {
+            return DaemonAutostartOutcome::SpawnedAndReady;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    DaemonAutostartOutcome::SpawnFailed("Daemon 启动超时，请检查日志或手动运行 mynote daemon".to_string())
 }

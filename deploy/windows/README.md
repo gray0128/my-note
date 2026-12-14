@@ -29,14 +29,14 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\deploy\windows\install-dae
    - **受邀独立空间首台桌面接入**：执行 `mynote space create <mynote-invite:v1:...>`，离线保存 24 词恢复包与 `mynote-space:v1:...` 定位串；
    - **作为新桌面配对接入**：在已配对桌面执行 `mynote device add --name win-pc --scope read-write`，在本机终端执行 `mynote device claim`；
    - **纯离线本地使用**：执行 `mynote buf ls` 初始化本地数据库。
-4. 启动后台守护并打开桌面 UI（再次运行幂等安装脚本即可在任意模式下立即拉起守护并校验 `localhost:19876` 就绪）：
+4. 启动后台守护并打开原生桌面界面（安装脚本已自动创建开始菜单 **MyNote** 快捷方式；若 `mynote.db` 已存在，直接点击 **MyNote** 或运行 `mynote-desktop.exe` 也会自动拉起守护并连接）：
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\mynote-task\install-daemon-task.ps1"
-mynote open
+Start-Process "$env:LOCALAPPDATA\Programs\mynote\mynote-desktop.exe"
 ```
 
-可在 Edge 或 Chrome 打开的 `http://localhost:19876` 页面中选择「安装应用」，将其固定到任务栏或绑定系统快捷键。
+如需浏览器回退界面，可执行 `mynote open --web`。
 
 ## 升级、回滚、状态核验与卸载
 
@@ -51,8 +51,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\mynote-ta
 可按需指定目标版本（如 `-Version v0.6.0`）或先查看执行计划（`-DryRun`）。`upgrade.ps1` 严格按以下顺序执行：
 
 1. 在**不中断当前运行守护**的前提下下载 `mynote-x86_64-pc-windows-msvc.zip` 与 `SHA256SUMS.txt`，使用 `Get-FileHash -Algorithm SHA256` 严格比对校验和；校验失败或文件为空时立即非零退出，运行中的守护与本地文件零改动 `[保证]`。
-2. 调用 `uninstall-daemon-task.ps1 -StopOnly` 停止当前用户守护并等待 `mynote.exe` 与 `daemon.lock` 句柄释放。
-3. 当 `%LOCALAPPDATA%\mynote\mynote.db` 已存在时，先将旧版二进制备份至 `%LOCALAPPDATA%\mynote\backups\mynote.prev.exe`，再替换 `mynote.exe`、仅刷新 `%LOCALAPPDATA%\mynote\plugins\<id>` 下已安装的官方插件（不强制安装未选用的插件、不触碰 `plugin_options.json`）并同步更新 `%LOCALAPPDATA%\mynote-task\` 脚本。
+2. 调用 `uninstall-daemon-task.ps1 -StopOnly` 停止当前用户守护与驻留的 `mynote-desktop.exe`，等待句柄释放。
+3. 当 `%LOCALAPPDATA%\mynote\mynote.db` 已存在时，先备份旧版至 `backups\mynote.prev.exe` 与 `mynote-desktop.prev.exe`，再替换 `mynote.exe` 与 `mynote-desktop.exe` 并刷新已安装插件。
 4. 调用刷新后的 `install-daemon-task.ps1` 重新拉起守护并校验 `mynote.exe --version`。若此前因版本低于云端 `MIN_CLIENT_VERSION` 处于 `upgrade_required` 暂停态，新守护启动后自动清除门禁并恢复同步（无需重新配对，本地 `device_token` 原样保留 `[保证]`）。
 
 ### 手动替换或版本回退

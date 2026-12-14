@@ -1,7 +1,10 @@
+use std::collections::BTreeMap;
 use std::fmt;
+use std::str::FromStr;
 
 pub use mynote_ipc_client::ValidatedTicketUrl;
 use serde::{Deserialize, Serialize};
+use zeroize::Zeroize;
 
 pub const SESSION_COOKIE_NAME: &str = "mynote_local_session";
 
@@ -393,7 +396,31 @@ pub struct TrashActionCommitRequest {
     pub tier2: Option<Tier2RekeyPayload>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct PluginDiagnosticDto {
+    #[serde(default)]
+    pub plugin_id: Option<String>,
+    #[serde(default)]
+    pub manifest_path: String,
+    #[serde(default)]
+    pub code: Option<String>,
+    #[serde(default)]
+    pub message: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct ReactorPluginStatsDto {
+    #[serde(default)]
+    pub invocations: usize,
+    #[serde(default)]
+    pub rate_limited: usize,
+    #[serde(default)]
+    pub last_error_code: Option<String>,
+    #[serde(default)]
+    pub last_error_message: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
 pub struct PluginSummaryDto {
     pub id: String,
     pub name: String,
@@ -401,17 +428,38 @@ pub struct PluginSummaryDto {
     #[serde(default)]
     pub description: Option<String>,
     pub runtime: String,
+    #[serde(default)]
     pub tier2_capable: bool,
     #[serde(default)]
     pub slots: Vec<mynote_core::plugin::PluginSlot>,
     #[serde(default)]
+    pub contributes: mynote_core::plugin::PluginContributes,
+    #[serde(default)]
+    pub options: Vec<mynote_core::plugin::PluginOptionDef>,
+    #[serde(default)]
+    pub configured_secrets: Vec<String>,
+    #[serde(default)]
+    pub scopes: Vec<String>,
+    #[serde(default)]
+    pub plugin_dir: Option<String>,
+    #[serde(default)]
+    pub wasm_size_bytes: Option<u64>,
+    #[serde(default)]
     pub memory_limit_bytes: Option<u32>,
+    #[serde(default)]
+    pub status: String,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct PluginDiscoveryReportDto {
     #[serde(default)]
+    pub plugins_dir: Option<String>,
+    #[serde(default)]
     pub plugins: Vec<PluginSummaryDto>,
+    #[serde(default)]
+    pub errors: Vec<PluginDiagnosticDto>,
+    #[serde(default)]
+    pub reactor_stats: std::collections::BTreeMap<String, ReactorPluginStatsDto>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -459,6 +507,18 @@ pub struct ClipWatchConfigDto {
     pub auto_apply_mirror: String,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CloudClipQuotaDto {
+    #[serde(default)]
+    pub used_bytes: u64,
+    #[serde(default)]
+    pub limit_bytes: u64,
+    #[serde(default)]
+    pub item_count: usize,
+    #[serde(default)]
+    pub item_limit: usize,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 pub struct ClipListResponse {
     #[serde(default)]
@@ -473,6 +533,8 @@ pub struct ClipListResponse {
     pub local_blob_files: usize,
     #[serde(default)]
     pub uncached_blob_items: usize,
+    #[serde(default)]
+    pub cloud_quota: Option<CloudClipQuotaDto>,
     #[serde(default)]
     pub has_undo: bool,
     #[serde(default)]
@@ -782,4 +844,479 @@ pub enum LocalWsFrame {
     },
     #[serde(other)]
     Other,
+}
+
+// ---------- Buffers CRUD DTOs (`crates/mynote-cli/src/daemon.rs`) ----------
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct CreateBufferRequest {
+    pub name: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct PatchBufferRequest {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub before_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub after_id: Option<String>,
+}
+
+pub type DeleteBufferResponse = BufferDto;
+
+// ---------- Clipboard Extended DTOs (`crates/mynote-cli/src/daemon_clip.rs`) ----------
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ClipDeleteScope {
+    Local,
+    Cloud,
+    All,
+}
+
+impl ClipDeleteScope {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Local => "local",
+            Self::Cloud => "cloud",
+            Self::All => "all",
+        }
+    }
+}
+
+impl FromStr for ClipDeleteScope {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim() {
+            "local" => Ok(Self::Local),
+            "cloud" => Ok(Self::Cloud),
+            "all" => Ok(Self::All),
+            other => Err(format!("invalid clip scope '{other}'; expected local, cloud, or all")),
+        }
+    }
+}
+
+/// Blob descriptor matching `mynote_core::clip::ClipBlobMetaV1` and `/v1/local/clip/*` metadata.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClipBlobMeta {
+    pub byte_size: u64,
+    #[serde(default)]
+    pub sha256_hex: String,
+    #[serde(default)]
+    pub width: Option<u32>,
+    #[serde(default)]
+    pub height: Option<u32>,
+    #[serde(default)]
+    pub thumb_mime: Option<String>,
+    #[serde(default)]
+    pub thumb_b64: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct ClipPruneRequest {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scope: Option<ClipDeleteScope>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub before_days: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub before_ms: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub keep_latest: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    #[serde(default)]
+    pub dry_run: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClipPruneLocalResultDto {
+    #[serde(default)]
+    pub dry_run: bool,
+    #[serde(default)]
+    pub matched_count: usize,
+    #[serde(default)]
+    pub deleted_count: usize,
+    #[serde(default)]
+    pub freed_bytes: u64,
+    #[serde(default)]
+    pub deleted_ids: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClipPruneCloudResultDto {
+    #[serde(default)]
+    pub dry_run: bool,
+    #[serde(default)]
+    pub matched_count: usize,
+    #[serde(default)]
+    pub deleted_count: usize,
+    #[serde(default)]
+    pub freed_bytes: u64,
+    #[serde(default)]
+    pub quota: Option<CloudClipQuotaDto>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClipPruneResponse {
+    #[serde(default)]
+    pub dry_run: bool,
+    #[serde(default)]
+    pub scope: String,
+    #[serde(default)]
+    pub matched_count: usize,
+    #[serde(default)]
+    pub deleted_count: usize,
+    #[serde(default)]
+    pub freed_bytes: u64,
+    #[serde(default)]
+    pub local: Option<ClipPruneLocalResultDto>,
+    #[serde(default)]
+    pub cloud: Option<ClipPruneCloudResultDto>,
+    #[serde(default)]
+    pub cloud_quota: Option<CloudClipQuotaDto>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClipClearResponse {
+    #[serde(default)]
+    pub scope: String,
+    #[serde(default)]
+    pub deleted_count: usize,
+    #[serde(default)]
+    pub local_deleted: usize,
+    #[serde(default)]
+    pub cloud_deleted: usize,
+    #[serde(default)]
+    pub freed_bytes: u64,
+    #[serde(default)]
+    pub cloud_quota: Option<CloudClipQuotaDto>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClipDeleteResponse {
+    #[serde(default)]
+    pub deleted_count: usize,
+}
+
+// ---------- Plugins Options & Uninstall DTOs (`crates/mynote-cli/src/daemon_plugins.rs`) ----------
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct PluginOptionsResponse {
+    pub plugin_id: String,
+    #[serde(default)]
+    pub schema: Vec<mynote_core::plugin::PluginOptionDef>,
+    #[serde(default)]
+    pub values: BTreeMap<String, serde_json::Value>,
+    #[serde(default)]
+    pub effective_values: BTreeMap<String, serde_json::Value>,
+    #[serde(default)]
+    pub configured_secrets: Vec<String>,
+}
+
+/// Redacted secret option input entry matching `PutPluginOptionsBody::secrets` (`BTreeMap<String, String>`).
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginConfigSecretInput {
+    pub key: String,
+    pub value: String,
+}
+
+impl fmt::Debug for PluginConfigSecretInput {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PluginConfigSecretInput")
+            .field("key", &self.key)
+            .field("value", &"[REDACTED]")
+            .finish()
+    }
+}
+
+impl Drop for PluginConfigSecretInput {
+    fn drop(&mut self) {
+        self.value.zeroize();
+    }
+}
+
+impl PutPluginOptionsRequest {
+    pub fn insert_secret(&mut self, secret: PluginConfigSecretInput) {
+        self.secrets.insert(secret.key.clone(), secret.value.clone());
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginUninstallResponse {
+    pub plugin_id: String,
+    #[serde(default)]
+    pub removed_dir: String,
+    #[serde(default)]
+    pub purged_config: bool,
+}
+
+// ---------- Devices & Space DTOs (`crates/mynote-cli/src/daemon_devices.rs`) ----------
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeviceInfoDto {
+    pub device_id: String,
+    #[serde(default)]
+    pub device_name: String,
+    #[serde(default)]
+    pub scope: String,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub online: bool,
+    #[serde(default)]
+    pub is_current: bool,
+    #[serde(default)]
+    pub pending_ticket_expires_at_ms: Option<i64>,
+    #[serde(default)]
+    pub last_pulled_seq: i64,
+    #[serde(default)]
+    pub last_seen_at_ms: Option<i64>,
+    #[serde(default)]
+    pub created_at_ms: i64,
+    #[serde(default)]
+    pub claimed_at_ms: Option<i64>,
+    #[serde(default)]
+    pub revoked_at_ms: Option<i64>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpaceQuotaDto {
+    #[serde(default)]
+    pub active_devices: usize,
+    #[serde(default)]
+    pub max_devices: Option<usize>,
+    #[serde(default)]
+    pub ops_bytes_used: u64,
+    #[serde(default)]
+    pub ops_bytes_limit: Option<u64>,
+    #[serde(default)]
+    pub clip_bytes_used: u64,
+    #[serde(default)]
+    pub clip_bytes_limit: Option<u64>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DevicesListResponse {
+    #[serde(default)]
+    pub current_device_id: String,
+    #[serde(default)]
+    pub space_id: String,
+    #[serde(default)]
+    pub space_locator: Option<String>,
+    #[serde(default)]
+    pub has_owner_pk: bool,
+    #[serde(default)]
+    pub sync_url: Option<String>,
+    #[serde(default)]
+    pub sync_state: String,
+    #[serde(default)]
+    pub unclaimed_fresh: bool,
+    #[serde(default)]
+    pub platform: Option<String>,
+    #[serde(default)]
+    pub latest_client_version: Option<String>,
+    #[serde(default)]
+    pub min_client_version: Option<String>,
+    #[serde(default)]
+    pub update_available: bool,
+    #[serde(default)]
+    pub upgrade_required: bool,
+    #[serde(default)]
+    pub devices: Vec<DeviceInfoDto>,
+    #[serde(default)]
+    pub space_quota: Option<SpaceQuotaDto>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpaceCreateResponse {
+    pub space_id: String,
+    pub space_locator: String,
+    pub device_id: String,
+    pub scope: String,
+    pub epoch: String,
+    pub sync_url: String,
+    #[serde(default)]
+    pub space_quota: Option<SpaceQuotaDto>,
+    #[serde(default)]
+    pub recovery_words: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpaceClaimResponse {
+    pub device_id: String,
+    pub scope: String,
+    pub space_id: String,
+    #[serde(default)]
+    pub space_locator: Option<String>,
+    pub sync_url: String,
+    #[serde(default)]
+    pub smk_generations: usize,
+    #[serde(default)]
+    pub backup_file: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpaceRecoverResponse {
+    pub space_id: String,
+    pub space_locator: String,
+    pub device_id: String,
+    pub scope: String,
+    pub epoch: String,
+    pub sync_url: String,
+    #[serde(default)]
+    pub unsealed_generations: usize,
+    #[serde(default)]
+    pub backup_file: Option<String>,
+}
+
+// ---------- History Purge, Sync Now & Rekey Blocked Ops (`crates/mynote-cli/src/daemon.rs`) ----------
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct PurgeHistoryRequest {
+    pub confirm_nonce: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expected_heads: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tier2: Option<Tier2RekeyPayload>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WriteReceiptDto {
+    pub block_id: String,
+    pub op_id: String,
+    #[serde(default)]
+    pub head_op_ids: Vec<String>,
+    pub buffer_id: String,
+    #[serde(default)]
+    pub idempotent_replay: Option<bool>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PurgeHistoryResponse {
+    pub block: BlockDto,
+    pub receipt: WriteReceiptDto,
+    #[serde(default)]
+    pub scheduled_old_key_ids: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeySelfCheckDto {
+    #[serde(default)]
+    pub ok: bool,
+    #[serde(default)]
+    pub last_run_ms: i64,
+    #[serde(default)]
+    pub blocks_missing_key: usize,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncNowResponse {
+    #[serde(default)]
+    pub sync_state: String,
+    #[serde(default)]
+    pub epoch: Option<String>,
+    #[serde(default)]
+    pub last_seq: i64,
+    #[serde(default)]
+    pub pending_ops: usize,
+    #[serde(default)]
+    pub blocked_ops: usize,
+    #[serde(default)]
+    pub clock_skew_ms: i64,
+    #[serde(default)]
+    pub key_self_check: KeySelfCheckDto,
+    #[serde(default)]
+    pub trash: TrashSummaryDto,
+    #[serde(default)]
+    pub recovery_drill_due: bool,
+    #[serde(default)]
+    pub last_recovery_drill_ms: Option<i64>,
+    #[serde(default)]
+    pub last_local_backup_ms: Option<i64>,
+    #[serde(default)]
+    pub latest_client_version: Option<String>,
+    #[serde(default)]
+    pub min_client_version: Option<String>,
+    #[serde(default)]
+    pub update_available: bool,
+    #[serde(default)]
+    pub upgrade_required: bool,
+}
+
+pub type RekeyBlockedOpRequest = Tier2RekeyPayload;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn secret_input_redacts_debug_and_parses_real_payloads() {
+        let secret = PluginConfigSecretInput {
+            key: "api_token".to_string(),
+            value: "sk-live-canary-999".to_string(),
+        };
+        let dbg = format!("{secret:?}");
+        assert!(!dbg.contains("sk-live-canary-999"));
+        assert!(dbg.contains("[REDACTED]"));
+
+        let mut req = PutPluginOptionsRequest::default();
+        req.insert_secret(secret);
+        assert_eq!(
+            req.secrets.get("api_token").map(String::as_str),
+            Some("sk-live-canary-999")
+        );
+
+        let devices_json = serde_json::json!({
+            "current_device_id": "01JDEV",
+            "space_id": "01JSPACE",
+            "space_locator": "loc-1",
+            "has_owner_pk": true,
+            "sync_url": "https://sync.example",
+            "sync_state": "synced",
+            "unclaimed_fresh": false,
+            "platform": "macos",
+            "latest_client_version": "0.7.2",
+            "min_client_version": "0.7.0",
+            "update_available": false,
+            "upgrade_required": false,
+            "devices": [{
+                "device_id": "01JDEV",
+                "device_name": "MacMini",
+                "scope": "read-write",
+                "status": "active",
+                "online": true,
+                "is_current": true,
+                "pending_ticket_expires_at_ms": null,
+                "last_pulled_seq": 42,
+                "last_seen_at_ms": 1700000000000i64,
+                "created_at_ms": 1700000000000i64,
+                "claimed_at_ms": 1700000000000i64,
+                "revoked_at_ms": null
+            }],
+            "space_quota": {
+                "active_devices": 1,
+                "max_devices": 5,
+                "ops_bytes_used": 1024,
+                "ops_bytes_limit": 1048576,
+                "clip_bytes_used": 256,
+                "clip_bytes_limit": 65536
+            }
+        });
+        let parsed: DevicesListResponse = serde_json::from_value(devices_json).unwrap();
+        assert_eq!(parsed.devices.len(), 1);
+        assert_eq!(parsed.space_quota.unwrap().active_devices, 1);
+
+        let prune_req = ClipPruneRequest {
+            scope: Some(ClipDeleteScope::All),
+            before_days: Some(7),
+            dry_run: true,
+            ..Default::default()
+        };
+        let prune_val = serde_json::to_value(&prune_req).unwrap();
+        assert_eq!(prune_val["scope"], "all");
+        assert_eq!(prune_val["before_days"], 7);
+        assert_eq!(prune_val["dry_run"], true);
+    }
 }

@@ -221,6 +221,9 @@ impl WorkbenchView {
                 let weak_view = view_entity.downgrade();
                 app.subscribe(editor_entity, move |editor, event: &InputEvent, app| {
                     if matches!(event, InputEvent::Change) {
+                        if editor.read(app).is_composing() {
+                            return;
+                        }
                         let text_len = editor.read(app).text().len();
                         let eager_copy = text_len <= 64 * 1024;
                         let eager_text = if eager_copy {
@@ -395,6 +398,57 @@ impl WorkbenchView {
                 }
                 true
             }
+            VimCommand::MoveLineStart => {
+                editor.update(cx, |state, cx| {
+                    let text = state.value().to_string();
+                    let (start, _) = current_line_bounds(&text, state.cursor());
+                    state.set_selected_range(start..start, cx);
+                });
+                self.sync_visual_selection(&editor, cx);
+                true
+            }
+            VimCommand::MoveLineEnd => {
+                editor.update(cx, |state, cx| {
+                    let text = state.value().to_string();
+                    let (_, end) = current_line_bounds(&text, state.cursor());
+                    state.set_selected_range(end..end, cx);
+                });
+                self.sync_visual_selection(&editor, cx);
+                true
+            }
+            VimCommand::MoveWordForward => {
+                editor.update(cx, |state, cx| {
+                    let text = state.value().to_string();
+                    let next = next_word_start(&text, state.cursor());
+                    state.set_selected_range(next..next, cx);
+                });
+                self.sync_visual_selection(&editor, cx);
+                true
+            }
+            VimCommand::MoveWordBackward => {
+                editor.update(cx, |state, cx| {
+                    let text = state.value().to_string();
+                    let prev = prev_word_start(&text, state.cursor());
+                    state.set_selected_range(prev..prev, cx);
+                });
+                self.sync_visual_selection(&editor, cx);
+                true
+            }
+            VimCommand::MoveDocStart => {
+                editor.update(cx, |state, cx| {
+                    state.set_selected_range(0..0, cx);
+                });
+                self.sync_visual_selection(&editor, cx);
+                true
+            }
+            VimCommand::MoveDocEnd => {
+                editor.update(cx, |state, cx| {
+                    let len = state.value().len();
+                    state.set_selected_range(len..len, cx);
+                });
+                self.sync_visual_selection(&editor, cx);
+                true
+            }
             VimCommand::EnterInsertBefore => {
                 cx.notify();
                 true
@@ -479,6 +533,29 @@ impl WorkbenchView {
                 cx.notify();
                 true
             }
+            VimCommand::DeleteSelection => {
+                let mut yanked = String::new();
+                editor.update(cx, |state, cx| {
+                    let sel = state.selected_range();
+                    let text = state.value().to_string();
+                    if sel.start != sel.end {
+                        yanked = text[sel.start..sel.end].to_string();
+                        state.replace("", window, cx);
+                    } else {
+                        let cur = state.cursor();
+                        if cur < text.len() {
+                            let next = next_char_boundary(&text, cur);
+                            yanked = text[cur..next].to_string();
+                            state.set_selected_range(cur..next, cx);
+                            state.replace("", window, cx);
+                        }
+                    }
+                });
+                self.vim.yank_register = yanked;
+                self.sync_block_from_editor(focused_id, &editor, cx);
+                cx.notify();
+                true
+            }
             VimCommand::YankLine => {
                 let text = editor.read(cx).value().to_string();
                 let (start, end_incl) =
@@ -486,6 +563,29 @@ impl WorkbenchView {
                 self.vim.yank_register = text[start..end_incl].to_string();
                 self.last_status_note =
                     SharedString::from(format!("已复制当前行 ({} B)", self.vim.yank_register.len()));
+                cx.notify();
+                true
+            }
+            VimCommand::YankSelection => {
+                let mut yanked = String::new();
+                editor.update(cx, |state, cx| {
+                    let sel = state.selected_range();
+                    let text = state.value().to_string();
+                    if sel.start != sel.end {
+                        yanked = text[sel.start..sel.end].to_string();
+                        state.set_selected_range(sel.start..sel.start, cx);
+                    } else {
+                        let cur = state.cursor();
+                        if cur < text.len() {
+                            let next = next_char_boundary(&text, cur);
+                            yanked = text[cur..next].to_string();
+                        }
+                        state.set_selected_range(cur..cur, cx);
+                    }
+                });
+                self.vim.yank_register = yanked;
+                self.last_status_note =
+                    SharedString::from(format!("已复制选区 ({} B)", self.vim.yank_register.len()));
                 cx.notify();
                 true
             }
@@ -889,6 +989,68 @@ fn next_char_boundary(text: &str, byte_idx: usize) -> usize {
         next += 1;
     }
     next
+}
+
+fn is_vim_word_char(ch: char) -> bool {
+    ch.is_alphanumeric() || ch == '_'
+}
+
+fn next_word_start(text: &str, cursor: usize) -> usize {
+    let mut idx = cursor.min(text.len());
+    while !text.is_char_boundary(idx) && idx < text.len() {
+        idx += 1;
+    }
+    let mut chars = text[idx..].char_indices().peekable();
+    let Some(&(_, first)) = chars.peek() else {
+        return text.len();
+    };
+    if !first.is_whitespace() {
+        let first_word = is_vim_word_char(first);
+        while let Some(&(rel, ch)) = chars.peek() {
+            if ch.is_whitespace() || is_vim_word_char(ch) != first_word {
+                idx += rel;
+                break;
+            }
+            chars.next();
+            if chars.peek().is_none() {
+                return text.len();
+            }
+        }
+    }
+    for (rel, ch) in text[idx..].char_indices() {
+        if !ch.is_whitespace() {
+            return idx + rel;
+        }
+    }
+    text.len()
+}
+
+fn prev_word_start(text: &str, cursor: usize) -> usize {
+    let mut idx = cursor.min(text.len());
+    while !text.is_char_boundary(idx) && idx > 0 {
+        idx -= 1;
+    }
+    let mut rev = text[..idx].char_indices().rev().peekable();
+    while let Some(&(_, ch)) = rev.peek() {
+        if ch.is_whitespace() {
+            rev.next();
+        } else {
+            break;
+        }
+    }
+    let Some(&(_, last)) = rev.peek() else {
+        return 0;
+    };
+    let target_word = is_vim_word_char(last);
+    let mut start = 0;
+    while let Some(&(pos, ch)) = rev.peek() {
+        if ch.is_whitespace() || is_vim_word_char(ch) != target_word {
+            break;
+        }
+        start = pos;
+        rev.next();
+    }
+    start
 }
 
 fn current_line_bounds(text: &str, cursor: usize) -> (usize, usize) {
