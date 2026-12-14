@@ -70,6 +70,36 @@ pub fn sha256_hex(input: &str) -> String {
     hex_encode(&h.finalize())
 }
 
+fn format_reqwest_error(err: &reqwest::Error) -> String {
+    let mut parts = vec![err.to_string()];
+    let mut source = std::error::Error::source(err);
+    for _ in 0..4 {
+        let Some(cause) = source else {
+            break;
+        };
+        let msg = cause.to_string();
+        if !msg.is_empty() && !parts.iter().any(|existing| existing == &msg) {
+            parts.push(msg);
+        }
+        source = cause.source();
+    }
+    let mut flags = Vec::new();
+    if err.is_timeout() {
+        flags.push("timeout");
+    }
+    if err.is_connect() {
+        flags.push("connect");
+    }
+    if err.is_redirect() {
+        flags.push("redirect");
+    }
+    if flags.is_empty() {
+        parts.join(": ")
+    } else {
+        format!("{} [{}]", parts.join(": "), flags.join(","))
+    }
+}
+
 fn build_http_client() -> Result<Client, CoreError> {
     let mut default_headers = reqwest::header::HeaderMap::new();
     default_headers.insert(
@@ -1506,13 +1536,37 @@ impl RelayClient {
         limit: u16,
     ) -> Result<(JournalEpoch, Vec<RemoteEnvelopeRow>, String, i64, bool), CoreError> {
         let url = format!("{}/v1/sync/pull?since={since_seq}&limit={limit}", self.base_url);
-        let res = self.add_headers(self.http.get(url)).send().await.map_err(|e| {
-            CoreError::new(
-                ErrorCode::SyncOffline,
-                format!("pull failed: {e}"),
-                "Retry online",
-            )
-        })?;
+        let mut last_err: Option<reqwest::Error> = None;
+        let mut response: Option<reqwest::Response> = None;
+        for attempt in 0..2 {
+            match self.add_headers(self.http.get(&url)).send().await {
+                Ok(res) => {
+                    response = Some(res);
+                    break;
+                }
+                Err(e) => {
+                    let retryable_transport =
+                        attempt == 0 && (e.is_timeout() || e.is_connect() || e.is_request() || e.is_body());
+                    last_err = Some(e);
+                    if retryable_transport {
+                        tokio::time::sleep(Duration::from_millis(500)).await;
+                        continue;
+                    }
+                    break;
+                }
+            }
+        }
+        let res = match response {
+            Some(res) => res,
+            None => {
+                let err = last_err.expect("missing reqwest error after failed pull");
+                return Err(CoreError::new(
+                    ErrorCode::SyncOffline,
+                    format!("pull failed: {}", format_reqwest_error(&err)),
+                    "Retry online",
+                ));
+            }
+        };
         let val = self.parse_response_json(res).await?;
         let epoch = JournalEpoch::parse(val["epoch"].as_str().unwrap_or_default())?;
         let keys_digest = val["keys_digest"].as_str().unwrap_or_default().to_string();
@@ -3294,4 +3348,95 @@ fn build_ws_url(sync_url: &str) -> Result<String, CoreError> {
     let _ = u.set_scheme(&ws_scheme);
     u.set_path("/v1/sync/ws");
     Ok(u.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    #[tokio::test]
+    async fn http_pull_retries_once_on_transient_transport_drop() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let accepts = Arc::new(AtomicUsize::new(0));
+        let accepts_srv = Arc::clone(&accepts);
+
+        let epoch = JournalEpoch::from_random_bytes([7u8; 16]).to_string();
+        let body = serde_json::json!({
+            "ok": true,
+            "epoch": epoch,
+            "keys_digest": "",
+            "head_seq": 0,
+            "has_more": false,
+            "ops": []
+        })
+        .to_string();
+        let http_resp = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+
+        let srv = tokio::spawn(async move {
+            for idx in 0..2 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                accepts_srv.fetch_add(1, Ordering::SeqCst);
+                if idx == 0 {
+                    // Drop the first connection immediately without writing HTTP response.
+                    drop(socket);
+                } else {
+                    let mut buf = [0u8; 1024];
+                    let _ = socket.read(&mut buf).await;
+                    socket.write_all(http_resp.as_bytes()).await.unwrap();
+                    let _ = socket.shutdown().await;
+                }
+            }
+        });
+
+        let client = RelayClient::new(&format!("http://{addr}"), Some("dev_tok".to_string())).unwrap();
+        let (got_epoch, ops, _, head_seq, has_more) = client.pull_page_for_daemon(0, 500).await.unwrap();
+        assert_eq!(got_epoch.to_string(), epoch);
+        assert!(ops.is_empty());
+        assert_eq!(head_seq, 0);
+        assert!(!has_more);
+        assert_eq!(accepts.load(Ordering::SeqCst), 2);
+        srv.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn http_pull_surfaces_reqwest_source_chain_on_persistent_drop() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let accepts = Arc::new(AtomicUsize::new(0));
+        let accepts_srv = Arc::clone(&accepts);
+
+        let srv = tokio::spawn(async move {
+            for _ in 0..2 {
+                let (socket, _) = listener.accept().await.unwrap();
+                accepts_srv.fetch_add(1, Ordering::SeqCst);
+                drop(socket);
+            }
+        });
+
+        let client = RelayClient::new(&format!("http://{addr}"), Some("dev_tok".to_string())).unwrap();
+        let err = client.pull_page_for_daemon(0, 500).await.unwrap_err();
+        assert_eq!(err.code(), ErrorCode::SyncOffline);
+        assert!(
+            err.message().contains("pull failed: error sending request for url"),
+            "unexpected error message: {}",
+            err.message()
+        );
+        let after_url = err.message().split("): ").nth(1).unwrap_or("");
+        assert!(
+            !after_url.is_empty(),
+            "expected reqwest source() chain after URL in: {}",
+            err.message()
+        );
+        assert_eq!(accepts.load(Ordering::SeqCst), 2);
+        srv.await.unwrap();
+    }
 }
