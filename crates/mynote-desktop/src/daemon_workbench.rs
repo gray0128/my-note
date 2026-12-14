@@ -94,6 +94,11 @@ const LARGE_BLOCK_BYTES: usize = 65_536;
 /// prose blocks produces 0.0px horizontal and vertical shift.
 const BLOCK_BODY_PX: f32 = 16.0;
 const BLOCK_BODY_PY: f32 = 8.0;
+/// Outer vertical chrome around `row_inner`'s padding-box:
+/// outer wrapper `py(4.0)` = 8.0px + `row_inner` `border_1()` = 2.0px.
+const CARD_OUTER_CHROME_Y: f32 = 10.0;
+/// Sanity ceiling for measured card heights (well above any 65,536-char preview).
+const MAX_MEASURED_CARD_HEIGHT: f32 = 200_000.0;
 /// Focused block header bar horizontal padding: paired with `Button::xsmall()`'s
 /// `px_1()` (`3.5px` at `rem_size = 14px`), the language label sits at exact `16.0px`.
 const BLOCK_HEADER_PX: f32 = 12.5;
@@ -106,6 +111,8 @@ thread_local! {
     static TEST_CARD_BOUNDS: std::cell::RefCell<HashMap<String, Bounds<Pixels>>> =
         std::cell::RefCell::new(HashMap::new());
     static TEST_BODY_CONTENT_BOUNDS: std::cell::RefCell<HashMap<String, Bounds<Pixels>>> =
+        std::cell::RefCell::new(HashMap::new());
+    static TEST_FLOW_BOUNDS: std::cell::RefCell<HashMap<String, Bounds<Pixels>>> =
         std::cell::RefCell::new(HashMap::new());
 }
 
@@ -165,6 +172,94 @@ fn attach_test_card_probe(
     _key: &str,
 ) -> gpui_kit::Stateful<gpui_kit::Div> {
     el
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct CardLayoutKey {
+    draft_rev: u64,
+    draft_len: usize,
+    lang_hash: u64,
+    view_mode_tag: u8,
+    is_focused: bool,
+    show_header_bar: bool,
+    has_status_strip: bool,
+    is_sealed_locked: bool,
+    conflict_fp: u64,
+    plugin_fp: u64,
+    layout_width_px: u32,
+    rem_size_x10: u32,
+    is_dark: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct MeasuredCardHeight {
+    key: CardLayoutKey,
+    height_px: f32,
+}
+
+#[derive(Default)]
+struct LiveCardMeasure {
+    conflict_h: f32,
+    plugin_h: f32,
+    preview_body_h: f32,
+}
+
+fn fnv1a_lower(s: &str) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    for b in s.trim().bytes() {
+        hash ^= u64::from(b.to_ascii_lowercase());
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    hash
+}
+
+fn conflict_fingerprint(conflict: &Option<ConflictState>) -> u64 {
+    match conflict {
+        None => 0,
+        Some(ConflictState::SingleLeafStale { remote_content, .. }) => {
+            1u64.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ (remote_content.len() as u64)
+        }
+        Some(ConflictState::MultiLeafFork { versions, .. }) => {
+            2u64.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ (versions.len() as u64)
+        }
+        Some(ConflictState::RemoteDeleted) => 3u64.wrapping_mul(0x9e37_79b9_7f4a_7c15),
+    }
+}
+
+fn queue_measured_card_height(
+    block_id: &str,
+    key: CardLayoutKey,
+    allocated_h: f32,
+    measured_h: f32,
+    pending: &Rc<std::cell::RefCell<HashMap<String, MeasuredCardHeight>>>,
+    notify_queued: &Rc<std::cell::Cell<bool>>,
+    weak_self: &gpui_kit::WeakEntity<DaemonWorkbenchView>,
+    window: &mut Window,
+) {
+    if !measured_h.is_finite() || measured_h <= 0.0 {
+        return;
+    }
+    let next_h = measured_h.ceil().min(MAX_MEASURED_CARD_HEIGHT);
+    if (next_h - allocated_h).abs() < 1.0 {
+        return;
+    }
+    pending.borrow_mut().insert(
+        block_id.to_string(),
+        MeasuredCardHeight {
+            key,
+            height_px: next_h,
+        },
+    );
+    if !notify_queued.replace(true) {
+        let weak = weak_self.clone();
+        let queued_flag = notify_queued.clone();
+        window.on_next_frame(move |_, cx| {
+            queued_flag.set(false);
+            let _ = weak.update(cx, |this, cx| {
+                this.flush_pending_measured_heights(cx);
+            });
+        });
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -326,6 +421,12 @@ pub struct DaemonWorkbenchView {
     mermaid_cache: MermaidTextureCache,
     security_audit: MarkdownSecurityAudit,
     last_viewport_width: f32,
+    last_rem_size_x10: u32,
+    measured_card_heights: Rc<std::cell::RefCell<HashMap<String, MeasuredCardHeight>>>,
+    pending_measured_updates: Rc<std::cell::RefCell<HashMap<String, MeasuredCardHeight>>>,
+    measured_height_notify_queued: Rc<std::cell::Cell<bool>>,
+    plugin_output_revs: HashMap<String, u64>,
+    next_plugin_output_rev: u64,
     autostart_daemon: bool,
     fresh_onboarding: bool,
 
@@ -707,6 +808,12 @@ impl DaemonWorkbenchView {
             mermaid_cache: MermaidTextureCache::new(),
             security_audit: MarkdownSecurityAudit::new(),
             last_viewport_width: 1180.0,
+            last_rem_size_x10: 140,
+            measured_card_heights: Rc::new(std::cell::RefCell::new(HashMap::new())),
+            pending_measured_updates: Rc::new(std::cell::RefCell::new(HashMap::new())),
+            measured_height_notify_queued: Rc::new(std::cell::Cell::new(false)),
+            plugin_output_revs: HashMap::new(),
+            next_plugin_output_rev: 1,
             autostart_daemon,
             fresh_onboarding: false,
             prefs,
@@ -1251,6 +1358,7 @@ impl DaemonWorkbenchView {
             }
             self.pending_debounces.remove(bid);
             self.tier1_plugin_outputs.remove(bid);
+            self.bump_plugin_output_rev(bid);
             self.last_draft_lens.remove(bid);
         }
 
@@ -1271,6 +1379,8 @@ impl DaemonWorkbenchView {
             pt.zeroize();
         }
         self.search_hits.clear();
+        self.measured_card_heights.borrow_mut().clear();
+        self.pending_measured_updates.borrow_mut().clear();
         self.find_bar.scrub_on_vault_lock();
         self.find_input
             .update(cx, |state, cx| state.set_value("", window, cx));
@@ -1459,6 +1569,7 @@ impl DaemonWorkbenchView {
             outcome.final_memory_bytes,
         );
         if accepted {
+            self.bump_plugin_output_rev(&block_id);
             cx.notify();
         }
         accepted
@@ -1789,6 +1900,8 @@ impl DaemonWorkbenchView {
                     .sync
                     .apply_buffer_blocks(conn_gen, &buffer_id, req_seq, blocks)
                 {
+                    self.measured_card_heights.borrow_mut().clear();
+                    self.pending_measured_updates.borrow_mut().clear();
                     if self.pending_scroll_reset_buffer_id.as_deref() == Some(buffer_id.as_str()) {
                         self.pending_scroll_reset_buffer_id = None;
                         self.scroll_handle.set_offset(point(px(0.0), px(0.0)));
@@ -1890,6 +2003,9 @@ impl DaemonWorkbenchView {
                 }
                 self.overflow_anchor_bounds.borrow_mut().remove(&block_id);
                 self.view_modes.remove(&block_id);
+                self.measured_card_heights.borrow_mut().remove(&block_id);
+                self.pending_measured_updates.borrow_mut().remove(&block_id);
+                self.plugin_output_revs.remove(&block_id);
                 let fx = self.sync.on_ws_frame(
                     self.sync.generation(),
                     crate::protocol::LocalWsFrame::BlocksChanged {
@@ -1991,6 +2107,7 @@ impl DaemonWorkbenchView {
                 plugin_id,
                 result,
             } => {
+                self.bump_plugin_output_rev(&block_id);
                 self.tier1_plugin_outputs
                     .insert(block_id, (plugin_id, result));
             }
@@ -2284,6 +2401,19 @@ impl DaemonWorkbenchView {
             BgEvent::WsFrame { conn_gen, frame } => {
                 let should_reload_clip = self.active_drawer == ActiveDrawer::Clipboard
                     && matches!(frame, crate::protocol::LocalWsFrame::ClipChanged { .. });
+                if conn_gen == self.sync.generation() {
+                    if let crate::protocol::LocalWsFrame::BlocksChanged { deleted_ids, .. } = &frame {
+                        if !deleted_ids.is_empty() {
+                            let mut measured = self.measured_card_heights.borrow_mut();
+                            let mut pending = self.pending_measured_updates.borrow_mut();
+                            for id in deleted_ids {
+                                measured.remove(id);
+                                pending.remove(id);
+                                self.plugin_output_revs.remove(id);
+                            }
+                        }
+                    }
+                }
                 let fx = self.sync.on_ws_frame(conn_gen, frame);
                 self.refresh_pending_offline_grace(false);
                 self.apply_sync_effects(fx, window, cx);
@@ -2507,6 +2637,8 @@ impl DaemonWorkbenchView {
         self.overflow_menu_block_id = None;
         self.sidebar_menu_buffer_id = None;
         self.overflow_anchor_bounds.borrow_mut().clear();
+        self.measured_card_heights.borrow_mut().clear();
+        self.pending_measured_updates.borrow_mut().clear();
         self.pending_scroll_reset_buffer_id = Some(buffer_id.clone());
         self.scroll_handle.set_offset(point(px(0.0), px(0.0)));
         self.bridge.send(BgCommand::LoadBuffer {
@@ -4537,7 +4669,7 @@ impl DaemonWorkbenchView {
                     || self.tier1_plugin_outputs.contains_key(&block_id));
 
             let pane_w = self.compute_center_pane_width(self.last_viewport_width);
-            let height_px = estimate_daemon_block_height(
+            let (layout_key, height_px) = self.resolve_card_height(
                 &entry,
                 view_mode,
                 pane_w,
@@ -4545,6 +4677,7 @@ impl DaemonWorkbenchView {
                 is_focused,
                 show_header_bar,
                 has_plugin_out,
+                pal.is_dark,
             );
 
             // Quiet status badge (rendered only for non-nominal/locked states, never tied to hover).
@@ -4978,54 +5111,98 @@ impl DaemonWorkbenchView {
                 && !entry.confirmed.lang.trim().eq_ignore_ascii_case("mermaid");
             let code_surface_bg = if pal.is_dark { pal.bg_card } else { pal.bg_inset };
 
+            let live_editor = self
+                .editor_pool
+                .get(lid)
+                .cloned()
+                .filter(|ed| is_focused || ed.read(cx).is_composing());
+            let has_live_editor = live_editor.is_some() && view_mode != BlockViewMode::Preview;
+            let live_measure = has_live_editor.then(|| Rc::new(std::cell::RefCell::new(LiveCardMeasure::default())));
+
             let body = if view_mode == BlockViewMode::Preview {
-                self.render_block_preview(lid.0, &entry, is_focused, &pal, cx)
+                self.render_block_preview(lid.0, &entry, is_focused, true, None, &pal, cx)
             } else if view_mode == BlockViewMode::Split {
+                let natural_height = !has_live_editor;
                 let editor_pane = self.render_block_editor_or_lightweight(
                     lid,
                     &entry,
                     show_header_bar,
+                    natural_height,
                     &pal,
                     cx,
                 );
-                let preview_pane = self.render_block_preview(lid.0, &entry, is_focused, &pal, cx);
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .flex()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .min_h_0()
-                            .h_full()
-                            .flex()
-                            .flex_col()
-                            .child(editor_pane),
-                    )
-                    .child(attach_test_card_probe(
-                        div()
-                            .id(("d-split-div", lid.0))
-                            .relative()
-                            .w(px(1.0))
-                            .h_full()
-                            .bg(pal.border_subtle),
-                        &format!("{block_id}:split-div"),
-                    ))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .min_h_0()
-                            .h_full()
-                            .flex()
-                            .flex_col()
-                            .child(preview_pane),
-                    )
-                    .into_any_element()
+                let preview_pane = self.render_block_preview(
+                    lid.0,
+                    &entry,
+                    is_focused,
+                    natural_height,
+                    live_measure.clone(),
+                    &pal,
+                    cx,
+                );
+                if natural_height {
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .flex()
+                        .items_stretch()
+                        .child(div().flex_1().min_w_0().child(editor_pane))
+                        .child(attach_test_card_probe(
+                            div()
+                                .id(("d-split-div", lid.0))
+                                .relative()
+                                .w(px(1.0))
+                                .bg(pal.border_subtle),
+                            &format!("{block_id}:split-div"),
+                        ))
+                        .child(div().flex_1().min_w_0().child(preview_pane))
+                        .into_any_element()
+                } else {
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .flex()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .min_h_0()
+                                .h_full()
+                                .flex()
+                                .flex_col()
+                                .child(editor_pane),
+                        )
+                        .child(attach_test_card_probe(
+                            div()
+                                .id(("d-split-div", lid.0))
+                                .relative()
+                                .w(px(1.0))
+                                .h_full()
+                                .bg(pal.border_subtle),
+                            &format!("{block_id}:split-div"),
+                        ))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .min_h_0()
+                                .h_full()
+                                .flex()
+                                .flex_col()
+                                .child(preview_pane),
+                        )
+                        .into_any_element()
+                }
             } else {
-                self.render_block_editor_or_lightweight(lid, &entry, show_header_bar, &pal, cx)
+                self.render_block_editor_or_lightweight(
+                    lid,
+                    &entry,
+                    show_header_bar,
+                    !has_live_editor,
+                    &pal,
+                    cx,
+                )
             };
 
             let show_find_bar = is_find_current || is_find_hit;
@@ -5041,8 +5218,7 @@ impl DaemonWorkbenchView {
                 .w_full()
                 .max_w(px(780.0))
                 .h_full()
-                .flex()
-                .flex_col()
+                .when(has_live_editor, |el| el.flex().flex_col())
                 .overflow_hidden()
                 .rounded(px(8.0))
                 .bg(if entry.is_locked() {
@@ -5079,35 +5255,208 @@ impl DaemonWorkbenchView {
                     )
                 });
 
-            if let Some(hdr) = block_header_bar {
-                row_inner = row_inner.child(hdr);
-            }
-            if let Some(st) = status_strip {
-                row_inner = row_inner.child(st);
-            }
-            if let Some(bar) = conflict_bar {
-                row_inner = row_inner.child(bar);
-            }
-            row_inner = row_inner.child(body);
+            if has_live_editor {
+                let acc = live_measure.expect("live_measure exists when has_live_editor");
+                if let Some(hdr) = block_header_bar {
+                    row_inner = row_inner.child(hdr);
+                }
+                if let Some(st) = status_strip {
+                    row_inner = row_inner.child(st);
+                }
+                if let Some(bar) = conflict_bar {
+                    let acc_c = acc.clone();
+                    row_inner = row_inner.child(
+                        div()
+                            .relative()
+                            .w_full()
+                            .flex_shrink_0()
+                            .child(bar)
+                            .child(
+                                canvas(
+                                    move |bounds, _, _| {
+                                        acc_c.borrow_mut().conflict_h = f32::from(bounds.size.height);
+                                    },
+                                    |_, _, _, _| {},
+                                )
+                                .absolute()
+                                .inset_0(),
+                            ),
+                    );
+                }
+                row_inner = row_inner.child(body);
 
-            // Render declarative plugin output (Tier 2 sandboxed or Tier 1)
-            if let Some((pid, result)) = active_plugin_out {
-                let callbacks = self.build_plugin_output_callbacks(&block_id, &pid, cx);
-                row_inner = row_inner.child(
-                    div().px(px(BLOCK_BODY_PX)).pb_3().flex_shrink_0().child(
-                        render_declarative_plugin_result_interactive(
-                            lid.0,
-                            &pid,
-                            &result,
-                            self.mermaid_cache.clone(),
-                            self.security_audit.clone(),
-                            callbacks,
+                if let Some((pid, result)) = active_plugin_out {
+                    let callbacks = self.build_plugin_output_callbacks(&block_id, &pid, cx);
+                    let acc_p = acc.clone();
+                    row_inner = row_inner.child(
+                        div()
+                            .relative()
+                            .px(px(BLOCK_BODY_PX))
+                            .pb_3()
+                            .flex_shrink_0()
+                            .child(render_declarative_plugin_result_interactive(
+                                lid.0,
+                                &pid,
+                                &result,
+                                self.mermaid_cache.clone(),
+                                self.security_audit.clone(),
+                                callbacks,
+                            ))
+                            .child(
+                                canvas(
+                                    move |bounds, _, _| {
+                                        acc_p.borrow_mut().plugin_h = f32::from(bounds.size.height);
+                                    },
+                                    |_, _, _, _| {},
+                                )
+                                .absolute()
+                                .inset_0(),
+                            ),
+                    );
+                }
+
+                row_inner = attach_test_card_probe(row_inner, &block_id);
+                if let Some(ed_entity) = live_editor {
+                    let m_bid = block_id.clone();
+                    let m_pending = self.pending_measured_updates.clone();
+                    let m_queued = self.measured_height_notify_queued.clone();
+                    let m_weak = cx.entity().downgrade();
+                    let fixed_top = (if show_header_bar { 32.0 } else { 0.0 })
+                        + (if layout_key.has_status_strip { 22.0 } else { 0.0 });
+                    let min_card_h = if show_header_bar { 82.0 } else { 48.0 };
+                    row_inner = row_inner.child(
+                        canvas(
+                            move |_, window, cx| {
+                                let ed_content_h = ed_entity.read(cx).content_height_f64() as f32;
+                                let ed_body_h = if ed_content_h.is_finite() && ed_content_h > 0.0 {
+                                    ed_content_h + 2.0 * BLOCK_BODY_PY
+                                } else {
+                                    0.0
+                                };
+                                let m = acc.borrow();
+                                let body_h = ed_body_h.max(m.preview_body_h);
+                                if body_h <= 0.0 {
+                                    return;
+                                }
+                                let measured_total = (CARD_OUTER_CHROME_Y
+                                    + fixed_top
+                                    + m.conflict_h
+                                    + body_h
+                                    + m.plugin_h)
+                                    .ceil()
+                                    .max(min_card_h);
+                                queue_measured_card_height(
+                                    &m_bid,
+                                    layout_key,
+                                    height_px,
+                                    measured_total,
+                                    &m_pending,
+                                    &m_queued,
+                                    &m_weak,
+                                    window,
+                                );
+                            },
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .inset_0(),
+                    );
+                }
+            } else {
+                let mut card_flow = div().relative().w_full().min_w_0().flex().flex_col();
+                if let Some(hdr) = block_header_bar {
+                    card_flow = card_flow.child(hdr);
+                }
+                if let Some(st) = status_strip {
+                    card_flow = card_flow.child(st);
+                }
+                if let Some(bar) = conflict_bar {
+                    card_flow = card_flow.child(bar);
+                }
+                card_flow = card_flow.child(body);
+                if let Some((pid, result)) = active_plugin_out {
+                    let callbacks = self.build_plugin_output_callbacks(&block_id, &pid, cx);
+                    card_flow = card_flow.child(
+                        div().px(px(BLOCK_BODY_PX)).pb_3().flex_shrink_0().child(
+                            render_declarative_plugin_result_interactive(
+                                lid.0,
+                                &pid,
+                                &result,
+                                self.mermaid_cache.clone(),
+                                self.security_audit.clone(),
+                                callbacks,
+                            ),
                         ),
-                    ),
-                );
-            }
+                    );
+                }
 
-            row_inner = attach_test_card_probe(row_inner, &block_id);
+                let lang_lower_for_measure = entry.confirmed.lang.trim().to_ascii_lowercase();
+                let is_code_for_measure = is_code_language(&lang_lower_for_measure);
+                let is_md_or_mermaid = matches!(
+                    lang_lower_for_measure.as_str(),
+                    "markdown" | "md" | "mermaid"
+                );
+                let is_empty_for_measure = entry.draft_text.trim().is_empty();
+                let uses_text_view = !is_empty_for_measure
+                    && (view_mode != BlockViewMode::Source
+                        || is_md_or_mermaid
+                        || is_code_for_measure);
+                let is_async_text_view = uses_text_view && entry.draft_text.len() > 3800;
+                let fixed_chrome_h = (if show_header_bar { 32.0 } else { 0.0 })
+                    + (if layout_key.has_status_strip { 22.0 } else { 0.0 })
+                    + (if is_unfocused_code_card && !show_header_bar {
+                        28.0
+                    } else {
+                        0.0
+                    });
+                let min_card_h = if is_code_for_measure {
+                    if show_header_bar { 82.0 } else { 56.0 }
+                } else if show_header_bar {
+                    82.0
+                } else {
+                    48.0
+                };
+                let m_bid = block_id.clone();
+                let m_pending = self.pending_measured_updates.clone();
+                let m_queued = self.measured_height_notify_queued.clone();
+                let m_weak = cx.entity().downgrade();
+                card_flow = card_flow.child(
+                    canvas(
+                        move |bounds, window, _| {
+                            #[cfg(test)]
+                            TEST_FLOW_BOUNDS.with(|m| {
+                                m.borrow_mut().insert(m_bid.clone(), bounds);
+                            });
+                            let flow_w = f32::from(bounds.size.width);
+                            let flow_h = f32::from(bounds.size.height);
+                            if flow_w <= 1.0 || flow_h <= 0.0 || !flow_h.is_finite() {
+                                return;
+                            }
+                            if is_async_text_view && flow_h < fixed_chrome_h + 20.0 {
+                                return;
+                            }
+                            let measured_total =
+                                (flow_h + CARD_OUTER_CHROME_Y).ceil().max(min_card_h);
+                            queue_measured_card_height(
+                                &m_bid,
+                                layout_key,
+                                height_px,
+                                measured_total,
+                                &m_pending,
+                                &m_queued,
+                                &m_weak,
+                                window,
+                            );
+                        },
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .inset_0(),
+                );
+
+                row_inner = row_inner.child(card_flow);
+                row_inner = attach_test_card_probe(row_inner, &block_id);
+            }
 
             out.push(
                 div()
@@ -5186,6 +5535,7 @@ impl DaemonWorkbenchView {
         lid: BlockId,
         entry: &BlockSyncEntry,
         has_header_bar: bool,
+        natural_height: bool,
         pal: &EditorialPalette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -5252,12 +5602,11 @@ impl DaemonWorkbenchView {
                 attach_test_content_probe(
                     div()
                         .id(("d-light", lid.0))
-                        .flex_1()
-                        .min_h_0()
+                        .when(!natural_height, |el| el.flex_1().min_h_0().overflow_hidden())
                         .w_full()
+                        .min_w_0()
                         .px(px(BLOCK_BODY_PX))
                         .py(px(BLOCK_BODY_PY))
-                        .overflow_hidden()
                         .cursor_text()
                         .text_base()
                         .line_height(relative(1.6))
@@ -5294,12 +5643,11 @@ impl DaemonWorkbenchView {
                 attach_test_content_probe(
                     div()
                         .id(("d-light", lid.0))
-                        .flex_1()
-                        .min_h_0()
+                        .when(!natural_height, |el| el.flex_1().min_h_0().overflow_hidden())
                         .w_full()
+                        .min_w_0()
                         .px(px(BLOCK_BODY_PX))
                         .py(px(BLOCK_BODY_PY))
-                        .overflow_hidden()
                         .cursor_text()
                         .text_base()
                         .line_height(relative(1.6))
@@ -5347,10 +5695,9 @@ impl DaemonWorkbenchView {
                 let code_hdr_probe = format!("{block_id}:code-hdr");
                 div()
                     .id(("d-light", lid.0))
-                    .flex_1()
-                    .min_h_0()
+                    .when(!natural_height, |el| el.flex_1().min_h_0().overflow_hidden())
                     .w_full()
-                    .overflow_hidden()
+                    .min_w_0()
                     .flex()
                     .flex_col()
                     .cursor_text()
@@ -5385,19 +5732,24 @@ impl DaemonWorkbenchView {
                                 )),
                         )
                     })
-                    .child(div().flex_1().min_h_0().overflow_hidden().child(code_view))
+                    .child(
+                        div()
+                            .when(!natural_height, |el| el.flex_1().min_h_0().overflow_hidden())
+                            .w_full()
+                            .min_w_0()
+                            .child(code_view),
+                    )
                     .into_any_element()
             } else {
                 let display_text = excerpt(&entry.draft_text, 65_536);
                 attach_test_content_probe(
                     div()
                         .id(("d-light", lid.0))
-                        .flex_1()
-                        .min_h_0()
+                        .when(!natural_height, |el| el.flex_1().min_h_0().overflow_hidden())
                         .w_full()
+                        .min_w_0()
                         .px(px(BLOCK_BODY_PX))
                         .py(px(BLOCK_BODY_PY))
-                        .overflow_hidden()
                         .cursor_text()
                         .text_base()
                         .line_height(relative(1.6))
@@ -5417,11 +5769,14 @@ impl DaemonWorkbenchView {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn render_block_preview(
         &self,
         seed: u64,
         entry: &BlockSyncEntry,
         is_focused: bool,
+        natural_height: bool,
+        split_measure: Option<Rc<std::cell::RefCell<LiveCardMeasure>>>,
         pal: &EditorialPalette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -5429,6 +5784,47 @@ impl DaemonWorkbenchView {
         let click_id = block_id.clone();
         let lang_lower = entry.confirmed.lang.trim().to_ascii_lowercase();
         let draft = excerpt(&entry.draft_text, 65_536);
+        let split_is_empty = entry.draft_text.trim().is_empty();
+
+        let wrap_split_measured =
+            |inner: AnyElement, bid: &str, measure: &Option<Rc<std::cell::RefCell<LiveCardMeasure>>>| {
+                if measure.is_some() || cfg!(test) {
+                    let acc = measure.clone();
+                    #[cfg(test)]
+                    let test_bid = bid.to_string();
+                    #[cfg(not(test))]
+                    let _ = bid;
+                    div()
+                        .relative()
+                        .w_full()
+                        .min_w_0()
+                        .child(inner)
+                        .child(
+                            canvas(
+                                move |bounds, _, _| {
+                                    #[cfg(test)]
+                                    TEST_FLOW_BOUNDS.with(|m| {
+                                        m.borrow_mut()
+                                            .insert(format!("{test_bid}:split-preview"), bounds);
+                                    });
+                                    if let Some(ref acc) = acc {
+                                        let h = f32::from(bounds.size.height);
+                                        if split_is_empty || h > 4.0 {
+                                            acc.borrow_mut().preview_body_h =
+                                                h + 2.0 * BLOCK_BODY_PY;
+                                        }
+                                    }
+                                },
+                                |_, _, _, _| {},
+                            )
+                            .absolute()
+                            .inset_0(),
+                        )
+                        .into_any_element()
+                } else {
+                    inner
+                }
+            };
 
         let attach_preview_focus =
             |el: gpui_kit::Stateful<gpui_kit::Div>, target_id: String, cx: &mut Context<Self>| {
@@ -5445,16 +5841,24 @@ impl DaemonWorkbenchView {
 
         if lang_lower == "mermaid" {
             let wrapped = wrap_fenced_code("mermaid", &draft);
+            let tv = build_safe_markdown_view_themed(
+                ("d-preview", seed),
+                wrapped,
+                self.mermaid_cache.clone(),
+                self.security_audit.clone(),
+                pal.is_dark,
+            )
+            .selectable(is_focused)
+            .into_any_element();
             return attach_test_content_probe(
                 attach_preview_focus(
                     div()
                         .id(("d-prev-wrap", seed))
-                        .flex_1()
-                        .min_h_0()
+                        .when(!natural_height, |el| el.flex_1().min_h_0().overflow_hidden())
                         .w_full()
+                        .min_w_0()
                         .px(px(BLOCK_BODY_PX))
                         .py(px(BLOCK_BODY_PY))
-                        .overflow_hidden()
                         .text_base()
                         .line_height(relative(1.6)),
                     click_id,
@@ -5462,16 +5866,7 @@ impl DaemonWorkbenchView {
                 ),
                 &block_id,
             )
-            .child(
-                build_safe_markdown_view_themed(
-                    ("d-preview", seed),
-                    wrapped,
-                    self.mermaid_cache.clone(),
-                    self.security_audit.clone(),
-                    pal.is_dark,
-                )
-                .selectable(is_focused),
-            )
+            .child(wrap_split_measured(tv, &block_id, &split_measure))
             .into_any_element();
         }
 
@@ -5490,27 +5885,26 @@ impl DaemonWorkbenchView {
                 .with_border(gpui_kit::transparent_black())
                 .with_dark(pal.is_dark)
                 .with_code_block(inner_code_style);
+            let tv = gpui_kit::base::text::TextView::markdown(("d-code-prev", seed), wrapped)
+                .style(tv_style)
+                .selectable(is_focused)
+                .code_block_actions(|_, _, _| div().into_any_element())
+                .into_any_element();
             return attach_test_content_probe(
                 attach_preview_focus(
                     div()
                         .id(("d-prev-wrap", seed))
-                        .flex_1()
-                        .min_h_0()
+                        .when(!natural_height, |el| el.flex_1().min_h_0().overflow_hidden())
                         .w_full()
+                        .min_w_0()
                         .px(px(BLOCK_BODY_PX))
-                        .py(px(BLOCK_BODY_PY))
-                        .overflow_hidden(),
+                        .py(px(BLOCK_BODY_PY)),
                     click_id,
                     cx,
                 ),
                 &block_id,
             )
-            .child(
-                gpui_kit::base::text::TextView::markdown(("d-code-prev", seed), wrapped)
-                    .style(tv_style)
-                    .selectable(is_focused)
-                    .code_block_actions(|_, _, _| div().into_any_element()),
-            )
+            .child(wrap_split_measured(tv, &block_id, &split_measure))
             .into_any_element();
         }
 
@@ -5530,12 +5924,11 @@ impl DaemonWorkbenchView {
             attach_preview_focus(
                 div()
                     .id(("d-prev-wrap", seed))
-                    .flex_1()
-                    .min_h_0()
+                    .when(!natural_height, |el| el.flex_1().min_h_0().overflow_hidden())
                     .w_full()
+                    .min_w_0()
                     .px(px(BLOCK_BODY_PX))
                     .py(px(BLOCK_BODY_PY))
-                    .overflow_hidden()
                     .text_base()
                     .line_height(relative(1.6)),
                 click_id,
@@ -5543,7 +5936,11 @@ impl DaemonWorkbenchView {
             ),
             &probe_id,
         )
-        .child(md_view)
+        .child(wrap_split_measured(
+            md_view.into_any_element(),
+            &probe_id,
+            &split_measure,
+        ))
         .into_any_element()
     }
 
@@ -5825,6 +6222,7 @@ impl DaemonWorkbenchView {
                 let target = b_dis.clone();
                 e3.update(cx, |this, cx| {
                     this.tier1_plugin_outputs.remove(&target);
+                    this.bump_plugin_output_rev(&target);
                     cx.notify();
                 });
             })
@@ -6594,6 +6992,184 @@ impl DaemonWorkbenchView {
         )
     }
 
+    fn compute_actual_layout_width_px(&self, viewport_w: f32) -> u32 {
+        let sidebar_w = if self.sidebar_open && viewport_w >= 860.0 {
+            self.prefs.sidebar_width.clamp(180.0, 320.0)
+        } else {
+            0.0
+        };
+        let drawer_w = if self.active_drawer != ActiveDrawer::None {
+            420.0
+        } else {
+            0.0
+        };
+        (viewport_w - sidebar_w - drawer_w - 48.0)
+            .clamp(120.0, 780.0)
+            .round() as u32
+    }
+
+    fn bump_plugin_output_rev(&mut self, block_id: &str) {
+        let rev = self.next_plugin_output_rev;
+        self.next_plugin_output_rev = self.next_plugin_output_rev.wrapping_add(1).max(1);
+        self.plugin_output_revs.insert(block_id.to_string(), rev);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn card_layout_key(
+        &self,
+        entry: &BlockSyncEntry,
+        mode: BlockViewMode,
+        is_sealed_locked: bool,
+        is_focused: bool,
+        show_header_bar: bool,
+        has_plugin_out: bool,
+        is_dark: bool,
+    ) -> CardLayoutKey {
+        let has_quiet_status = !is_sealed_locked
+            && (entry.conflict.is_some()
+                || entry.unknown_outcome
+                || entry.in_flight.is_some()
+                || entry.is_dirty()
+                || entry.is_locked());
+        let has_status_strip = !show_header_bar && has_quiet_status;
+        let plugin_fp = if has_plugin_out {
+            self.plugin_output_revs
+                .get(&entry.confirmed.id)
+                .copied()
+                .unwrap_or(1)
+        } else {
+            0
+        };
+        CardLayoutKey {
+            draft_rev: entry.draft_rev,
+            draft_len: entry.draft_text.len(),
+            lang_hash: fnv1a_lower(&entry.confirmed.lang),
+            view_mode_tag: match mode {
+                BlockViewMode::Source => 0,
+                BlockViewMode::Preview => 1,
+                BlockViewMode::Split => 2,
+            },
+            is_focused,
+            show_header_bar,
+            has_status_strip,
+            is_sealed_locked,
+            conflict_fp: conflict_fingerprint(&entry.conflict),
+            plugin_fp,
+            layout_width_px: self.compute_actual_layout_width_px(self.last_viewport_width),
+            rem_size_x10: self.last_rem_size_x10,
+            is_dark,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn resolve_card_height(
+        &self,
+        entry: &BlockSyncEntry,
+        mode: BlockViewMode,
+        pane_w: f32,
+        is_sealed_locked: bool,
+        is_focused: bool,
+        show_header_bar: bool,
+        has_plugin_out: bool,
+        is_dark: bool,
+    ) -> (CardLayoutKey, f32) {
+        let key = self.card_layout_key(
+            entry,
+            mode,
+            is_sealed_locked,
+            is_focused,
+            show_header_bar,
+            has_plugin_out,
+            is_dark,
+        );
+        if !is_sealed_locked {
+            if let Some(cached) = self.measured_card_heights.borrow().get(&entry.confirmed.id) {
+                if cached.key == key {
+                    return (key, cached.height_px);
+                }
+            }
+        }
+        let est = estimate_daemon_block_height(
+            entry,
+            mode,
+            pane_w,
+            is_sealed_locked,
+            is_focused,
+            show_header_bar,
+            has_plugin_out,
+        );
+        (key, est)
+    }
+
+    fn flush_pending_measured_heights(&mut self, cx: &mut Context<Self>) {
+        let pending = std::mem::take(&mut *self.pending_measured_updates.borrow_mut());
+        if pending.is_empty() {
+            return;
+        }
+        let pane_w = self.compute_center_pane_width(self.last_viewport_width);
+        let is_dark = EditorialPalette::from_cx(cx).is_dark;
+        let ordered = self.sync.ordered_blocks();
+        let scroll_offset = self.scroll_handle.offset();
+        let viewport_top = (-f32::from(scroll_offset.y)).max(0.0);
+
+        let mut cumulative_y = 0.0f32;
+        let mut anchor_delta = 0.0f32;
+        let mut focused_grew = false;
+        let mut any_changed = false;
+
+        for entry in ordered {
+            let block_id = &entry.confirmed.id;
+            let vm = self.effective_view_mode(entry);
+            let is_sealed_locked = entry.is_locked() && self.vault.is_locked();
+            let is_focused = self.focused_block_id.as_deref() == Some(block_id.as_str());
+            let is_ov = self.overflow_menu_block_id.as_deref() == Some(block_id.as_str());
+            let has_header_bar = (is_focused || is_ov) && !is_sealed_locked;
+            let has_plugin = !is_sealed_locked
+                && (self.vault.plugin_output(block_id).is_some()
+                    || self.tier1_plugin_outputs.contains_key(block_id));
+            let (cur_key, cur_h) = self.resolve_card_height(
+                entry,
+                vm,
+                pane_w,
+                is_sealed_locked,
+                is_focused,
+                has_header_bar,
+                has_plugin,
+                is_dark,
+            );
+            if let Some(next) = pending.get(block_id) {
+                if next.key == cur_key && (next.height_px - cur_h).abs() >= 1.0 {
+                    let delta = next.height_px - cur_h;
+                    if viewport_top > 0.5 && cumulative_y < viewport_top - 0.5 {
+                        anchor_delta += delta;
+                    }
+                    if is_focused && delta > 0.5 {
+                        focused_grew = true;
+                    }
+                    self.measured_card_heights
+                        .borrow_mut()
+                        .insert(block_id.clone(), *next);
+                    any_changed = true;
+                }
+            }
+            cumulative_y += cur_h;
+        }
+
+        if any_changed {
+            if anchor_delta.abs() >= 1.0 && viewport_top > 0.5 {
+                let next_y = (scroll_offset.y - px(anchor_delta)).min(px(0.0));
+                self.scroll_handle.set_offset(point(scroll_offset.x, next_y));
+                if let Some(open_y) = self.overflow_menu_open_scroll_y.as_mut() {
+                    *open_y = (*open_y - px(anchor_delta)).min(px(0.0));
+                }
+            }
+            if focused_grew {
+                self.pending_scroll_caret_into_view = true;
+            }
+            cx.notify();
+        }
+    }
+
     fn compute_center_pane_width(&self, viewport_w: f32) -> f32 {
         let sidebar_w = if self.sidebar_open && viewport_w >= 860.0 {
             self.prefs.sidebar_width.clamp(180.0, 320.0)
@@ -6615,6 +7191,7 @@ impl Render for DaemonWorkbenchView {
         let s = t(self.prefs.locale);
         let viewport_w = f32::from(window.viewport_size().width).max(640.0);
         self.last_viewport_width = viewport_w;
+        self.last_rem_size_x10 = (f32::from(window.rem_size()) * 10.0).round() as u32;
 
         let active_buf = self.sync.active_buffer_id().map(ToOwned::to_owned);
         let buffers = self.sync.buffers().to_vec();
@@ -6634,18 +7211,17 @@ impl Render for DaemonWorkbenchView {
                 let has_plugin = !is_sealed_locked
                     && (self.vault.plugin_output(&entry.confirmed.id).is_some()
                         || self.tier1_plugin_outputs.contains_key(&entry.confirmed.id));
-                size(
-                    px(pane_w),
-                    px(estimate_daemon_block_height(
-                        entry,
-                        vm,
-                        pane_w,
-                        is_sealed_locked,
-                        is_focused,
-                        has_header_bar,
-                        has_plugin,
-                    )),
-                )
+                let (_, height_px) = self.resolve_card_height(
+                    entry,
+                    vm,
+                    pane_w,
+                    is_sealed_locked,
+                    is_focused,
+                    has_header_bar,
+                    has_plugin,
+                    pal.is_dark,
+                );
+                size(px(pane_w), px(height_px))
             })
             .collect();
         if !ordered.is_empty() {
@@ -8761,9 +9337,71 @@ fn render_menu_item(
         )
 }
 
+fn strip_ordered_list_prefix(s: &str) -> Option<&str> {
+    let bytes = s.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() && bytes[i].is_ascii_digit() && i < 9 {
+        i += 1;
+    }
+    if i == 0 || i + 1 >= bytes.len() {
+        return None;
+    }
+    if !matches!(bytes[i], b'.' | b')') || bytes[i + 1] != b' ' {
+        return None;
+    }
+    Some(s[i + 2..].trim_start())
+}
+
+/// Detect blockquote / list indentation (`px`) and whether a Markdown line starts a list item.
+fn markdown_line_indent_and_list_marker(raw_line: &str) -> (f32, bool) {
+    let mut leading_spaces = 0usize;
+    let mut byte_idx = 0usize;
+    for (idx, ch) in raw_line.char_indices() {
+        match ch {
+            ' ' => {
+                leading_spaces += 1;
+                byte_idx = idx + 1;
+            }
+            '\t' => {
+                leading_spaces += 2;
+                byte_idx = idx + 1;
+            }
+            _ => {
+                byte_idx = idx;
+                break;
+            }
+        }
+    }
+    let mut s = &raw_line[byte_idx..];
+    let mut quote_depth = 0usize;
+    while let Some(rest) = s.strip_prefix('>') {
+        quote_depth += 1;
+        s = rest.trim_start();
+    }
+    let is_unordered = s
+        .strip_prefix("- [ ] ")
+        .or_else(|| s.strip_prefix("- [x] "))
+        .or_else(|| s.strip_prefix("- [X] "))
+        .or_else(|| s.strip_prefix("* [ ] "))
+        .or_else(|| s.strip_prefix("* [x] "))
+        .or_else(|| s.strip_prefix("* [X] "))
+        .or_else(|| s.strip_prefix("- "))
+        .or_else(|| s.strip_prefix("* "))
+        .or_else(|| s.strip_prefix("+ "))
+        .is_some();
+    let is_list = is_unordered || strip_ordered_list_prefix(s).is_some();
+    let quote_indent = (quote_depth.min(4) as f32) * 14.6;
+    if is_list {
+        let list_depth = 1 + (leading_spaces / 2).min(6);
+        (quote_indent + (list_depth as f32) * 19.6, true)
+    } else {
+        (quote_indent, false)
+    }
+}
+
 /// Estimate visual column units for a single Markdown line rendered in reading mode,
 /// stripping hidden URL targets (`[label](url)` -> `label`), inline syntax markers
-/// (`**`, `__`, `~~`, `` ` ``), and leading block syntax (`### `, `> `, `- [ ] `).
+/// (`**`, `__`, `~~`, `` ` ``), and leading block syntax (`### `, `> `, `- [ ] `, `1. `).
 fn markdown_reading_visual_units(raw_line: &str) -> f32 {
     let mut s = raw_line.trim_start();
     // Strip leading blockquote markers
@@ -8777,7 +9415,7 @@ fn markdown_reading_visual_units(raw_line: &str) -> f32 {
             s = rest.trim_start();
         }
     }
-    // Strip unordered/task list prefix (`- [ ] `, `* `, etc.)
+    // Strip unordered/task/ordered list prefix (`- [ ] `, `* `, `1. `, etc.)
     if let Some(rest) = s
         .strip_prefix("- [ ] ")
         .or_else(|| s.strip_prefix("- [x] "))
@@ -8792,6 +9430,8 @@ fn markdown_reading_visual_units(raw_line: &str) -> f32 {
         .or_else(|| s.strip_prefix("* "))
         .or_else(|| s.strip_prefix("+ "))
     {
+        s = rest;
+    } else if let Some(rest) = strip_ordered_list_prefix(s) {
         s = rest;
     }
 
@@ -8842,25 +9482,45 @@ fn estimate_wrapped_lines(
 ) -> (f32, f32) {
     let approx_units_per_line = (col_w / char_px).max(24.0);
     let mut wrapped_lines = 0.0f32;
-    let mut heading_extra = 0.0f32;
+    let mut extra_px = 0.0f32;
     let mut in_fence = false;
+    let mut in_mermaid_fence = false;
     let mut seen_non_empty = false;
+    let mut prev_was_list = false;
 
     for raw_line in text.split('\n') {
         let trimmed = raw_line.trim();
         if reading_markdown {
             if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
-                in_fence = !in_fence;
+                if !in_fence {
+                    in_fence = true;
+                    let info = trimmed.trim_start_matches(['`', '~']).trim();
+                    if info.eq_ignore_ascii_case("mermaid") {
+                        in_mermaid_fence = true;
+                        extra_px += 220.0;
+                    } else {
+                        in_mermaid_fence = false;
+                        extra_px += 28.0;
+                    }
+                } else {
+                    in_fence = false;
+                    in_mermaid_fence = false;
+                }
                 wrapped_lines += 0.6;
                 seen_non_empty = true;
+                prev_was_list = false;
+                continue;
+            }
+            if in_mermaid_fence {
                 continue;
             }
             if trimmed.is_empty() {
                 // Markdown collapses empty lines into paragraph spacing (~0.45 line).
                 wrapped_lines += 0.45;
+                prev_was_list = false;
                 continue;
             }
-            if !in_fence {
+            let (indent_px, is_list) = if !in_fence {
                 let is_hr = trimmed.len() >= 3
                     && (trimmed.bytes().all(|b| b == b'-' || b == b' ')
                         && trimmed.bytes().filter(|&b| b == b'-').count() >= 3
@@ -8872,12 +9532,13 @@ fn estimate_wrapped_lines(
                     // Horizontal rule adds top + bottom rule_space (~2 lines).
                     wrapped_lines += 2.0;
                     seen_non_empty = true;
+                    prev_was_list = false;
                     continue;
                 }
                 let hashes = trimmed.bytes().take_while(|&b| b == b'#').count();
                 if (1..=6).contains(&hashes) && trimmed[hashes..].starts_with(' ') {
                     // TextView adds top section_gap on non-first headings plus font-height delta & bottom gap.
-                    heading_extra += if seen_non_empty {
+                    extra_px += if seen_non_empty {
                         match hashes {
                             1 => 34.0,
                             2 => 30.0,
@@ -8891,7 +9552,15 @@ fn estimate_wrapped_lines(
                         }
                     };
                 }
+                markdown_line_indent_and_list_marker(raw_line)
+            } else {
+                (0.0, false)
+            };
+            if is_list && prev_was_list {
+                extra_px += 3.5;
             }
+            let effective_col_w = (col_w - indent_px).max(160.0);
+            let effective_units_per_line = (effective_col_w * 0.94 / char_px).max(20.0);
             let visual_units = if in_fence {
                 raw_line
                     .chars()
@@ -8900,8 +9569,9 @@ fn estimate_wrapped_lines(
             } else {
                 markdown_reading_visual_units(raw_line)
             };
-            wrapped_lines += (visual_units / approx_units_per_line).ceil().max(1.0);
+            wrapped_lines += (visual_units / effective_units_per_line).ceil().max(1.0);
             seen_non_empty = true;
+            prev_was_list = is_list;
         } else {
             let visual_units: f32 = raw_line
                 .chars()
@@ -8911,7 +9581,7 @@ fn estimate_wrapped_lines(
         }
     }
 
-    (wrapped_lines.clamp(1.0, 500.0), heading_extra)
+    (wrapped_lines.clamp(1.0, 2_000.0), extra_px)
 }
 
 fn estimate_daemon_block_height(
@@ -8949,11 +9619,11 @@ fn estimate_daemon_block_height(
     // Outer card py(4) = 8px, border = 2px, inner body py(8) = 16px -> 26px base vertical chrome.
     if is_empty {
         let base_empty: f32 = 26.0 + 22.4 + chrome_extra;
-        return base_empty.clamp(48.0, 14_000.0);
+        return base_empty.clamp(48.0, 60_000.0);
     }
 
     if lang_lower == "mermaid" && (mode != BlockViewMode::Source || !is_focused) {
-        return (26.0_f32 + 220.0 + chrome_extra).clamp(240.0, 14_000.0);
+        return (26.0_f32 + 220.0 + chrome_extra).clamp(240.0, 60_000.0);
     }
 
     if is_code {
@@ -8966,7 +9636,7 @@ fn estimate_daemon_block_height(
         let (wrapped_lines, _) = estimate_wrapped_lines(&entry.draft_text, code_col_w, 7.5, false);
         let unfocused_lang_bar = if !show_header_bar { 28.0 } else { 0.0 };
         let body_h = 28.0 + unfocused_lang_bar + wrapped_lines * 19.0 + chrome_extra;
-        return body_h.clamp(56.0, 14_000.0);
+        return body_h.clamp(56.0, 60_000.0);
     }
 
     // Prose / Markdown at 14px (rem_size=14px), line_height 1.6 -> 22.4px per line.
@@ -8994,7 +9664,7 @@ fn estimate_daemon_block_height(
     };
 
     let min_h = if show_header_bar { 82.0 } else { 48.0 };
-    (28.0 + body_content_h + chrome_extra).clamp(min_h, 14_000.0)
+    (28.0 + body_content_h + chrome_extra).clamp(min_h, 60_000.0)
 }
 
 fn render_keycap(label: impl Into<SharedString>, pal: &EditorialPalette) -> gpui_kit::Div {
@@ -10686,6 +11356,492 @@ mod tests {
                 assert!(this.clipboard_drawer.cleanup_preview_text.is_none());
                 assert!(this.clipboard_drawer.cleanup_error.is_none());
             });
+        });
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn estimate_daemon_block_height_accounts_for_nested_list_spacing_and_fences() {
+        let plain_lines = (0..12)
+            .map(|i| format!("Plain item {i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let nested_list = (0..12)
+            .map(|i| {
+                let indent = if i % 3 == 0 {
+                    ""
+                } else if i % 3 == 1 {
+                    "  "
+                } else {
+                    "    "
+                };
+                format!("{indent}- Nested item {i} with token `/Volumes/fanxiang/github/agent-hub`")
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+
+        let plain_entry = make_entry("markdown", &plain_lines);
+        let list_entry = make_entry("markdown", &nested_list);
+
+        let plain_h = estimate_daemon_block_height(
+            &plain_entry,
+            BlockViewMode::Source,
+            760.0,
+            false,
+            false,
+            false,
+            false,
+        );
+        let list_h = estimate_daemon_block_height(
+            &list_entry,
+            BlockViewMode::Source,
+            760.0,
+            false,
+            false,
+            false,
+            false,
+        );
+        assert!(
+            list_h > plain_h + 25.0,
+            "nested list with item gaps and narrower indented width must estimate taller than plain lines: list_h={list_h}, plain_h={plain_h}"
+        );
+
+        let with_mermaid = make_entry(
+            "markdown",
+            "Intro paragraph\n\n```mermaid\nflowchart TD\n  A --> B\n  B --> C\n```\n\nOutro",
+        );
+        let mermaid_md_h = estimate_daemon_block_height(
+            &with_mermaid,
+            BlockViewMode::Preview,
+            760.0,
+            false,
+            false,
+            false,
+            false,
+        );
+        assert!(
+            mermaid_md_h > 250.0,
+            "embedded mermaid fence in Markdown must include diagram headroom, got {mermaid_md_h}"
+        );
+    }
+
+    #[gpui_kit::test]
+    fn preview_and_reading_mode_cards_never_clip_wrapped_lists_async_markdown_or_mermaid(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::component::Root;
+
+        let _prefs_guard = PrefsBackupGuard::capture();
+        cx.update(gpui_kit::init);
+        cx.update(|cx| {
+            crate::actions::register_default_keybindings(cx);
+            crate::theme::apply_editorial_theme(ThemePreference::Light, None, cx);
+        });
+
+        let dir = std::env::temp_dir().join(format!(
+            "mn-preview-noclip-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::create_dir_all(&dir);
+
+        let view_slot: Rc<std::cell::RefCell<Option<Entity<DaemonWorkbenchView>>>> =
+            Rc::new(std::cell::RefCell::new(None));
+        let slot_init = view_slot.clone();
+        let (_root_handle, vcx) = cx.add_window_view(|window, cx| {
+            let v = cx.new(|cx| DaemonWorkbenchView::new_desktop(dir.clone(), false, window, cx));
+            *slot_init.borrow_mut() = Some(v.clone());
+            Root::new(v, window, cx)
+        });
+        let view = view_slot.borrow().clone().expect("view created");
+
+        let nested_list_md = concat!(
+            "- 条 run 正常 done (LayerFS 调研)。needs_approval 运行 = 0。\n",
+            "- 唯一未确认原生交互：pi@macmini `/Volumes/fanxiang/github/agent-hub` 「是否批准执行 ael lock」，创建于 2026-12-12 16:32 CST，`open_interaction_count=1`。判断为陈旧残留 (`agent-hub` / `ahub-assistant` 的 ael lock 早已按授权完成并随 v1.0.0 上线)，只需在 Web UI 点掉 ack，不单独打扰。\n",
+            "  - nodes: macmini、mbp 均 online 且 slots 全空闲；list_nodes 输出被截断，omarchy 在线状态本次未能直接确认 (不据此下离线结论)。\n",
+            "  - 噪音控制：今日 9:00 与 `weekly-advance-briefing` 同刻，本条不再重复出声，待办与待确认事项随周简报呈现。\n",
+            "  - 提醒：今日 10:00 有 `pms-flow-info-diag-history-followup` 轻量确认。\n",
+            "- 2026-12-14 16:16 已按时触发 `pms_flow_info` 诊断履历跟进 (一次性提醒)。现查结论：`agent-hub` runs 与 `memctl` 均无该需求的任何交付物/线程记录 (`list_threads q=pms` 为空、近 20 条 runs 无相关)，说明这条线完全在用户自己的渠道里推进，我这边无从核实「文档是否已发出」。已在提醒里把 3 个易反复改点 (字段范围 / 展示与接口位置 / 兼容与迁移) 列成待确认项，并把「起一版骨架 (字段清单 + 出入参 diff + 迁移方案 + 验收点)」作为可选下一步等用户点头，未擅自开工。\n",
+            "  - 2026-12-14 10:00 收口 (本职 | `pms_flow_info` 诊断履历需求，给刘鹤磊)：用户答复该需求已完成，待发布上线，文档待确认发出时机。\n",
+            "    - 补充子项 A：`check_architecture_boundaries_and_sync_status` 长标识符折行验证。\n",
+            "    - 补充子项 B：`crates/mynote-desktop/src/daemon_workbench.rs` 路径与多级缩进。\n",
+            "    - 补充子项 C：末尾收尾列表项，必须完整显示在卡片底部，不允许被截断。"
+        );
+
+        let rich_md = concat!(
+            "# 架构与发布检查\n\n",
+            "> 引用说明：确保长列表、表格、引用块与围栏代码块均按真实高度展开。\n\n",
+            "| 模块 | 状态 | 备注 |\n",
+            "| --- | --- | --- |\n",
+            "| `mynote-desktop` | 已上线 | 实测 `TextView` 真实布局高度回写 |\n",
+            "| `mynote-store` | 已锁定 | 零 Tier 2 明文落盘 |\n\n",
+            "```rust\n",
+            "fn verify_preview_no_clip(card_h: f32, flow_h: f32) -> bool {\n",
+            "    card_h >= flow_h\n",
+            "}\n",
+            "```\n\n",
+            "1. 第一步验证读取模式\n",
+            "2. 第二步验证 Preview / Split 模式\n",
+            "3. 第三步验证窄屏折行自愈"
+        );
+
+        let mut long_async_md = String::from("# Async Large Markdown (>4 KiB)\n\n");
+        for i in 0..75 {
+            long_async_md.push_str(&format!(
+                "- 第 {i:02} 条异步长列表记录：验证超过 MAX_SYNC_FULL_REPLACE_BYTES (4096B) 后的后台解析与高度自愈 `long_identifier_{i:02}_alpha_beta_gamma`\n"
+            ));
+        }
+        assert!(
+            long_async_md.len() > 4096,
+            "async markdown fixture must exceed 4 KiB sync threshold"
+        );
+
+        let tall_mermaid = concat!(
+            "flowchart TD\n",
+            "  N1[Start] --> N2[Parse Markdown]\n",
+            "  N2 --> N3[Render Mermaid]\n",
+            "  N3 --> N4[Measure Prepaint]\n",
+            "  N4 --> N5[Queue Height]\n",
+            "  N5 --> N6[Flush Next Frame]\n",
+            "  N6 --> N7[Verify No Clip]\n",
+            "  N7 --> N8[Done]"
+        );
+
+        let blocks = vec![
+            BlockDto {
+                id: "blk-nested-list".to_string(),
+                buffer_id: "buf-1".to_string(),
+                buffer_name: Some("Inbox".to_string()),
+                position: "a0".to_string(),
+                lang: "markdown".to_string(),
+                is_locked: false,
+                has_unlocked_concurrent_version: false,
+                public_hint: None,
+                head_op_ids: vec!["op-1".to_string()],
+                display_op_id: Some("op-1".to_string()),
+                has_conflict: false,
+                content: Some(nested_list_md.to_string()),
+                versions: vec![],
+                updated_at_ms: 1,
+            },
+            BlockDto {
+                id: "blk-rich-md".to_string(),
+                buffer_id: "buf-1".to_string(),
+                buffer_name: Some("Inbox".to_string()),
+                position: "a1".to_string(),
+                lang: "markdown".to_string(),
+                is_locked: false,
+                has_unlocked_concurrent_version: false,
+                public_hint: None,
+                head_op_ids: vec!["op-2".to_string()],
+                display_op_id: Some("op-2".to_string()),
+                has_conflict: false,
+                content: Some(rich_md.to_string()),
+                versions: vec![],
+                updated_at_ms: 2,
+            },
+            BlockDto {
+                id: "blk-long-async".to_string(),
+                buffer_id: "buf-1".to_string(),
+                buffer_name: Some("Inbox".to_string()),
+                position: "a2".to_string(),
+                lang: "markdown".to_string(),
+                is_locked: false,
+                has_unlocked_concurrent_version: false,
+                public_hint: None,
+                head_op_ids: vec!["op-3".to_string()],
+                display_op_id: Some("op-3".to_string()),
+                has_conflict: false,
+                content: Some(long_async_md),
+                versions: vec![],
+                updated_at_ms: 3,
+            },
+            BlockDto {
+                id: "blk-tall-mermaid".to_string(),
+                buffer_id: "buf-1".to_string(),
+                buffer_name: Some("Inbox".to_string()),
+                position: "a3".to_string(),
+                lang: "mermaid".to_string(),
+                is_locked: false,
+                has_unlocked_concurrent_version: false,
+                public_hint: None,
+                head_op_ids: vec!["op-4".to_string()],
+                display_op_id: Some("op-4".to_string()),
+                has_conflict: false,
+                content: Some(tall_mermaid.to_string()),
+                versions: vec![],
+                updated_at_ms: 4,
+            },
+        ];
+
+        vcx.simulate_resize(size(px(1080.0), px(720.0)));
+        vcx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                this.connected_port = Some(19876);
+                let conn_gen = this.sync.generation();
+                let _ = this.sync.on_ws_frame(
+                    conn_gen,
+                    crate::protocol::LocalWsFrame::BuffersChanged {
+                        upserted: vec![crate::protocol::BufferDto {
+                            id: "buf-1".to_string(),
+                            name: "Inbox".to_string(),
+                            position: "a0".to_string(),
+                            block_count: Some(blocks.len()),
+                            updated_at_ms: 1,
+                        }],
+                        deleted_ids: vec![],
+                    },
+                );
+                let (cg, seq) = this.sync.begin_buffer_load("buf-1".to_string());
+                let _ = this.sync.apply_buffer_blocks(cg, "buf-1", seq, blocks);
+                this.apply_theme_pref(ThemePreference::Light, window, cx);
+                cx.notify();
+            });
+        });
+
+        let settle = |vcx: &mut gpui_kit::VisualTestContext, rounds: usize| {
+            for _ in 0..rounds {
+                vcx.run_until_parked();
+                vcx.update(|window, cx| {
+                    window.simulate_next_frame(cx);
+                    TEST_CARD_BOUNDS.with(|m| m.borrow_mut().clear());
+                    TEST_FLOW_BOUNDS.with(|m| m.borrow_mut().clear());
+                    window.refresh();
+                    window.draw(cx).clear(cx);
+                });
+            }
+            vcx.run_until_parked();
+            vcx.update(|window, cx| {
+                window.simulate_next_frame(cx);
+                TEST_CARD_BOUNDS.with(|m| m.borrow_mut().clear());
+                TEST_FLOW_BOUNDS.with(|m| m.borrow_mut().clear());
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+        };
+
+        // 1) Unfocused reading mode at top: nested list + rich markdown must never clip.
+        settle(vcx, 4);
+        let (wide_nested_card_h, wide_rich_card_h) = vcx.update(|_, cx| {
+            let nested_card = TEST_CARD_BOUNDS
+                .with(|m| m.borrow().get("blk-nested-list").copied())
+                .expect("blk-nested-list card bounds");
+            let nested_flow = TEST_FLOW_BOUNDS
+                .with(|m| m.borrow().get("blk-nested-list").copied())
+                .expect("blk-nested-list flow bounds");
+            assert!(
+                nested_card.size.height >= nested_flow.size.height - px(0.5),
+                "blk-nested-list reading mode must not clip: card={:?}, flow={:?}",
+                nested_card.size,
+                nested_flow.size
+            );
+            assert!(
+                nested_card.size.height <= nested_flow.size.height + px(2.5),
+                "blk-nested-list should not leave dead whitespace: card={:?}, flow={:?}",
+                nested_card.size,
+                nested_flow.size
+            );
+
+            let rich_card = TEST_CARD_BOUNDS
+                .with(|m| m.borrow().get("blk-rich-md").copied())
+                .expect("blk-rich-md card bounds");
+            let rich_flow = TEST_FLOW_BOUNDS
+                .with(|m| m.borrow().get("blk-rich-md").copied())
+                .expect("blk-rich-md flow bounds");
+            assert!(
+                rich_card.size.height >= rich_flow.size.height - px(0.5),
+                "blk-rich-md reading mode must not clip: card={:?}, flow={:?}",
+                rich_card.size,
+                rich_flow.size
+            );
+            assert!(
+                rich_card.size.height <= rich_flow.size.height + px(2.5),
+                "blk-rich-md reading mode should fit tightly without dead whitespace: card={:?}, flow={:?}",
+                rich_card.size,
+                rich_flow.size
+            );
+            assert!(
+                view.read(cx).pending_measured_updates.borrow().is_empty(),
+                "settled frame must leave pending_measured_updates empty"
+            );
+            (nested_card.size.height, rich_card.size.height)
+        });
+
+        // Fixed-point stability check across 3 extra frames (0.0px drift, no oscillation).
+        for frame in 0..3 {
+            vcx.update(|window, cx| {
+                assert_eq!(
+                    window.simulate_next_frame(cx),
+                    0,
+                    "settled frame {frame} must not schedule additional next_frame callbacks"
+                );
+                TEST_CARD_BOUNDS.with(|m| m.borrow_mut().clear());
+                window.refresh();
+                window.draw(cx).clear(cx);
+                let nested_card = TEST_CARD_BOUNDS
+                    .with(|m| m.borrow().get("blk-nested-list").copied())
+                    .expect("blk-nested-list card bounds on stability check");
+                let rich_card = TEST_CARD_BOUNDS
+                    .with(|m| m.borrow().get("blk-rich-md").copied())
+                    .expect("blk-rich-md card bounds on stability check");
+                assert_eq!(
+                    nested_card.size.height, wide_nested_card_h,
+                    "blk-nested-list height drifted on stability frame {frame}"
+                );
+                assert_eq!(
+                    rich_card.size.height, wide_rich_card_h,
+                    "blk-rich-md height drifted on stability frame {frame}"
+                );
+                assert!(view.read(cx).pending_measured_updates.borrow().is_empty());
+            });
+        }
+
+        // 2) Scroll to > 4 KiB async Markdown block and verify full height after background parse.
+        vcx.update(|_, cx| {
+            view.update(cx, |this, cx| {
+                this.scroll_handle.scroll_to_item(2, ScrollStrategy::Top);
+                cx.notify();
+            });
+        });
+        settle(vcx, 6);
+        vcx.update(|_, _| {
+            let card = TEST_CARD_BOUNDS
+                .with(|m| m.borrow().get("blk-long-async").copied())
+                .expect("blk-long-async card bounds");
+            let flow = TEST_FLOW_BOUNDS
+                .with(|m| m.borrow().get("blk-long-async").copied())
+                .expect("blk-long-async flow bounds");
+            assert!(
+                flow.size.height > px(500.0),
+                "async >4KiB Markdown must have finished parsing into full height, got {:?}",
+                flow.size
+            );
+            assert!(
+                card.size.height >= flow.size.height - px(0.5),
+                "blk-long-async must not clip: card={:?}, flow={:?}",
+                card.size,
+                flow.size
+            );
+        });
+
+        // 3) Scroll to tall Mermaid block and verify diagram fits cleanly even when > 220px.
+        vcx.update(|_, cx| {
+            view.update(cx, |this, cx| {
+                this.scroll_handle.scroll_to_item(3, ScrollStrategy::Top);
+                cx.notify();
+            });
+        });
+        settle(vcx, 4);
+        vcx.update(|_, _| {
+            let card = TEST_CARD_BOUNDS
+                .with(|m| m.borrow().get("blk-tall-mermaid").copied())
+                .expect("blk-tall-mermaid card bounds");
+            let flow = TEST_FLOW_BOUNDS
+                .with(|m| m.borrow().get("blk-tall-mermaid").copied())
+                .expect("blk-tall-mermaid flow bounds");
+            assert!(
+                card.size.height > px(260.0),
+                "blk-tall-mermaid must expand beyond initial 220px diagram estimate, got {:?}",
+                card.size
+            );
+            assert!(
+                card.size.height >= flow.size.height - px(0.5),
+                "blk-tall-mermaid must not clip: card={:?}, flow={:?}",
+                card.size,
+                flow.size
+            );
+            assert!(
+                card.size.height <= flow.size.height + px(2.5),
+                "blk-tall-mermaid should fit tightly: card={:?}, flow={:?}",
+                card.size,
+                flow.size
+            );
+        });
+
+        // 4) Return to top and test explicit BlockViewMode::Preview (unfocused + focused).
+        vcx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                this.scroll_handle.scroll_to_item(0, ScrollStrategy::Top);
+                this.view_modes
+                    .insert("blk-nested-list".to_string(), BlockViewMode::Preview);
+                let _ = this.focus_block("blk-nested-list", window, cx);
+                cx.notify();
+            });
+        });
+        settle(vcx, 4);
+        vcx.update(|_, _| {
+            let card = TEST_CARD_BOUNDS
+                .with(|m| m.borrow().get("blk-nested-list").copied())
+                .expect("blk-nested-list focused preview card bounds");
+            let flow = TEST_FLOW_BOUNDS
+                .with(|m| m.borrow().get("blk-nested-list").copied())
+                .expect("blk-nested-list focused preview flow bounds");
+            assert!(
+                card.size.height >= flow.size.height - px(0.5),
+                "focused Preview mode must not clip: card={:?}, flow={:?}",
+                card.size,
+                flow.size
+            );
+        });
+
+        // 5) Test focused BlockViewMode::Split (preview pane inside split must not clip).
+        vcx.update(|_, cx| {
+            view.update(cx, |this, cx| {
+                this.view_modes
+                    .insert("blk-nested-list".to_string(), BlockViewMode::Split);
+                cx.notify();
+            });
+        });
+        settle(vcx, 4);
+        vcx.update(|_, _| {
+            let card = TEST_CARD_BOUNDS
+                .with(|m| m.borrow().get("blk-nested-list").copied())
+                .expect("blk-nested-list split card bounds");
+            let split_prev_flow = TEST_FLOW_BOUNDS
+                .with(|m| m.borrow().get("blk-nested-list:split-preview").copied())
+                .expect("blk-nested-list split preview flow bounds");
+            let min_required = split_prev_flow.size.height + px(2.0 * BLOCK_BODY_PY + 32.0);
+            assert!(
+                card.size.height >= min_required - px(0.5),
+                "focused Split preview pane must not clip: card={:?}, split_prev_flow={:?}, required={:?}",
+                card.size,
+                split_prev_flow.size,
+                min_required
+            );
+        });
+
+        // 6) Resize to narrow viewport (620x720) in unfocused Preview mode -> wraps more lines & re-measures cleanly.
+        vcx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                this.blur_focused_block(window, cx);
+                this.view_modes
+                    .insert("blk-nested-list".to_string(), BlockViewMode::Preview);
+                cx.notify();
+            });
+        });
+        vcx.simulate_resize(size(px(620.0), px(720.0)));
+        settle(vcx, 4);
+        vcx.update(|_, _| {
+            let narrow_card = TEST_CARD_BOUNDS
+                .with(|m| m.borrow().get("blk-nested-list").copied())
+                .expect("blk-nested-list narrow card bounds");
+            let narrow_flow = TEST_FLOW_BOUNDS
+                .with(|m| m.borrow().get("blk-nested-list").copied())
+                .expect("blk-nested-list narrow flow bounds");
+            assert!(
+                narrow_card.size.height > wide_nested_card_h,
+                "narrow viewport must expand wrapped nested list height: wide={wide_nested_card_h:?}, narrow={:?}",
+                narrow_card.size.height
+            );
+            assert!(
+                narrow_card.size.height >= narrow_flow.size.height - px(0.5),
+                "narrow Preview mode must not clip: card={:?}, flow={:?}",
+                narrow_card.size,
+                narrow_flow.size
+            );
         });
 
         let _ = std::fs::remove_dir_all(&dir);

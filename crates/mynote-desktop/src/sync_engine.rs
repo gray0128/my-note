@@ -96,11 +96,19 @@ pub enum ExitGuard {
     UnsavedDrafts { block_ids: Vec<String> },
 }
 
+static NEXT_DRAFT_REV: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+#[inline]
+fn next_draft_rev() -> u64 {
+    NEXT_DRAFT_REV.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Per-block concurrency & save state aligned with `docs/gpui-desktop.md` and `web/src/app.ts`.
 #[derive(Debug, Clone)]
 pub struct BlockSyncEntry {
     pub confirmed: BlockDto,
     pub draft_text: String,
+    pub draft_rev: u64,
     pub local_edit_seq: u64,
     pub confirmed_edit_seq: u64,
     pub in_flight: Option<InFlightSave>,
@@ -123,6 +131,7 @@ impl BlockSyncEntry {
         Self {
             confirmed: dto,
             draft_text: text,
+            draft_rev: next_draft_rev(),
             local_edit_seq: 0,
             confirmed_edit_seq: 0,
             in_flight: None,
@@ -130,6 +139,11 @@ impl BlockSyncEntry {
             unknown_outcome: false,
             pending_ws_verify: false,
         }
+    }
+
+    #[inline]
+    pub(crate) fn bump_draft_rev(&mut self) {
+        self.draft_rev = next_draft_rev();
     }
 
     pub fn is_dirty(&self) -> bool {
@@ -234,7 +248,10 @@ impl SyncEngine {
         if !entry.is_locked() || entry.is_dirty() || entry.in_flight.is_some() {
             return false;
         }
-        entry.draft_text = plaintext;
+        if entry.draft_text != plaintext {
+            entry.draft_text = plaintext;
+            entry.bump_draft_rev();
+        }
         true
     }
 
@@ -271,6 +288,7 @@ impl SyncEngine {
                 locked_ids.push(id.clone());
                 entry.draft_text.zeroize();
                 entry.draft_text.clear();
+                entry.bump_draft_rev();
                 if let Some(mut inf) = entry.in_flight.take() {
                     inf.sent_text.zeroize();
                 }
@@ -492,6 +510,9 @@ impl SyncEngine {
                     let changed = entry.draft_text != next_text;
                     entry.confirmed = dto.clone();
                     entry.draft_text = next_text.clone();
+                    if changed {
+                        entry.bump_draft_rev();
+                    }
                     entry.unknown_outcome = false;
                     entry.conflict = if dto.has_conflict || dto.head_op_ids.len() > 1 {
                         Some(ConflictState::MultiLeafFork {
@@ -577,6 +598,7 @@ impl SyncEngine {
             return false;
         }
         entry.draft_text = new_text;
+        entry.bump_draft_rev();
         entry.local_edit_seq += 1;
         true
     }
@@ -765,7 +787,10 @@ impl SyncEngine {
                 entry.confirmed = resolved;
                 if self.vault_unlocked {
                     if let Some(ref pt) = next_text {
-                        entry.draft_text = pt.clone();
+                        if entry.draft_text != *pt {
+                            entry.draft_text = pt.clone();
+                            entry.bump_draft_rev();
+                        }
                     }
                 }
                 // Crucial Tier 2 invariant: Daemon omits `content` on locked blocks;
@@ -780,6 +805,7 @@ impl SyncEngine {
                 if self.vault_unlocked {
                     if let Some(ref pt) = next_text {
                         entry.draft_text = pt.clone();
+                        entry.bump_draft_rev();
                     }
                 }
                 self.blocks.insert(block_id.clone(), entry);
@@ -796,8 +822,12 @@ impl SyncEngine {
 
         let next_text = resolved.content.clone().unwrap_or_default();
         if let Some(entry) = self.blocks.get_mut(&block_id) {
+            let changed = entry.draft_text != next_text;
             entry.confirmed = resolved;
             entry.draft_text = next_text.clone();
+            if changed {
+                entry.bump_draft_rev();
+            }
             entry.confirmed_edit_seq = entry.local_edit_seq;
             entry.in_flight = None;
             entry.conflict = None;
@@ -876,6 +906,9 @@ impl SyncEngine {
                                 let changed = entry.draft_text != next_text;
                                 entry.confirmed = dto.clone();
                                 entry.draft_text = next_text.clone();
+                                if changed {
+                                    entry.bump_draft_rev();
+                                }
                                 entry.conflict = if dto.has_conflict || dto.head_op_ids.len() > 1 {
                                     Some(classify_conflict(&dto))
                                 } else {
