@@ -16,7 +16,7 @@
   "use strict";
 
   const VER = 1;
-  const CLIENT_VERSION = "0.7.4";
+  const CLIENT_VERSION = "0.7.5";
   const HDR = 45;
   const TAG = 16;
   const F_EPH = 1;
