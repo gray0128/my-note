@@ -21,9 +21,11 @@ use mynote_desktop::corpus::CorpusKind;
 use mynote_desktop::daemon_workbench::DaemonWorkbenchView;
 #[cfg(target_os = "macos")]
 use mynote_desktop::macos_shell;
+#[cfg(unix)]
+use mynote_desktop::platform_shell::SingleInstanceActivator;
 use mynote_desktop::platform_shell::{
-    DesktopPlatformPolicy, LifecycleDecision, ShellCommand, SingleInstanceActivator,
-    bind_single_instance, try_activate_existing_any,
+    DesktopPlatformPolicy, LifecycleDecision, ShellCommand, bind_single_instance,
+    try_activate_existing_any,
 };
 use mynote_desktop::prefs::{DesktopPrefs, ThemePreference};
 use mynote_desktop::transport::LocalDaemonClient;
