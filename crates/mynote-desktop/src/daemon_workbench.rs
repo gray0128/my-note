@@ -43,7 +43,7 @@ use crate::buffer_match::detect_secret_pattern_fast;
 use crate::corpus::{BlockId, BlockRecord, BlockViewMode};
 use crate::daemon_bridge::{BgBridge, BgCommand, BgEvent};
 use crate::editor_pool::{DEFAULT_EDITOR_LRU_CAPACITY, EditorPool, is_code_language};
-use crate::i18n::{format_count, t};
+use crate::i18n::{format_count, format_placeholders, t};
 use crate::markdown::{MarkdownSecurityAudit, build_safe_markdown_view_themed};
 use crate::mermaid::MermaidTextureCache;
 use crate::platform_shell::{DesktopPlatformPolicy, LifecycleDecision, ShellCommand};
@@ -77,11 +77,12 @@ use crate::workbench_panels::{
     ActiveDrawer, ClipboardDrawerState, ClipboardPanelActions, DevicesPanelActions,
     HistoryPanelActions, HistoryPanelState, PluginManagerActions, PluginManagerState,
     SpaceDevicePanelState, TrashPanelActions, TrashPanelState, build_device_confirm_alert_dialog,
-    build_trash_confirm_alert_dialog, render_clipboard_panel, render_devices_panel,
+    build_trash_confirm_alert_dialog, format_bytes, render_clipboard_panel, render_devices_panel,
     render_history_panel, render_plugin_manager_panel, render_trash_panel,
 };
 
 const VAULT_IDLE_AUTOLOCK_SECS: u64 = 300;
+const ALERT_BANNER_AUTO_DISMISS_SECS: u64 = 5;
 const DEBOUNCE_NORMAL_MS: u64 = 300;
 const DEBOUNCE_PASTE_MS: u64 = 50;
 const DEBOUNCE_LARGE_MS: u64 = 3500;
@@ -166,6 +167,126 @@ fn attach_test_card_probe(
     el
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AlertBannerSeverity {
+    Warn,
+    Error,
+}
+
+#[derive(Clone, Debug)]
+struct AlertBannerState {
+    code: String,
+    message: SharedString,
+    severity: AlertBannerSeverity,
+    shown_at: Instant,
+    auto_dismiss_after: Option<Duration>,
+}
+
+impl AlertBannerState {
+    fn from_effect(
+        code: String,
+        raw_message: String,
+        details: Option<serde_json::Value>,
+        locale: Locale,
+    ) -> Option<Self> {
+        if matches!(
+            code.as_str(),
+            "CLIENT_UPGRADE_REQUIRED" | "SHRED_PENDING_CONFIRM"
+        ) {
+            return None;
+        }
+        let s = t(locale);
+        let severity = if matches!(
+            code.as_str(),
+            "DEVICE_REVOKED" | "KEY_MISSING" | "AUTH_REQUIRED"
+        ) {
+            AlertBannerSeverity::Error
+        } else {
+            AlertBannerSeverity::Warn
+        };
+        let auto_dismiss_after = match severity {
+            AlertBannerSeverity::Warn => Some(Duration::from_secs(ALERT_BANNER_AUTO_DISMISS_SECS)),
+            AlertBannerSeverity::Error => None,
+        };
+        let formatted = match code.as_str() {
+            "CLIP_SECRET_BLOCKED" => {
+                let pattern = details
+                    .as_ref()
+                    .and_then(|d| {
+                        d.get("pattern")
+                            .or_else(|| d.get("reason"))
+                            .and_then(|v| v.as_str())
+                    })
+                    .filter(|p| !p.trim().is_empty())
+                    .map(ToString::to_string)
+                    .or_else(|| (!raw_message.trim().is_empty()).then_some(raw_message.clone()))
+                    .unwrap_or_else(|| {
+                        if locale == Locale::ZhCn {
+                            "敏感凭据".to_string()
+                        } else {
+                            "secret".to_string()
+                        }
+                    });
+                format_placeholders(s.alert_clip_secret_blocked, &[("details", &pattern)])
+            }
+            "KEY_MISSING" => s.alert_key_missing.to_string(),
+            "AUTH_REQUIRED" => s.alert_auth_required.to_string(),
+            "DEVICE_REVOKED" => s.devices_revoked_body.to_string(),
+            "CLOCK_SKEW" => {
+                let skew = details
+                    .as_ref()
+                    .and_then(|d| d.get("clock_skew_ms").and_then(|v| v.as_i64()))
+                    .map(|ms| {
+                        if ms.abs() >= 1000 {
+                            format!("{:+}s", ms / 1000)
+                        } else {
+                            format!("{ms:+}ms")
+                        }
+                    })
+                    .unwrap_or_else(|| {
+                        if !raw_message.trim().is_empty() {
+                            raw_message.clone()
+                        } else {
+                            "skew".to_string()
+                        }
+                    });
+                format_placeholders(s.alert_clock_skew, &[("details", &skew)])
+            }
+            "RECOVERY_DRILL_DUE" => s.alert_recovery_drill_due.to_string(),
+            "NEEDS_VAULT_REKEY" => s.alert_needs_vault_rekey.to_string(),
+            _ => {
+                let detail_msg = details
+                    .as_ref()
+                    .and_then(|d| d.get("message").and_then(|v| v.as_str()))
+                    .filter(|m| !m.trim().is_empty())
+                    .map(ToString::to_string);
+                let body = if !raw_message.trim().is_empty() {
+                    raw_message
+                } else if let Some(m) = detail_msg {
+                    m
+                } else if locale == Locale::ZhCn {
+                    "收到系统告警".to_string()
+                } else {
+                    "System alert".to_string()
+                };
+                format!("[{code}] {body}")
+            }
+        };
+        Some(Self {
+            code,
+            message: SharedString::from(formatted),
+            severity,
+            shown_at: Instant::now(),
+            auto_dismiss_after,
+        })
+    }
+
+    fn is_expired(&self) -> bool {
+        self.auto_dismiss_after
+            .is_some_and(|ttl| self.shown_at.elapsed() >= ttl)
+    }
+}
+
 /// Live Stage B/C/D GPUI workbench connected to an isolated/local `mynote` Daemon over IPC + SEC-05 HTTP/WS,
 /// hosting the shared `mynote-core` VaultSession and dedicated-thread zero-import `wasmi` Tier 2 plugins.
 pub struct DaemonWorkbenchView {
@@ -175,7 +296,7 @@ pub struct DaemonWorkbenchView {
     vault: VaultRuntime,
     connected_port: Option<u16>,
     offline_guidance: Option<SharedString>,
-    alert_banner: Option<SharedString>,
+    alert_banner: Option<AlertBannerState>,
     status_note: SharedString,
     search_hits: Vec<String>,
     active_drawer: ActiveDrawer,
@@ -1398,8 +1519,8 @@ impl DaemonWorkbenchView {
             || self.status_note.as_str().contains(canary)
             || self
                 .alert_banner
-                .as_deref()
-                .is_some_and(|b| b.contains(canary))
+                .as_ref()
+                .is_some_and(|b| b.message.as_str().contains(canary))
     }
 
     fn dispatch_save_for_block(&mut self, block_id: &str) {
@@ -1516,6 +1637,15 @@ impl DaemonWorkbenchView {
                 self.pending_offline_notified = true;
                 count += 1;
             }
+        }
+
+        if self
+            .alert_banner
+            .as_ref()
+            .is_some_and(AlertBannerState::is_expired)
+        {
+            self.alert_banner = None;
+            count += 1;
         }
 
         if count > 0 {
@@ -1900,6 +2030,77 @@ impl DaemonWorkbenchView {
             BgEvent::ClipboardWatchUpdated { watch } => {
                 self.clipboard_drawer.watch = watch;
             }
+            BgEvent::ClipPrunePreviewOk { resp } => {
+                self.clipboard_drawer.cleanup_busy = false;
+                self.clipboard_drawer.cleanup_error = None;
+                if resp.cloud_quota.is_some() {
+                    self.clipboard_drawer.cloud_quota = resp.cloud_quota;
+                }
+                let s = t(self.prefs.locale);
+                let preview = if resp.matched_count > 0 {
+                    format_placeholders(
+                        s.clip_cleanup_preview_result,
+                        &[
+                            ("count", &resp.matched_count.to_string()),
+                            ("bytes", &format_bytes(resp.freed_bytes)),
+                        ],
+                    )
+                } else {
+                    s.clip_cleanup_preview_none.to_string()
+                };
+                self.clipboard_drawer.cleanup_preview_text = Some(preview);
+            }
+            BgEvent::ClipCleanupDone {
+                deleted_count,
+                freed_bytes,
+                cloud_quota,
+                cleared_local,
+            } => {
+                self.clipboard_drawer.cleanup_busy = false;
+                self.clipboard_drawer.cleanup_preview_text = None;
+                self.clipboard_drawer.cleanup_error = None;
+                if cloud_quota.is_some() {
+                    self.clipboard_drawer.cloud_quota = cloud_quota;
+                }
+                if cleared_local {
+                    self.clipboard_drawer.items.clear();
+                    self.clipboard_drawer.total_count = 0;
+                    self.clipboard_drawer.has_more = false;
+                    self.clipboard_drawer.local_blob_bytes = 0;
+                    self.clipboard_drawer.local_blob_files = 0;
+                    self.clipboard_drawer.uncached_blob_items = 0;
+                    self.clipboard_drawer.lightbox_clip_id = None;
+                    self.clipboard_drawer.lightbox_loading = false;
+                    self.clipboard_drawer.lightbox_error = None;
+                    self.clipboard_drawer.thumb_cache.clear();
+                    self.clipboard_drawer.full_image_cache.clear();
+                }
+                let s = t(self.prefs.locale);
+                let toast = if cleared_local && deleted_count == 0 && freed_bytes == 0 {
+                    s.clip_toast_cleared.to_string()
+                } else {
+                    format_placeholders(
+                        s.clip_toast_pruned,
+                        &[
+                            ("count", &deleted_count.to_string()),
+                            ("bytes", &format_bytes(freed_bytes)),
+                        ],
+                    )
+                };
+                self.push_toast(toast, window, cx);
+                self.bridge.send(BgCommand::LoadClipboard {
+                    before_id: None,
+                    kind: self.clipboard_drawer.filter_kind.clone(),
+                    query: (!self.clipboard_drawer.search_query.is_empty())
+                        .then(|| self.clipboard_drawer.search_query.clone()),
+                    append: false,
+                });
+            }
+            BgEvent::ClipCleanupErr { message } => {
+                self.clipboard_drawer.cleanup_busy = false;
+                self.clipboard_drawer.cleanup_error = Some(message.clone());
+                self.push_toast(message, window, cx);
+            }
             BgEvent::BlockHistoryOk {
                 block_id,
                 is_locked,
@@ -2262,11 +2463,19 @@ impl DaemonWorkbenchView {
                 SyncEffect::ReadyToSave { block_id } => {
                     self.dispatch_save_for_block(&block_id);
                 }
-                SyncEffect::AlertBanner { code, message } => {
+                SyncEffect::AlertBanner {
+                    code,
+                    message,
+                    details,
+                } => {
                     if code == "CLIENT_UPGRADE_REQUIRED" {
                         self.sync.mark_upgrade_required(None);
                     }
-                    self.alert_banner = Some(SharedString::from(format!("[{code}] {message}")));
+                    if let Some(banner) =
+                        AlertBannerState::from_effect(code, message, details, self.prefs.locale)
+                    {
+                        self.alert_banner = Some(banner);
+                    }
                 }
             }
         }
@@ -3563,6 +3772,11 @@ impl DaemonWorkbenchView {
         let e9 = cx.entity().clone();
         let e10 = cx.entity().clone();
         let e11 = cx.entity().clone();
+        let e12 = cx.entity().clone();
+        let e13 = cx.entity().clone();
+        let e14 = cx.entity().clone();
+        let e15 = cx.entity().clone();
+        let e16 = cx.entity().clone();
 
         ClipboardPanelActions {
             search_input: Some(self.clip_search_input.clone()),
@@ -3659,6 +3873,66 @@ impl DaemonWorkbenchView {
                         }
                     } else {
                         this.clipboard_drawer.lightbox_loading = false;
+                    }
+                    cx.notify();
+                });
+            })),
+            on_toggle_cleanup: Some(Rc::new(move |_win, cx| {
+                e12.update(cx, |this, cx| {
+                    this.clipboard_drawer.cleanup_open = !this.clipboard_drawer.cleanup_open;
+                    this.clipboard_drawer.cleanup_preview_text = None;
+                    this.clipboard_drawer.cleanup_error = None;
+                    cx.notify();
+                });
+            })),
+            on_select_cleanup_scope: Some(Rc::new(move |scope, _win, cx| {
+                e13.update(cx, |this, cx| {
+                    this.clipboard_drawer.cleanup_scope = scope;
+                    this.clipboard_drawer.cleanup_preview_text = None;
+                    this.clipboard_drawer.cleanup_error = None;
+                    cx.notify();
+                });
+            })),
+            on_select_cleanup_rule: Some(Rc::new(move |rule, _win, cx| {
+                e14.update(cx, |this, cx| {
+                    this.clipboard_drawer.cleanup_rule = rule;
+                    this.clipboard_drawer.cleanup_preview_text = None;
+                    this.clipboard_drawer.cleanup_error = None;
+                    cx.notify();
+                });
+            })),
+            on_cleanup_preview: Some(Rc::new(move |_win, cx| {
+                e15.update(cx, |this, cx| {
+                    if this.clipboard_drawer.cleanup_busy {
+                        return;
+                    }
+                    if let Some(request) = this
+                        .clipboard_drawer
+                        .cleanup_rule
+                        .build_prune_request(this.clipboard_drawer.cleanup_scope, true)
+                    {
+                        this.clipboard_drawer.cleanup_busy = true;
+                        this.clipboard_drawer.cleanup_error = None;
+                        this.bridge.send(BgCommand::ClipPrune { request });
+                        cx.notify();
+                    }
+                });
+            })),
+            on_cleanup_execute: Some(Rc::new(move |_win, cx| {
+                e16.update(cx, |this, cx| {
+                    if this.clipboard_drawer.cleanup_busy {
+                        return;
+                    }
+                    this.clipboard_drawer.cleanup_busy = true;
+                    this.clipboard_drawer.cleanup_error = None;
+                    this.clipboard_drawer.cleanup_preview_text = None;
+                    let scope = this.clipboard_drawer.cleanup_scope;
+                    if let Some(request) =
+                        this.clipboard_drawer.cleanup_rule.build_prune_request(scope, false)
+                    {
+                        this.bridge.send(BgCommand::ClipPrune { request });
+                    } else {
+                        this.bridge.send(BgCommand::ClipClear { scope });
                     }
                     cx.notify();
                 });
@@ -6836,17 +7110,50 @@ impl Render for DaemonWorkbenchView {
         }
 
         if let Some(alert) = &self.alert_banner {
+            let (bg, border, fg) = match alert.severity {
+                AlertBannerSeverity::Warn => (pal.amber_soft, pal.amber.opacity(0.45), pal.amber),
+                AlertBannerSeverity::Error => (pal.red_soft, pal.red.opacity(0.45), pal.red),
+            };
+            let dismiss_btn = Button::new("alert-banner-dismiss")
+                .xsmall()
+                .ghost()
+                .icon(IconName::X)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.alert_banner = None;
+                    cx.notify();
+                }));
             center_col = center_col.child(
                 div()
+                    .id(SharedString::from(format!("alert-banner-{}", alert.code)))
                     .w_full()
                     .px_4()
                     .py_2()
-                    .bg(pal.red_soft)
+                    .bg(bg)
                     .border_b_1()
-                    .border_color(pal.red.opacity(0.45))
-                    .text_xs()
-                    .text_color(pal.red)
-                    .child(alert.clone()),
+                    .border_color(border)
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .flex_1()
+                            .min_w_0()
+                            .text_xs()
+                            .text_color(fg)
+                            .child(IconName::TriangleAlert)
+                            .child(div().flex_1().min_w_0().child(alert.message.clone())),
+                    )
+                    .child(attach_test_card_probe(
+                        div()
+                            .id("alert-banner-dismiss-wrap")
+                            .flex_shrink_0()
+                            .child(dismiss_btn),
+                        "alert-banner-dismiss",
+                    )),
             );
         }
 
@@ -10047,6 +10354,338 @@ mod tests {
                 caret.bottom(),
                 stream_bounds.bottom()
             );
+        });
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[gpui_kit::test]
+    fn alert_banner_manual_close_and_5s_auto_dismiss_and_clip_cleanup_events(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::component::Root;
+
+        let _prefs_guard = PrefsBackupGuard::capture();
+        cx.update(gpui_kit::init);
+        cx.update(|cx| {
+            crate::actions::register_default_keybindings(cx);
+            crate::theme::apply_editorial_theme(ThemePreference::Light, None, cx);
+        });
+
+        let dir = std::env::temp_dir().join(format!(
+            "mn-alert-cleanup-test-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::create_dir_all(&dir);
+
+        let view_slot: Rc<std::cell::RefCell<Option<Entity<DaemonWorkbenchView>>>> =
+            Rc::new(std::cell::RefCell::new(None));
+        let slot_init = view_slot.clone();
+        let (_root_handle, vcx) = cx.add_window_view(|window, cx| {
+            let v = cx.new(|cx| DaemonWorkbenchView::new_desktop(dir.clone(), false, window, cx));
+            *slot_init.borrow_mut() = Some(v.clone());
+            Root::new(v, window, cx)
+        });
+        let view = view_slot.borrow().clone().expect("view created");
+
+        // 1) Inject CLIP_SECRET_BLOCKED with details.pattern -> localized message (no "收到系统告警"),
+        //    Warn severity, and 5s auto-dismiss TTL.
+        vcx.update(|window, cx| {
+            window.resize(size(px(1080.0), px(720.0)));
+            view.update(cx, |this, cx| {
+                this.connected_port = Some(19876);
+                let conn_gen = this.sync.generation();
+                this.handle_bg_event(
+                    BgEvent::WsFrame {
+                        conn_gen,
+                        frame: crate::protocol::LocalWsFrame::Alert {
+                            code: "CLIP_SECRET_BLOCKED".to_string(),
+                            message: None,
+                            details: Some(serde_json::json!({ "pattern": "openai_api_key" })),
+                        },
+                    },
+                    window,
+                    cx,
+                );
+                let banner = this.alert_banner.as_ref().expect("warn alert banner must appear");
+                assert_eq!(banner.code, "CLIP_SECRET_BLOCKED");
+                assert!(
+                    banner.message.contains("openai_api_key"),
+                    "expected pattern in localized message, got: {}",
+                    banner.message
+                );
+                assert!(
+                    !banner.message.contains("收到系统告警"),
+                    "must not fall back to generic system alert text: {}",
+                    banner.message
+                );
+                assert_eq!(banner.severity, AlertBannerSeverity::Warn);
+                assert_eq!(
+                    banner.auto_dismiss_after,
+                    Some(Duration::from_secs(ALERT_BANNER_AUTO_DISMISS_SECS))
+                );
+            });
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        vcx.run_until_parked();
+
+        // 2) Real click on the probed alert-banner-dismiss button clears the banner immediately.
+        let dismiss_bounds = TEST_CARD_BOUNDS
+            .with(|m| m.borrow().get("alert-banner-dismiss").copied())
+            .expect("alert-banner-dismiss bounds must be painted");
+        vcx.simulate_click(dismiss_bounds.center(), gpui_kit::Modifiers::default());
+        vcx.run_until_parked();
+        vcx.update(|_, cx| {
+            assert!(
+                view.read(cx).alert_banner.is_none(),
+                "clicking dismiss button must close alert banner"
+            );
+        });
+
+        // 3) Re-inject CLIP_SECRET_BLOCKED and verify 5s auto-dismiss boundary in drain_bg_events.
+        vcx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                let conn_gen = this.sync.generation();
+                this.handle_bg_event(
+                    BgEvent::WsFrame {
+                        conn_gen,
+                        frame: crate::protocol::LocalWsFrame::Alert {
+                            code: "CLIP_SECRET_BLOCKED".to_string(),
+                            message: None,
+                            details: Some(serde_json::json!({ "pattern": "openai_api_key" })),
+                        },
+                    },
+                    window,
+                    cx,
+                );
+                this.alert_banner.as_mut().unwrap().shown_at =
+                    Instant::now() - Duration::from_secs(4);
+                let _ = this.drain_bg_events(window, cx);
+                assert!(
+                    this.alert_banner.is_some(),
+                    "warn banner must stay visible at 4s (< 5s)"
+                );
+
+                this.alert_banner.as_mut().unwrap().shown_at =
+                    Instant::now() - Duration::from_secs(5);
+                let drained = this.drain_bg_events(window, cx);
+                assert!(drained >= 1, "expired banner must bump drain count");
+                assert!(
+                    this.alert_banner.is_none(),
+                    "warn banner must auto-dismiss at >= 5s"
+                );
+            });
+        });
+
+        // 4) DEVICE_REVOKED is Error severity, does NOT auto-dismiss after 30s, but closes via click.
+        vcx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                let conn_gen = this.sync.generation();
+                this.handle_bg_event(
+                    BgEvent::WsFrame {
+                        conn_gen,
+                        frame: crate::protocol::LocalWsFrame::Alert {
+                            code: "DEVICE_REVOKED".to_string(),
+                            message: None,
+                            details: None,
+                        },
+                    },
+                    window,
+                    cx,
+                );
+                let banner = this.alert_banner.as_ref().expect("error banner shown");
+                assert_eq!(banner.severity, AlertBannerSeverity::Error);
+                assert_eq!(banner.auto_dismiss_after, None);
+                this.alert_banner.as_mut().unwrap().shown_at =
+                    Instant::now() - Duration::from_secs(30);
+                let _ = this.drain_bg_events(window, cx);
+                assert!(
+                    this.alert_banner.is_some(),
+                    "error banner must not auto-dismiss"
+                );
+            });
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        vcx.run_until_parked();
+        let err_dismiss_bounds = TEST_CARD_BOUNDS
+            .with(|m| m.borrow().get("alert-banner-dismiss").copied())
+            .expect("error alert dismiss bounds captured");
+        vcx.simulate_click(err_dismiss_bounds.center(), gpui_kit::Modifiers::default());
+        vcx.run_until_parked();
+        vcx.update(|_, cx| {
+            assert!(view.read(cx).alert_banner.is_none());
+        });
+
+        // 5) CLIENT_UPGRADE_REQUIRED and SHRED_PENDING_CONFIRM update dedicated state without
+        //    creating duplicate generic alert_banner entries.
+        vcx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                let conn_gen = this.sync.generation();
+                this.handle_bg_event(
+                    BgEvent::WsFrame {
+                        conn_gen,
+                        frame: crate::protocol::LocalWsFrame::Alert {
+                            code: "CLIENT_UPGRADE_REQUIRED".to_string(),
+                            message: None,
+                            details: Some(serde_json::json!({ "min_version": "9.9.9" })),
+                        },
+                    },
+                    window,
+                    cx,
+                );
+                assert!(this.sync.upgrade_required());
+                assert!(this.alert_banner.is_none());
+
+                this.handle_bg_event(
+                    BgEvent::WsFrame {
+                        conn_gen,
+                        frame: crate::protocol::LocalWsFrame::Alert {
+                            code: "SHRED_PENDING_CONFIRM".to_string(),
+                            message: None,
+                            details: Some(serde_json::json!({ "pending_confirm_count": 2 })),
+                        },
+                    },
+                    window,
+                    cx,
+                );
+                assert_eq!(this.sync.trash_pending_confirm(), 2);
+                assert!(this.alert_banner.is_none());
+
+                // 6) Clipboard cleanup BgEvent state transitions: preview -> error -> local clear.
+                this.clipboard_drawer.cleanup_open = true;
+                this.clipboard_drawer.cleanup_busy = true;
+                this.clipboard_drawer.items.push(crate::protocol::ClipItemDto {
+                    clip_id: "clip-1".to_string(),
+                    clip_kid: "k1".to_string(),
+                    device_id: "d1".to_string(),
+                    kind: "text".to_string(),
+                    mime: "text/plain".to_string(),
+                    source_mode: "manual".to_string(),
+                    created_at_ms: 1,
+                    expires_at_ms: 99999,
+                    text_preview: Some("hello".to_string()),
+                    has_blob: false,
+                    blob_bytes: None,
+                    blob_sha256: None,
+                    width: None,
+                    height: None,
+                    thumb_mime: None,
+                    thumb_data_url: None,
+                    cached_locally: true,
+                });
+                this.clipboard_drawer.total_count = 1;
+                this.clipboard_drawer.lightbox_clip_id = Some("clip-1".to_string());
+
+                this.handle_bg_event(
+                    BgEvent::ClipPrunePreviewOk {
+                        resp: crate::protocol::ClipPruneResponse {
+                            dry_run: true,
+                            scope: "local".to_string(),
+                            matched_count: 3,
+                            deleted_count: 0,
+                            freed_bytes: 2048,
+                            local: None,
+                            cloud: None,
+                            cloud_quota: None,
+                        },
+                    },
+                    window,
+                    cx,
+                );
+                assert!(!this.clipboard_drawer.cleanup_busy);
+                assert!(
+                    this.clipboard_drawer
+                        .cleanup_preview_text
+                        .as_deref()
+                        .is_some_and(|p| p.contains('3'))
+                );
+
+                this.clipboard_drawer.cleanup_busy = true;
+                this.handle_bg_event(
+                    BgEvent::ClipCleanupErr {
+                        message: "清理失败：test error".to_string(),
+                    },
+                    window,
+                    cx,
+                );
+                assert!(!this.clipboard_drawer.cleanup_busy);
+                assert_eq!(
+                    this.clipboard_drawer.cleanup_error.as_deref(),
+                    Some("清理失败：test error")
+                );
+
+                this.clipboard_drawer.cleanup_busy = true;
+                this.handle_bg_event(
+                    BgEvent::ClipCleanupDone {
+                        deleted_count: 1,
+                        freed_bytes: 512,
+                        cloud_quota: None,
+                        cleared_local: true,
+                    },
+                    window,
+                    cx,
+                );
+                assert!(!this.clipboard_drawer.cleanup_busy);
+                assert!(this.clipboard_drawer.cleanup_error.is_none());
+                assert!(this.clipboard_drawer.cleanup_preview_text.is_none());
+                assert!(this.clipboard_drawer.items.is_empty());
+                assert_eq!(this.clipboard_drawer.total_count, 0);
+                assert!(this.clipboard_drawer.lightbox_clip_id.is_none());
+            });
+        });
+
+        // 7) ClipboardPanelActions callbacks toggle cleanup and update scope/rule while clearing stale preview/error.
+        vcx.update(|window, cx| {
+            let actions = view.update(cx, |this, cx| {
+                this.clipboard_drawer.cleanup_open = false;
+                this.clipboard_drawer.cleanup_preview_text = Some("stale preview".to_string());
+                this.clipboard_drawer.cleanup_error = Some("stale error".to_string());
+                this.build_clipboard_panel_actions(cx)
+            });
+
+            (actions.on_toggle_cleanup.as_ref().unwrap())(window, cx);
+            view.update(cx, |this, _| {
+                assert!(this.clipboard_drawer.cleanup_open);
+                assert!(this.clipboard_drawer.cleanup_preview_text.is_none());
+                assert!(this.clipboard_drawer.cleanup_error.is_none());
+                this.clipboard_drawer.cleanup_preview_text = Some("stale preview".to_string());
+                this.clipboard_drawer.cleanup_error = Some("stale error".to_string());
+            });
+
+            (actions.on_select_cleanup_scope.as_ref().unwrap())(
+                crate::protocol::ClipDeleteScope::Cloud,
+                window,
+                cx,
+            );
+            view.update(cx, |this, _| {
+                assert_eq!(
+                    this.clipboard_drawer.cleanup_scope,
+                    crate::protocol::ClipDeleteScope::Cloud
+                );
+                assert!(this.clipboard_drawer.cleanup_preview_text.is_none());
+                assert!(this.clipboard_drawer.cleanup_error.is_none());
+                this.clipboard_drawer.cleanup_preview_text = Some("stale preview".to_string());
+                this.clipboard_drawer.cleanup_error = Some("stale error".to_string());
+            });
+
+            (actions.on_select_cleanup_rule.as_ref().unwrap())(
+                crate::workbench_panels::ClipCleanupRule::ImagesOnly,
+                window,
+                cx,
+            );
+            view.update(cx, |this, _| {
+                assert_eq!(
+                    this.clipboard_drawer.cleanup_rule,
+                    crate::workbench_panels::ClipCleanupRule::ImagesOnly
+                );
+                assert!(this.clipboard_drawer.cleanup_preview_text.is_none());
+                assert!(this.clipboard_drawer.cleanup_error.is_none());
+            });
         });
 
         let _ = std::fs::remove_dir_all(&dir);

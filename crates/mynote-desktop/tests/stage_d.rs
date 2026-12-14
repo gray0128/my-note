@@ -23,10 +23,10 @@ use mynote_desktop::platform_shell::{
 #[cfg(unix)]
 use mynote_desktop::platform_shell::SingleInstanceActivator;
 use mynote_desktop::protocol::{
-    ClipItemDto, ClipListResponse, CreateBlockRequest, DeviceActionPrepareRequest,
-    InvokeTier1PluginRequest, PatchBlockRequest, PatchClipWatchRequest, PostClipRequest,
-    PromoteClipRequest, PutPluginOptionsRequest, RevertBlockRequest, SpaceCreateRequest,
-    TrashActionCommitRequest, TrashActionPrepareRequest,
+    ClipDeleteScope, ClipItemDto, ClipListResponse, ClipPruneRequest, CreateBlockRequest,
+    DeviceActionPrepareRequest, InvokeTier1PluginRequest, PatchBlockRequest, PatchClipWatchRequest,
+    PostClipRequest, PromoteClipRequest, PutPluginOptionsRequest, RevertBlockRequest,
+    SpaceCreateRequest, TrashActionCommitRequest, TrashActionPrepareRequest,
 };
 use mynote_desktop::sync_engine::ExitGuard;
 use mynote_desktop::transport::{LocalDaemonClient, TransportError};
@@ -329,6 +329,49 @@ async fn stage_d_clipboard_drawer_pagination_search_svg_rejection_promote_and_wa
     // 7. Delete single clip item.
     let del = client.delete_clip(&target_clip_id).await.expect("delete clip");
     assert_eq!(del["deleted_count"], 1);
+
+    // 8. Prune images (dry_run then execute) + clear local clipboard archive.
+    let prune_preview = client
+        .prune_clips(&ClipPruneRequest {
+            scope: Some(ClipDeleteScope::Local),
+            kind: Some("image".to_string()),
+            dry_run: true,
+            ..Default::default()
+        })
+        .await
+        .expect("prune clips dry_run");
+    assert!(prune_preview.dry_run);
+    assert_eq!(prune_preview.matched_count, 1);
+
+    let prune_exec = client
+        .prune_clips(&ClipPruneRequest {
+            scope: Some(ClipDeleteScope::Local),
+            kind: Some("image".to_string()),
+            dry_run: false,
+            ..Default::default()
+        })
+        .await
+        .expect("prune clips execute");
+    assert!(!prune_exec.dry_run);
+    assert_eq!(prune_exec.deleted_count, 1);
+
+    let after_prune_imgs = client
+        .list_clips(Some(20), None, Some("image"), None)
+        .await
+        .expect("list images after prune");
+    assert_eq!(after_prune_imgs.items.len(), 0);
+
+    let cleared = client
+        .clear_clips("local")
+        .await
+        .expect("clear local clips");
+    assert_eq!(cleared.scope, "local");
+
+    let after_clear = client
+        .list_clips(Some(20), None, None, None)
+        .await
+        .expect("list after clear");
+    assert_eq!(after_clear.total_count, 0);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -867,9 +867,10 @@ pub type DeleteBufferResponse = BufferDto;
 
 // ---------- Clipboard Extended DTOs (`crates/mynote-cli/src/daemon_clip.rs`) ----------
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ClipDeleteScope {
+    #[default]
     Local,
     Cloud,
     All,

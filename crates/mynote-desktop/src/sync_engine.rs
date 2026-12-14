@@ -69,8 +69,13 @@ pub enum SyncEffect {
     RefreshActiveBuffer { buffer_id: String },
     /// Block is ready to dispatch a follow-up save (e.g. B typed while A was in-flight).
     ReadyToSave { block_id: String },
-    /// Client upgrade required (`426 CLIENT_UPGRADE_REQUIRED`) or device revoked (`401 DEVICE_REVOKED`).
-    AlertBanner { code: String, message: String },
+    /// Client upgrade required (`426 CLIENT_UPGRADE_REQUIRED`), device revoked (`401 DEVICE_REVOKED`),
+    /// or daemon-emitted WS alert (`CLIP_SECRET_BLOCKED`, `CLOCK_SKEW`, etc.).
+    AlertBanner {
+        code: String,
+        message: String,
+        details: Option<serde_json::Value>,
+    },
 }
 
 /// Client upgrade gate state synchronized from `/v1/local/bootstrap`, WS `sync_status`,
@@ -547,12 +552,14 @@ impl SyncEngine {
             effects.push(SyncEffect::AlertBanner {
                 code: "CLIENT_UPGRADE_REQUIRED".to_string(),
                 message: "云端要求升级客户端版本，同步已暂停".to_string(),
+                details: None,
             });
         }
         if self.device_revoked {
             effects.push(SyncEffect::AlertBanner {
                 code: "DEVICE_REVOKED".to_string(),
                 message: "当前设备已被吊销，请重新认领或恢复空间".to_string(),
+                details: None,
             });
         }
         effects
@@ -987,12 +994,14 @@ impl SyncEngine {
                     effects.push(SyncEffect::AlertBanner {
                         code: "CLIENT_UPGRADE_REQUIRED".to_string(),
                         message: "检测到客户端最低版本不满足要求 (426)，同步已暂停".to_string(),
+                        details: None,
                     });
                 } else if state == "device_revoked" {
                     self.device_revoked = true;
                     effects.push(SyncEffect::AlertBanner {
                         code: "DEVICE_REVOKED".to_string(),
                         message: "设备已被吊销 (401 DEVICE_REVOKED)".to_string(),
+                        details: None,
                     });
                 }
             }
@@ -1026,10 +1035,30 @@ impl SyncEngine {
                     }
                 } else if code == "DEVICE_REVOKED" {
                     self.device_revoked = true;
+                } else if code == "SHRED_PENDING_CONFIRM" {
+                    if let Some(cnt) = details
+                        .as_ref()
+                        .and_then(|d| d.get("pending_confirm_count"))
+                        .and_then(|v| v.as_u64())
+                    {
+                        let count = cnt as usize;
+                        self.trash_pending_confirm = count;
+                        self.sync_status.trash.pending_confirm_count = count;
+                    }
                 }
+                let effective_message = message
+                    .or_else(|| {
+                        details.as_ref().and_then(|d| {
+                            d.get("message")
+                                .and_then(|v| v.as_str())
+                                .map(ToString::to_string)
+                        })
+                    })
+                    .unwrap_or_default();
                 effects.push(SyncEffect::AlertBanner {
                     code,
-                    message: message.unwrap_or_else(|| "收到系统告警".to_string()),
+                    message: effective_message,
+                    details,
                 });
             }
             LocalWsFrame::Other => {}

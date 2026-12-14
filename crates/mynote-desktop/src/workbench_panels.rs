@@ -32,14 +32,15 @@ use image::{Frame, RgbaImage};
 use mynote_core::plugin::{PluginResult, PluginSlot};
 use zeroize::{Zeroize, Zeroizing};
 
+use crate::i18n::t;
 use crate::markdown::MarkdownSecurityAudit;
 use crate::mermaid::{MermaidTextureCache, rasterize_svg_to_render_image};
 use crate::plugin_view::{render_declarative_plugin_result, render_inline_word_diff_lines};
 use crate::protocol::{
-    ClipItemDto, ClipListResponse, ClipWatchConfigDto, CloudClipQuotaDto,
-    DeviceActionPrepareResponse, DeviceInfoDto, HistoryEntryDto, PluginDiagnosticDto,
-    PluginDiscoveryReportDto, PluginSummaryDto, ReactorPluginStatsDto, SpaceQuotaDto,
-    TrashActionPrepareResponse, TrashItemDto,
+    ClipDeleteScope, ClipItemDto, ClipListResponse, ClipPruneRequest, ClipWatchConfigDto,
+    CloudClipQuotaDto, DeviceActionPrepareResponse, DeviceInfoDto, HistoryEntryDto,
+    PluginDiagnosticDto, PluginDiscoveryReportDto, PluginSummaryDto, ReactorPluginStatsDto,
+    SpaceQuotaDto, TrashActionPrepareResponse, TrashItemDto,
 };
 use crate::vault_biometric::{BiometricAvailability, BiometricPassKeyRecord};
 use crate::word_diff::{InlineWordDiff, compute_inline_word_diff};
@@ -67,6 +68,8 @@ struct PanelPalette {
     text_secondary: Hsla,
     text_muted: Hsla,
     accent: Hsla,
+    accent_solid: Hsla,
+    accent_fg: Hsla,
     green: Hsla,
     green_soft: Hsla,
     amber: Hsla,
@@ -93,6 +96,8 @@ impl PanelPalette {
             text_secondary: ep.text_secondary,
             text_muted: ep.text_muted,
             accent: ep.accent,
+            accent_solid: ep.accent_solid,
+            accent_fg: ep.accent_fg,
             green: ep.green,
             green_soft: ep.green_soft,
             amber: ep.amber,
@@ -340,6 +345,38 @@ impl ClipThumbnailCache {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ClipCleanupRule {
+    #[default]
+    OlderThan30Days,
+    OlderThan7Days,
+    KeepLatest200,
+    ImagesOnly,
+    All,
+}
+
+impl ClipCleanupRule {
+    pub fn build_prune_request(
+        self,
+        scope: ClipDeleteScope,
+        dry_run: bool,
+    ) -> Option<ClipPruneRequest> {
+        let mut req = ClipPruneRequest {
+            scope: Some(scope),
+            dry_run,
+            ..Default::default()
+        };
+        match self {
+            Self::OlderThan30Days => req.before_days = Some(30),
+            Self::OlderThan7Days => req.before_days = Some(7),
+            Self::KeepLatest200 => req.keep_latest = Some(200),
+            Self::ImagesOnly => req.kind = Some("image".to_string()),
+            Self::All => return None,
+        }
+        Some(req)
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct ClipboardDrawerState {
     pub locale: crate::prefs::Locale,
@@ -358,6 +395,12 @@ pub struct ClipboardDrawerState {
     pub lightbox_clip_id: Option<String>,
     pub lightbox_loading: bool,
     pub lightbox_error: Option<String>,
+    pub cleanup_open: bool,
+    pub cleanup_scope: ClipDeleteScope,
+    pub cleanup_rule: ClipCleanupRule,
+    pub cleanup_preview_text: Option<String>,
+    pub cleanup_error: Option<String>,
+    pub cleanup_busy: bool,
     pub thumb_cache: ClipThumbnailCache,
     pub full_image_cache: ClipFullImageCache,
 }
@@ -428,6 +471,11 @@ pub struct ClipboardPanelActions {
     pub on_toggle_watch_enabled: Option<Rc<dyn Fn(bool, &mut Window, &mut App)>>,
     pub on_toggle_watch_paused: Option<Rc<dyn Fn(bool, &mut Window, &mut App)>>,
     pub on_open_lightbox: Option<Rc<dyn Fn(Option<String>, &mut Window, &mut App)>>,
+    pub on_toggle_cleanup: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
+    pub on_select_cleanup_scope: Option<Rc<dyn Fn(ClipDeleteScope, &mut Window, &mut App)>>,
+    pub on_select_cleanup_rule: Option<Rc<dyn Fn(ClipCleanupRule, &mut Window, &mut App)>>,
+    pub on_cleanup_preview: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
+    pub on_cleanup_execute: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
     pub on_refresh: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
     pub on_close: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
     pub search_input: Option<Entity<InputState>>,
@@ -1422,6 +1470,7 @@ impl RenderOnce for ClipboardPanelElement {
         let id_seed = self.id_seed;
         let state = self.state;
         let actions = self.actions;
+        let s = t(state.locale);
         let is_zh = state.locale == crate::prefs::Locale::ZhCn;
 
         let mut header_actions = div().flex().items_center().gap_1p5();
@@ -1440,6 +1489,24 @@ impl RenderOnce for ClipboardPanelElement {
                         }),
                 )
                 .child(Kbd::label("⌘Z"));
+        }
+        {
+            let toggle_cleanup_cb = actions.on_toggle_cleanup.clone();
+            header_actions = header_actions.child(
+                Button::new(("clip-cleanup-toggle", id_seed))
+                    .xsmall()
+                    .label(s.clip_cleanup)
+                    .when_else(
+                        state.cleanup_open,
+                        |b| b.primary(),
+                        |b| b.ghost(),
+                    )
+                    .on_click(move |_, window, cx| {
+                        if let Some(ref cb) = toggle_cleanup_cb {
+                            cb(window, cx);
+                        }
+                    }),
+            );
         }
         if let Some(refresh_cb) = actions.on_refresh.clone() {
             header_actions = header_actions.child(
@@ -1605,6 +1672,9 @@ impl RenderOnce for ClipboardPanelElement {
 
         // Storage & Cloud Quota bar
         let quota_bar = render_clip_quota_bar(&state, &pal);
+        let cleanup_panel = state
+            .cleanup_open
+            .then(|| render_clip_cleanup_panel(id_seed, &state, &actions, &pal));
 
         let mut list_body = div()
             .id(("clip-scroll", id_seed))
@@ -1857,9 +1927,188 @@ impl RenderOnce for ClipboardPanelElement {
             .child(watch_bar)
             .child(search_bar)
             .child(quota_bar)
+            .when_some(cleanup_panel, |d, el| d.child(el))
             .child(list_body)
             .into_any_element()
     }
+}
+
+fn render_cleanup_pill(
+    id: SharedString,
+    label: &'static str,
+    active: bool,
+    busy: bool,
+    pal: &PanelPalette,
+    on_click: impl Fn(&mut Window, &mut App) + 'static,
+) -> AnyElement {
+    div()
+        .id(id)
+        .px_2()
+        .py_1()
+        .rounded(px(5.0))
+        .text_xs()
+        .border_1()
+        .when_else(
+            active,
+            |d| {
+                d.bg(pal.accent_solid)
+                    .border_color(pal.accent_solid)
+                    .text_color(pal.accent_fg)
+                    .font_weight(FontWeight::MEDIUM)
+            },
+            |d| {
+                d.bg(pal.bg_elev)
+                    .border_color(pal.border)
+                    .text_color(pal.text_secondary)
+            },
+        )
+        .when_else(
+            busy,
+            |d| d.opacity(0.5),
+            |d| {
+                d.cursor_pointer()
+                    .when_else(
+                        active,
+                        |d| d.hover(|h| h.opacity(0.9)),
+                        |d| {
+                            d.hover(|h| {
+                                h.bg(pal.bg_active)
+                                    .border_color(pal.border_focus)
+                                    .text_color(pal.text)
+                            })
+                        },
+                    )
+                    .on_click(move |_, window, cx| on_click(window, cx))
+            },
+        )
+        .child(label)
+        .into_any_element()
+}
+
+fn render_clip_cleanup_panel(
+    id_seed: u64,
+    state: &ClipboardDrawerState,
+    actions: &ClipboardPanelActions,
+    pal: &PanelPalette,
+) -> AnyElement {
+    let s = t(state.locale);
+    let scopes = [
+        (ClipDeleteScope::Local, s.clip_cleanup_scope_local),
+        (ClipDeleteScope::Cloud, s.clip_cleanup_scope_cloud),
+        (ClipDeleteScope::All, s.clip_cleanup_scope_all),
+    ];
+    let mut scope_row = div().w_full().flex().flex_wrap().gap_1p5();
+    for (idx, (scope, label)) in scopes.into_iter().enumerate() {
+        let active = state.cleanup_scope == scope;
+        let cb = actions.on_select_cleanup_scope.clone();
+        scope_row = scope_row.child(render_cleanup_pill(
+            SharedString::from(format!("clip-cleanup-scope-{id_seed}-{idx}")),
+            label,
+            active,
+            state.cleanup_busy,
+            pal,
+            move |window, cx| {
+                if let Some(ref f) = cb {
+                    f(scope, window, cx);
+                }
+            },
+        ));
+    }
+
+    let rules = [
+        (ClipCleanupRule::OlderThan30Days, s.clip_cleanup_rule_30d),
+        (ClipCleanupRule::OlderThan7Days, s.clip_cleanup_rule_7d),
+        (ClipCleanupRule::KeepLatest200, s.clip_cleanup_rule_keep_200),
+        (ClipCleanupRule::ImagesOnly, s.clip_cleanup_rule_images),
+        (ClipCleanupRule::All, s.clip_cleanup_rule_all),
+    ];
+    let mut rule_row = div()
+        .w_full()
+        .flex()
+        .flex_wrap()
+        .gap_1p5()
+        .pt_1p5()
+        .border_t_1()
+        .border_color(pal.border_subtle);
+    for (idx, (rule, label)) in rules.into_iter().enumerate() {
+        let active = state.cleanup_rule == rule;
+        let cb = actions.on_select_cleanup_rule.clone();
+        rule_row = rule_row.child(render_cleanup_pill(
+            SharedString::from(format!("clip-cleanup-rule-{id_seed}-{idx}")),
+            label,
+            active,
+            state.cleanup_busy,
+            pal,
+            move |window, cx| {
+                if let Some(ref f) = cb {
+                    f(rule, window, cx);
+                }
+            },
+        ));
+    }
+
+    let preview_cb = actions.on_cleanup_preview.clone();
+    let run_cb = actions.on_cleanup_execute.clone();
+    let actions_row = div()
+        .w_full()
+        .flex()
+        .items_center()
+        .justify_end()
+        .gap_1p5()
+        .pt_1p5()
+        .border_t_1()
+        .border_color(pal.border_subtle)
+        .child(
+            Button::new(("clip-cleanup-preview", id_seed))
+                .outline()
+                .xsmall()
+                .disabled(state.cleanup_busy || state.cleanup_rule == ClipCleanupRule::All)
+                .label(s.clip_cleanup_preview)
+                .on_click(move |_, window, cx| {
+                    if let Some(ref cb) = preview_cb {
+                        cb(window, cx);
+                    }
+                }),
+        )
+        .child(
+            Button::new(("clip-cleanup-run", id_seed))
+                .danger()
+                .xsmall()
+                .disabled(state.cleanup_busy)
+                .label(s.clip_cleanup_execute)
+                .on_click(move |_, window, cx| {
+                    if let Some(ref cb) = run_cb {
+                        cb(window, cx);
+                    }
+                }),
+        );
+
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .p_2p5()
+        .rounded(px(6.0))
+        .bg(pal.bg_card)
+        .border_1()
+        .border_color(pal.border)
+        .child(scope_row)
+        .child(rule_row)
+        .when_some(state.cleanup_preview_text.clone(), |d, txt| {
+            d.child(
+                div()
+                    .text_xs()
+                    .text_color(pal.text_secondary)
+                    .font_features(tnum_features())
+                    .child(txt),
+            )
+        })
+        .when_some(state.cleanup_error.clone(), |d, err| {
+            d.child(div().text_xs().text_color(pal.red).child(err))
+        })
+        .child(actions_row)
+        .into_any_element()
 }
 
 fn render_clip_quota_bar(state: &ClipboardDrawerState, pal: &PanelPalette) -> AnyElement {
@@ -1938,6 +2187,19 @@ fn render_clip_quota_bar(state: &ClipboardDrawerState, pal: &PanelPalette) -> An
                             .bg(fill_color),
                     ),
             );
+        if ratio >= 0.8 {
+            let s = t(state.locale);
+            bar = bar.child(
+                div()
+                    .text_xs()
+                    .text_color(fill_color)
+                    .child(if ratio >= 1.0 {
+                        s.clip_quota_full
+                    } else {
+                        s.clip_quota_warn
+                    }),
+            );
+        }
     }
 
     if state.rejected_svg_count > 0 {
@@ -4336,7 +4598,7 @@ impl RenderOnce for PluginManagerPanelElement {
     }
 }
 
-fn format_bytes(bytes: u64) -> String {
+pub(crate) fn format_bytes(bytes: u64) -> String {
     if bytes < 1024 {
         format!("{bytes} B")
     } else if bytes < 1024 * 1024 {
@@ -4473,6 +4735,9 @@ mod tests {
                 false,
             );
             clip.lightbox_clip_id = Some("c2".into());
+            clip.cleanup_open = true;
+            clip.cleanup_preview_text = Some("将删除 1 条，预计释放 68 B".into());
+            clip.cleanup_error = Some("sample cleanup error".into());
 
             let mut hist = HistoryPanelState {
                 block_id: Some("b1".into()),
@@ -4630,5 +4895,50 @@ mod tests {
         assert!(cache.get("clip-0").is_none(), "oldest full image must evict");
         assert!(cache.get("clip-1").is_none(), "second oldest full image must evict");
         assert!(cache.get("clip-2").is_some(), "recent full image must remain cached");
+    }
+
+    #[test]
+    fn clip_cleanup_rule_builds_expected_prune_requests() {
+        for scope in [ClipDeleteScope::Local, ClipDeleteScope::Cloud, ClipDeleteScope::All] {
+            for dry_run in [true, false] {
+                let r30 = ClipCleanupRule::OlderThan30Days
+                    .build_prune_request(scope, dry_run)
+                    .expect("30d rule builds prune request");
+                assert_eq!(r30.scope, Some(scope));
+                assert_eq!(r30.before_days, Some(30));
+                assert_eq!(r30.keep_latest, None);
+                assert_eq!(r30.kind, None);
+                assert_eq!(r30.dry_run, dry_run);
+
+                let r7 = ClipCleanupRule::OlderThan7Days
+                    .build_prune_request(scope, dry_run)
+                    .expect("7d rule builds prune request");
+                assert_eq!(r7.scope, Some(scope));
+                assert_eq!(r7.before_days, Some(7));
+                assert_eq!(r7.dry_run, dry_run);
+
+                let r200 = ClipCleanupRule::KeepLatest200
+                    .build_prune_request(scope, dry_run)
+                    .expect("keep200 rule builds prune request");
+                assert_eq!(r200.scope, Some(scope));
+                assert_eq!(r200.keep_latest, Some(200));
+                assert_eq!(r200.before_days, None);
+                assert_eq!(r200.dry_run, dry_run);
+
+                let rimg = ClipCleanupRule::ImagesOnly
+                    .build_prune_request(scope, dry_run)
+                    .expect("images rule builds prune request");
+                assert_eq!(rimg.scope, Some(scope));
+                assert_eq!(rimg.kind.as_deref(), Some("image"));
+                assert_eq!(rimg.dry_run, dry_run);
+
+                assert!(
+                    ClipCleanupRule::All
+                        .build_prune_request(scope, dry_run)
+                        .is_none(),
+                    "All rule uses DELETE /v1/local/clip rather than prune"
+                );
+            }
+        }
     }
 }

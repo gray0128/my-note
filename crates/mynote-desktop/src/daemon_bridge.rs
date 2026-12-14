@@ -13,8 +13,9 @@ use crate::platform_shell::{
 };
 use crate::protocol::{
     BlockDto, BlockHistoryContentDto, BlockedTier2OpDto, BootstrapResponse, BufferDto,
-    ClipListResponse, ClipWatchConfigDto, CreateBlockRequest, DeviceActionCommitRequest,
-    DeviceActionPrepareRequest, DeviceActionPrepareResponse, DevicesListResponse, HistoryEntryDto,
+    ClipDeleteScope, ClipListResponse, ClipPruneRequest, ClipPruneResponse, ClipWatchConfigDto,
+    CloudClipQuotaDto, CreateBlockRequest, DeviceActionCommitRequest, DeviceActionPrepareRequest,
+    DeviceActionPrepareResponse, DevicesListResponse, HistoryEntryDto,
     InvokeTier1PluginRequest, LocalWsFrame, LockBlockRequest, PatchBlockRequest,
     PatchBufferRequest, PatchClipWatchRequest, PluginDiscoveryReportDto, PutPluginOptionsRequest,
     PutVaultHeaderRequest, RekeyBlockedOpRequest, ResolveBlockRequest, RevertBlockRequest,
@@ -149,6 +150,12 @@ pub(crate) enum BgCommand {
     ClipUndo,
     ClipPatchWatch {
         request: PatchClipWatchRequest,
+    },
+    ClipPrune {
+        request: ClipPruneRequest,
+    },
+    ClipClear {
+        scope: ClipDeleteScope,
     },
     LoadBlockHistory {
         block_id: String,
@@ -318,6 +325,18 @@ pub(crate) enum BgEvent {
     },
     ClipboardWatchUpdated {
         watch: ClipWatchConfigDto,
+    },
+    ClipPrunePreviewOk {
+        resp: ClipPruneResponse,
+    },
+    ClipCleanupDone {
+        deleted_count: usize,
+        freed_bytes: u64,
+        cloud_quota: Option<CloudClipQuotaDto>,
+        cleared_local: bool,
+    },
+    ClipCleanupErr {
+        message: String,
     },
     BlockHistoryOk {
         block_id: String,
@@ -1123,6 +1142,62 @@ impl BgBridge {
                                             let _ = tx.send(BgEvent::ClipboardWatchUpdated { watch });
                                         }
                                         Err(e) => send_transport_err(&tx, "切换监听开关失败", e),
+                                    }
+                                });
+                            }
+                            BgCommand::ClipPrune { request } => {
+                                let c = client.clone();
+                                let tx = evt_tx.clone();
+                                tokio::spawn(async move {
+                                    match c.prune_clips(&request).await {
+                                        Ok(resp) => {
+                                            if resp.dry_run {
+                                                let _ = tx.send(BgEvent::ClipPrunePreviewOk { resp });
+                                            } else {
+                                                let _ = tx.send(BgEvent::ClipCleanupDone {
+                                                    deleted_count: resp.deleted_count,
+                                                    freed_bytes: resp.freed_bytes,
+                                                    cloud_quota: resp.cloud_quota,
+                                                    cleared_local: false,
+                                                });
+                                            }
+                                        }
+                                        Err(e) => {
+                                            if e.is_upgrade_required() {
+                                                let _ = tx.send(BgEvent::UpgradeRequired {
+                                                    min_version: extract_upgrade_min(&e),
+                                                });
+                                            }
+                                            let _ = tx.send(BgEvent::ClipCleanupErr {
+                                                message: format!("剪贴板清理失败：{e}"),
+                                            });
+                                        }
+                                    }
+                                });
+                            }
+                            BgCommand::ClipClear { scope } => {
+                                let c = client.clone();
+                                let tx = evt_tx.clone();
+                                tokio::spawn(async move {
+                                    match c.clear_clips(scope.as_str()).await {
+                                        Ok(res) => {
+                                            let _ = tx.send(BgEvent::ClipCleanupDone {
+                                                deleted_count: res.deleted_count,
+                                                freed_bytes: res.freed_bytes,
+                                                cloud_quota: res.cloud_quota,
+                                                cleared_local: scope != ClipDeleteScope::Cloud,
+                                            });
+                                        }
+                                        Err(e) => {
+                                            if e.is_upgrade_required() {
+                                                let _ = tx.send(BgEvent::UpgradeRequired {
+                                                    min_version: extract_upgrade_min(&e),
+                                                });
+                                            }
+                                            let _ = tx.send(BgEvent::ClipCleanupErr {
+                                                message: format!("清空剪贴板失败：{e}"),
+                                            });
+                                        }
                                     }
                                 });
                             }
