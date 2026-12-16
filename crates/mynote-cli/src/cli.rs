@@ -1,8 +1,8 @@
 //! Clap CLI command tree.
 
 use crate::help::{
-    ADD_AFTER_HELP, BLOCK_AFTER_HELP, CLIP_AFTER_HELP, EXT_AFTER_HELP, FORMAT_AFTER_HELP, SPACE_AFTER_HELP,
-    TOP_LEVEL_HELP, TRASH_AFTER_HELP, WATCH_AFTER_HELP,
+    ADD_AFTER_HELP, BLOCK_AFTER_HELP, CLIP_AFTER_HELP, EXT_AFTER_HELP, FORMAT_AFTER_HELP, MCP_AFTER_HELP,
+    SPACE_AFTER_HELP, TOP_LEVEL_HELP, TRASH_AFTER_HELP, WATCH_AFTER_HELP,
 };
 use clap::{Args, CommandFactory, Parser, Subcommand};
 use std::path::PathBuf;
@@ -147,6 +147,10 @@ pub enum Commands {
 
     /// Run the local desktop HTTP/WS/UDS daemon with embedded Web UI and background sync
     Daemon(DaemonArgs),
+
+    /// Run a local stdio JSON-RPC 2.0 MCP server for notebook read/write tools
+    #[command(after_help = MCP_AFTER_HELP)]
+    Mcp,
 
     /// Open the local desktop UI (native GPUI workbench by default; pass `--web` for browser fallback)
     Open(OpenArgs),

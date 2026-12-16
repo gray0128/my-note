@@ -117,8 +117,8 @@ impl.Bind(ref.component("store")) {
 
 ael.Component("cli_daemon") {
     runtime = "native_single_binary"
-    title = "Desktop CLI, localhost daemon, LocalIpc, and Tier 1 plugin host"
-    statement = "Single-binary desktop entrypoint serving single-object JSON CLI commands, the SEC-05 localhost HTTP/WS daemon, 0600 UDS and Owner-SDDL Named Pipe single-writer LocalIpc, anti-302 cloud sync client, native clipboard watchers, and Tier 1 wasmi/exec plugin hosts."
+    title = "Desktop CLI, localhost daemon, LocalIpc, stdio MCP, and Tier 1 plugin host"
+    statement = "Single-binary desktop entrypoint serving single-object JSON CLI commands, optional stdio-only notebook MCP server ('mynote mcp'), the SEC-05 localhost HTTP/WS daemon, 0600 UDS and Owner-SDDL Named Pipe single-writer LocalIpc, anti-302 cloud sync client, native clipboard watchers, and Tier 1 wasmi/exec plugin hosts."
     implements = [
         ref.interface("cli_json_and_agent_contract")
         ref.interface("local_daemon_http_ws_ipc")
@@ -1150,12 +1150,12 @@ ael.Decision("d5_d9_single_binary_localhost_and_windows_parity") {
 }
 
 ael.Decision("d6_d13_deterministic_gates_and_out_of_process_upgrades") {
-    title = "Deterministic Plane-A gates, zero MCP, and out-of-process SHA-256 upgrades (D6, ADR-08, D13)"
-    statement = "Agents integrate strictly via local CLI --json + compact SKILL.md; CI relies exclusively on deterministic proptest/DST/workerd/golden/Playwright gates with immutable evals/; versions piggyback on existing /v1/* headers and upgrade explicitly out-of-process via package managers or SHA256SUMS-verified scripts."
+    title = "Deterministic Plane-A gates, stdio-only notebook MCP, and out-of-process SHA-256 upgrades (D6, ADR-08, D13)"
+    statement = "Agents integrate via local CLI --json + compact SKILL.md or optional stdio-only notebook MCP ('mynote mcp', excluding clipboard, Tier 2 Vault decrypt, and HTTP/SSE listeners); CI relies exclusively on deterministic proptest/DST/workerd/golden/Playwright gates with immutable evals/; versions piggyback on existing /v1/* headers and upgrade explicitly out-of-process via package managers or SHA256SUMS-verified scripts."
     rationale = "In-process self-updaters require user-writable binaries and turn relay compromise into remote code execution, while LLM-judged eval gates introduce non-deterministic CI flakiness."
     rejected_alternatives = {
         "in_app_silent_self_update_or_github_polling" = "Background binary self-rewriting breaks root-owned package installs and creates a remote code execution vector (F-14)."
-        "local_or_cloud_mcp_server" = "Adds long-lived protocol adapter complexity compared to direct zero-daemon CLI --json calls."
+        "http_sse_or_cloud_mcp_server" = "Exposing HTTP/SSE or cloud MCP widens localhost SEC-05 / blind-relay attack surface; only local stdio notebook MCP ('mynote mcp') is allowed."
         "llm_judge_or_statistical_ci_gates" = "Non-deterministic model opinions cannot guard wire or durability invariants; archived under evals/archive/."
     }
     governs = [ref.component("cli_daemon"), ref.component("cloud_relay"), ref.interface("cli_json_and_agent_contract")]

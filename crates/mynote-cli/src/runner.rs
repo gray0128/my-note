@@ -178,6 +178,20 @@ fn resolve_actor(cli_override: Option<String>) -> String {
     "human".to_string()
 }
 
+fn resolve_mcp_actor(cli_override: Option<&str>) -> String {
+    if let Some(a) = cli_override {
+        if !a.trim().is_empty() {
+            return a.to_string();
+        }
+    }
+    if let Ok(env_a) = std::env::var("MYNOTE_ACTOR") {
+        if !env_a.trim().is_empty() {
+            return env_a;
+        }
+    }
+    "agent:mcp".to_string()
+}
+
 fn enforce_cli_exec_plugin_guard(cmd: &Commands) -> Result<(), CoreError> {
     let Ok(raw_pid) = std::env::var(crate::exec_host::ENV_EXEC_PLUGIN_ID) else {
         return Ok(());
@@ -655,6 +669,7 @@ fn execute(cli: Cli, mode: OutputMode, started: Instant) -> i32 {
     let quiet = cli.quiet;
     let non_interactive = cli.non_interactive;
     let data_dir = resolve_data_dir(cli.data_dir);
+    let explicit_actor = cli.actor.clone();
     let actor = resolve_actor(cli.actor);
 
     if let Err(scope_err) = enforce_cli_exec_plugin_guard(&cli.command) {
@@ -705,6 +720,10 @@ fn execute(cli: Cli, mode: OutputMode, started: Instant) -> i32 {
         }
         Commands::Daemon(args) => {
             return handle_daemon(args, data_dir, mode, started, quiet);
+        }
+        Commands::Mcp => {
+            let mcp_actor = resolve_mcp_actor(explicit_actor.as_deref());
+            return crate::mcp::run_mcp_stdio(&data_dir, &mcp_actor);
         }
         Commands::Open(args) => {
             return handle_open(args, &data_dir, mode, started, quiet);
@@ -804,6 +823,7 @@ fn execute(cli: Cli, mode: OutputMode, started: Instant) -> i32 {
         | Commands::Restore(_)
         | Commands::Vault { .. }
         | Commands::Daemon(_)
+        | Commands::Mcp
         | Commands::Open(_)
         | Commands::Watch(_)
         | Commands::Ext { .. } => {

@@ -6,6 +6,7 @@ pub mod exec_host;
 pub mod formatters;
 pub mod help;
 pub mod local_ipc;
+pub mod mcp;
 pub mod output;
 pub mod runner;
 pub mod sync_client;

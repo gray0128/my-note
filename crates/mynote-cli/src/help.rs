@@ -25,7 +25,7 @@ TRANSFORM & OPS:
   keyring     Rotate SMK generation or unlock synced keyring with 24 words
   recovery    Show recovery bundle on init or run offline recovery drill
   restore     Rebuild offline from local R2 archive directory (--from-archive)
-  daemon      Run local desktop HTTP/WS/UDS daemon with embedded Web UI
+  daemon      Run local desktop daemon (or 'mcp' for local stdio MCP server)
   open        Open the local desktop UI (or 'version' for CLI/daemon/relay versions)
   help        Deep topics: agent, formatting, conflict, locking, upgrade
 
@@ -150,6 +150,17 @@ EXAMPLES:
   mynote watch --buf scratch --clip --jsonl
   mynote watch --buf scratch --max-events 5 --jsonl";
 
+pub const MCP_AFTER_HELP: &str = "\
+TRANSPORT & SCOPE:
+  Runs a newline-delimited JSON-RPC 2.0 MCP server over stdin/stdout (stdio only).
+  Exposes notebook read/write tools only (buffers, blocks, search, history, trash restore).
+  Clipboard, Tier 2 Vault decryption, irreversible trash empty, and admin ops are excluded.
+  Writes default to actor \"agent:mcp\" (override with --actor or MYNOTE_ACTOR).
+
+GEMINI HOST CONFIG:
+  {\"command\": \"mynote\", \"args\": [\"mcp\"]}
+  (or pass [\"--actor\", \"agent:gemini\", \"mcp\"])";
+
 pub const EXT_AFTER_HELP: &str = "\
 SECURITY & ISOLATION:
   Runs zero-import WASM & exec plugins; locked Tier 2 blocks exit 5 (BLOCK_LOCKED) on CLI.
@@ -202,6 +213,8 @@ const TOPIC_AGENT: &str = "\
 - Pass `--json` on every programmatic call. `stdout` emits exactly ONE valid UTF-8 JSON object
   ending with `\\n`: `{ ok, data, error, meta }`. Diagnostics go to `stderr` only.
 - Pass `--jsonl` on `ls` / `search` / `trash ls` for one JSON object per line.
+- For MCP-only or sandboxed hosts (such as Gemini), run `mynote mcp` (stdio JSON-RPC 2.0,
+  notebook read/write only; no clipboard or Tier 2 Vault decryption).
 - Offline local writes (`add`, `block update/append/move/delete`, `trash restore`, `import`)
   ALWAYS succeed locally with exit code `0` and `meta.sync_state = \"pending_offline\"`.
 - Explicit network commands (`sync push`, `sync pull`, `device *`, `keyring rotate`) exit `6`
