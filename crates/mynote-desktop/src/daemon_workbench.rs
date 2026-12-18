@@ -19,11 +19,11 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext, Bounds, ClipboardItem, Context, Entity, EntityInputHandler,
-    FocusHandle, FontWeight, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
-    MouseDownEvent, ParentElement, Pixels, Render, ScrollStrategy, SharedString, Size,
-    StatefulInteractiveElement, Styled, Subscription, Window, canvas, deferred, div, point, px,
-    relative, size,
+    AnyElement, App, AppContext, Bounds, ClipboardEntry, ClipboardItem, Context, Entity,
+    EntityInputHandler, ExternalPaths, FocusHandle, FontWeight, ImageFormat, InteractiveElement,
+    IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, ParentElement, Pixels, Render,
+    ScrollStrategy, SharedString, Size, StatefulInteractiveElement, Styled, Subscription, Window,
+    canvas, deferred, div, point, px, relative, size,
 };
 use mynote_core::error::{CoreError, ErrorCode};
 use mynote_core::format::format_snippet;
@@ -1883,6 +1883,10 @@ impl DaemonWorkbenchView {
                     }
                     self.flush_pending_sealed_commits();
                     self.apply_sync_effects(effects, window, cx);
+                    self.bridge.send(BgCommand::LoadPiclistConfig);
+                    if self.plugin_manager.catalog.is_empty() {
+                        self.bridge.send(BgCommand::LoadPluginCatalog);
+                    }
                 }
             }
             BgEvent::ConnectFailed { conn_gen, message } => {
@@ -3227,6 +3231,7 @@ impl DaemonWorkbenchView {
         let Some(item) = self.plugin_manager.selected_plugin().cloned() else {
             return;
         };
+        let is_zh = matches!(self.prefs.locale, Locale::ZhCn);
         for opt in &item.options {
             match opt.kind {
                 crate::workbench_panels::PluginOptionKind::String
@@ -3243,10 +3248,11 @@ impl DaemonWorkbenchView {
                             other => other.to_string(),
                         })
                         .unwrap_or_default();
-                    let placeholder = opt
-                        .description
-                        .clone()
-                        .unwrap_or_else(|| opt.label.clone());
+                    let (_, _, placeholder) = crate::workbench_panels::localized_plugin_option_meta(
+                        &item.summary.id,
+                        opt,
+                        is_zh,
+                    );
                     let inp = cx.new(|cx| {
                         let mut st = InputState::new(window, cx).placeholder(placeholder);
                         if !initial.is_empty() {
@@ -3450,6 +3456,7 @@ impl DaemonWorkbenchView {
             .update(cx, |st, cx| st.set_placeholder(s.onboard_words_placeholder, window, cx));
         self.plugin_search_input
             .update(cx, |st, cx| st.set_placeholder(s.plugins_filter_placeholder, window, cx));
+        self.sync_plugin_option_inputs(window, cx);
         self.editor_pool
             .set_all_placeholders(block_editor_placeholder(locale), window, cx);
         cx.notify();
@@ -3783,23 +3790,6 @@ impl DaemonWorkbenchView {
         let ks = &event.keystroke;
         let key = ks.key.as_str();
         let m = &ks.modifiers;
-        if (m.platform || m.control)
-            && !m.alt
-            && !m.shift
-            && key.eq_ignore_ascii_case("v")
-            && self.try_intercept_piclist_clipboard_paste(
-                &focused_id,
-                &editor,
-                &text_val,
-                cursor,
-                window,
-                cx,
-            )
-        {
-            cx.stop_propagation();
-            cx.notify();
-            return;
-        }
         let at_top = pos.line == 0;
         let at_bottom = (pos.line as usize) + 1 >= total_lines;
 
@@ -3837,74 +3827,224 @@ impl DaemonWorkbenchView {
         }
     }
 
-    fn try_intercept_piclist_clipboard_paste(
+    fn handle_block_editor_paste(
         &mut self,
         block_id: &str,
         editor: &Entity<gpui_kit::component::input::EditorState>,
-        text_val: &str,
-        cursor: usize,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !self.bridge.piclist.auto_upload_paste_enabled() {
+        if editor.read(cx).is_composing() {
             return false;
+        }
+        let clip = cx.read_from_clipboard();
+        let probe = current_macos_pasteboard_probe();
+        let Some(payload) = classify_clipboard_for_piclist(clip.as_ref(), probe) else {
+            return false;
+        };
+        if !self.bridge.piclist.config().installed {
+            return false;
+        }
+        self.dispatch_piclist_payload(block_id, Some(editor), payload, window, cx)
+    }
+
+    fn handle_block_external_paths_drop(
+        &mut self,
+        block_id: &str,
+        paths: &ExternalPaths,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(payload) = classify_paths_for_piclist(&paths.0) else {
+            return false;
+        };
+        if !self.bridge.piclist.config().installed {
+            let is_zh = matches!(self.prefs.locale, Locale::ZhCn);
+            self.push_toast(
+                if is_zh {
+                    "请先安装 PicList 插件以支持拖入图片自动上传".to_string()
+                } else {
+                    "Install the PicList plugin to upload dropped images".to_string()
+                },
+                window,
+                cx,
+            );
+            return true;
+        }
+        let live_editor = self
+            .id_map
+            .get(block_id)
+            .and_then(|&lid| self.editor_pool.get(lid).cloned())
+            .filter(|_| self.focused_block_id.as_deref() == Some(block_id));
+        self.dispatch_piclist_payload(block_id, live_editor.as_ref(), payload, window, cx)
+    }
+
+    fn dispatch_piclist_payload(
+        &mut self,
+        block_id: &str,
+        editor: Option<&Entity<gpui_kit::component::input::EditorState>>,
+        payload: PastedImagePayload,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let is_zh = matches!(self.prefs.locale, Locale::ZhCn);
+        if matches!(payload, PastedImagePayload::SvgBlocked) {
+            self.push_toast(
+                if is_zh {
+                    "安全限制：禁止直接上传 SVG 图片，请转为 PNG/WebP 或使用 mermaid 代码块。"
+                        .to_string()
+                } else {
+                    "Blocked: SVG images cannot be uploaded directly. Convert to PNG/WebP or use a mermaid block.".to_string()
+                },
+                window,
+                cx,
+            );
+            return true;
         }
         let Some(entry) = self.sync.block(block_id).cloned() else {
             return false;
         };
-        if entry.is_locked() || entry.conflict.is_some() {
-            return false;
+        if let Some(reason) = self.piclist_block_eligibility_error(&entry) {
+            self.push_toast(reason, window, cx);
+            return true;
+        }
+
+        let lang = entry.confirmed.lang;
+        let mut placeholders = Vec::new();
+        let mut commands = Vec::new();
+
+        match payload {
+            PastedImagePayload::SvgBlocked => unreachable!(),
+            PastedImagePayload::RasterBytes {
+                mime,
+                filename,
+                bytes,
+            } => {
+                let placeholder = self.bridge.piclist.next_upload_placeholder();
+                placeholders.push(placeholder.clone());
+                commands.push(BgCommand::UploadImageBytesToPiclist {
+                    block_id: block_id.to_string(),
+                    lang,
+                    placeholder,
+                    filename: Some(filename.to_string()),
+                    mime: mime.to_string(),
+                    bytes,
+                });
+            }
+            PastedImagePayload::RasterFiles(paths) => {
+                for path in paths {
+                    let placeholder = self.bridge.piclist.next_upload_placeholder();
+                    placeholders.push(placeholder.clone());
+                    commands.push(BgCommand::UploadImageFileToPiclist {
+                        block_id: block_id.to_string(),
+                        lang: lang.clone(),
+                        placeholder,
+                        path,
+                    });
+                }
+            }
+            PastedImagePayload::SystemClipboardImage => {
+                let placeholder = self.bridge.piclist.next_upload_placeholder();
+                placeholders.push(placeholder.clone());
+                commands.push(BgCommand::UploadClipboardImageToPiclist {
+                    block_id: block_id.to_string(),
+                    lang,
+                    placeholder,
+                });
+            }
+        }
+
+        let joined_placeholders = placeholders.join("\n");
+        let updated = if let Some(ed) = editor {
+            let (current_text, range, cursor) =
+                ed.read_with(cx, |s, _| (s.value().to_string(), s.selected_range(), s.cursor()));
+            let mut buf = current_text;
+            if range.start <= range.end
+                && range.end <= buf.len()
+                && buf.is_char_boundary(range.start)
+                && buf.is_char_boundary(range.end)
+            {
+                buf.replace_range(range, &joined_placeholders);
+            } else {
+                let mut insert_at = cursor.min(buf.len());
+                while insert_at > 0 && !buf.is_char_boundary(insert_at) {
+                    insert_at -= 1;
+                }
+                buf.insert_str(insert_at, &joined_placeholders);
+            }
+            ed.update(cx, |state, cx| {
+                state.set_value(buf.clone(), window, cx);
+            });
+            buf
+        } else {
+            let mut buf = entry.draft_text.clone();
+            if !buf.is_empty() && !buf.ends_with('\n') {
+                buf.push('\n');
+            }
+            buf.push_str(&joined_placeholders);
+            if let Some(&lid) = self.id_map.get(block_id) {
+                if let Some(ed) = self.editor_pool.get(lid).cloned() {
+                    ed.update(cx, |state, cx| {
+                        state.set_value(buf.clone(), window, cx);
+                    });
+                }
+            }
+            buf
+        };
+
+        self.on_editor_text_changed(block_id, updated);
+        self.measured_card_heights.borrow_mut().clear();
+        self.status_note = SharedString::from(if is_zh {
+            "正在上传图片至 PicList…"
+        } else {
+            "Uploading image to PicList…"
+        });
+        for cmd in commands {
+            self.bridge.send(cmd);
+        }
+        true
+    }
+
+    fn piclist_block_eligibility_error(&self, entry: &BlockSyncEntry) -> Option<String> {
+        let is_zh = matches!(self.prefs.locale, Locale::ZhCn);
+        if !self.bridge.piclist.config().auto_upload_paste {
+            return Some(if is_zh {
+                "PicList 自动上传已关闭，可在「插件管理 -> PicList」中开启。".to_string()
+            } else {
+                "PicList auto-upload is disabled. Enable it in Plugins -> PicList.".to_string()
+            });
+        }
+        if entry.is_locked() {
+            return Some(if is_zh {
+                "安全限制：保险库加密块禁止向 PicList 上传外部图片。".to_string()
+            } else {
+                "Blocked: Vault-locked blocks cannot upload images to PicList.".to_string()
+            });
+        }
+        if entry.conflict.is_some() {
+            return Some(if is_zh {
+                "当前块存在待解决冲突，请先解决冲突后再上传图片。".to_string()
+            } else {
+                "Resolve the block conflict before uploading images.".to_string()
+            });
         }
         if !matches!(
             entry.confirmed.lang.trim().to_ascii_lowercase().as_str(),
             "markdown" | "md"
         ) {
-            return false;
-        }
-        let clip = cx.read_from_clipboard();
-        let has_plain_text = clip
-            .as_ref()
-            .and_then(|c| c.text())
-            .as_deref()
-            .is_some_and(|s| !s.is_empty());
-        if has_plain_text {
-            return false;
-        }
-
-        let placeholder = self.bridge.piclist.next_upload_placeholder();
-        let range = editor.read(cx).selected_range();
-        let mut updated = text_val.to_string();
-        if range.start <= range.end
-            && range.end <= updated.len()
-            && updated.is_char_boundary(range.start)
-            && updated.is_char_boundary(range.end)
-        {
-            updated.replace_range(range, &placeholder);
-        } else {
-            let mut insert_at = cursor.min(updated.len());
-            while insert_at > 0 && !updated.is_char_boundary(insert_at) {
-                insert_at -= 1;
-            }
-            updated.insert_str(insert_at, &placeholder);
-        }
-
-        editor.update(cx, |state, cx| {
-            state.set_value(updated.clone(), window, cx);
-        });
-        self.on_editor_text_changed(block_id, updated);
-        self.status_note = SharedString::from(
-            if matches!(self.prefs.locale, Locale::ZhCn) {
-                "正在上传剪贴板图片至 PicList…"
+            return Some(if is_zh {
+                format!(
+                    "PicList 图片上传仅支持 Markdown 块（当前语言：{}），请先切换块语言为 Markdown。",
+                    entry.confirmed.lang
+                )
             } else {
-                "Uploading clipboard image to PicList…"
-            },
-        );
-        self.bridge.send(BgCommand::UploadClipboardImageToPiclist {
-            block_id: block_id.to_string(),
-            lang: entry.confirmed.lang,
-            placeholder,
-        });
-        true
+                format!(
+                    "PicList image upload only supports Markdown blocks (current: {}). Switch block language to Markdown first.",
+                    entry.confirmed.lang
+                )
+            });
+        }
+        None
     }
 
     fn apply_piclist_upload_outcome(
@@ -5675,6 +5815,15 @@ impl DaemonWorkbenchView {
                 row_inner = attach_test_card_probe(row_inner, &block_id);
             }
 
+            let drop_block_id = block_id.clone();
+            row_inner = row_inner.on_drop(cx.listener(
+                move |this, paths: &ExternalPaths, window, cx| {
+                    if this.handle_block_external_paths_drop(&drop_block_id, paths, window, cx) {
+                        cx.notify();
+                    }
+                },
+            ));
+
             out.push(
                 div()
                     .id(("d-card", lid.0))
@@ -5762,7 +5911,9 @@ impl DaemonWorkbenchView {
             is_focused || ed.read(cx).is_composing()
         });
         if let Some(editor_state) = pooled_active {
-            let focus_id = block_id;
+            let focus_id = block_id.clone();
+            let paste_block_id = block_id;
+            let paste_editor = editor_state.clone();
             let is_code = is_code_language(&entry.confirmed.lang);
             let mut ed = gpui_kit::component::input::Editor::new(&editor_state)
                 .appearance(false)
@@ -5797,6 +5948,15 @@ impl DaemonWorkbenchView {
                         }
                     }),
                 )
+                .capture_action(cx.listener(
+                    move |this, _: &gpui_kit::component::input::Paste, window, cx| {
+                        if this.handle_block_editor_paste(&paste_block_id, &paste_editor, window, cx)
+                        {
+                            cx.stop_propagation();
+                            cx.notify();
+                        }
+                    },
+                ))
                 .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
                     if matches!(
                         ev.keystroke.key.as_str(),
@@ -10058,6 +10218,158 @@ fn excerpt(text: &str, max_chars: usize) -> String {
     out
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum PastedImagePayload {
+    RasterBytes {
+        mime: &'static str,
+        filename: &'static str,
+        bytes: Vec<u8>,
+    },
+    RasterFiles(Vec<PathBuf>),
+    SystemClipboardImage,
+    SvgBlocked,
+}
+
+fn current_macos_pasteboard_probe() -> crate::piclist::PasteboardImageProbe {
+    #[cfg(all(target_os = "macos", not(test)))]
+    {
+        crate::macos_shell::probe_pasteboard_image_kind()
+    }
+    #[cfg(any(not(target_os = "macos"), test))]
+    {
+        crate::piclist::PasteboardImageProbe::None
+    }
+}
+
+fn path_ext_lower(path: &std::path::Path) -> Option<String> {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+}
+
+fn is_raster_image_path(path: &std::path::Path) -> bool {
+    matches!(
+        path_ext_lower(path).as_deref(),
+        Some("png" | "jpg" | "jpeg" | "webp" | "gif")
+    )
+}
+
+fn is_svg_image_path(path: &std::path::Path) -> bool {
+    matches!(path_ext_lower(path).as_deref(), Some("svg" | "svgz"))
+}
+
+fn classify_paths_for_piclist(paths: &[PathBuf]) -> Option<PastedImagePayload> {
+    if paths.is_empty() {
+        return None;
+    }
+    let mut raster_paths = Vec::new();
+    let mut saw_svg = false;
+    let mut saw_non_image = false;
+    for path in paths {
+        if is_raster_image_path(path) {
+            raster_paths.push(path.clone());
+        } else if is_svg_image_path(path) {
+            saw_svg = true;
+        } else {
+            saw_non_image = true;
+        }
+    }
+    if saw_non_image {
+        return None;
+    }
+    if !raster_paths.is_empty() {
+        Some(PastedImagePayload::RasterFiles(raster_paths))
+    } else if saw_svg {
+        Some(PastedImagePayload::SvgBlocked)
+    } else {
+        None
+    }
+}
+
+fn looks_like_image_paste_companion_text(text: &str) -> bool {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    if trimmed.contains('\n') || trimmed.contains('\r') || trimmed.len() > 512 {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if !trimmed.contains(char::is_whitespace)
+        && (lower.starts_with("http://")
+            || lower.starts_with("https://")
+            || lower.starts_with("file://"))
+    {
+        return true;
+    }
+    if lower.starts_with("<img ") || lower.starts_with("<img\t") {
+        return true;
+    }
+    [
+        ".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".tif", ".tiff", ".heic", ".avif",
+    ]
+    .iter()
+    .any(|ext| lower.ends_with(ext))
+}
+
+fn classify_clipboard_for_piclist(
+    clip: Option<&ClipboardItem>,
+    macos_probe: crate::piclist::PasteboardImageProbe,
+) -> Option<PastedImagePayload> {
+    if let Some(clip) = clip {
+        for entry in clip.entries() {
+            if let ClipboardEntry::ExternalPaths(ep) = entry {
+                if let Some(payload) = classify_paths_for_piclist(&ep.0) {
+                    return Some(payload);
+                }
+            }
+        }
+        for entry in clip.entries() {
+            if let ClipboardEntry::Image(img) = entry {
+                return Some(match img.format {
+                    ImageFormat::Svg => PastedImagePayload::SvgBlocked,
+                    ImageFormat::Png => PastedImagePayload::RasterBytes {
+                        mime: "image/png",
+                        filename: "clipboard.png",
+                        bytes: img.bytes.clone(),
+                    },
+                    ImageFormat::Jpeg => PastedImagePayload::RasterBytes {
+                        mime: "image/jpeg",
+                        filename: "clipboard.jpg",
+                        bytes: img.bytes.clone(),
+                    },
+                    ImageFormat::Webp => PastedImagePayload::RasterBytes {
+                        mime: "image/webp",
+                        filename: "clipboard.webp",
+                        bytes: img.bytes.clone(),
+                    },
+                    ImageFormat::Gif => PastedImagePayload::RasterBytes {
+                        mime: "image/gif",
+                        filename: "clipboard.gif",
+                        bytes: img.bytes.clone(),
+                    },
+                    ImageFormat::Tiff | ImageFormat::Bmp | ImageFormat::Ico | ImageFormat::Pnm => {
+                        PastedImagePayload::SystemClipboardImage
+                    }
+                });
+            }
+        }
+    }
+
+    let plain_text = clip.and_then(|c| c.text()).unwrap_or_default();
+    match macos_probe {
+        crate::piclist::PasteboardImageProbe::RasterExplicit
+        | crate::piclist::PasteboardImageProbe::TiffOnly => {
+            looks_like_image_paste_companion_text(&plain_text)
+                .then_some(PastedImagePayload::SystemClipboardImage)
+        }
+        crate::piclist::PasteboardImageProbe::SvgOnly => {
+            plain_text.trim().is_empty().then_some(PastedImagePayload::SvgBlocked)
+        }
+        crate::piclist::PasteboardImageProbe::None => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -12638,6 +12950,337 @@ mod tests {
             });
             window.refresh();
             window.draw(cx).clear(cx);
+        });
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn classify_clipboard_and_paths_handles_images_companion_text_and_plain_text() {
+        use crate::piclist::PasteboardImageProbe;
+
+        let png = b"\x89PNG\r\n\x1a\npayload".to_vec();
+        let img_clip = ClipboardItem::new_image(&gpui_kit::Image {
+            format: ImageFormat::Png,
+            bytes: png.clone(),
+            id: 1,
+        });
+        assert_eq!(
+            classify_clipboard_for_piclist(Some(&img_clip), PasteboardImageProbe::None),
+            Some(PastedImagePayload::RasterBytes {
+                mime: "image/png",
+                filename: "clipboard.png",
+                bytes: png,
+            })
+        );
+
+        let svg_clip = ClipboardItem::new_image(&gpui_kit::Image {
+            format: ImageFormat::Svg,
+            bytes: b"<svg/>".to_vec(),
+            id: 2,
+        });
+        assert_eq!(
+            classify_clipboard_for_piclist(Some(&svg_clip), PasteboardImageProbe::None),
+            Some(PastedImagePayload::SvgBlocked)
+        );
+
+        let finder_img = ClipboardItem {
+            entries: vec![
+                ClipboardEntry::ExternalPaths(ExternalPaths(
+                    [PathBuf::from("/tmp/screenshot 2026.png")]
+                        .into_iter()
+                        .collect(),
+                )),
+                ClipboardEntry::String(gpui_kit::ClipboardString::new(
+                    "screenshot 2026.png".to_string(),
+                )),
+            ],
+        };
+        assert_eq!(
+            classify_clipboard_for_piclist(Some(&finder_img), PasteboardImageProbe::None),
+            Some(PastedImagePayload::RasterFiles(vec![PathBuf::from(
+                "/tmp/screenshot 2026.png"
+            )]))
+        );
+
+        let finder_non_image = ClipboardItem {
+            entries: vec![
+                ClipboardEntry::ExternalPaths(ExternalPaths(
+                    [PathBuf::from("/tmp/notes.rs")].into_iter().collect(),
+                )),
+                ClipboardEntry::String(gpui_kit::ClipboardString::new("notes.rs".to_string())),
+            ],
+        };
+        assert_eq!(
+            classify_clipboard_for_piclist(Some(&finder_non_image), PasteboardImageProbe::None),
+            None
+        );
+
+        // macOS browser Copy Image puts URL text + public.png / public.tiff on generalPasteboard.
+        let browser_url = ClipboardItem::new_string("https://cdn.example.com/a/b.png".to_string());
+        assert_eq!(
+            classify_clipboard_for_piclist(
+                Some(&browser_url),
+                PasteboardImageProbe::RasterExplicit
+            ),
+            Some(PastedImagePayload::SystemClipboardImage)
+        );
+
+        // Multiline copied prose/table must NOT trigger image upload even if app attaches TIFF.
+        let table_prose = ClipboardItem::new_string("col1\tcol2\nrow1\trow2".to_string());
+        assert_eq!(
+            classify_clipboard_for_piclist(Some(&table_prose), PasteboardImageProbe::TiffOnly),
+            None
+        );
+
+        let plain = ClipboardItem::new_string("plain text".to_string());
+        assert_eq!(
+            classify_clipboard_for_piclist(Some(&plain), PasteboardImageProbe::None),
+            None
+        );
+    }
+
+    #[gpui_kit::test]
+    fn piclist_paste_and_drop_upload_feedback_and_editor_roundtrip(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::component::Root;
+
+        let _prefs_guard = PrefsBackupGuard::capture();
+        cx.update(gpui_kit::init);
+        cx.update(|cx| {
+            crate::actions::register_default_keybindings(cx);
+            crate::theme::apply_editorial_theme(ThemePreference::Light, None, cx);
+        });
+
+        let dir = std::env::temp_dir().join(format!(
+            "mynote-desktop-piclist-paste-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::create_dir_all(&dir);
+
+        let view_slot: Rc<std::cell::RefCell<Option<Entity<DaemonWorkbenchView>>>> =
+            Rc::new(std::cell::RefCell::new(None));
+        let slot_init = view_slot.clone();
+        let (_root_handle, vcx) = cx.add_window_view(|window, cx| {
+            let v = cx.new(|cx| DaemonWorkbenchView::new_desktop(dir.clone(), false, window, cx));
+            *slot_init.borrow_mut() = Some(v.clone());
+            Root::new(v, window, cx)
+        });
+        let view = view_slot.borrow().clone().expect("view created");
+
+        let blocks = vec![
+            BlockDto {
+                id: "blk-md".to_string(),
+                buffer_id: "buf-1".to_string(),
+                buffer_name: Some("Main".to_string()),
+                position: "a0".to_string(),
+                lang: "markdown".to_string(),
+                is_locked: false,
+                has_unlocked_concurrent_version: false,
+                public_hint: None,
+                head_op_ids: vec!["op-1".to_string()],
+                display_op_id: Some("op-1".to_string()),
+                has_conflict: false,
+                content: Some("Hello ".to_string()),
+                versions: vec![],
+                updated_at_ms: 1,
+            },
+            BlockDto {
+                id: "blk-txt".to_string(),
+                buffer_id: "buf-1".to_string(),
+                buffer_name: Some("Main".to_string()),
+                position: "a1".to_string(),
+                lang: "text".to_string(),
+                is_locked: false,
+                has_unlocked_concurrent_version: false,
+                public_hint: None,
+                head_op_ids: vec!["op-2".to_string()],
+                display_op_id: Some("op-2".to_string()),
+                has_conflict: false,
+                content: Some("plain block".to_string()),
+                versions: vec![],
+                updated_at_ms: 2,
+            },
+            BlockDto {
+                id: "blk-locked".to_string(),
+                buffer_id: "buf-1".to_string(),
+                buffer_name: Some("Main".to_string()),
+                position: "a2".to_string(),
+                lang: "markdown".to_string(),
+                is_locked: true,
+                has_unlocked_concurrent_version: false,
+                public_hint: Some("secret".to_string()),
+                head_op_ids: vec!["op-3".to_string()],
+                display_op_id: Some("op-3".to_string()),
+                has_conflict: false,
+                content: None,
+                versions: vec![],
+                updated_at_ms: 3,
+            },
+        ];
+
+        vcx.simulate_resize(size(px(1080.0), px(760.0)));
+        vcx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                this.connected_port = Some(19876);
+                let conn_gen = this.sync.generation();
+                let _ = this.sync.on_ws_frame(
+                    conn_gen,
+                    crate::protocol::LocalWsFrame::BuffersChanged {
+                        upserted: vec![crate::protocol::BufferDto {
+                            id: "buf-1".to_string(),
+                            name: "Main".to_string(),
+                            position: "a0".to_string(),
+                            block_count: Some(blocks.len()),
+                            updated_at_ms: 1,
+                        }],
+                        deleted_ids: vec![],
+                    },
+                );
+                let (cg, req_seq) = this.sync.begin_buffer_load("buf-1".to_string());
+                let fx = this.sync.apply_buffer_blocks(cg, "buf-1", req_seq, blocks).unwrap();
+                this.apply_sync_effects(fx, window, cx);
+                this.bridge.piclist.apply_config(crate::protocol::PiclistConfigViewDto {
+                    installed: true,
+                    endpoint: "http://127.0.0.1:36677/upload".to_string(),
+                    auto_upload_paste: true,
+                    trusted_image_hosts: vec!["127.0.0.1:36677".to_string()],
+                    picbed: String::new(),
+                    config_name: String::new(),
+                    server_key_configured: false,
+                });
+                let ed = this.focus_block("blk-md", window, cx).expect("focus md");
+                ed.update(cx, |st, cx| {
+                    st.set_cursor_position(Position::new(0, 6), window, cx);
+                });
+            });
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+
+        // 1. Pasting PNG image via Paste action inserts placeholder and completes on upload outcome.
+        let png_bytes = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR".to_vec();
+        vcx.update(|window, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_image(&gpui_kit::Image {
+                format: ImageFormat::Png,
+                bytes: png_bytes.clone(),
+                id: 101,
+            }));
+            window.dispatch_action(Box::new(gpui_kit::component::input::Paste), cx);
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+
+        let placeholder = vcx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                let text = this.sync.block("blk-md").unwrap().draft_text.clone();
+                let start = text.find("![Uploading piclist-").expect("placeholder inserted");
+                let ph = text[start..].to_string();
+                this.apply_piclist_upload_outcome(
+                    "blk-md",
+                    &ph,
+                    Ok(crate::protocol::PiclistUploadResponse {
+                        url: "https://cdn.example.com/2026/shot.png".to_string(),
+                        mime: "image/png".to_string(),
+                        byte_size: png_bytes.len(),
+                        host: "cdn.example.com".to_string(),
+                    }),
+                    window,
+                    cx,
+                );
+                let replaced = this.sync.block("blk-md").unwrap().draft_text.clone();
+                assert_eq!(replaced, "Hello ![image](https://cdn.example.com/2026/shot.png)");
+                assert!(this
+                    .bridge
+                    .piclist
+                    .config()
+                    .trusted_image_hosts
+                    .contains(&"cdn.example.com".to_string()));
+                ph
+            })
+        });
+        assert!(placeholder.starts_with("![Uploading piclist-"));
+
+        // 2. Plain text paste still lands in Editor normally.
+        vcx.update(|window, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_string(" ok".to_string()));
+            window.dispatch_action(Box::new(gpui_kit::component::input::Paste), cx);
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        vcx.update(|_, cx| {
+            let text = view.read(cx).sync.block("blk-md").unwrap().draft_text.clone();
+            assert!(
+                text.contains(" ok") && text.contains("https://cdn.example.com/2026/shot.png"),
+                "plain text paste must pass through: {text}"
+            );
+        });
+
+        // 3. Pasting SVG emits actionable SEC-09 toast instead of silent no-op.
+        vcx.update(|window, cx| {
+            cx.write_to_clipboard(ClipboardItem::new_image(&gpui_kit::Image {
+                format: ImageFormat::Svg,
+                bytes: b"<svg/>".to_vec(),
+                id: 102,
+            }));
+            window.dispatch_action(Box::new(gpui_kit::component::input::Paste), cx);
+        });
+        vcx.update(|_, cx| {
+            let note = view.read(cx).status_note.to_string();
+            assert!(note.contains("SVG"), "expected SVG toast, got: {note}");
+        });
+
+        // 4. Pasting PNG into a `text` block emits actionable Markdown-only toast.
+        vcx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                let _ = this.focus_block("blk-txt", window, cx);
+            });
+            window.refresh();
+            window.draw(cx).clear(cx);
+            cx.write_to_clipboard(ClipboardItem::new_image(&gpui_kit::Image {
+                format: ImageFormat::Png,
+                bytes: png_bytes.clone(),
+                id: 103,
+            }));
+            window.dispatch_action(Box::new(gpui_kit::component::input::Paste), cx);
+        });
+        vcx.update(|_, cx| {
+            let note = view.read(cx).status_note.to_string();
+            assert!(note.contains("Markdown"), "expected Markdown toast on text block, got: {note}");
+            assert_eq!(view.read(cx).sync.block("blk-txt").unwrap().draft_text, "plain block");
+        });
+
+        // 5. Dropping PNG onto unlocked Markdown block inserts placeholder; locked block rejects with toast.
+        let drop_png = dir.join("dropped.png");
+        std::fs::write(&drop_png, &png_bytes).unwrap();
+        vcx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                assert!(this.handle_block_external_paths_drop(
+                    "blk-locked",
+                    &ExternalPaths([drop_png.clone()].into_iter().collect()),
+                    window,
+                    cx,
+                ));
+                assert!(
+                    this.status_note.contains("保险库") || this.status_note.contains("Vault"),
+                    "expected Vault guard toast, got: {}",
+                    this.status_note
+                );
+
+                assert!(this.handle_block_external_paths_drop(
+                    "blk-md",
+                    &ExternalPaths([drop_png.clone()].into_iter().collect()),
+                    window,
+                    cx,
+                ));
+                let md_text = this.sync.block("blk-md").unwrap().draft_text.clone();
+                assert!(
+                    md_text.contains("![Uploading piclist-"),
+                    "drop should insert placeholder: {md_text}"
+                );
+            });
         });
 
         let _ = std::fs::remove_dir_all(&dir);

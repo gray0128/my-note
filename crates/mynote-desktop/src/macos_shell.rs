@@ -685,3 +685,43 @@ pub fn hide_ns_window_and_restore_focus(window: &Window) {
         }
     });
 }
+
+/// Classify the macOS system general pasteboard UTIs without reading image payload bytes.
+#[cfg_attr(test, allow(dead_code))]
+pub(crate) fn probe_pasteboard_image_kind() -> crate::piclist::PasteboardImageProbe {
+    use crate::piclist::PasteboardImageProbe;
+    use objc2_foundation::NSArray;
+
+    objc2::rc::autoreleasepool(|_| unsafe {
+        let Some(pb_cls) = objc2::runtime::AnyClass::get(c"NSPasteboard") else {
+            return PasteboardImageProbe::None;
+        };
+        let pb: *mut AnyObject = msg_send![pb_cls, generalPasteboard];
+        if pb.is_null() {
+            return PasteboardImageProbe::None;
+        }
+        let types: Option<Retained<NSArray<NSString>>> = msg_send![pb, types];
+        let Some(types) = types else {
+            return PasteboardImageProbe::None;
+        };
+        let mut saw_tiff = false;
+        let mut saw_svg = false;
+        for uti in types.iter() {
+            match uti.to_string().as_str() {
+                "public.png" | "public.jpeg" | "org.webmproject.webp" | "com.compuserve.gif" => {
+                    return PasteboardImageProbe::RasterExplicit;
+                }
+                "public.tiff" => saw_tiff = true,
+                "public.svg-image" => saw_svg = true,
+                _ => {}
+            }
+        }
+        if saw_tiff {
+            PasteboardImageProbe::TiffOnly
+        } else if saw_svg {
+            PasteboardImageProbe::SvgOnly
+        } else {
+            PasteboardImageProbe::None
+        }
+    })
+}

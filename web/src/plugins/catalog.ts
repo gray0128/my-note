@@ -1405,70 +1405,70 @@ const OFFICIAL_CATALOG: Readonly<Record<string, OfficialPluginMeta>> = {
         label: { "zh-CN": "PicList 上传接口地址", en: "PicList Upload Endpoint" },
         description: {
           "zh-CN": "PicList HTTP Server 上传地址（默认 http://192.168.31.254:36677/upload）。",
-          en: "PicList HTTP Server upload URL (e.g. http://192.168.31.254:36677/upload)",
+          en: "PicList HTTP Server upload URL (default: http://192.168.31.254:36677/upload).",
         },
       },
       server_key: {
         label: { "zh-CN": "PicList 鉴权密钥", en: "PicList Server Key" },
         description: {
-          "zh-CN": "可选 HTTP 鉴权密钥（?key=...），仅加密保存在系统凭据保险库中。",
-          en: "Optional PicList HTTP Server authentication key (?key=...), stored exclusively in the OS credential vault",
+          "zh-CN": "选填；仅在 PicList 开启 Server Key 鉴权时填写（?key=...），仅加密存于系统凭据保险库。",
+          en: "Optional; only needed if your PicList server enables Server Key auth (?key=...), stored exclusively in the OS credential vault.",
         },
       },
       picbed: {
-        label: { "zh-CN": "指定图床类型（picbed）", en: "Target PicBed Type" },
+        label: { "zh-CN": "指定图床类型（picbed）", en: "Target PicBed Type (picbed)" },
         description: {
-          "zh-CN": "可选图床标识覆盖（如 s3、alist、github、smms、qiniu、upyun、tcyun、aliyun、webdav；留空使用 PicList 当前默认图床）。",
-          en: "Optional PicList picbed type override (?picbed=...)",
+          "zh-CN": "选填；留空即使用 PicList 当前默认图床。仅在需临时覆盖图床类型时填写（如 s3、alist、github、smms、qiniu、webdav）。",
+          en: "Optional; leave blank to use PicList's active default uploader. Set only to override ?picbed=.",
         },
       },
       config_name: {
-        label: { "zh-CN": "图床配置方案名（configName）", en: "PicBed Config Profile" },
+        label: { "zh-CN": "图床配置方案名（configName）", en: "PicBed Config Profile (configName)" },
         description: {
-          "zh-CN": "可选 PicList 多配置方案名称（?configName=...）。",
-          en: "Optional PicList configuration profile name (?configName=...)",
+          "zh-CN": "选填；留空即使用默认配置方案。仅在 PicList 为同一图床配置了多个方案名时填写（?configName=...）。",
+          en: "Optional; leave blank for the default profile. Set only when targeting a named PicList profile (?configName=...).",
         },
       },
       auto_upload_paste: {
         label: { "zh-CN": "粘贴与拖拽图片自动上传", en: "Auto-Upload Pasted & Dropped Images" },
         description: {
-          "zh-CN": "在未加密 Markdown 块中粘贴剪贴板图片或拖入位图文件时，自动直传 PicList 并回填链接（本地零备份）。",
-          en: "Automatically upload pasted or dragged raster images in unlocked Markdown blocks to PicList without local backups",
+          "zh-CN": "仅在未锁定的 Markdown（markdown/md）块生效：支持 Cmd/Ctrl+V 粘贴截图/复制的图片/图片文件，或拖入 PNG/JPEG/WebP/GIF 直传 PicList（本地零备份，禁 SVG）。",
+          en: "Works in unlocked Markdown (markdown/md) blocks: press Cmd/Ctrl+V with copied images or image files, or drop PNG/JPEG/WebP/GIF to upload directly with zero local backups (SVG blocked).",
         },
       },
       trusted_image_hosts: {
         label: { "zh-CN": "可信图片内联展示域名白名单", en: "Trusted Image Hosts" },
         description: {
-          "zh-CN": "逗号分隔的图床 CDN 域名或 host:port（支持 *.example.com），允许在 Markdown 预览中内联展示并在转存时识别为已托管。",
-          en: "Comma-separated image CDN domains or host:port entries (supports *.example.com) allowed for inline Markdown display and treated as already hosted",
+          "zh-CN": "选填；通过本插件上传成功后会自动记录图床域名。仅需为历史笔记中已有的外链图床手动补充（逗号分隔，支持 *.example.com）。",
+          en: "Optional; uploaded CDN hosts are auto-recorded. Add legacy CDN domains or host:port entries (comma-separated, supports *.example.com) for inline preview.",
         },
       },
       skip_domains: {
         label: { "zh-CN": "转存跳过域名列表", en: "Skip Domains During Localization" },
         description: {
-          "zh-CN": "执行文章外链图片转存时跳过的外部域名（逗号分隔）。",
-          en: "Comma-separated external domains skipped when localizing article images",
+          "zh-CN": "选填；执行文章外链图片转存时跳过的外部域名（逗号分隔）。",
+          en: "Optional; comma-separated external domains skipped when localizing article images.",
         },
       },
       download_timeout_sec: {
         label: { "zh-CN": "单图下载/上传超时（秒）", en: "HTTP Timeout (Seconds)" },
         description: {
-          "zh-CN": "单张外链图片下载及 PicList 上传的超时秒数（2..=25，默认 15）。",
-          en: "Per-image download and PicList upload timeout in seconds (2..=25)",
+          "zh-CN": "选填（默认 15）；单张外链图片下载及 PicList 上传的超时秒数（2..=25）。",
+          en: "Optional (default 15); per-image download and PicList upload timeout in seconds (2..=25).",
         },
       },
       max_images_per_run: {
         label: { "zh-CN": "单次批量转存上限", en: "Max Images Per Localization Run" },
         description: {
-          "zh-CN": "单次执行文章转存最多处理的去重外链图片数（1..=50，默认 20）。",
-          en: "Maximum number of unique external images localized in one invocation (1..=50)",
+          "zh-CN": "选填（默认 20）；单次执行文章转存最多处理的去重外链图片数（1..=50）。",
+          en: "Optional (default 20); maximum unique external images localized in one invocation (1..=50).",
         },
       },
       allow_private_download: {
         label: { "zh-CN": "允许从内网地址下载文章原图", en: "Allow Private Network Image Downloads" },
         description: {
           "zh-CN": "允许在文章图片转存时抓取局域网/环回地址原图（默认关闭以防御 SSRF）。",
-          en: "Allow downloading article images from private LAN/loopback addresses during localize-images (disabled by default for SSRF protection)",
+          en: "Allow downloading article images from private LAN/loopback addresses during localize-images (disabled by default for SSRF protection).",
         },
       },
     },

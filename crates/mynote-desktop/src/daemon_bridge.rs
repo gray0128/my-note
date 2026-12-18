@@ -228,6 +228,20 @@ pub(crate) enum BgCommand {
         lang: String,
         placeholder: String,
     },
+    UploadImageBytesToPiclist {
+        block_id: String,
+        lang: String,
+        placeholder: String,
+        filename: Option<String>,
+        mime: String,
+        bytes: Vec<u8>,
+    },
+    UploadImageFileToPiclist {
+        block_id: String,
+        lang: String,
+        placeholder: String,
+        path: PathBuf,
+    },
     FetchPiclistImage {
         url: String,
     },
@@ -1972,6 +1986,70 @@ impl BgBridge {
                                     });
                                 });
                             }
+                            BgCommand::UploadImageBytesToPiclist {
+                                block_id,
+                                lang,
+                                placeholder,
+                                filename,
+                                mime,
+                                bytes,
+                            } => {
+                                let c = client.clone();
+                                let tx = evt_tx.clone();
+                                tokio::spawn(async move {
+                                    let prepared = prepare_piclist_bytes_upload(
+                                        &block_id,
+                                        &lang,
+                                        filename,
+                                        Some(&mime),
+                                        bytes,
+                                    );
+                                    let result = match prepared {
+                                        Ok(req) => c
+                                            .upload_piclist_image(&req)
+                                            .await
+                                            .map_err(|e| e.to_string()),
+                                        Err(msg) => Err(msg),
+                                    };
+                                    let _ = tx.send(BgEvent::PiclistUploadFinished {
+                                        block_id,
+                                        placeholder,
+                                        result,
+                                    });
+                                });
+                            }
+                            BgCommand::UploadImageFileToPiclist {
+                                block_id,
+                                lang,
+                                placeholder,
+                                path,
+                            } => {
+                                let c = client.clone();
+                                let tx = evt_tx.clone();
+                                tokio::spawn(async move {
+                                    let blk = block_id.clone();
+                                    let lng = lang.clone();
+                                    let prepared = tokio::task::spawn_blocking(move || {
+                                        prepare_piclist_file_upload(&blk, &lng, &path)
+                                    })
+                                    .await
+                                    .unwrap_or_else(|e| {
+                                        Err(format!("Failed reading dropped/pasted image file: {e}"))
+                                    });
+                                    let result = match prepared {
+                                        Ok(req) => c
+                                            .upload_piclist_image(&req)
+                                            .await
+                                            .map_err(|e| e.to_string()),
+                                        Err(msg) => Err(msg),
+                                    };
+                                    let _ = tx.send(BgEvent::PiclistUploadFinished {
+                                        block_id,
+                                        placeholder,
+                                        result,
+                                    });
+                                });
+                            }
                             BgCommand::FetchPiclistImage { url } => {
                                 let c = client.clone();
                                 let tx = evt_tx.clone();
@@ -2162,4 +2240,57 @@ async fn connect_and_bootstrap(
             });
         }
     }
+}
+
+const PICLIST_MAX_IMAGE_BYTES: usize = 20 * 1024 * 1024;
+
+fn prepare_piclist_bytes_upload(
+    block_id: &str,
+    lang: &str,
+    filename: Option<String>,
+    declared_mime: Option<&str>,
+    bytes: Vec<u8>,
+) -> Result<PiclistUploadRequest, String> {
+    use base64::Engine as _;
+
+    if let Some(mime) = declared_mime {
+        if mime.to_ascii_lowercase().contains("svg") {
+            return Err("SVG images cannot be uploaded to PicList".to_string());
+        }
+    }
+    if bytes.is_empty() || bytes.len() > PICLIST_MAX_IMAGE_BYTES {
+        return Err("Image size exceeds 20 MiB upload limit or is empty".to_string());
+    }
+    let sniffed_mime = crate::piclist::sniff_piclist_raster_mime(&bytes, filename.as_deref())?;
+    let data_b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+    Ok(PiclistUploadRequest {
+        block_id: Some(block_id.to_string()),
+        lang: Some(lang.to_string()),
+        filename,
+        mime: Some(sniffed_mime.to_string()),
+        data_b64: Some(data_b64),
+        from_system_clipboard: false,
+    })
+}
+
+fn prepare_piclist_file_upload(
+    block_id: &str,
+    lang: &str,
+    path: &std::path::Path,
+) -> Result<PiclistUploadRequest, String> {
+    let meta = std::fs::metadata(path)
+        .map_err(|e| format!("Failed reading image metadata ({}): {e}", path.display()))?;
+    if !meta.is_file() {
+        return Err("Dropped path is not a regular file".to_string());
+    }
+    if meta.len() == 0 || meta.len() > PICLIST_MAX_IMAGE_BYTES as u64 {
+        return Err("Image size exceeds 20 MiB upload limit or is empty".to_string());
+    }
+    let filename = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(ToString::to_string);
+    let bytes = std::fs::read(path)
+        .map_err(|e| format!("Failed reading image file ({}): {e}", path.display()))?;
+    prepare_piclist_bytes_upload(block_id, lang, filename, None, bytes)
 }

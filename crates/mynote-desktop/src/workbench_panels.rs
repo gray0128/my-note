@@ -1285,13 +1285,17 @@ fn builtin_plugin_metadata(
                             "PicList Upload Endpoint".to_string()
                         },
                         description: Some(if is_zh {
-                            "默认 http://192.168.31.254:36677/upload".to_string()
+                            "PicList HTTP Server 上传地址，默认 http://192.168.31.254:36677/upload。"
+                                .to_string()
                         } else {
-                            "Default http://192.168.31.254:36677/upload".to_string()
+                            "PicList HTTP Server upload URL (default: http://192.168.31.254:36677/upload)."
+                                .to_string()
                         }),
                         kind: PluginOptionKind::String,
                         required: false,
-                        default_value: Some(serde_json::json!("http://192.168.31.254:36677/upload")),
+                        default_value: Some(serde_json::json!(
+                            "http://192.168.31.254:36677/upload"
+                        )),
                     },
                     PluginOptionSpec {
                         key: "server_key".to_string(),
@@ -1301,9 +1305,11 @@ fn builtin_plugin_metadata(
                             "PicList Server Key".to_string()
                         },
                         description: Some(if is_zh {
-                            "可选 ?key=... 鉴权密钥，仅存于系统凭据保险库".to_string()
+                            "仅在 PicList 开启 Server Key 鉴权时填写（对应 ?key=...），仅加密存于系统凭据库。"
+                                .to_string()
                         } else {
-                            "Optional ?key=... auth token stored in OS credential vault".to_string()
+                            "Only needed if your PicList server enables Server Key auth (?key=...), stored in the OS credential vault."
+                                .to_string()
                         }),
                         kind: PluginOptionKind::Secret,
                         required: false,
@@ -1314,12 +1320,14 @@ fn builtin_plugin_metadata(
                         label: if is_zh {
                             "指定图床类型（picbed）".to_string()
                         } else {
-                            "Target PicBed Type".to_string()
+                            "Target PicBed Type (picbed)".to_string()
                         },
                         description: Some(if is_zh {
-                            "可选图床类型覆盖（如 s3、alist、github、smms、qiniu、webdav）".to_string()
+                            "留空即使用 PicList 当前默认图床；仅在需临时覆盖图床类型时填写（如 s3、alist、github、smms、qiniu、webdav）。"
+                                .to_string()
                         } else {
-                            "Optional picbed override (e.g. s3, alist, github, smms, qiniu, webdav)".to_string()
+                            "Leave blank to use PicList's active default uploader. Set only to override ?picbed= (e.g. s3, alist, github, smms, qiniu, webdav)."
+                                .to_string()
                         }),
                         kind: PluginOptionKind::String,
                         required: false,
@@ -1330,12 +1338,14 @@ fn builtin_plugin_metadata(
                         label: if is_zh {
                             "图床配置方案名（configName）".to_string()
                         } else {
-                            "PicBed Config Profile".to_string()
+                            "PicBed Config Profile (configName)".to_string()
                         },
                         description: Some(if is_zh {
-                            "可选 PicList 多配置方案名".to_string()
+                            "留空即使用默认配置方案；仅在 PicList 为同一图床配置了多个方案名时填写对应名称（?configName=...）。"
+                                .to_string()
                         } else {
-                            "Optional PicList config profile name".to_string()
+                            "Leave blank for the default profile. Set only when targeting a named PicList profile (?configName=...)."
+                                .to_string()
                         }),
                         kind: PluginOptionKind::String,
                         required: false,
@@ -1344,14 +1354,16 @@ fn builtin_plugin_metadata(
                     PluginOptionSpec {
                         key: "auto_upload_paste".to_string(),
                         label: if is_zh {
-                            "粘贴截图自动上传".to_string()
+                            "粘贴与拖拽图片自动上传".to_string()
                         } else {
                             "Auto-Upload Pasted & Dropped Images".to_string()
                         },
                         description: Some(if is_zh {
-                            "在未加密 Markdown 块按 Cmd/Ctrl+V 粘贴系统剪贴板位图时直传 PicList（本地零备份）".to_string()
+                            "仅在未锁定的 Markdown（markdown/md）块生效：支持 Cmd/Ctrl+V 粘贴截图/复制的图片/图片文件，或拖入 PNG/JPEG/WebP/GIF 直传 PicList（本地零备份，禁 SVG）。"
+                                .to_string()
                         } else {
-                            "Automatically upload pasted/dropped raster images in unlocked Markdown blocks without local backups".to_string()
+                            "Works in unlocked Markdown (markdown/md) blocks: press Cmd/Ctrl+V with screenshots, images, or image files, or drop PNG/JPEG/WebP/GIF to upload directly with zero local backups (SVG blocked)."
+                                .to_string()
                         }),
                         kind: PluginOptionKind::Boolean,
                         required: false,
@@ -1365,9 +1377,11 @@ fn builtin_plugin_metadata(
                             "Trusted Image Hosts".to_string()
                         },
                         description: Some(if is_zh {
-                            "逗号分隔的图床 CDN 域名或 host:port（支持 *.example.com）".to_string()
+                            "通过本插件上传成功后会自动记录图床域名；仅需为历史笔记中已有的外链图床手动补充（逗号分隔，支持 *.example.com）。"
+                                .to_string()
                         } else {
-                            "Comma-separated CDN domains or host:port entries (supports *.example.com)".to_string()
+                            "Uploaded CDN hosts are auto-recorded. Add legacy CDN domains here (comma-separated, supports *.example.com) for inline preview."
+                                .to_string()
                         }),
                         kind: PluginOptionKind::String,
                         required: false,
@@ -1381,9 +1395,10 @@ fn builtin_plugin_metadata(
                             "Skip Domains During Localization".to_string()
                         },
                         description: Some(if is_zh {
-                            "文章图片批量转存时跳过的外部域名（逗号分隔）".to_string()
+                            "执行「文章外链图片转存」时跳过的外部域名（逗号分隔）。".to_string()
                         } else {
-                            "Comma-separated external domains skipped during localization".to_string()
+                            "Comma-separated external domains skipped during batch article localization."
+                                .to_string()
                         }),
                         kind: PluginOptionKind::String,
                         required: false,
@@ -1397,9 +1412,10 @@ fn builtin_plugin_metadata(
                             "HTTP Timeout (Seconds)".to_string()
                         },
                         description: Some(if is_zh {
-                            "单张图片下载与上传超时秒数（2..=25，默认 15）".to_string()
+                            "单张图片下载与上传超时秒数，范围 2-25，默认 15。".to_string()
                         } else {
-                            "Per-image download and upload timeout in seconds (2..=25, default 15)".to_string()
+                            "Per-image download and upload timeout in seconds (range 2-25, default 15)."
+                                .to_string()
                         }),
                         kind: PluginOptionKind::Number,
                         required: false,
@@ -1413,9 +1429,11 @@ fn builtin_plugin_metadata(
                             "Max Images Per Localization Run".to_string()
                         },
                         description: Some(if is_zh {
-                            "单次批量转存最大去重外链图片数（1..=50，默认 20）".to_string()
+                            "单次批量转存最多处理的去重外链图片数，范围 1-50，默认 20。"
+                                .to_string()
                         } else {
-                            "Maximum unique external images localized per run (1..=50, default 20)".to_string()
+                            "Maximum unique external images localized per run (range 1-50, default 20)."
+                                .to_string()
                         }),
                         kind: PluginOptionKind::Number,
                         required: false,
@@ -1429,9 +1447,11 @@ fn builtin_plugin_metadata(
                             "Allow Private Network Image Downloads".to_string()
                         },
                         description: Some(if is_zh {
-                            "默认关闭以防御 SSRF；仅在转存内网图片源时开启".to_string()
+                            "默认关闭以防御内网探测；仅在批量转存局域网/本机图片源时开启。"
+                                .to_string()
                         } else {
-                            "Disabled by default for SSRF protection; enable only for private image sources".to_string()
+                            "Disabled by default for SSRF protection; enable only when localizing images hosted on private LAN addresses."
+                                .to_string()
                         }),
                         kind: PluginOptionKind::Boolean,
                         required: false,
@@ -1441,6 +1461,75 @@ fn builtin_plugin_metadata(
             )
         }
         _ => (Vec::new(), Vec::new(), Vec::new()),
+    }
+}
+
+/// Resolve localized `(label, description, short_input_placeholder)` for any plugin option,
+/// preferring built-in localized metadata when available so raw English manifest strings never
+/// leak into Chinese UI or get clipped inside narrow single-line inputs.
+pub fn localized_plugin_option_meta(
+    plugin_id: &str,
+    opt: &PluginOptionSpec,
+    is_zh: bool,
+) -> (String, Option<String>, String) {
+    let (_, _, bi_options) = builtin_plugin_metadata(plugin_id, is_zh);
+    let builtin = bi_options.into_iter().find(|b| b.key == opt.key);
+    let label = builtin
+        .as_ref()
+        .map(|b| b.label.clone())
+        .unwrap_or_else(|| opt.label.clone());
+    let description = builtin
+        .and_then(|b| b.description)
+        .or_else(|| opt.description.clone());
+    let placeholder = match (plugin_id, opt.key.as_str(), is_zh) {
+        ("piclist", "endpoint", _) => "http://192.168.31.254:36677/upload".to_string(),
+        ("piclist", "picbed", true) => "留空使用 PicList 默认图床".to_string(),
+        ("piclist", "picbed", false) => "Blank = PicList default".to_string(),
+        ("piclist", "config_name", true) => "留空使用默认配置方案".to_string(),
+        ("piclist", "config_name", false) => "Blank = default profile".to_string(),
+        ("piclist", "trusted_image_hosts", true) => "例如：img.example.com, *.cdn.com".to_string(),
+        ("piclist", "trusted_image_hosts", false) => "e.g. img.example.com, *.cdn.com".to_string(),
+        ("piclist", "skip_domains", true) => "例如：badges.example.com".to_string(),
+        ("piclist", "skip_domains", false) => "e.g. badges.example.com".to_string(),
+        ("piclist", "download_timeout_sec", _) => "15".to_string(),
+        ("piclist", "max_images_per_run", _) => "20".to_string(),
+        _ => label.clone(),
+    };
+    (label, description, placeholder)
+}
+
+/// Concise structured usage notes displayed inside the Plugin Manager panel for built-in plugins.
+pub fn builtin_plugin_guide(plugin_id: &str, is_zh: bool) -> Vec<(&'static str, &'static str)> {
+    match (plugin_id, is_zh) {
+        ("piclist", true) => vec![
+            (
+                "最小配置",
+                "通常只需确认上传接口地址（其余均为选填）；picbed 与 configName 留空即使用 PicList 当前默认图床，修改后点击右下角「保存配置」。",
+            ),
+            (
+                "粘贴 / 拖拽直传",
+                "仅在未锁定的 Markdown（markdown / md）块生效：复制截图、网页图片或 PNG/JPEG/WebP/GIF 文件后按 Cmd/Ctrl+V，或直接拖入块卡片即可直传（本地零备份，禁止 SVG）。",
+            ),
+            (
+                "预览与文章转存",
+                "上传成功后会自动记住图床域名以支持内联预览；历史笔记外链可在白名单补充域名，或通过命令面板（Cmd/Ctrl+K）批量转存外链图片。",
+            ),
+        ],
+        ("piclist", false) => vec![
+            (
+                "Minimal Setup",
+                "Usually only Upload Endpoint is needed (all other fields are optional). Leave picbed and configName blank to use PicList's active default uploader, then click Save Options.",
+            ),
+            (
+                "Paste & Drop Upload",
+                "Works in unlocked Markdown (markdown / md) blocks: press Cmd/Ctrl+V with copied screenshots, images, or PNG/JPEG/WebP/GIF files, or drop them onto a card (zero local backups, SVG blocked).",
+            ),
+            (
+                "Preview & Localization",
+                "Uploaded CDN hosts are remembered automatically for inline preview. Add legacy CDN domains under Trusted Image Hosts or run article localization via Cmd/Ctrl+K.",
+            ),
+        ],
+        _ => Vec::new(),
     }
 }
 
@@ -4370,7 +4459,8 @@ impl RenderOnce for PluginManagerPanelElement {
 
         if let Some(item) = state.selected_plugin() {
             let pid = item.summary.id.clone();
-            let (bi_actions, bi_scenarios, bi_options) = builtin_plugin_metadata(&pid, is_zh);
+            let (bi_actions, bi_scenarios, _) = builtin_plugin_metadata(&pid, is_zh);
+            let bi_guide = builtin_plugin_guide(&pid, is_zh);
             let (display_name, display_desc) = localized_plugin_title_and_desc(
                 &item.summary.id,
                 &item.summary.name,
@@ -4579,6 +4669,49 @@ impl RenderOnce for PluginManagerPanelElement {
                 );
             }
 
+            if !bi_guide.is_empty() {
+                let mut guide_box = div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap_1p5()
+                    .p_2p5()
+                    .rounded(px(6.0))
+                    .bg(pal.bg_card)
+                    .border_1()
+                    .border_color(pal.border)
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(pal.text_secondary)
+                            .child(if is_zh { "使用说明" } else { "Usage Guide" }),
+                    );
+                for (g_title, g_body) in bi_guide {
+                    guide_box = guide_box.child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .flex_col()
+                            .gap_0p5()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(pal.text)
+                                    .child(g_title),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(pal.text_muted)
+                                    .child(g_body),
+                            ),
+                    );
+                }
+                detail_col = detail_col.child(guide_box);
+            }
+
             // Options & Secrets
             let mut opts_section = div()
                 .w_full()
@@ -4608,6 +4741,14 @@ impl RenderOnce for PluginManagerPanelElement {
             } else {
                 for (o_idx, opt) in item.options.iter().enumerate() {
                     let key = opt.key.clone();
+                    let (opt_label, opt_desc, _) = localized_plugin_option_meta(&pid, opt, is_zh);
+                    let req_suffix = if opt.required {
+                        if is_zh { " · 必填" } else { " · Required" }
+                    } else if is_zh {
+                        " · 选填"
+                    } else {
+                        " · Optional"
+                    };
                     let current_val = state
                         .draft_values
                         .get(&key)
@@ -4632,19 +4773,20 @@ impl RenderOnce for PluginManagerPanelElement {
                                         .min_w_0()
                                         .flex()
                                         .flex_col()
+                                        .gap_0p5()
                                         .child(
                                             div()
                                                 .text_xs()
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(pal.text)
-                                                .child(opt.label.clone()),
+                                                .child(opt_label),
                                         )
-                                        .when_some(opt.description.as_ref(), |d, desc| {
+                                        .when_some(opt_desc, |d, desc| {
                                             d.child(
                                                 div()
                                                     .text_xs()
                                                     .text_color(pal.text_muted)
-                                                    .child(desc.clone()),
+                                                    .child(desc),
                                             )
                                         }),
                                 )
@@ -4687,9 +4829,9 @@ impl RenderOnce for PluginManagerPanelElement {
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(pal.text)
                                                 .child(if is_zh {
-                                                    format!("{} (密钥)", opt.label)
+                                                    format!("{opt_label}{req_suffix} (密钥)")
                                                 } else {
-                                                    format!("{} (Secret)", opt.label)
+                                                    format!("{opt_label}{req_suffix} (Secret)")
                                                 }),
                                         )
                                         .child(
@@ -4742,15 +4884,25 @@ impl RenderOnce for PluginManagerPanelElement {
                                 .when_some(sec_input.as_ref(), |d, inp| {
                                     d.child(Input::new(inp).small().cleanable(true))
                                 })
+                                .when_some(opt_desc, |d, desc| {
+                                    d.child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(pal.text_muted)
+                                            .child(desc),
+                                    )
+                                })
                         }
                         PluginOptionKind::String | PluginOptionKind::Number => {
                             let opt_input = actions.option_inputs.get(&key).cloned();
                             let display_val = current_val
                                 .map(|v| match v {
                                     serde_json::Value::String(s) => s.clone(),
+                                    serde_json::Value::Null => String::new(),
                                     other => other.to_string(),
                                 })
                                 .unwrap_or_default();
+                            let has_val = !display_val.trim().is_empty();
 
                             div()
                                 .w_full()
@@ -4763,34 +4915,39 @@ impl RenderOnce for PluginManagerPanelElement {
                                         .flex()
                                         .items_center()
                                         .justify_between()
+                                        .gap_2()
                                         .child(
                                             div()
                                                 .text_xs()
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(pal.text)
-                                                .child(
-                                                    bi_options
-                                                        .iter()
-                                                        .find(|b| b.key == opt.key)
-                                                        .map(|b| b.label.clone())
-                                                        .unwrap_or_else(|| opt.label.clone()),
-                                                ),
+                                                .child(format!("{opt_label}{req_suffix}")),
                                         )
-                                        .child(
-                                            div()
-                                                .font_family(pal.mono_font.clone())
-                                                .text_xs()
-                                                .text_color(pal.text_muted)
-                                                .font_features(tnum_features())
-                                                .child(if is_zh {
-                                                    format!("当前: {display_val}")
-                                                } else {
-                                                    format!("Current: {display_val}")
-                                                }),
-                                        ),
+                                        .when(has_val, |d| {
+                                            d.child(
+                                                div()
+                                                    .font_family(pal.mono_font.clone())
+                                                    .text_xs()
+                                                    .text_color(pal.text_muted)
+                                                    .font_features(tnum_features())
+                                                    .child(if is_zh {
+                                                        format!("当前: {display_val}")
+                                                    } else {
+                                                        format!("Current: {display_val}")
+                                                    }),
+                                            )
+                                        }),
                                 )
                                 .when_some(opt_input.as_ref(), |d, inp| {
                                     d.child(Input::new(inp).small().cleanable(true))
+                                })
+                                .when_some(opt_desc, |d, desc| {
+                                    d.child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(pal.text_muted)
+                                            .child(desc),
+                                    )
                                 })
                         }
                     };
@@ -4820,29 +4977,46 @@ impl RenderOnce for PluginManagerPanelElement {
                                 })
                                 .on_click(move |_, window, cx| {
                                     let mut vals = draft_vals.clone();
+                                    let mut next_unset = unset_keys.clone();
                                     for spec in &opt_specs {
                                         if let Some(inp) = opt_inputs.get(&spec.key) {
                                             let raw = inp.read(cx).value().to_string();
-                                            if !raw.trim().is_empty() {
-                                                let parsed = match spec.kind {
-                                                    PluginOptionKind::Number => raw
-                                                        .trim()
-                                                        .parse::<i64>()
-                                                        .map(serde_json::Value::from)
-                                                        .or_else(|_| {
-                                                            raw.trim()
-                                                                .parse::<f64>()
-                                                                .ok()
-                                                                .and_then(serde_json::Number::from_f64)
-                                                                .map(serde_json::Value::Number)
-                                                                .ok_or(())
-                                                        })
-                                                        .unwrap_or_else(|_| {
-                                                            serde_json::Value::String(raw)
-                                                        }),
-                                                    _ => serde_json::Value::String(raw),
-                                                };
-                                                vals.insert(spec.key.clone(), parsed);
+                                            let trimmed = raw.trim();
+                                            match spec.kind {
+                                                PluginOptionKind::String => {
+                                                    vals.insert(
+                                                        spec.key.clone(),
+                                                        serde_json::Value::String(
+                                                            trimmed.to_string(),
+                                                        ),
+                                                    );
+                                                }
+                                                PluginOptionKind::Number => {
+                                                    if trimmed.is_empty() {
+                                                        vals.remove(&spec.key);
+                                                        if !next_unset.contains(&spec.key) {
+                                                            next_unset.push(spec.key.clone());
+                                                        }
+                                                    } else {
+                                                        next_unset.retain(|k| k != &spec.key);
+                                                        let parsed = trimmed
+                                                            .parse::<i64>()
+                                                            .map(serde_json::Value::from)
+                                                            .or_else(|_| {
+                                                                trimmed
+                                                                    .parse::<f64>()
+                                                                    .ok()
+                                                                    .and_then(serde_json::Number::from_f64)
+                                                                    .map(serde_json::Value::Number)
+                                                                    .ok_or(())
+                                                            })
+                                                            .unwrap_or_else(|_| {
+                                                                serde_json::Value::String(raw)
+                                                            });
+                                                        vals.insert(spec.key.clone(), parsed);
+                                                    }
+                                                }
+                                                _ => {}
                                             }
                                         }
                                     }
@@ -4857,7 +5031,7 @@ impl RenderOnce for PluginManagerPanelElement {
                                         s_pid.clone(),
                                         vals,
                                         secs,
-                                        unset_keys.clone(),
+                                        next_unset,
                                         window,
                                         cx,
                                     );
@@ -5397,5 +5571,158 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[gpui_kit::test]
+    fn piclist_option_metadata_guide_and_panel_localize_cleanly(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::base::Root;
+        use gpui_kit::component::input::InputState;
+        use gpui_kit::test::TestWindowExt;
+        use gpui_kit::{AppContext, size};
+
+        fn contains_cjk(s: &str) -> bool {
+            s.chars().any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c))
+        }
+
+        let summary = PluginSummaryDto {
+            id: "piclist".into(),
+            name: "PicList Image Auto-Uploader".into(),
+            version: "0.1.0".into(),
+            description: Some("Markdown-only PicList HTTP image uploader".into()),
+            runtime: "exec".into(),
+            slots: vec![PluginSlot::Transform, PluginSlot::Command, PluginSlot::Inspector],
+            options: vec![
+                mynote_core::plugin::PluginOptionDef {
+                    key: "endpoint".into(),
+                    kind: mynote_core::plugin::PluginOptionKind::String,
+                    label: Some("PicList Upload Endpoint".into()),
+                    description: Some("PicList HTTP Server upload URL".into()),
+                    required: false,
+                    default: Some(serde_json::json!("http://192.168.31.254:36677/upload")),
+                },
+                mynote_core::plugin::PluginOptionDef {
+                    key: "picbed".into(),
+                    kind: mynote_core::plugin::PluginOptionKind::String,
+                    label: Some("Target PicBed Type".into()),
+                    description: Some("Optional PicList picbed type override".into()),
+                    required: false,
+                    default: Some(serde_json::json!("")),
+                },
+                mynote_core::plugin::PluginOptionDef {
+                    key: "auto_upload_paste".into(),
+                    kind: mynote_core::plugin::PluginOptionKind::Boolean,
+                    label: Some("Auto-Upload Pasted & Dropped Images".into()),
+                    description: Some("Automatically upload pasted raster images".into()),
+                    required: false,
+                    default: Some(serde_json::json!(true)),
+                },
+                mynote_core::plugin::PluginOptionDef {
+                    key: "server_key".into(),
+                    kind: mynote_core::plugin::PluginOptionKind::Secret,
+                    label: Some("PicList Server Key".into()),
+                    description: Some("Optional server auth key".into()),
+                    required: false,
+                    default: None,
+                },
+            ],
+            ..Default::default()
+        };
+        let item = PluginCatalogItem::from(summary.clone());
+
+        for opt in &item.options {
+            let (zh_lbl, zh_desc, zh_ph) = localized_plugin_option_meta("piclist", opt, true);
+            assert!(
+                !zh_lbl.contains("Auto-Upload") && !zh_lbl.contains("Target PicBed"),
+                "zh label must not leak raw English: {zh_lbl}"
+            );
+            let zh_d = zh_desc.expect("piclist options always provide helper description");
+            assert!(
+                !zh_d.contains("Optional PicList") && !zh_d.contains("Comma-separated"),
+                "zh description must not leak raw English: {zh_d}"
+            );
+            assert!(!zh_ph.is_empty());
+
+            let (en_lbl, en_desc, en_ph) = localized_plugin_option_meta("piclist", opt, false);
+            assert!(!contains_cjk(&en_lbl));
+            assert!(!contains_cjk(en_desc.as_deref().unwrap_or("")));
+            assert!(!contains_cjk(&en_ph));
+        }
+
+        let zh_guide = builtin_plugin_guide("piclist", true);
+        let en_guide = builtin_plugin_guide("piclist", false);
+        assert_eq!(zh_guide.len(), 3);
+        assert_eq!(en_guide.len(), 3);
+        for (title, body) in &en_guide {
+            assert!(!contains_cjk(title) && !contains_cjk(body));
+        }
+
+        struct PiclistPanelHarness {
+            mgr: PluginManagerState,
+            acts: PluginManagerActions,
+            cache: MermaidTextureCache,
+            audit: MarkdownSecurityAudit,
+        }
+
+        impl gpui_kit::Render for PiclistPanelHarness {
+            fn render(
+                &mut self,
+                _window: &mut Window,
+                _cx: &mut gpui_kit::Context<Self>,
+            ) -> impl IntoElement {
+                render_plugin_manager_panel(
+                    99,
+                    &self.mgr,
+                    self.acts.clone(),
+                    self.cache.clone(),
+                    self.audit.clone(),
+                )
+            }
+        }
+
+        cx.update(gpui_kit::init);
+        let handle = cx.open_window(size(px(1100.0), px(820.0)), |window, cx| {
+            let mut mgr = PluginManagerState::default();
+            mgr.locale = crate::prefs::Locale::ZhCn;
+            mgr.apply_discovery_report(&PluginDiscoveryReportDto {
+                plugins: vec![summary.clone()],
+                ..Default::default()
+            });
+            let mut option_inputs = BTreeMap::new();
+            option_inputs.insert(
+                "endpoint".to_string(),
+                cx.new(|cx| InputState::new(window, cx)),
+            );
+            option_inputs.insert(
+                "picbed".to_string(),
+                cx.new(|cx| InputState::new(window, cx)),
+            );
+            let mut secret_inputs = BTreeMap::new();
+            secret_inputs.insert(
+                "server_key".to_string(),
+                cx.new(|cx| InputState::new(window, cx).masked(true)),
+            );
+            let view = cx.new(|_| PiclistPanelHarness {
+                mgr,
+                acts: PluginManagerActions {
+                    option_inputs,
+                    secret_inputs,
+                    ..Default::default()
+                },
+                cache: MermaidTextureCache::new(),
+                audit: MarkdownSecurityAudit::new(),
+            });
+            Root::new(view, window, cx)
+        });
+        cx.update_window(handle.into(), |root, window, cx| {
+            window.render_frame(cx);
+            let harness = root.downcast::<Root>().unwrap().read(cx).view().clone().downcast::<PiclistPanelHarness>().unwrap();
+            harness.update(cx, |h, _| {
+                h.mgr.locale = crate::prefs::Locale::En;
+            });
+            window.render_frame(cx);
+        })
+        .unwrap();
     }
 }

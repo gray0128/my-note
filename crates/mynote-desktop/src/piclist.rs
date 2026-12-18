@@ -360,6 +360,48 @@ pub fn host_matches_pattern(host_only: &str, host_port: &str, pattern: &str) -> 
     host_only == pat || host_port == pat
 }
 
+/// Read-only native pasteboard image UTI probe result.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum PasteboardImageProbe {
+    #[default]
+    None,
+    RasterExplicit,
+    TiffOnly,
+    SvgOnly,
+}
+
+/// Sniff raster bitmap MIME type (`PNG`, `JPEG`, `WebP`, `GIF`) from raw image bytes and
+/// optional filename/extension, rejecting SVG (`SEC-09`) and unrecognized payloads.
+pub fn sniff_piclist_raster_mime(bytes: &[u8], filename: Option<&str>) -> Result<&'static str, String> {
+    if let Some(name) = filename {
+        let lower = name.trim().to_ascii_lowercase();
+        if lower.ends_with(".svg") || lower.ends_with(".svgz") {
+            return Err("SVG images cannot be uploaded to PicList".to_string());
+        }
+    }
+    if bytes.is_empty() {
+        return Err("Image payload is empty".to_string());
+    }
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return Ok("image/png");
+    }
+    if bytes.len() >= 3 && bytes[..3] == [0xFF, 0xD8, 0xFF] {
+        return Ok("image/jpeg");
+    }
+    if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        return Ok("image/gif");
+    }
+    if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        return Ok("image/webp");
+    }
+    let head = String::from_utf8_lossy(&bytes[..bytes.len().min(512)]).to_ascii_lowercase();
+    let trimmed = head.trim_start_matches(|c: char| c.is_whitespace() || c == '\u{feff}');
+    if trimmed.starts_with("<svg") || (trimmed.starts_with("<?xml") && trimmed.contains("<svg")) {
+        return Err("SVG images cannot be uploaded to PicList".to_string());
+    }
+    Err("Unsupported image format; only PNG, JPEG, WebP, and GIF are allowed".to_string())
+}
+
 /// Return `true` iff `raw_url` is a credential-free `http(s)://` non-SVG URL matching `patterns`.
 pub fn is_url_trusted_by_piclist(raw_url: &str, patterns: &[String]) -> bool {
     let trimmed = raw_url.trim();

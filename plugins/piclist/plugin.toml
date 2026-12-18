@@ -14,62 +14,62 @@ entry = { launcher = "python", script = "main.py" }
 key = "endpoint"
 kind = "string"
 label = "PicList Upload Endpoint"
-description = "PicList HTTP Server upload URL (e.g. http://192.168.31.254:36677/upload)"
+description = "PicList HTTP Server upload URL (default: http://192.168.31.254:36677/upload)"
 default = "http://192.168.31.254:36677/upload"
 
 [[options]]
 key = "server_key"
 kind = "secret"
 label = "PicList Server Key"
-description = "Optional PicList HTTP Server authentication key (?key=...), stored exclusively in the OS credential vault"
+description = "Optional; only needed if your PicList server enables Server Key auth (?key=...), stored exclusively in the OS credential vault"
 
 [[options]]
 key = "picbed"
 kind = "string"
-label = "Target PicBed Type"
-description = "Optional PicList picbed type override (?picbed=..., e.g. s3, alist, github, smms, qiniu, upyun, tcyun, aliyun, webdav)"
+label = "Target PicBed Type (picbed)"
+description = "Optional; leave blank to use PicList's active default uploader. Set only to override ?picbed= (e.g. s3, alist, github, smms, qiniu, upyun, tcyun, aliyun, webdav)"
 default = ""
 
 [[options]]
 key = "config_name"
 kind = "string"
-label = "PicBed Config Profile"
-description = "Optional PicList configuration profile name (?configName=...)"
+label = "PicBed Config Profile (configName)"
+description = "Optional; leave blank for the default profile. Set only when targeting a named PicList configuration profile (?configName=...)"
 default = ""
 
 [[options]]
 key = "auto_upload_paste"
 kind = "boolean"
 label = "Auto-Upload Pasted & Dropped Images"
-description = "Automatically upload pasted or dragged raster images in unlocked Markdown blocks to PicList without local backups"
+description = "Works in unlocked Markdown (markdown/md) blocks: press Cmd/Ctrl+V with copied screenshots, images, or image files, or drop PNG/JPEG/WebP/GIF files to upload directly with zero local backups (SVG blocked)"
 default = true
 
 [[options]]
 key = "trusted_image_hosts"
 kind = "string"
 label = "Trusted Image Hosts"
-description = "Comma-separated image CDN domains or host:port entries (supports *.example.com) allowed for inline Markdown display and treated as already hosted"
+description = "Optional; uploaded CDN hosts are auto-recorded. Add legacy image CDN domains or host:port entries (comma-separated, supports *.example.com) for inline Markdown preview"
 default = ""
 
 [[options]]
 key = "skip_domains"
 kind = "string"
 label = "Skip Domains During Localization"
-description = "Comma-separated external domains skipped when localizing article images"
+description = "Optional; comma-separated external domains skipped when localizing article images"
 default = ""
 
 [[options]]
 key = "download_timeout_sec"
 kind = "number"
 label = "HTTP Timeout (Seconds)"
-description = "Per-image download and PicList upload timeout in seconds (2..=25)"
+description = "Optional (default 15); per-image download and PicList upload timeout in seconds (2..=25)"
 default = 15
 
 [[options]]
 key = "max_images_per_run"
 kind = "number"
 label = "Max Images Per Localization Run"
-description = "Maximum number of unique external images localized in one invocation (1..=50)"
+description = "Optional (default 20); maximum unique external images localized in one invocation (1..=50)"
 default = 20
 
 [[options]]
