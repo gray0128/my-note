@@ -69,12 +69,13 @@ use crate::vim::{VimCommand, VimMode, VimState};
 use crate::word_diff::compute_inline_word_diff;
 use crate::workbench_overlays::{
     ActiveModal, AppearancePopoverActions, BufferSwitcherActions, BufferSwitcherState,
-    CommandPaletteAction, CommandPaletteActions, CommandPaletteState, FindBarActions, FindBarState,
-    OnboardingActions, SUPPORTED_LANGUAGES, VaultDialogActions, VaultDialogTab,
-    build_command_palette_entries, render_appearance_popover, render_buffer_name_modal,
-    render_buffer_switcher_modal, render_command_palette_modal, render_confirm_delete_buffer_modal,
-    render_find_bar, render_fresh_onboarding_view, render_language_picker_modal,
-    render_shortcuts_modal, render_upgrade_gate_banner, render_vault_dialog,
+    COMMAND_TOOLTIP_SHOW_DELAY, CommandPaletteAction, CommandPaletteActions, CommandPaletteState,
+    FindBarActions, FindBarState, OnboardingActions, SUPPORTED_LANGUAGES, VaultDialogActions,
+    VaultDialogTab, build_command_description_tooltip, build_command_palette_entries,
+    render_appearance_popover, render_buffer_name_modal, render_buffer_switcher_modal,
+    render_command_palette_modal, render_confirm_delete_buffer_modal, render_find_bar,
+    render_fresh_onboarding_view, render_language_picker_modal, render_shortcuts_modal,
+    render_upgrade_gate_banner, render_vault_dialog,
 };
 use crate::workbench_panels::{
     ActiveDrawer, ClipboardDrawerState, ClipboardPanelActions, DevicesPanelActions,
@@ -7712,7 +7713,7 @@ impl DaemonWorkbenchView {
                                 }),
                         );
 
-                    for (a_ix, act) in group.items.iter().enumerate() {
+                    for act in &group.items {
                         let slot_icon = match act.slot {
                             PluginSlot::Transform => IconName::Code,
                             PluginSlot::Inspector => IconName::Eye,
@@ -7724,10 +7725,28 @@ impl DaemonWorkbenchView {
                         let act_id = act.action_id.clone();
                         let slot = act.slot;
                         let is_tier2 = act.is_tier2;
+                        let row_id = SharedString::from(format!(
+                            "ov-plug-act-{}-{}-{}-{}-{}",
+                            lid.0,
+                            act.plugin_id,
+                            act.slot.as_str(),
+                            act.action_id,
+                            usize::from(act.is_lang_specific),
+                        ));
+                        let debug_pid = act.plugin_id.clone();
+                        let debug_slot = act.slot.as_str();
+                        let debug_aid = act.action_id.clone();
+                        let tip_title: SharedString = act.title.clone().into();
+                        let tip_desc: SharedString = act.description.clone().into();
+                        let tip_disabled: Option<SharedString> =
+                            act.disabled_reason.clone().map(Into::into);
 
                         group_el = group_el.child(
                             div()
-                                .id(("ov-plug-act", g_ix * 64 + a_ix))
+                                .id(row_id)
+                                .debug_selector(move || {
+                                    format!("ov-plug-act:{debug_pid}:{debug_slot}:{debug_aid}")
+                                })
                                 .w_full()
                                 .flex()
                                 .items_start()
@@ -7735,6 +7754,16 @@ impl DaemonWorkbenchView {
                                 .px_2()
                                 .py(px(5.0))
                                 .rounded(px(5.0))
+                                .tooltip_show_delay(COMMAND_TOOLTIP_SHOW_DELAY)
+                                .tooltip(move |window, cx| {
+                                    build_command_description_tooltip(
+                                        tip_title.clone(),
+                                        tip_desc.clone(),
+                                        tip_disabled.clone(),
+                                        window,
+                                        cx,
+                                    )
+                                })
                                 .when(disabled, |el| el.cursor_default().opacity(0.65))
                                 .when(!disabled, |el| {
                                     el.cursor_pointer().hover(|h| h.bg(pal.bg_hover)).on_click(
@@ -14101,7 +14130,7 @@ mod tests {
             view.update(cx, |this, cx| {
                 this.connected_port = Some(19876);
                 this.plugin_manager.apply_discovery_report(&report);
-                let conn_gen = this.sync.generation();
+                let (conn_gen, _) = this.sync.on_daemon_reconnected();
                 let _ = this.sync.on_ws_frame(
                     conn_gen,
                     crate::protocol::LocalWsFrame::BuffersChanged {
@@ -14199,6 +14228,229 @@ mod tests {
         vcx.update(|_, cx| {
             assert_eq!(view.read(cx).overflow_menu_block_id, None);
         });
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[gpui_kit::test]
+    async fn block_overflow_plugins_submenu_hover_shows_wrapped_full_description_tooltip(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::component::Root;
+
+        let _prefs_guard = PrefsBackupGuard::capture();
+        cx.update(gpui_kit::init);
+        cx.update(|cx| {
+            crate::actions::register_default_keybindings(cx);
+            crate::theme::apply_editorial_theme(ThemePreference::Light, None, cx);
+        });
+
+        let dir = std::env::temp_dir().join(format!(
+            "mn-gpui-plugins-sub-hover-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let view_slot: Rc<std::cell::RefCell<Option<Entity<DaemonWorkbenchView>>>> =
+            Rc::new(std::cell::RefCell::new(None));
+        let slot_init = view_slot.clone();
+        let (_root_handle, vcx) = cx.add_window_view(|window, cx| {
+            let v = cx.new(|cx| DaemonWorkbenchView::new_desktop(dir.clone(), false, window, cx));
+            *slot_init.borrow_mut() = Some(v.clone());
+            Root::new(v, window, cx)
+        });
+        let view = view_slot.borrow().clone().expect("view created");
+
+        let report: crate::protocol::PluginDiscoveryReportDto = serde_json::from_value(serde_json::json!({
+            "plugins_dir": "/tmp/plugins",
+            "plugins": [
+                {
+                    "id": "query-runner",
+                    "name": "Query Runner",
+                    "version": "0.1.0",
+                    "runtime": "wasm",
+                    "tier2_capable": false,
+                    "slots": ["command"],
+                    "contributes": {
+                        "commands": [
+                            { "id": "run-http", "title": "Run HTTP", "languages": ["markdown"] }
+                        ]
+                    }
+                },
+                {
+                    "id": "calc",
+                    "name": "Scratchpad Calculator",
+                    "version": "0.1.0",
+                    "runtime": "wasm",
+                    "tier2_capable": true,
+                    "slots": ["command"],
+                    "contributes": {
+                        "commands": [
+                            { "id": "eval-replace", "title": "Eval Replace", "languages": ["markdown"] }
+                        ]
+                    }
+                }
+            ],
+            "errors": []
+        }))
+        .unwrap();
+
+        let unlocked_block = BlockDto {
+            id: "blk-md".to_string(),
+            buffer_id: "buf-1".to_string(),
+            buffer_name: Some("Main".to_string()),
+            position: "a0".to_string(),
+            lang: "markdown".to_string(),
+            is_locked: false,
+            has_unlocked_concurrent_version: false,
+            public_hint: None,
+            head_op_ids: vec!["op-1".to_string()],
+            display_op_id: Some("op-1".to_string()),
+            has_conflict: false,
+            content: Some("Hello".to_string()),
+            versions: vec![],
+            updated_at_ms: 1,
+        };
+
+        vcx.simulate_resize(size(px(1080.0), px(760.0)));
+        vcx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                this.connected_port = Some(19876);
+                this.plugin_manager.apply_discovery_report(&report);
+                let (conn_gen, _) = this.sync.on_daemon_reconnected();
+                let _ = this.sync.on_ws_frame(
+                    conn_gen,
+                    crate::protocol::LocalWsFrame::BuffersChanged {
+                        upserted: vec![crate::protocol::BufferDto {
+                            id: "buf-1".to_string(),
+                            name: "Main".to_string(),
+                            position: "a0".to_string(),
+                            block_count: Some(1),
+                            updated_at_ms: 1,
+                        }],
+                        deleted_ids: vec![],
+                    },
+                );
+                let (cg, req_seq) = this.sync.begin_buffer_load("buf-1".to_string());
+                let fx = this
+                    .sync
+                    .apply_buffer_blocks(cg, "buf-1", req_seq, vec![unlocked_block])
+                    .unwrap();
+                this.apply_sync_effects(fx, window, cx);
+                let _ = this.focus_block("blk-md", window, cx);
+            });
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        vcx.run_until_parked();
+
+        // Open overflow menu and Plugins submenu on unlocked block
+        let trigger_pt = vcx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+            view.read(cx)
+                .overflow_anchor_bounds
+                .borrow()
+                .get("blk-md")
+                .copied()
+                .expect("blk-md overflow anchor bounds")
+                .center()
+        });
+        vcx.simulate_click(trigger_pt, gpui_kit::Modifiers::default());
+        vcx.run_until_parked();
+
+        let plugins_row_pt = vcx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+            view.read(cx)
+                .overflow_plugins_trigger_bounds
+                .borrow()
+                .expect("plugins trigger bounds captured")
+                .center()
+        });
+        vcx.simulate_click(plugins_row_pt, gpui_kit::Modifiers::default());
+        vcx.run_until_parked();
+        vcx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+
+        let row_pt = vcx
+            .debug_bounds("ov-plug-act:query-runner:command:run-http")
+            .expect("query-runner command row bounds")
+            .center();
+        assert!(
+            vcx.debug_bounds("cmd-desc-tooltip").is_none(),
+            "tooltip must not be visible before hovering"
+        );
+
+        // Hover over the command row: should wait for COMMAND_TOOLTIP_SHOW_DELAY
+        vcx.simulate_mouse_move(row_pt, None, gpui_kit::Modifiers::default());
+        vcx.executor().advance_clock(Duration::from_millis(100));
+        vcx.run_until_parked();
+        vcx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        assert!(
+            vcx.debug_bounds("cmd-desc-tooltip").is_none(),
+            "tooltip must wait for show delay before appearing"
+        );
+
+        vcx.executor().advance_clock(Duration::from_millis(150));
+        vcx.run_until_parked();
+        vcx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        let tip_bounds = vcx
+            .debug_bounds("cmd-desc-tooltip")
+            .expect("hovering plugin command row should display full description tooltip");
+        assert!(
+            tip_bounds.size.width <= px(crate::workbench_overlays::COMMAND_TOOLTIP_MAX_WIDTH),
+            "tooltip width should be clamped to max width, got {:?}",
+            tip_bounds.size
+        );
+        assert!(
+            tip_bounds.size.height > px(36.0),
+            "tooltip should wrap title + full description across multiple lines, got {:?}",
+            tip_bounds.size
+        );
+
+        // Moving pointer away hides the tooltip
+        vcx.simulate_mouse_move(point(px(4.0), px(4.0)), None, gpui_kit::Modifiers::default());
+        vcx.run_until_parked();
+        vcx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        assert!(
+            vcx.debug_bounds("cmd-desc-tooltip").is_none(),
+            "tooltip must hide after moving pointer away"
+        );
+
+        // Hovering a second plugin row in the same submenu also shows its tooltip
+        let second_row_pt = vcx
+            .debug_bounds("ov-plug-act:calc:command:eval-replace")
+            .expect("second plugin row bounds")
+            .center();
+        vcx.simulate_mouse_move(second_row_pt, None, gpui_kit::Modifiers::default());
+        vcx.executor()
+            .advance_clock(COMMAND_TOOLTIP_SHOW_DELAY + Duration::from_millis(30));
+        vcx.run_until_parked();
+        vcx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        assert!(
+            vcx.debug_bounds("cmd-desc-tooltip").is_some(),
+            "hovering second plugin command row should display tooltip"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -6,6 +6,7 @@
 //! deterministically.
 
 use std::rc::Rc;
+use std::time::Duration;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
@@ -17,8 +18,9 @@ use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, Entity, FontWeight, InteractiveElement, IntoElement, MouseButton,
-    ParentElement, StatefulInteractiveElement, Styled, Window, div, px,
+    AnyElement, AnyView, App, AppContext, Context, Entity, FontWeight, InteractiveElement,
+    IntoElement, MouseButton, ParentElement, Render, SharedString, StatefulInteractiveElement,
+    Styled, Window, div, px,
 };
 use mynote_core::plugin::PluginSlot;
 
@@ -221,6 +223,86 @@ impl CommandPaletteState {
         }
         self.selected_index = idx;
     }
+}
+
+pub(crate) const COMMAND_TOOLTIP_SHOW_DELAY: Duration = Duration::from_millis(220);
+pub(crate) const COMMAND_TOOLTIP_MAX_WIDTH: f32 = 300.0;
+
+struct CommandDescriptionTooltip {
+    title: SharedString,
+    description: SharedString,
+    disabled_reason: Option<SharedString>,
+}
+
+impl Render for CommandDescriptionTooltip {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let pal = EditorialPalette::from_cx(cx);
+        let has_title = !self.title.trim().is_empty();
+        let has_desc = !self.description.trim().is_empty();
+        let disabled_reason = self
+            .disabled_reason
+            .as_ref()
+            .filter(|r| !r.trim().is_empty() && r.as_ref() != self.description.as_ref())
+            .cloned();
+
+        div().child(
+            gpui_kit::base::Tooltip::new("cmd-desc-tooltip")
+                .m_2()
+                .max_w(px(COMMAND_TOOLTIP_MAX_WIDTH))
+                .flex()
+                .flex_col()
+                .px_2p5()
+                .py_2()
+                .rounded(px(7.0))
+                .bg(pal.bg_elev)
+                .border_1()
+                .border_color(pal.border)
+                .shadow_md()
+                .font_family(cx.theme().font_family.clone())
+                .text_xs()
+                .child(
+                    div()
+                        .debug_selector(|| "cmd-desc-tooltip".to_string())
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(3.0))
+                        .when(has_title, |el| {
+                            el.child(
+                                div()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(pal.text)
+                                    .child(self.title.clone()),
+                            )
+                        })
+                        .when(has_desc, |el| {
+                            el.child(
+                                div()
+                                    .text_color(pal.text_secondary)
+                                    .child(self.description.clone()),
+                            )
+                        })
+                        .when_some(disabled_reason, |el, reason| {
+                            el.child(div().pt(px(1.0)).text_color(pal.amber).child(reason))
+                        }),
+                ),
+        )
+    }
+}
+
+pub(crate) fn build_command_description_tooltip(
+    title: SharedString,
+    description: SharedString,
+    disabled_reason: Option<SharedString>,
+    _window: &mut Window,
+    cx: &mut App,
+) -> AnyView {
+    cx.new(|_| CommandDescriptionTooltip {
+        title,
+        description,
+        disabled_reason,
+    })
+    .into()
 }
 
 pub fn build_command_palette_entries(
@@ -881,7 +963,7 @@ pub fn render_command_palette_modal(
         );
     } else {
         let mut last_group: Option<&str> = None;
-        for (pos, (_orig_ix, entry)) in filtered.into_iter().enumerate() {
+        for (pos, (orig_ix, entry)) in filtered.into_iter().enumerate() {
             if last_group != Some(entry.group.as_str()) {
                 last_group = Some(entry.group.as_str());
                 list = list.child(
@@ -944,8 +1026,10 @@ pub fn render_command_palette_modal(
                 );
             }
 
+            let row_debug_id = entry.id.clone();
             let row = div()
-                .id(("cmd-row", pos))
+                .id(("cmd-row", orig_ix))
+                .debug_selector(move || format!("cmd-row:{row_debug_id}"))
                 .w_full()
                 .flex()
                 .items_center()
@@ -959,6 +1043,26 @@ pub fn render_command_palette_modal(
                 } else {
                     pal.bg_card
                 })
+                .when(
+                    entry.subtitle.is_some() || entry.disabled_reason.is_some(),
+                    |el| {
+                        let tip_title: SharedString = entry.title.clone().into();
+                        let tip_desc: SharedString =
+                            entry.subtitle.clone().unwrap_or_default().into();
+                        let tip_disabled: Option<SharedString> =
+                            entry.disabled_reason.clone().map(Into::into);
+                        el.tooltip_show_delay(COMMAND_TOOLTIP_SHOW_DELAY)
+                            .tooltip(move |window, cx| {
+                                build_command_description_tooltip(
+                                    tip_title.clone(),
+                                    tip_desc.clone(),
+                                    tip_disabled.clone(),
+                                    window,
+                                    cx,
+                                )
+                            })
+                    },
+                )
                 .when(!disabled, |el| {
                     el.cursor_pointer().hover(|h| h.bg(pal.bg_hover)).on_click(
                         move |_, window, cx| {
@@ -2859,4 +2963,222 @@ pub fn render_language_picker_modal(
         body.into_any_element(),
         cx,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_kit::component::Root;
+    use gpui_kit::{Modifiers, point, size};
+
+    struct PaletteHoverHarness {
+        state: CommandPaletteState,
+    }
+
+    impl Render for PaletteHoverHarness {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().child(render_command_palette_modal(
+                &self.state,
+                Locale::ZhCn,
+                CommandPaletteActions::default(),
+                cx,
+            ))
+        }
+    }
+
+    struct SingleLineTooltipHarness;
+
+    impl Render for SingleLineTooltipHarness {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().child(
+                div()
+                    .id("short-tip-trigger")
+                    .debug_selector(|| "short-tip-trigger".to_string())
+                    .w(px(120.0))
+                    .h(px(32.0))
+                    .tooltip_show_delay(COMMAND_TOOLTIP_SHOW_DELAY)
+                    .tooltip(|window, cx| {
+                        build_command_description_tooltip("".into(), "短".into(), None, window, cx)
+                    }),
+            )
+        }
+    }
+
+    #[gpui_kit::test]
+    async fn command_tooltip_wraps_long_cjk_description_and_command_palette_attaches_only_to_described_rows(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        cx.update(gpui_kit::init);
+        cx.update(|cx| {
+            crate::theme::apply_editorial_theme(ThemePreference::Light, None, cx);
+        });
+
+        // Measure a 1-line compact tooltip first to establish baseline height.
+        let (_, short_vcx) = cx.add_window_view(|window, cx| {
+            let v = cx.new(|_| SingleLineTooltipHarness);
+            Root::new(v, window, cx)
+        });
+        short_vcx.simulate_resize(size(px(800.0), px(600.0)));
+        short_vcx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        let short_pt = short_vcx
+            .debug_bounds("short-tip-trigger")
+            .expect("short trigger bounds")
+            .center();
+        short_vcx.simulate_mouse_move(short_pt, None, Modifiers::default());
+        short_vcx
+            .executor()
+            .advance_clock(COMMAND_TOOLTIP_SHOW_DELAY + Duration::from_millis(30));
+        short_vcx.run_until_parked();
+        short_vcx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        let short_bounds = short_vcx
+            .debug_bounds("cmd-desc-tooltip")
+            .expect("short tooltip bounds");
+
+        // Now render CommandPalette with a long CJK plugin entry + a builtin entry without subtitle.
+        let entries = vec![
+            CommandPaletteEntry {
+                id: "plugin-query-runner-command-run-http".into(),
+                group: "插件".into(),
+                title: "发送 HTTP 请求并在下方插入响应".into(),
+                subtitle: Some(
+                    "执行块内 HTTP 请求（默认防 SSRF 拦截内网）并在当前块下方插入响应结果块。"
+                        .into(),
+                ),
+                plugin_tag: Some("查询执行器 · 命令".into()),
+                search_keywords: String::new(),
+                shortcut: None,
+                badge: None,
+                disabled_reason: None,
+                action: CommandPaletteAction::InvokePlugin {
+                    plugin_id: "query-runner".into(),
+                    slot: PluginSlot::Command,
+                    action_id: "run-http".into(),
+                    requires_vault: false,
+                },
+            },
+            CommandPaletteEntry {
+                id: "plugin-calc-command-eval-replace".into(),
+                group: "插件".into(),
+                title: "求值并写回表达式结果".into(),
+                subtitle: Some(
+                    "计算当前块中的变量与表达式，并在行尾写回/更新求值结果。".into(),
+                ),
+                plugin_tag: Some("计算器 · 改写".into()),
+                search_keywords: String::new(),
+                shortcut: None,
+                badge: None,
+                disabled_reason: Some("Vault 已锁定".into()),
+                action: CommandPaletteAction::InvokePlugin {
+                    plugin_id: "calc".into(),
+                    slot: PluginSlot::Command,
+                    action_id: "eval-replace".into(),
+                    requires_vault: true,
+                },
+            },
+            CommandPaletteEntry {
+                id: "cmd-new-block".into(),
+                group: "内置".into(),
+                title: "新建块".into(),
+                subtitle: None,
+                plugin_tag: None,
+                search_keywords: String::new(),
+                shortcut: Some("⌘↵".into()),
+                badge: None,
+                disabled_reason: None,
+                action: CommandPaletteAction::NewBlock,
+            },
+        ];
+
+        let (_, vcx) = cx.add_window_view(|window, cx| {
+            let v = cx.new(|_| PaletteHoverHarness {
+                state: CommandPaletteState {
+                    query: String::new(),
+                    selected_index: 0,
+                    entries,
+                },
+            });
+            Root::new(v, window, cx)
+        });
+        vcx.simulate_resize(size(px(900.0), px(680.0)));
+        vcx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+
+        let plugin_pt = vcx
+            .debug_bounds("cmd-row:plugin-query-runner-command-run-http")
+            .expect("plugin command row bounds")
+            .center();
+        vcx.simulate_mouse_move(plugin_pt, None, Modifiers::default());
+        vcx.executor()
+            .advance_clock(COMMAND_TOOLTIP_SHOW_DELAY + Duration::from_millis(30));
+        vcx.run_until_parked();
+        vcx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+
+        let long_bounds = vcx
+            .debug_bounds("cmd-desc-tooltip")
+            .expect("plugin command tooltip should appear in command palette");
+        assert!(
+            long_bounds.size.width <= px(COMMAND_TOOLTIP_MAX_WIDTH),
+            "long tooltip width must stay within max width, got {:?}",
+            long_bounds.size
+        );
+        assert!(
+            long_bounds.size.height > short_bounds.size.height * 1.8,
+            "long CJK tooltip should wrap across multiple lines: long={:?} vs short={:?}",
+            long_bounds.size,
+            short_bounds.size
+        );
+
+        // Move to builtin row without subtitle: tooltip must disappear and stay absent
+        vcx.simulate_mouse_move(point(px(4.0), px(4.0)), None, Modifiers::default());
+        vcx.run_until_parked();
+        vcx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        let builtin_pt = vcx
+            .debug_bounds("cmd-row:cmd-new-block")
+            .expect("builtin row bounds")
+            .center();
+        vcx.simulate_mouse_move(builtin_pt, None, Modifiers::default());
+        vcx.executor()
+            .advance_clock(COMMAND_TOOLTIP_SHOW_DELAY + Duration::from_millis(50));
+        vcx.run_until_parked();
+        vcx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        assert!(
+            vcx.debug_bounds("cmd-desc-tooltip").is_none(),
+            "builtin row without subtitle must not show a redundant tooltip"
+        );
+
+        // Disabled plugin row still reveals its full tooltip (including disabled reason) on hover
+        let disabled_pt = vcx
+            .debug_bounds("cmd-row:plugin-calc-command-eval-replace")
+            .expect("disabled plugin row bounds")
+            .center();
+        vcx.simulate_mouse_move(disabled_pt, None, Modifiers::default());
+        vcx.executor()
+            .advance_clock(COMMAND_TOOLTIP_SHOW_DELAY + Duration::from_millis(30));
+        vcx.run_until_parked();
+        vcx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        assert!(
+            vcx.debug_bounds("cmd-desc-tooltip").is_some(),
+            "disabled plugin row with subtitle/reason must still show tooltip on hover"
+        );
+    }
 }
