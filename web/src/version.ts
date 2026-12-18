@@ -1,4 +1,4 @@
-export const CLIENT_VERSION = "0.7.6";
+export const CLIENT_VERSION = "0.7.7";
 
 export const MACOS_UPGRADE_COMMAND =
   "curl -fsSL https://raw.githubusercontent.com/gray0128/my-note/main/deploy/install.sh | sh";
