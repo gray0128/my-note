@@ -515,205 +515,465 @@ async fn run_macos_watch_session(
 }
 
 #[cfg(target_os = "linux")]
-async fn run_linux_watch_session(
-    state: &Arc<DaemonState>,
-    cfg_rx: &mut watch::Receiver<ClipWatchConfig>,
-    shutdown_rx: &mut watch::Receiver<bool>,
-) {
-    use crate::clipboard::inspect_image_dimensions;
-    use std::io::Read;
+mod linux_watch {
+    use super::*;
+    use crate::clipboard::{
+        current_env_wayland_socket_live, discover_live_wayland_display, inspect_image_dimensions,
+        WaylandWatchWireEvent,
+    };
+    use base64::Engine as _;
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::process::{Command, Stdio};
+    use std::sync::Mutex;
     use std::time::Duration;
     use tokio::sync::{mpsc, oneshot};
     use wl_clipboard_rs::paste::Seat;
-    use wl_clipboard_rs::watch::{ClipboardEvent, ClipboardType as WatchClipboardType, Watcher};
+    use wl_clipboard_rs::watch::{ClipboardEvent, ClipboardType as WatchClipboardType, Offer, Watcher};
+
+    static LAST_LINUX_WATCH_DIAG: Mutex<Option<String>> = Mutex::new(None);
+
+    fn log_linux_watch_diag_once(msg: &str) {
+        if let Ok(mut guard) = LAST_LINUX_WATCH_DIAG.lock() {
+            if guard.as_deref() == Some(msg) {
+                return;
+            }
+            *guard = Some(msg.to_string());
+        }
+        eprintln!("[mynote-clip-watch] {msg}");
+    }
 
     enum WaylandWatchMsg {
         Candidate(ClipboardPayload),
         ClearPending,
     }
 
-    let (tx, mut rx) = mpsc::channel::<WaylandWatchMsg>(32);
-    let (cancel_tx, cancel_rx) = oneshot::channel();
-
-    let spawn_res = std::thread::Builder::new()
-        .name("mynote-wl-watch".to_string())
-        .spawn(move || {
-            let mut watcher = match Watcher::new(WatchClipboardType::Regular, Seat::Unspecified) {
-                Ok(w) => w,
-                Err(_) => {
-                    let _ = cancel_tx.send(None);
-                    return;
+    fn read_wayland_offer_payload(mime_types: &[String], offer: &mut Offer<'_>) -> Option<ClipboardPayload> {
+        // Strictly inspect MIME list BEFORE opening any Wayland pipe.
+        let choice = ClipWatchFilter::precheck_wayland_mimes(mime_types).ok()?;
+        match choice {
+            WaylandOfferChoice::ReadImage(mime) => {
+                let pipe = offer.receive(mime).ok()?;
+                let mut bytes = Vec::new();
+                pipe.take((CLIP_BLOB_MAX_BYTES as u64) + 1)
+                    .read_to_end(&mut bytes)
+                    .ok()?;
+                if bytes.is_empty() || bytes.len() > CLIP_BLOB_MAX_BYTES || is_svg_bytes(&bytes) {
+                    return None;
                 }
-            };
-            let cancel = watcher.cancel_handle();
-            if cancel_tx.send(Some(cancel)).is_err() {
-                return;
+                let dims = inspect_image_dimensions(&bytes);
+                Some(ClipboardPayload::Image {
+                    mime: mime.to_string(),
+                    bytes,
+                    width: dims.map(|d| d.0),
+                    height: dims.map(|d| d.1),
+                })
             }
-
-            let mut saw_initial = false;
-            loop {
-                match watcher.next_event() {
-                    Ok(None) | Err(_) => break,
-                    Ok(Some(ClipboardEvent::Cleared { .. })) => {
-                        if !saw_initial {
-                            saw_initial = true;
-                            continue;
-                        }
-                        if tx.blocking_send(WaylandWatchMsg::ClearPending).is_err() {
-                            break;
-                        }
-                    }
-                    Ok(Some(ClipboardEvent::Changed {
-                        mime_types,
-                        mut offer,
-                        ..
-                    })) => {
-                        // Skip startup clipboard snapshot without opening any pipe!
-                        if !saw_initial {
-                            saw_initial = true;
-                            drop(offer);
-                            continue;
-                        }
-
-                        // Strictly inspect MIME list BEFORE opening any Wayland pipe.
-                        let choice = match ClipWatchFilter::precheck_wayland_mimes(&mime_types) {
-                            Ok(c) => c,
-                            Err(_) => {
-                                drop(offer);
-                                if tx.blocking_send(WaylandWatchMsg::ClearPending).is_err() {
-                                    break;
-                                }
-                                continue;
-                            }
-                        };
-
-                        let payload_opt = match choice {
-                            WaylandOfferChoice::ReadImage(mime) => {
-                                if let Ok(pipe) = offer.receive(mime) {
-                                    let mut bytes = Vec::new();
-                                    if pipe
-                                        .take((CLIP_BLOB_MAX_BYTES as u64) + 1)
-                                        .read_to_end(&mut bytes)
-                                        .is_ok()
-                                        && !bytes.is_empty()
-                                        && bytes.len() <= CLIP_BLOB_MAX_BYTES
-                                        && !is_svg_bytes(&bytes)
-                                    {
-                                        let dims = inspect_image_dimensions(&bytes);
-                                        Some(ClipboardPayload::Image {
-                                            mime: mime.to_string(),
-                                            bytes,
-                                            width: dims.map(|d| d.0),
-                                            height: dims.map(|d| d.1),
-                                        })
-                                    } else {
-                                        None
-                                    }
-                                } else {
-                                    None
-                                }
-                            }
-                            WaylandOfferChoice::ReadText(mime) => {
-                                if let Ok(pipe) = offer.receive(mime) {
-                                    let mut bytes = Vec::new();
-                                    if pipe
-                                        .take((CLIP_BLOB_MAX_BYTES as u64) + 1)
-                                        .read_to_end(&mut bytes)
-                                        .is_ok()
-                                        && !bytes.is_empty()
-                                        && bytes.len() <= CLIP_BLOB_MAX_BYTES
-                                    {
-                                        String::from_utf8(bytes).ok().map(ClipboardPayload::Text)
-                                    } else {
-                                        None
-                                    }
-                                } else {
-                                    None
-                                }
-                            }
-                            _ => None,
-                        };
-
-                        let msg = match payload_opt {
-                            Some(p) => WaylandWatchMsg::Candidate(p),
-                            None => WaylandWatchMsg::ClearPending,
-                        };
-                        if tx.blocking_send(msg).is_err() {
-                            break;
-                        }
-                    }
+            WaylandOfferChoice::ReadText(mime) => {
+                let pipe = offer.receive(mime).ok()?;
+                let mut bytes = Vec::new();
+                pipe.take((CLIP_BLOB_MAX_BYTES as u64) + 1)
+                    .read_to_end(&mut bytes)
+                    .ok()?;
+                if bytes.is_empty() || bytes.len() > CLIP_BLOB_MAX_BYTES {
+                    return None;
                 }
+                String::from_utf8(bytes).ok().map(ClipboardPayload::Text)
             }
-        });
-
-    let Ok(join_handle) = spawn_res else {
-        return;
-    };
-
-    let cancel = match cancel_rx.await {
-        Ok(Some(c)) => c,
-        _ => {
-            // Wayland data-control unavailable (e.g., headless server): back off until config/shutdown changes.
-            let _ = join_handle.join();
-            tokio::select! {
-                _ = shutdown_rx.changed() => {}
-                _ = cfg_rx.changed() => {}
-                _ = tokio::time::sleep(Duration::from_secs(5)) => {}
-            }
-            return;
+            _ => None,
         }
-    };
+    }
 
-    let mut pending: Option<ClipboardPayload> = None;
-    let debounce_sleep = tokio::time::sleep(Duration::from_millis(CLIP_WATCH_DEBOUNCE_MS));
-    tokio::pin!(debounce_sleep);
+    fn emit_wire_event(ev: &WaylandWatchWireEvent) -> bool {
+        let Ok(line) = serde_json::to_string(ev) else {
+            return false;
+        };
+        let mut stdout = std::io::stdout().lock();
+        writeln!(stdout, "{line}").is_ok() && stdout.flush().is_ok()
+    }
 
-    loop {
-        tokio::select! {
-            changed = shutdown_rx.changed() => {
-                if changed.is_err() || *shutdown_rx.borrow() {
-                    break;
-                }
-            }
-            changed = cfg_rx.changed() => {
-                if changed.is_err() || !is_watch_active(&cfg_rx.borrow_and_update()) {
-                    break;
-                }
-            }
-            msg = rx.recv() => {
-                match msg {
-                    Some(WaylandWatchMsg::Candidate(payload)) => {
-                        pending = Some(payload);
-                        debounce_sleep
-                            .as_mut()
-                            .reset(tokio::time::Instant::now() + Duration::from_millis(CLIP_WATCH_DEBOUNCE_MS));
+    /// Entrypoint for hidden `mynote clip __watch-wayland` subprocess launched when the
+    /// daemon lacks `WAYLAND_DISPLAY` in its inherited systemd environment.
+    pub fn run_watch_wayland_helper() -> Result<(), CoreError> {
+        let mut watcher = Watcher::new(WatchClipboardType::Regular, Seat::Unspecified).map_err(|e| {
+            CoreError::new(
+                ErrorCode::IntegrityError,
+                format!("Wayland clipboard watcher init failed: {e}"),
+                "Ensure a Wayland compositor with data-control protocol is running",
+            )
+        })?;
+        if !emit_wire_event(&WaylandWatchWireEvent::Ready) {
+            return Ok(());
+        }
+
+        let mut saw_initial = false;
+        loop {
+            match watcher.next_event() {
+                Ok(None) | Err(_) => break,
+                Ok(Some(ClipboardEvent::Cleared { .. })) => {
+                    if !saw_initial {
+                        saw_initial = true;
+                        continue;
                     }
-                    Some(WaylandWatchMsg::ClearPending) => {
-                        pending = None;
-                    }
-                    None => break,
-                }
-            }
-            _ = &mut debounce_sleep, if pending.is_some() => {
-                if let Some(payload) = pending.take() {
-                    if *shutdown_rx.borrow() || !is_watch_active(&cfg_rx.borrow()) {
+                    if !emit_wire_event(&WaylandWatchWireEvent::Clear) {
                         break;
                     }
-                    let _ = state
-                        .handle_auto_captured_read(ReadClipboardResult::Payload(payload), now_ms_u64())
-                        .await;
+                }
+                Ok(Some(ClipboardEvent::Changed {
+                    mime_types,
+                    mut offer,
+                    ..
+                })) => {
+                    // Skip startup clipboard snapshot without opening any pipe!
+                    if !saw_initial {
+                        saw_initial = true;
+                        drop(offer);
+                        continue;
+                    }
+                    let ev = match read_wayland_offer_payload(&mime_types, &mut offer) {
+                        Some(ClipboardPayload::Text(text)) => WaylandWatchWireEvent::Text { text },
+                        Some(ClipboardPayload::Image {
+                            mime,
+                            bytes,
+                            width,
+                            height,
+                        }) => WaylandWatchWireEvent::Image {
+                            mime,
+                            data_b64: base64::engine::general_purpose::STANDARD.encode(&bytes),
+                            width,
+                            height,
+                        },
+                        None => WaylandWatchWireEvent::Clear,
+                    };
+                    if !emit_wire_event(&ev) {
+                        break;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    async fn drive_watch_debounce_loop(
+        state: &Arc<DaemonState>,
+        cfg_rx: &mut watch::Receiver<ClipWatchConfig>,
+        shutdown_rx: &mut watch::Receiver<bool>,
+        mut rx: mpsc::Receiver<WaylandWatchMsg>,
+    ) {
+        let mut pending: Option<ClipboardPayload> = None;
+        let debounce_sleep = tokio::time::sleep(Duration::from_millis(CLIP_WATCH_DEBOUNCE_MS));
+        tokio::pin!(debounce_sleep);
+
+        loop {
+            tokio::select! {
+                changed = shutdown_rx.changed() => {
+                    if changed.is_err() || *shutdown_rx.borrow() {
+                        break;
+                    }
+                }
+                changed = cfg_rx.changed() => {
+                    if changed.is_err() || !is_watch_active(&cfg_rx.borrow_and_update()) {
+                        break;
+                    }
+                }
+                msg = rx.recv() => {
+                    match msg {
+                        Some(WaylandWatchMsg::Candidate(payload)) => {
+                            pending = Some(payload);
+                            debounce_sleep
+                                .as_mut()
+                                .reset(tokio::time::Instant::now() + Duration::from_millis(CLIP_WATCH_DEBOUNCE_MS));
+                        }
+                        Some(WaylandWatchMsg::ClearPending) => {
+                            pending = None;
+                        }
+                        None => break,
+                    }
+                }
+                _ = &mut debounce_sleep, if pending.is_some() => {
+                    if let Some(payload) = pending.take() {
+                        if *shutdown_rx.borrow() || !is_watch_active(&cfg_rx.borrow()) {
+                            break;
+                        }
+                        let _ = state
+                            .handle_auto_captured_read(ReadClipboardResult::Payload(payload), now_ms_u64())
+                            .await;
+                    }
                 }
             }
         }
     }
 
-    cancel.cancel();
-    drop(rx);
-    let _ = tokio::task::spawn_blocking(move || {
-        let _ = join_handle.join();
-    })
-    .await;
+    async fn backoff_watch_retry(
+        cfg_rx: &mut watch::Receiver<ClipWatchConfig>,
+        shutdown_rx: &mut watch::Receiver<bool>,
+    ) {
+        tokio::select! {
+            _ = shutdown_rx.changed() => {}
+            _ = cfg_rx.changed() => {}
+            _ = tokio::time::sleep(Duration::from_secs(5)) => {}
+        }
+    }
+
+    pub(super) async fn run_linux_watch_session(
+        state: &Arc<DaemonState>,
+        cfg_rx: &mut watch::Receiver<ClipWatchConfig>,
+        shutdown_rx: &mut watch::Receiver<bool>,
+    ) {
+        if current_env_wayland_socket_live() {
+            let (tx, rx) = mpsc::channel::<WaylandWatchMsg>(32);
+            let (cancel_tx, cancel_rx) = oneshot::channel();
+
+            let spawn_res = std::thread::Builder::new()
+                .name("mynote-wl-watch".to_string())
+                .spawn(move || {
+                    let mut watcher = match Watcher::new(WatchClipboardType::Regular, Seat::Unspecified) {
+                        Ok(w) => w,
+                        Err(e) => {
+                            log_linux_watch_diag_once(&format!(
+                                "Wayland Watcher::new failed with inherited env: {e}"
+                            ));
+                            let _ = cancel_tx.send(None);
+                            return;
+                        }
+                    };
+                    let cancel = watcher.cancel_handle();
+                    if cancel_tx.send(Some(cancel)).is_err() {
+                        return;
+                    }
+                    log_linux_watch_diag_once("Wayland clipboard watcher active (inherited env)");
+
+                    let mut saw_initial = false;
+                    loop {
+                        match watcher.next_event() {
+                            Ok(None) | Err(_) => break,
+                            Ok(Some(ClipboardEvent::Cleared { .. })) => {
+                                if !saw_initial {
+                                    saw_initial = true;
+                                    continue;
+                                }
+                                if tx.blocking_send(WaylandWatchMsg::ClearPending).is_err() {
+                                    break;
+                                }
+                            }
+                            Ok(Some(ClipboardEvent::Changed {
+                                mime_types,
+                                mut offer,
+                                ..
+                            })) => {
+                                if !saw_initial {
+                                    saw_initial = true;
+                                    drop(offer);
+                                    continue;
+                                }
+                                let msg = match read_wayland_offer_payload(&mime_types, &mut offer) {
+                                    Some(p) => WaylandWatchMsg::Candidate(p),
+                                    None => WaylandWatchMsg::ClearPending,
+                                };
+                                if tx.blocking_send(msg).is_err() {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                });
+
+            let Ok(join_handle) = spawn_res else {
+                backoff_watch_retry(cfg_rx, shutdown_rx).await;
+                return;
+            };
+
+            let cancel = match cancel_rx.await {
+                Ok(Some(c)) => c,
+                _ => {
+                    let _ = tokio::task::spawn_blocking(move || {
+                        let _ = join_handle.join();
+                    })
+                    .await;
+                    backoff_watch_retry(cfg_rx, shutdown_rx).await;
+                    return;
+                }
+            };
+
+            drive_watch_debounce_loop(state, cfg_rx, shutdown_rx, rx).await;
+            cancel.cancel();
+            let _ = tokio::task::spawn_blocking(move || {
+                let _ = join_handle.join();
+            })
+            .await;
+            if !*shutdown_rx.borrow() && is_watch_active(&cfg_rx.borrow()) {
+                backoff_watch_retry(cfg_rx, shutdown_rx).await;
+            }
+            return;
+        }
+
+        let Some((display, runtime_dir)) = discover_live_wayland_display() else {
+            log_linux_watch_diag_once(
+                "Wayland clipboard watcher idle: no live WAYLAND_DISPLAY or runtime socket",
+            );
+            backoff_watch_retry(cfg_rx, shutdown_rx).await;
+            return;
+        };
+
+        let Ok(exe) = std::env::current_exe() else {
+            log_linux_watch_diag_once("Wayland clipboard watcher failed resolving current_exe");
+            backoff_watch_retry(cfg_rx, shutdown_rx).await;
+            return;
+        };
+
+        let mut cmd = Command::new(exe);
+        cmd.args(["clip", "__watch-wayland"])
+            .env("WAYLAND_DISPLAY", &display)
+            .env_remove("MYNOTE_EXEC_PLUGIN_ID")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        if let Some(ref rt) = runtime_dir {
+            cmd.env("XDG_RUNTIME_DIR", rt);
+        }
+
+        let mut child = match cmd.spawn() {
+            Ok(c) => c,
+            Err(e) => {
+                log_linux_watch_diag_once(&format!("Failed spawning __watch-wayland subprocess: {e}"));
+                backoff_watch_retry(cfg_rx, shutdown_rx).await;
+                return;
+            }
+        };
+
+        let Some(stdout) = child.stdout.take() else {
+            let _ = tokio::task::spawn_blocking(move || {
+                let _ = child.kill();
+                let _ = child.wait();
+            })
+            .await;
+            backoff_watch_retry(cfg_rx, shutdown_rx).await;
+            return;
+        };
+
+        let (ready_tx, ready_rx) = oneshot::channel::<bool>();
+        let (tx, rx) = mpsc::channel::<WaylandWatchMsg>(32);
+        let spawn_reader = std::thread::Builder::new()
+            .name("mynote-wl-watch-sub".to_string())
+            .spawn(move || {
+                let mut reader = BufReader::new(stdout);
+                let mut first_line = String::new();
+                let ready = matches!(reader.read_line(&mut first_line), Ok(n) if n > 0)
+                    && matches!(
+                        serde_json::from_str::<WaylandWatchWireEvent>(first_line.trim()),
+                        Ok(WaylandWatchWireEvent::Ready)
+                    );
+                let _ = ready_tx.send(ready);
+                if !ready {
+                    return;
+                }
+
+                for line_res in reader.lines() {
+                    let Ok(line) = line_res else {
+                        break;
+                    };
+                    let Ok(ev) = serde_json::from_str::<WaylandWatchWireEvent>(line.trim()) else {
+                        continue;
+                    };
+                    let msg = match ev {
+                        WaylandWatchWireEvent::Ready => continue,
+                        WaylandWatchWireEvent::Clear => WaylandWatchMsg::ClearPending,
+                        WaylandWatchWireEvent::Text { text } => {
+                            if text.is_empty() || text.len() > CLIP_BLOB_MAX_BYTES {
+                                WaylandWatchMsg::ClearPending
+                            } else {
+                                WaylandWatchMsg::Candidate(ClipboardPayload::Text(text))
+                            }
+                        }
+                        WaylandWatchWireEvent::Image {
+                            mime,
+                            data_b64,
+                            width,
+                            height,
+                        } => match base64::engine::general_purpose::STANDARD.decode(&data_b64) {
+                            Ok(bytes)
+                                if !bytes.is_empty()
+                                    && bytes.len() <= CLIP_BLOB_MAX_BYTES
+                                    && !is_svg_bytes(&bytes) =>
+                            {
+                                let dims = width.zip(height).or_else(|| inspect_image_dimensions(&bytes));
+                                WaylandWatchMsg::Candidate(ClipboardPayload::Image {
+                                    mime,
+                                    bytes,
+                                    width: dims.map(|d| d.0),
+                                    height: dims.map(|d| d.1),
+                                })
+                            }
+                            _ => WaylandWatchMsg::ClearPending,
+                        },
+                    };
+                    if tx.blocking_send(msg).is_err() {
+                        break;
+                    }
+                }
+            });
+
+        let Ok(join_handle) = spawn_reader else {
+            log_linux_watch_diag_once("Failed spawning __watch-wayland reader thread");
+            let _ = tokio::task::spawn_blocking(move || {
+                let _ = child.kill();
+                let _ = child.wait();
+            })
+            .await;
+            backoff_watch_retry(cfg_rx, shutdown_rx).await;
+            return;
+        };
+
+        let ready_ok = tokio::select! {
+            changed = shutdown_rx.changed() => {
+                let _ = changed;
+                false
+            }
+            changed = cfg_rx.changed() => {
+                let _ = changed;
+                false
+            }
+            res = tokio::time::timeout(Duration::from_secs(5), ready_rx) => {
+                matches!(res, Ok(Ok(true)))
+            }
+        };
+
+        if !ready_ok {
+            let _ = tokio::task::spawn_blocking(move || {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = join_handle.join();
+            })
+            .await;
+            if !*shutdown_rx.borrow() && is_watch_active(&cfg_rx.borrow()) {
+                log_linux_watch_diag_once(&format!(
+                    "__watch-wayland did not become ready on discovered WAYLAND_DISPLAY={display}"
+                ));
+                backoff_watch_retry(cfg_rx, shutdown_rx).await;
+            }
+            return;
+        }
+
+        log_linux_watch_diag_once(&format!(
+            "Wayland clipboard watcher connected via discovered WAYLAND_DISPLAY={display}"
+        ));
+
+        drive_watch_debounce_loop(state, cfg_rx, shutdown_rx, rx).await;
+        let _ = tokio::task::spawn_blocking(move || {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = join_handle.join();
+        })
+        .await;
+        if !*shutdown_rx.borrow() && is_watch_active(&cfg_rx.borrow()) {
+            backoff_watch_retry(cfg_rx, shutdown_rx).await;
+        }
+    }
 }
+
+#[cfg(target_os = "linux")]
+use linux_watch::run_linux_watch_session;
+#[cfg(target_os = "linux")]
+pub use linux_watch::run_watch_wayland_helper;
 
 #[cfg(target_os = "windows")]
 mod win32_watch {

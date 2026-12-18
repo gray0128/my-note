@@ -44,7 +44,10 @@ use crate::corpus::{BlockId, BlockRecord, BlockViewMode};
 use crate::daemon_bridge::{BgBridge, BgCommand, BgEvent};
 use crate::editor_pool::{DEFAULT_EDITOR_LRU_CAPACITY, EditorPool, is_code_language};
 use crate::i18n::{format_count, format_placeholders, t};
-use crate::markdown::{MarkdownSecurityAudit, build_safe_markdown_view_themed};
+use crate::markdown::{
+    MarkdownSecurityAudit, build_safe_markdown_view_themed_localized,
+    build_safe_markdown_view_with_piclist,
+};
 use crate::mermaid::MermaidTextureCache;
 use crate::platform_shell::{DesktopPlatformPolicy, LifecycleDecision, ShellCommand};
 use crate::plugin_view::{
@@ -94,6 +97,21 @@ const LARGE_BLOCK_BYTES: usize = 65_536;
 /// prose blocks produces 0.0px horizontal and vertical shift.
 const BLOCK_BODY_PX: f32 = 16.0;
 const BLOCK_BODY_PY: f32 = 8.0;
+/// Small buffer on focused editor body height so fractional-DPI border rounding
+/// (e.g. Hyprland 1.25x/1.5x) never triggers a spurious internal scrollbar.
+const FOCUSED_EDITOR_BOTTOM_HEADROOM: f32 = 2.0;
+
+fn measure_focused_editor_body_height(ed: &gpui_kit::component::input::EditorState) -> f32 {
+    let rows = ed.display_map().display_row_count();
+    let Some(line_height) = ed.line_height() else {
+        return 0.0;
+    };
+    let lh = f32::from(line_height);
+    if rows == 0 || !lh.is_finite() || lh <= 0.0 {
+        return 0.0;
+    }
+    (rows as f32) * lh + 2.0 * BLOCK_BODY_PY + FOCUSED_EDITOR_BOTTOM_HEADROOM
+}
 /// Outer vertical chrome around `row_inner`'s padding-box:
 /// outer wrapper `py(4.0)` = 8.0px + `row_inner` `border_1()` = 2.0px.
 const CARD_OUTER_CHROME_Y: f32 = 10.0;
@@ -327,6 +345,7 @@ impl AlertBannerState {
             "KEY_MISSING" => s.alert_key_missing.to_string(),
             "AUTH_REQUIRED" => s.alert_auth_required.to_string(),
             "DEVICE_REVOKED" => s.devices_revoked_body.to_string(),
+            "CLIENT_UPGRADE_REQUIRED" => s.sync_upgrade_required.to_string(),
             "CLOCK_SKEW" => {
                 let skew = details
                     .as_ref()
@@ -359,10 +378,8 @@ impl AlertBannerState {
                     raw_message
                 } else if let Some(m) = detail_msg {
                     m
-                } else if locale == Locale::ZhCn {
-                    "收到系统告警".to_string()
                 } else {
-                    "System alert".to_string()
+                    s.common_alert_title.to_string()
                 };
                 format!("[{code}] {body}")
             }
@@ -585,11 +602,7 @@ impl DaemonWorkbenchView {
         let device_recovery_input =
             cx.new(|cx| InputState::new(window, cx).placeholder(s.onboard_words_placeholder));
         let plugin_search_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(if prefs.locale == Locale::ZhCn {
-                "筛选插件名称、ID 或说明..."
-            } else {
-                "Filter plugins by name, ID, or description..."
-            })
+            InputState::new(window, cx).placeholder(s.plugins_filter_placeholder)
         });
 
         let mut aux_subs = Vec::new();
@@ -727,6 +740,7 @@ impl DaemonWorkbenchView {
             vault_passphrase_input,
             vault_passphrase_sub,
         );
+        bridge.set_locale(prefs.locale);
         let sync = SyncEngine::new();
         bridge.send(BgCommand::ConnectAndBootstrap {
             conn_gen: sync.generation(),
@@ -1022,7 +1036,7 @@ impl DaemonWorkbenchView {
             }
             return LifecycleDecision::HideWindowAndKeepResident;
         }
-        evaluate_window_close_wrapper(true, self.exit_guard())
+        evaluate_window_close_wrapper(true, self.exit_guard(), self.prefs.locale)
     }
 
     pub fn exit_guard(&self) -> ExitGuard {
@@ -1052,11 +1066,12 @@ impl DaemonWorkbenchView {
         passphrase: &str,
         cx: &mut Context<Self>,
     ) -> Result<(), CoreError> {
+        let s = t(self.prefs.locale);
         let recovery_pk = *self.vault.recovery_pk().ok_or_else(|| {
             CoreError::new(
                 ErrorCode::NotFound,
-                "缺少设备恢复公钥，无法初始化保险库",
-                "等待连接完成",
+                s.err_missing_recovery_pk,
+                s.err_wait_connect,
             )
         })?;
         let request = self
@@ -1246,13 +1261,12 @@ impl DaemonWorkbenchView {
         public_hint: Option<String>,
         cx: &mut Context<Self>,
     ) -> Result<String, CoreError> {
+        let s = t(self.prefs.locale);
         let buffer_id = self
             .sync
             .active_buffer_id()
             .map(ToOwned::to_owned)
-            .ok_or_else(|| {
-                CoreError::new(ErrorCode::NotFound, "当前无活动笔记", "先等待初始化完成")
-            })?;
+            .ok_or_else(|| CoreError::new(ErrorCode::NotFound, s.err_no_active_notebook, s.err_wait_init))?;
         let (request, sealed) = self.vault.seal_new_tier2_block(
             &buffer_id,
             content,
@@ -1436,15 +1450,17 @@ impl DaemonWorkbenchView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<String, CoreError> {
+        let s = t(self.prefs.locale);
         let (lang, content) = {
-            let entry = self.sync.block(block_id).ok_or_else(|| {
-                CoreError::new(ErrorCode::NotFound, "块不存在", "刷新列表")
-            })?;
+            let entry = self
+                .sync
+                .block(block_id)
+                .ok_or_else(|| CoreError::new(ErrorCode::NotFound, s.err_block_not_found, s.err_refresh_list))?;
             if !entry.is_locked() {
                 return Err(CoreError::new(
                     ErrorCode::InvalidArgument,
-                    "目标块不是受保护块",
-                    "请使用标准格式化",
+                    s.err_not_protected_block,
+                    s.err_use_standard_format,
                 ));
             }
             (entry.confirmed.lang.clone(), entry.draft_text.clone())
@@ -1503,16 +1519,18 @@ impl DaemonWorkbenchView {
         action: &str,
         cx: &mut Context<Self>,
     ) -> Result<u64, CoreError> {
+        let s = t(self.prefs.locale);
         if self.vault.is_locked() {
             return Err(CoreError::new(
                 ErrorCode::BlockLocked,
-                "保险库已锁定",
-                "先解锁保险库",
+                s.err_vault_locked,
+                s.err_unlock_vault_first,
             ));
         }
-        let entry = self.sync.block(block_id).ok_or_else(|| {
-            CoreError::new(ErrorCode::NotFound, "块不存在", "刷新列表")
-        })?;
+        let entry = self
+            .sync
+            .block(block_id)
+            .ok_or_else(|| CoreError::new(ErrorCode::NotFound, s.err_block_not_found, s.err_refresh_list))?;
         let vault_gen = self.vault.generation();
         self.bridge.send(BgCommand::RunTier2Plugin {
             vault_gen,
@@ -2075,8 +2093,11 @@ impl DaemonWorkbenchView {
                 block_id,
                 message,
             } => {
-                self.status_note =
-                    SharedString::from(format!("密文草稿 #{commit_id} ({block_id}) 暂未送达：{message}"));
+                self.status_note = SharedString::from(if self.prefs.locale == Locale::ZhCn {
+                    format!("密文草稿 #{commit_id} ({block_id}) 暂未送达：{message}")
+                } else {
+                    format!("Encrypted draft #{commit_id} ({block_id}) pending delivery: {message}")
+                });
             }
             BgEvent::VaultHeaderPutOk { header } => {
                 self.vault.update_vault_header(header);
@@ -2088,7 +2109,8 @@ impl DaemonWorkbenchView {
             BgEvent::Tier2PluginDone { outcome } => {
                 let accepted = self.deliver_async_plugin_outcome(outcome, cx);
                 if !accepted {
-                    self.status_note = SharedString::from("已丢弃过期插件结果");
+                    self.status_note =
+                        SharedString::from(t(self.prefs.locale).plugins_toast_stale_result);
                 }
             }
             BgEvent::Tier2PluginErr {
@@ -2098,8 +2120,11 @@ impl DaemonWorkbenchView {
                 message,
             } => {
                 if !self.vault.is_locked() && vault_gen == self.vault.generation() {
-                    self.status_note =
-                        SharedString::from(format!("插件 {plugin_id} ({block_id}) 失败：{message}"));
+                    self.status_note = SharedString::from(if self.prefs.locale == Locale::ZhCn {
+                        format!("插件 {plugin_id} ({block_id}) 失败：{message}")
+                    } else {
+                        format!("Plugin {plugin_id} ({block_id}) failed: {message}")
+                    });
                 }
             }
             BgEvent::Tier1PluginDone {
@@ -2297,8 +2322,14 @@ impl DaemonWorkbenchView {
                 if window.root::<gpui_kit::base::Root>().is_some() {
                     if let Some(confirm) = self.trash_panel.pending_confirm.clone() {
                         let actions = self.build_trash_panel_actions(cx);
+                        let locale = self.prefs.locale;
                         window.open_alert_dialog(cx, move |_, _, cx| {
-                            build_trash_confirm_alert_dialog(confirm.clone(), actions.clone(), cx)
+                            build_trash_confirm_alert_dialog(
+                                confirm.clone(),
+                                locale,
+                                actions.clone(),
+                                cx,
+                            )
                         });
                     }
                 }
@@ -2322,8 +2353,14 @@ impl DaemonWorkbenchView {
                 if window.root::<gpui_kit::base::Root>().is_some() {
                     if let Some(confirm) = self.devices_panel.pending_confirm.clone() {
                         let actions = self.build_devices_panel_actions(cx);
+                        let locale = self.prefs.locale;
                         window.open_alert_dialog(cx, move |_, _, cx| {
-                            build_device_confirm_alert_dialog(confirm.clone(), actions.clone(), cx)
+                            build_device_confirm_alert_dialog(
+                                confirm.clone(),
+                                locale,
+                                actions.clone(),
+                                cx,
+                            )
                         });
                     }
                 }
@@ -2349,6 +2386,7 @@ impl DaemonWorkbenchView {
                 self.push_toast(t(self.prefs.locale).sync_synced, window, cx);
             }
             BgEvent::PluginCatalogOk { report } => {
+                let has_piclist = report.plugins.iter().any(|p| p.id == "piclist");
                 let first_id = report.plugins.first().map(|p| p.id.clone());
                 self.plugin_manager.apply_discovery_report(&report);
                 self.sync_plugin_option_inputs(window, cx);
@@ -2356,6 +2394,11 @@ impl DaemonWorkbenchView {
                     self.bridge.send(BgCommand::LoadPluginOptions {
                         plugin_id: pid,
                     });
+                }
+                if has_piclist {
+                    self.bridge.send(BgCommand::LoadPiclistConfig);
+                } else if self.bridge.piclist.clear() {
+                    self.measured_card_heights.borrow_mut().clear();
                 }
             }
             BgEvent::PluginOptionsOk { plugin_id, raw } => {
@@ -2370,7 +2413,41 @@ impl DaemonWorkbenchView {
                 self.push_toast(notice, window, cx);
                 if reload_catalog {
                     self.bridge.send(BgCommand::LoadPluginCatalog);
+                } else if self
+                    .plugin_manager
+                    .catalog
+                    .iter()
+                    .any(|c| c.summary.id == "piclist")
+                {
+                    self.bridge.send(BgCommand::LoadPiclistConfig);
                 }
+            }
+            BgEvent::PiclistConfigOk { config } => {
+                if self.bridge.piclist.apply_config(config) {
+                    self.measured_card_heights.borrow_mut().clear();
+                }
+            }
+            BgEvent::PiclistImageLoaded {
+                url,
+                image,
+                width,
+                height,
+            } => {
+                self.bridge
+                    .piclist
+                    .store_loaded_image(url, image, width, height);
+                self.measured_card_heights.borrow_mut().clear();
+            }
+            BgEvent::PiclistImageFailed { url, message } => {
+                self.bridge.piclist.store_failed_image(url, message);
+                self.measured_card_heights.borrow_mut().clear();
+            }
+            BgEvent::PiclistUploadFinished {
+                block_id,
+                placeholder,
+                result,
+            } => {
+                self.apply_piclist_upload_outcome(&block_id, &placeholder, result, window, cx);
             }
             BgEvent::BlockedOpsOk { ops } => {
                 self.blocked_ops = ops;
@@ -2477,7 +2554,7 @@ impl DaemonWorkbenchView {
                             self.active_modal = ActiveModal::VaultDialog;
                             self.bridge.vault_panel.info_message = None;
                             self.bridge.vault_panel.error_message =
-                                Some("保险库口令已变更，请输入新口令解锁".to_string());
+                                Some(t(self.prefs.locale).vault_passphrase_changed.to_string());
                         }
                         Err(err) => {
                             self.bridge.vault_panel.open = true;
@@ -2498,7 +2575,8 @@ impl DaemonWorkbenchView {
                         self.bridge.vault_panel.open = true;
                         self.active_modal = ActiveModal::VaultDialog;
                         self.bridge.vault_panel.info_message = None;
-                        self.bridge.vault_panel.error_message = Some(err.to_string());
+                        self.bridge.vault_panel.error_message =
+                            Some(err.localized_message(self.prefs.locale));
                     }
                 }
             }
@@ -2511,7 +2589,8 @@ impl DaemonWorkbenchView {
                 }
                 Err(err) => {
                     self.bridge.vault_panel.info_message = None;
-                    self.bridge.vault_panel.error_message = Some(err.to_string());
+                    self.bridge.vault_panel.error_message =
+                        Some(err.localized_message(self.prefs.locale));
                 }
             },
             BgEvent::BiometricUnenrollResult { result } => match result {
@@ -2521,7 +2600,8 @@ impl DaemonWorkbenchView {
                 }
                 Err(err) => {
                     self.bridge.vault_panel.info_message = None;
-                    self.bridge.vault_panel.error_message = Some(err.to_string());
+                    self.bridge.vault_panel.error_message =
+                        Some(err.localized_message(self.prefs.locale));
                 }
             },
             BgEvent::StatusNotice(msg) => {
@@ -3147,7 +3227,6 @@ impl DaemonWorkbenchView {
         let Some(item) = self.plugin_manager.selected_plugin().cloned() else {
             return;
         };
-        let is_zh = self.prefs.locale == Locale::ZhCn;
         for opt in &item.options {
             match opt.kind {
                 crate::workbench_panels::PluginOptionKind::String
@@ -3178,11 +3257,7 @@ impl DaemonWorkbenchView {
                     self.plugin_option_inputs.insert(opt.key.clone(), inp);
                 }
                 crate::workbench_panels::PluginOptionKind::Secret => {
-                    let placeholder = if is_zh {
-                        "输入新密钥（仅写入系统凭据库）"
-                    } else {
-                        "Enter new secret (stored in OS keychain)"
-                    };
+                    let placeholder = t(self.prefs.locale).plugins_secret_placeholder;
                     let inp = cx.new(|cx| {
                         InputState::new(window, cx)
                             .masked(true)
@@ -3333,6 +3408,9 @@ impl DaemonWorkbenchView {
     fn apply_locale_pref(&mut self, locale: Locale, window: &mut Window, cx: &mut Context<Self>) {
         self.prefs.locale = locale;
         self.prefs.save();
+        self.bridge.set_locale(locale);
+        #[cfg(target_os = "macos")]
+        crate::macos_shell::set_tray_locale(locale);
         self.clipboard_drawer.locale = locale;
         self.history_panel.locale = locale;
         self.trash_panel.locale = locale;
@@ -3370,17 +3448,8 @@ impl DaemonWorkbenchView {
             .update(cx, |st, cx| st.set_placeholder(s.onboard_locator_placeholder, window, cx));
         self.device_recovery_input
             .update(cx, |st, cx| st.set_placeholder(s.onboard_words_placeholder, window, cx));
-        self.plugin_search_input.update(cx, |st, cx| {
-            st.set_placeholder(
-                if locale == Locale::ZhCn {
-                    "筛选插件名称、ID 或说明..."
-                } else {
-                    "Filter plugins by name, ID, or description..."
-                },
-                window,
-                cx,
-            )
-        });
+        self.plugin_search_input
+            .update(cx, |st, cx| st.set_placeholder(s.plugins_filter_placeholder, window, cx));
         self.editor_pool
             .set_all_placeholders(block_editor_placeholder(locale), window, cx);
         cx.notify();
@@ -3714,6 +3783,23 @@ impl DaemonWorkbenchView {
         let ks = &event.keystroke;
         let key = ks.key.as_str();
         let m = &ks.modifiers;
+        if (m.platform || m.control)
+            && !m.alt
+            && !m.shift
+            && key.eq_ignore_ascii_case("v")
+            && self.try_intercept_piclist_clipboard_paste(
+                &focused_id,
+                &editor,
+                &text_val,
+                cursor,
+                window,
+                cx,
+            )
+        {
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         let at_top = pos.line == 0;
         let at_bottom = (pos.line as usize) + 1 >= total_lines;
 
@@ -3749,6 +3835,144 @@ impl DaemonWorkbenchView {
                 return;
             }
         }
+    }
+
+    fn try_intercept_piclist_clipboard_paste(
+        &mut self,
+        block_id: &str,
+        editor: &Entity<gpui_kit::component::input::EditorState>,
+        text_val: &str,
+        cursor: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.bridge.piclist.auto_upload_paste_enabled() {
+            return false;
+        }
+        let Some(entry) = self.sync.block(block_id).cloned() else {
+            return false;
+        };
+        if entry.is_locked() || entry.conflict.is_some() {
+            return false;
+        }
+        if !matches!(
+            entry.confirmed.lang.trim().to_ascii_lowercase().as_str(),
+            "markdown" | "md"
+        ) {
+            return false;
+        }
+        let clip = cx.read_from_clipboard();
+        let has_plain_text = clip
+            .as_ref()
+            .and_then(|c| c.text())
+            .as_deref()
+            .is_some_and(|s| !s.is_empty());
+        if has_plain_text {
+            return false;
+        }
+
+        let placeholder = self.bridge.piclist.next_upload_placeholder();
+        let range = editor.read(cx).selected_range();
+        let mut updated = text_val.to_string();
+        if range.start <= range.end
+            && range.end <= updated.len()
+            && updated.is_char_boundary(range.start)
+            && updated.is_char_boundary(range.end)
+        {
+            updated.replace_range(range, &placeholder);
+        } else {
+            let mut insert_at = cursor.min(updated.len());
+            while insert_at > 0 && !updated.is_char_boundary(insert_at) {
+                insert_at -= 1;
+            }
+            updated.insert_str(insert_at, &placeholder);
+        }
+
+        editor.update(cx, |state, cx| {
+            state.set_value(updated.clone(), window, cx);
+        });
+        self.on_editor_text_changed(block_id, updated);
+        self.status_note = SharedString::from(
+            if matches!(self.prefs.locale, Locale::ZhCn) {
+                "正在上传剪贴板图片至 PicList…"
+            } else {
+                "Uploading clipboard image to PicList…"
+            },
+        );
+        self.bridge.send(BgCommand::UploadClipboardImageToPiclist {
+            block_id: block_id.to_string(),
+            lang: entry.confirmed.lang,
+            placeholder,
+        });
+        true
+    }
+
+    fn apply_piclist_upload_outcome(
+        &mut self,
+        block_id: &str,
+        placeholder: &str,
+        result: Result<crate::protocol::PiclistUploadResponse, String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(entry) = self.sync.block(block_id).cloned() else {
+            return;
+        };
+        if entry.is_locked() {
+            return;
+        }
+        let live_editor = self
+            .id_map
+            .get(block_id)
+            .and_then(|&lid| self.editor_pool.get(lid).cloned());
+        let current_text = live_editor
+            .as_ref()
+            .map(|ed| ed.read(cx).value().to_string())
+            .unwrap_or_else(|| entry.draft_text.clone());
+
+        let is_zh = matches!(self.prefs.locale, Locale::ZhCn);
+        let (replacement, toast_msg) = match result {
+            Ok(uploaded) => {
+                if !uploaded.host.is_empty() {
+                    self.bridge.piclist.record_trusted_host(&uploaded.host);
+                }
+                (
+                    format!("![image]({})", uploaded.url),
+                    if is_zh {
+                        "图片已上传至 PicList 图床".to_string()
+                    } else {
+                        "Image uploaded to PicList".to_string()
+                    },
+                )
+            }
+            Err(err_msg) => (
+                String::new(),
+                if is_zh {
+                    format!("PicList 图片上传失败：{err_msg}")
+                } else {
+                    format!("PicList image upload failed: {err_msg}")
+                },
+            ),
+        };
+
+        if let Some(idx) = current_text.find(placeholder) {
+            let mut updated =
+                String::with_capacity(current_text.len() - placeholder.len() + replacement.len());
+            updated.push_str(&current_text[..idx]);
+            updated.push_str(&replacement);
+            updated.push_str(&current_text[idx + placeholder.len()..]);
+
+            if let Some(ed) = live_editor {
+                ed.update(cx, |state, cx| {
+                    state.set_value(updated.clone(), window, cx);
+                });
+            }
+            self.on_editor_text_changed(block_id, updated);
+            self.pending_debounces.remove(block_id);
+            self.dispatch_save_for_block(block_id);
+            self.measured_card_heights.borrow_mut().clear();
+        }
+        self.push_toast(toast_msg, window, cx);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -4180,7 +4404,7 @@ impl DaemonWorkbenchView {
             on_restore: Some(Rc::new(move |block_id, is_locked, win, cx| {
                 e1.update(cx, |this, cx| {
                     if is_locked {
-                        this.push_toast("受保护块恢复请通过回收站详情解锁后操作", win, cx);
+                        this.push_toast(t(this.prefs.locale).vault_protected_restore_hint, win, cx);
                     } else {
                         this.bridge.send(BgCommand::TrashRestoreTier1 { block_id });
                     }
@@ -4495,11 +4719,7 @@ impl DaemonWorkbenchView {
                             );
                             this.bridge.send(BgCommand::CreateTier2Block { request: req });
                             this.push_toast(
-                                if this.prefs.locale == Locale::ZhCn {
-                                    "已插入试玩示例块，可继续点击第 2 步运行"
-                                } else {
-                                    "Sample block inserted; run step 2 next"
-                                },
+                                t(this.prefs.locale).plugins_demo_sample_inserted,
                                 win,
                                 cx,
                             );
@@ -4533,11 +4753,7 @@ impl DaemonWorkbenchView {
             on_copy_dir: Some(Rc::new(move |_dir, win, cx| {
                 e9.update(cx, |this, cx| {
                     this.push_toast(
-                        if this.prefs.locale == Locale::ZhCn {
-                            "已复制插件目录路径"
-                        } else {
-                            "Copied plugins directory path"
-                        },
+                        t(this.prefs.locale).plugins_toast_copied_dir,
                         win,
                         cx,
                     );
@@ -4950,7 +5166,11 @@ impl DaemonWorkbenchView {
                 let bio_ready = self.vault.has_vault_header()
                     && self.bridge.vault_panel.availability.available
                     && self.bridge.vault_panel.enrolled;
-                let bio_label = self.bridge.vault_panel.availability.unlock_label;
+                let bio_label = self
+                    .bridge
+                    .vault_panel
+                    .availability
+                    .unlock_label_for(self.prefs.locale);
                 let bio_loading = self.bridge.vault_panel.auth_in_flight.is_some();
                 let hint_title = entry
                     .confirmed
@@ -5301,6 +5521,7 @@ impl DaemonWorkbenchView {
                                 self.mermaid_cache.clone(),
                                 self.security_audit.clone(),
                                 callbacks,
+                                self.prefs.locale,
                             ))
                             .child(
                                 canvas(
@@ -5327,12 +5548,7 @@ impl DaemonWorkbenchView {
                     row_inner = row_inner.child(
                         canvas(
                             move |_, window, cx| {
-                                let ed_content_h = ed_entity.read(cx).content_height_f64() as f32;
-                                let ed_body_h = if ed_content_h.is_finite() && ed_content_h > 0.0 {
-                                    ed_content_h + 2.0 * BLOCK_BODY_PY
-                                } else {
-                                    0.0
-                                };
+                                let ed_body_h = measure_focused_editor_body_height(ed_entity.read(cx));
                                 let m = acc.borrow();
                                 let body_h = ed_body_h.max(m.preview_body_h);
                                 if body_h <= 0.0 {
@@ -5385,6 +5601,7 @@ impl DaemonWorkbenchView {
                                 self.mermaid_cache.clone(),
                                 self.security_audit.clone(),
                                 callbacks,
+                                self.prefs.locale,
                             ),
                         ),
                     );
@@ -5629,12 +5846,22 @@ impl DaemonWorkbenchView {
                     excerpt(&entry.draft_text, 65_536)
                 };
                 let can_toggle_tasks = lang_lower != "mermaid" && entry.draft_text.len() <= 65_536;
-                let md_view = build_safe_markdown_view_themed(
+                let piclist_resolver =
+                    if !entry.is_locked() && matches!(lang_lower.as_str(), "markdown" | "md") {
+                        self.bridge
+                            .piclist
+                            .markdown_resolver(self.bridge.cmd_tx.clone())
+                    } else {
+                        None
+                    };
+                let md_view = build_safe_markdown_view_with_piclist(
                     ("d-light-md", lid.0),
                     full_md,
                     self.mermaid_cache.clone(),
                     self.security_audit.clone(),
                     pal.is_dark,
+                    self.prefs.locale,
+                    piclist_resolver,
                 )
                 .selectable(false);
                 let probe_id = block_id.clone();
@@ -5841,12 +6068,13 @@ impl DaemonWorkbenchView {
 
         if lang_lower == "mermaid" {
             let wrapped = wrap_fenced_code("mermaid", &draft);
-            let tv = build_safe_markdown_view_themed(
+            let tv = build_safe_markdown_view_themed_localized(
                 ("d-preview", seed),
                 wrapped,
                 self.mermaid_cache.clone(),
                 self.security_audit.clone(),
                 pal.is_dark,
+                self.prefs.locale,
             )
             .selectable(is_focused)
             .into_any_element();
@@ -5909,12 +6137,22 @@ impl DaemonWorkbenchView {
         }
 
         let can_toggle_tasks = entry.draft_text.len() <= 65_536;
-        let md_view = build_safe_markdown_view_themed(
+        let piclist_resolver =
+            if !entry.is_locked() && matches!(lang_lower.as_str(), "markdown" | "md") {
+                self.bridge
+                    .piclist
+                    .markdown_resolver(self.bridge.cmd_tx.clone())
+            } else {
+                None
+            };
+        let md_view = build_safe_markdown_view_with_piclist(
             ("d-preview", seed),
             draft,
             self.mermaid_cache.clone(),
             self.security_audit.clone(),
             pal.is_dark,
+            self.prefs.locale,
+            piclist_resolver,
         )
         .selectable(is_focused);
         let probe_id = block_id.clone();
@@ -6162,7 +6400,7 @@ impl DaemonWorkbenchView {
                     .bg(pal.red_soft)
                     .text_xs()
                     .text_color(pal.red)
-                    .child("该块已被其他设备删除；本地内容仍保留，可复制另存。".to_string())
+                    .child(t(self.prefs.locale).vault_deleted_by_peer.to_string())
                     .into_any_element(),
             ),
             None => None,
@@ -7255,7 +7493,16 @@ impl Render for DaemonWorkbenchView {
             pal.green
         };
         let sync_label: SharedString = if self.sync.upgrade_gate().update_available {
-            SharedString::from(s.sync_update_available_badge)
+            let latest = self
+                .sync
+                .upgrade_gate()
+                .latest_client_version
+                .as_deref()
+                .unwrap_or("?");
+            SharedString::from(format_placeholders(
+                s.sync_update_available_badge,
+                &[("latest", latest)],
+            ))
         } else if !self.sync.daemon_connected() {
             SharedString::from(s.sync_offline)
         } else if is_local_only {
@@ -7407,7 +7654,7 @@ impl Render for DaemonWorkbenchView {
                                     .items_center()
                                     .child(active_buf_pill),
                             )
-                            .child(
+                            .child(attach_test_card_probe(
                                 div()
                                     .id("tb-cmd-pill")
                                     .flex_1()
@@ -7458,7 +7705,8 @@ impl Render for DaemonWorkbenchView {
                                             .flex_shrink_0()
                                             .child(render_keycap(format_shortcut("Mod+K"), &pal)),
                                     ),
-                            )
+                                "tb-cmd-pill",
+                            ))
                             .child(
                                 div()
                                     .flex_shrink_0()
@@ -7468,47 +7716,71 @@ impl Render for DaemonWorkbenchView {
                                     .gap_1()
                                     .child(
                                         div()
-                                            .id("tb-sync-pill")
+                                            .w(px(if compact_topbar { 26.0 } else { 120.0 }))
+                                            .flex_shrink_0()
                                             .flex()
                                             .items_center()
-                                            .gap(px(5.0))
-                                            .px_2()
-                                            .py(px(3.0))
-                                            .rounded(px(5.0))
-                                            .cursor_pointer()
-                                            .hover(|h| h.bg(pal.bg_hover))
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                if this.sync.daemon_connected() {
-                                                    this.bridge.send(BgCommand::SyncNow);
-                                                }
-                                                this.open_drawer(ActiveDrawer::DevicesAndSpace, cx);
-                                            }))
-                                            .when(is_local_only, |el| {
-                                                el.child(
-                                                    div()
-                                                        .text_xs()
-                                                        .text_color(pal.text_secondary)
-                                                        .child(IconName::Laptop),
-                                                )
-                                            })
-                                            .when(!is_local_only, |el| {
-                                                el.child(
-                                                    div()
-                                                        .w(px(6.0))
-                                                        .h(px(6.0))
-                                                        .rounded(px(3.0))
-                                                        .bg(sync_dot_color),
-                                                )
-                                            })
-                                            .when(!compact_topbar, |el| {
-                                                el.child(
-                                                    div()
-                                                        .text_xs()
-                                                        .whitespace_nowrap()
-                                                        .text_color(pal.text_secondary)
-                                                        .child(sync_label),
-                                                )
-                                            }),
+                                            .justify_end()
+                                            .child(
+                                                div()
+                                                    .id("tb-sync-pill")
+                                                    .max_w_full()
+                                                    .min_w_0()
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap(px(5.0))
+                                                    .px_2()
+                                                    .py(px(3.0))
+                                                    .rounded(px(5.0))
+                                                    .cursor_pointer()
+                                                    .hover(|h| h.bg(pal.bg_hover))
+                                                    .tooltip({
+                                                        let tip = sync_label.clone();
+                                                        move |window, cx| {
+                                                            gpui_kit::component::tooltip::Tooltip::new(
+                                                                tip.clone(),
+                                                            )
+                                                            .build(window, cx)
+                                                        }
+                                                    })
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        if this.sync.daemon_connected() {
+                                                            this.bridge.send(BgCommand::SyncNow);
+                                                        }
+                                                        this.open_drawer(ActiveDrawer::DevicesAndSpace, cx);
+                                                    }))
+                                                    .when(is_local_only, |el| {
+                                                        el.child(
+                                                            div()
+                                                                .flex_shrink_0()
+                                                                .text_xs()
+                                                                .text_color(pal.text_secondary)
+                                                                .child(IconName::Laptop),
+                                                        )
+                                                    })
+                                                    .when(!is_local_only, |el| {
+                                                        el.child(
+                                                            div()
+                                                                .flex_shrink_0()
+                                                                .w(px(6.0))
+                                                                .h(px(6.0))
+                                                                .rounded(px(3.0))
+                                                                .bg(sync_dot_color),
+                                                        )
+                                                    })
+                                                    .when(!compact_topbar, |el| {
+                                                        el.child(
+                                                            div()
+                                                                .min_w_0()
+                                                                .overflow_hidden()
+                                                                .text_ellipsis()
+                                                                .text_xs()
+                                                                .whitespace_nowrap()
+                                                                .text_color(pal.text_secondary)
+                                                                .child(sync_label),
+                                                        )
+                                                    }),
+                                            ),
                                     )
                                     .child(
                                         div()
@@ -7519,72 +7791,78 @@ impl Render for DaemonWorkbenchView {
                                     )
                                     .child(
                                         div()
-                                            .id("tb-vault-smart")
+                                            .w(px(if compact_topbar { 26.0 } else { 124.0 }))
+                                            .flex_shrink_0()
                                             .flex()
                                             .items_center()
-                                            .gap(px(5.0))
-                                            .px_2()
-                                            .py(px(3.0))
-                                            .rounded(px(5.0))
-                                            .cursor_pointer()
-                                            .hover(|h| h.bg(pal.bg_hover))
-                                            .on_click(cx.listener(move |this, _, window, cx| {
-                                                if !this.vault.is_locked() {
-                                                    this.open_vault_panel(window, cx);
-                                                } else if bio_enrolled_ready {
-                                                    let _ = this.trigger_biometric_unlock(cx);
-                                                } else {
-                                                    this.open_vault_panel(window, cx);
-                                                }
-                                            }))
+                                            .justify_end()
                                             .child(
                                                 div()
-                                                    .text_xs()
-                                                    .text_color(if vault_locked_callout {
-                                                        pal.amber
-                                                    } else if !self.vault.is_locked() {
-                                                        pal.green
-                                                    } else {
-                                                        pal.text_secondary
-                                                    })
-                                                    .child(if self.vault.is_locked() {
-                                                        if bio_enrolled_ready {
-                                                            IconName::ShieldCheck
-                                                        } else {
-                                                            IconName::Lock
-                                                        }
-                                                    } else {
-                                                        IconName::LockOpen
-                                                    }),
-                                            )
-                                            .when(!compact_topbar, |el| {
-                                                el.child(
-                                                    div()
-                                                        .text_xs()
-                                                        .whitespace_nowrap()
-                                                        .text_color(pal.text_secondary)
-                                                        .child(if !self.vault.is_locked() {
-                                                            if self.prefs.locale == Locale::ZhCn {
-                                                                "保险库 · 已解锁"
-                                                            } else {
-                                                                "Vault · Unlocked"
-                                                            }
+                                                    .id("tb-vault-smart")
+                                                    .max_w_full()
+                                                    .min_w_0()
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap(px(5.0))
+                                                    .px_2()
+                                                    .py(px(3.0))
+                                                    .rounded(px(5.0))
+                                                    .cursor_pointer()
+                                                    .hover(|h| h.bg(pal.bg_hover))
+                                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                                        if !this.vault.is_locked() {
+                                                            this.open_vault_panel(window, cx);
                                                         } else if bio_enrolled_ready {
-                                                            self.bridge
-                                                                .vault_panel
-                                                                .availability
-                                                                .unlock_label
-                                                        } else if vault_locked_callout {
-                                                            if self.prefs.locale == Locale::ZhCn {
-                                                                "保险库 · 已锁定"
-                                                            } else {
-                                                                "Vault · Locked"
-                                                            }
+                                                            let _ = this.trigger_biometric_unlock(cx);
                                                         } else {
-                                                            s.vault_badge_locked
-                                                        }),
-                                                )
-                                            }),
+                                                            this.open_vault_panel(window, cx);
+                                                        }
+                                                    }))
+                                                    .child(
+                                                        div()
+                                                            .flex_shrink_0()
+                                                            .text_xs()
+                                                            .text_color(if vault_locked_callout {
+                                                                pal.amber
+                                                            } else if !self.vault.is_locked() {
+                                                                pal.green
+                                                            } else {
+                                                                pal.text_secondary
+                                                            })
+                                                            .child(if self.vault.is_locked() {
+                                                                if bio_enrolled_ready {
+                                                                    IconName::ShieldCheck
+                                                                } else {
+                                                                    IconName::Lock
+                                                                }
+                                                            } else {
+                                                                IconName::LockOpen
+                                                            }),
+                                                    )
+                                                    .when(!compact_topbar, |el| {
+                                                        el.child(
+                                                            div()
+                                                                .min_w_0()
+                                                                .overflow_hidden()
+                                                                .text_ellipsis()
+                                                                .text_xs()
+                                                                .whitespace_nowrap()
+                                                                .text_color(pal.text_secondary)
+                                                                .child(if !self.vault.is_locked() {
+                                                                    s.vault_badge_unlocked
+                                                                } else if bio_enrolled_ready {
+                                                                    self.bridge
+                                                                        .vault_panel
+                                                                        .availability
+                                                                        .unlock_label_for(self.prefs.locale)
+                                                                } else if vault_locked_callout {
+                                                                    s.vault_badge_vault_locked
+                                                                } else {
+                                                                    s.vault_badge_locked
+                                                                }),
+                                                        )
+                                                    }),
+                                            ),
                                     )
                                     .when(bio_enrolled_ready, |el| {
                                         el.child(
@@ -7605,16 +7883,23 @@ impl Render for DaemonWorkbenchView {
                                             .mx(px(4.0))
                                             .bg(trailing_divider_color),
                                     )
-                                    .child(
-                                        Button::new("tb-new-block")
-                                            .ghost()
-                                            .xsmall()
-                                            .icon(IconName::Plus)
-                                            .tooltip(s.topbar_new_block)
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.create_new_block(cx);
-                                            })),
-                                    )
+                                    .child(attach_test_card_probe(
+                                        div()
+                                            .id("tb-new-block-wrap")
+                                            .relative()
+                                            .flex_shrink_0()
+                                            .child(
+                                                Button::new("tb-new-block")
+                                                    .ghost()
+                                                    .xsmall()
+                                                    .icon(IconName::Plus)
+                                                    .tooltip(s.topbar_new_block)
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.create_new_block(cx);
+                                                    })),
+                                            ),
+                                        "tb-new-block",
+                                    ))
                                     .child(
                                         Button::new("tb-find-toggle")
                                             .ghost()
@@ -7646,11 +7931,7 @@ impl Render for DaemonWorkbenchView {
                                             .ghost()
                                             .xsmall()
                                             .icon(IconName::SlidersHorizontal)
-                                            .tooltip(if self.prefs.locale == Locale::ZhCn {
-                                                "偏好设置"
-                                            } else {
-                                                "Preferences"
-                                            })
+                                            .tooltip(s.prefs_title)
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.overflow_menu_block_id = None;
                                                 this.sidebar_menu_buffer_id = None;
@@ -7911,11 +8192,7 @@ impl Render for DaemonWorkbenchView {
                             Button::new("offline-retry")
                                 .xsmall()
                                 .primary()
-                                .label(if self.prefs.locale == Locale::ZhCn {
-                                    "重连"
-                                } else {
-                                    "Reconnect"
-                                })
+                                .label(t(self.prefs.locale).topbar_reconnect)
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.retry_connect(cx);
                                 })),
@@ -8036,11 +8313,10 @@ impl Render for DaemonWorkbenchView {
         let footer_hint = if !self.vim.enabled && self.status_note.is_empty() {
             let k_sc = format_shortcut("Mod+K");
             let enter_sc = format_shortcut("Mod+Enter");
-            if self.prefs.locale == Locale::ZhCn {
-                format!("{k_sc} 命令面板 · {enter_sc} 新建块")
-            } else {
-                format!("{k_sc} Commands · {enter_sc} New Block")
-            }
+            format_placeholders(
+                t(self.prefs.locale).empty_stream_shortcuts_hint,
+                &[("cmd", &k_sc), ("enter", &enter_sc)],
+            )
         } else {
             String::new()
         };
@@ -8166,7 +8442,6 @@ impl Render for DaemonWorkbenchView {
                     let viewport_h = f32::from(window.viewport_size().height).max(480.0);
                     let avail_w = (viewport_w - 96.0).max(320.0);
                     let avail_h = (viewport_h - 160.0).max(240.0);
-                    let is_zh = self.prefs.locale == Locale::ZhCn;
 
                     let meta_text = {
                         let dims = display_img
@@ -8200,24 +8475,15 @@ impl Render for DaemonWorkbenchView {
                             parts.push(sz);
                         }
                         if self.clipboard_drawer.lightbox_loading && !is_full_res {
-                            parts.push(if is_zh {
-                                "加载原图中...".to_string()
-                            } else {
-                                "Loading original...".to_string()
-                            });
+                            parts.push(s.clip_lightbox_loading.to_string());
                         } else if let Some(ref err) = self.clipboard_drawer.lightbox_error {
-                            parts.push(if is_zh {
-                                format!("原图不可用（{err}）")
-                            } else {
-                                format!("Original unavailable ({err})")
-                            });
+                            parts.push(format_placeholders(
+                                s.clip_lightbox_unavailable,
+                                &[("err", err.as_str())],
+                            ));
                         }
                         if parts.is_empty() {
-                            if is_zh {
-                                "图片预览".to_string()
-                            } else {
-                                "Image Preview".to_string()
-                            }
+                            s.clip_lightbox_title.to_string()
                         } else {
                             parts.join(" · ")
                         }
@@ -8278,11 +8544,7 @@ impl Render for DaemonWorkbenchView {
                                                         Button::new("clip-lb-copy")
                                                             .xsmall()
                                                             .ghost()
-                                                            .label(if is_zh {
-                                                                "应用复制"
-                                                            } else {
-                                                                "Copy"
-                                                            })
+                                                            .label(s.clip_lightbox_copy)
                                                             .on_click(move |_, _, cx| {
                                                                 let cid = copy_clip_id.clone();
                                                                 e_copy_btn.update(cx, |this, _| {
@@ -8695,11 +8957,7 @@ impl Render for DaemonWorkbenchView {
                                 );
                                 if pass.chars().count() < 8 {
                                     this.bridge.vault_panel.error_message = Some(
-                                        if this.prefs.locale == Locale::ZhCn {
-                                            "口令长度至少需要 8 位字符".to_string()
-                                        } else {
-                                            "Passphrase must be at least 8 characters".to_string()
-                                        },
+                                        t(this.prefs.locale).vault_passphrase_too_short.to_string(),
                                     );
                                     cx.notify();
                                     return;
@@ -9181,8 +9439,12 @@ impl Render for DaemonWorkbenchView {
     }
 }
 
-fn evaluate_window_close_wrapper(quit_requested: bool, exit_guard: ExitGuard) -> LifecycleDecision {
-    crate::platform_shell::evaluate_window_close(quit_requested, exit_guard)
+fn evaluate_window_close_wrapper(
+    quit_requested: bool,
+    exit_guard: ExitGuard,
+    locale: Locale,
+) -> LifecycleDecision {
+    crate::platform_shell::evaluate_window_close_localized(quit_requested, exit_guard, locale)
 }
 
 fn replace_occurrences(
@@ -11842,6 +12104,540 @@ mod tests {
                 narrow_card.size,
                 narrow_flow.size
             );
+        });
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[gpui_kit::test]
+    fn focused_source_block_height_converges_without_runaway_growth_and_shrinks_on_delete(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::component::Root;
+
+        let _prefs_guard = PrefsBackupGuard::capture();
+        cx.update(gpui_kit::init);
+        cx.update(|cx| {
+            crate::actions::register_default_keybindings(cx);
+            crate::theme::apply_editorial_theme(ThemePreference::Light, None, cx);
+        });
+
+        let dir = std::env::temp_dir().join(format!(
+            "mynote-desktop-focused-height-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::create_dir_all(&dir);
+
+        let view_slot: Rc<std::cell::RefCell<Option<Entity<DaemonWorkbenchView>>>> =
+            Rc::new(std::cell::RefCell::new(None));
+        let slot_init = view_slot.clone();
+        let (_root_handle, vcx) = cx.add_window_view(|window, cx| {
+            let v = cx.new(|cx| DaemonWorkbenchView::new_desktop(dir.clone(), false, window, cx));
+            *slot_init.borrow_mut() = Some(v.clone());
+            Root::new(v, window, cx)
+        });
+        let view = view_slot.borrow().clone().expect("view created");
+
+        let ten_lines = (1..=10)
+            .map(|i| format!("Line {i}: focused block stability check"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let rust_code = "fn main() {\n    let x = 1;\n    println!(\"{x}\");\n}";
+
+        let blocks = vec![
+            BlockDto {
+                id: "blk-md-grow".to_string(),
+                buffer_id: "buf-1".to_string(),
+                buffer_name: Some("Main".to_string()),
+                position: "a0".to_string(),
+                lang: "markdown".to_string(),
+                is_locked: false,
+                has_unlocked_concurrent_version: false,
+                public_hint: None,
+                head_op_ids: vec!["op-1".to_string()],
+                display_op_id: Some("op-1".to_string()),
+                has_conflict: false,
+                content: Some(ten_lines),
+                versions: vec![],
+                updated_at_ms: 1,
+            },
+            BlockDto {
+                id: "blk-rs-grow".to_string(),
+                buffer_id: "buf-1".to_string(),
+                buffer_name: Some("Main".to_string()),
+                position: "a1".to_string(),
+                lang: "rust".to_string(),
+                is_locked: false,
+                has_unlocked_concurrent_version: false,
+                public_hint: None,
+                head_op_ids: vec!["op-2".to_string()],
+                display_op_id: Some("op-2".to_string()),
+                has_conflict: false,
+                content: Some(rust_code.to_string()),
+                versions: vec![],
+                updated_at_ms: 2,
+            },
+        ];
+
+        vcx.simulate_resize(size(px(1040.0), px(720.0)));
+        vcx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                this.connected_port = Some(19876);
+                let conn_gen = this.sync.generation();
+                let _ = this.sync.on_ws_frame(
+                    conn_gen,
+                    crate::protocol::LocalWsFrame::BuffersChanged {
+                        upserted: vec![crate::protocol::BufferDto {
+                            id: "buf-1".to_string(),
+                            name: "Main".to_string(),
+                            position: "a0".to_string(),
+                            block_count: Some(blocks.len()),
+                            updated_at_ms: 1,
+                        }],
+                        deleted_ids: vec![],
+                    },
+                );
+                let (cg, seq) = this.sync.begin_buffer_load("buf-1".to_string());
+                let _ = this.sync.apply_buffer_blocks(cg, "buf-1", seq, blocks);
+                this.apply_theme_pref(ThemePreference::Light, window, cx);
+                let _ = this.focus_block("blk-md-grow", window, cx);
+                cx.notify();
+            });
+        });
+
+        let settle = |vcx: &mut gpui_kit::VisualTestContext, rounds: usize| {
+            for _ in 0..rounds {
+                vcx.run_until_parked();
+                vcx.update(|window, cx| {
+                    window.simulate_next_frame(cx);
+                    TEST_CARD_BOUNDS.with(|m| m.borrow_mut().clear());
+                    window.refresh();
+                    window.draw(cx).clear(cx);
+                });
+            }
+        };
+
+        settle(vcx, 4);
+        let h_ten = vcx.update(|_, cx| {
+            assert!(
+                view.read(cx).pending_measured_updates.borrow().is_empty(),
+                "focused markdown block must settle pending_measured_updates"
+            );
+            TEST_CARD_BOUNDS
+                .with(|m| m.borrow().get("blk-md-grow").copied())
+                .expect("blk-md-grow card bounds")
+                .size
+                .height
+        });
+
+        // 10 extra frames without any user input must have 0 height drift and 0 scheduled frames.
+        for frame in 0..10 {
+            vcx.update(|window, cx| {
+                assert_eq!(
+                    window.simulate_next_frame(cx),
+                    0,
+                    "focused block frame {frame} must not schedule runaway next_frame callbacks"
+                );
+                TEST_CARD_BOUNDS.with(|m| m.borrow_mut().clear());
+                window.refresh();
+                window.draw(cx).clear(cx);
+                let cur_h = TEST_CARD_BOUNDS
+                    .with(|m| m.borrow().get("blk-md-grow").copied())
+                    .expect("blk-md-grow card bounds on stability frame")
+                    .size
+                    .height;
+                assert!(
+                    (cur_h - h_ten).abs() < px(0.5),
+                    "focused markdown block height drifted on frame {frame}: h0={h_ten:?}, cur={cur_h:?}"
+                );
+            });
+        }
+
+        // Deleting 8 lines while focused must shrink the card height promptly instead of sticking at old viewport height.
+        vcx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                let lid = this.local_id_for("blk-md-grow");
+                let ed = this.editor_pool.get(lid).unwrap().clone();
+                let two_lines = "Line 1: kept\nLine 2: kept";
+                ed.update(cx, |st, cx| {
+                    st.set_value(two_lines, window, cx);
+                });
+                this.on_editor_text_changed("blk-md-grow", two_lines.to_string());
+                cx.notify();
+            });
+        });
+        settle(vcx, 4);
+        let h_two = vcx.update(|_, cx| {
+            assert!(view.read(cx).pending_measured_updates.borrow().is_empty());
+            TEST_CARD_BOUNDS
+                .with(|m| m.borrow().get("blk-md-grow").copied())
+                .expect("blk-md-grow shrunk bounds")
+                .size
+                .height
+        });
+        assert!(
+            h_two < h_ten - px(120.0),
+            "deleting 8 lines in focused block must shrink card height: h_ten={h_ten:?}, h_two={h_two:?}"
+        );
+
+        // Even when the card was allocated a taller height (e.g., overestimated or fractional DPI),
+        // focused measurement must reflect intrinsic editor lines and shrink back rather than ratcheting.
+        vcx.update(|_, cx| {
+            view.update(cx, |this, cx| {
+                let entry = this.sync.block("blk-md-grow").unwrap().clone();
+                let key = this.card_layout_key(&entry, BlockViewMode::Source, false, true, true, false, false);
+                this.measured_card_heights.borrow_mut().insert(
+                    "blk-md-grow".to_string(),
+                    MeasuredCardHeight {
+                        key,
+                        height_px: 420.0,
+                    },
+                );
+                cx.notify();
+            });
+        });
+        settle(vcx, 4);
+        let h_after_overalloc = vcx.update(|_, cx| {
+            assert!(view.read(cx).pending_measured_updates.borrow().is_empty());
+            TEST_CARD_BOUNDS
+                .with(|m| m.borrow().get("blk-md-grow").copied())
+                .expect("blk-md-grow after overalloc")
+                .size
+                .height
+        });
+        assert!(
+            (h_after_overalloc - h_two).abs() <= px(1.0),
+            "focused block must converge back to intrinsic height instead of latching onto viewport height: expected ~{h_two:?}, got {h_after_overalloc:?}"
+        );
+
+        // Also check focused Rust code block converges with 0 runaway frames.
+        vcx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                let _ = this.focus_block("blk-rs-grow", window, cx);
+                cx.notify();
+            });
+        });
+        settle(vcx, 4);
+        let h_rs = vcx.update(|_, _| {
+            TEST_CARD_BOUNDS
+                .with(|m| m.borrow().get("blk-rs-grow").copied())
+                .expect("blk-rs-grow card bounds")
+                .size
+                .height
+        });
+        for frame in 0..5 {
+            vcx.update(|window, cx| {
+                assert_eq!(
+                    window.simulate_next_frame(cx),
+                    0,
+                    "focused code block frame {frame} must not schedule runaway next_frame callbacks"
+                );
+                TEST_CARD_BOUNDS.with(|m| m.borrow_mut().clear());
+                window.refresh();
+                window.draw(cx).clear(cx);
+                let cur_h = TEST_CARD_BOUNDS
+                    .with(|m| m.borrow().get("blk-rs-grow").copied())
+                    .expect("blk-rs-grow bounds")
+                    .size
+                    .height;
+                assert!(
+                    (cur_h - h_rs).abs() < px(0.5),
+                    "focused code block height drifted on frame {frame}: h0={h_rs:?}, cur={cur_h:?}"
+                );
+            });
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[gpui_kit::test]
+    fn topbar_sync_status_changes_never_shift_search_pill_or_controls(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::component::Root;
+
+        let _prefs_guard = PrefsBackupGuard::capture();
+        cx.update(gpui_kit::init);
+        cx.update(|cx| {
+            crate::actions::register_default_keybindings(cx);
+            crate::theme::apply_editorial_theme(ThemePreference::Light, None, cx);
+        });
+        let dir = std::env::temp_dir().join(format!(
+            "mynote_topbar_shift_{}_{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::create_dir_all(&dir);
+
+        let view_slot: Rc<std::cell::RefCell<Option<Entity<DaemonWorkbenchView>>>> =
+            Rc::new(std::cell::RefCell::new(None));
+        let slot_init = view_slot.clone();
+
+        let (_root_handle, vcx) = cx.add_window_view(|window, cx| {
+            let v = cx.new(|cx| DaemonWorkbenchView::new_desktop(dir.clone(), false, window, cx));
+            *slot_init.borrow_mut() = Some(v.clone());
+            Root::new(v, window, cx)
+        });
+        let view = view_slot.borrow().clone().expect("view created");
+
+        vcx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                this.connected_port = Some(19876);
+                let conn_gen = this.sync.generation();
+                let boot = crate::protocol::BootstrapResponse {
+                    buffers: vec![crate::protocol::BufferDto {
+                        id: "buf-1".to_string(),
+                        name: "Main".to_string(),
+                        position: "a0".to_string(),
+                        updated_at_ms: 1,
+                        block_count: Some(1),
+                    }],
+                    initial_buffer_id: Some("buf-1".to_string()),
+                    blocks: vec![BlockDto {
+                        id: "blk-tb-1".to_string(),
+                        buffer_id: "buf-1".to_string(),
+                        buffer_name: Some("Main".to_string()),
+                        position: "a0".to_string(),
+                        lang: "markdown".to_string(),
+                        is_locked: false,
+                        has_unlocked_concurrent_version: false,
+                        public_hint: None,
+                        head_op_ids: vec!["op-1".to_string()],
+                        display_op_id: Some("op-1".to_string()),
+                        has_conflict: false,
+                        content: Some("Topbar shift regression fixture".to_string()),
+                        versions: vec![],
+                        updated_at_ms: 1,
+                    }],
+                    sync_status: crate::protocol::SyncStatusDto::default(),
+                    vault_header: None,
+                    recovery_pk_b64: None,
+                    blocked_tier2_ops: Vec::new(),
+                    trash_count: 0,
+                    device_id: "dev-1".to_string(),
+                    daemon_version: None,
+                    device_revoked_at_ms: None,
+                    latest_client_version: None,
+                    min_client_version: None,
+                    update_available: false,
+                    upgrade_required: false,
+                };
+                let _ = this.sync.apply_bootstrap(conn_gen, boot);
+                this.apply_theme_pref(ThemePreference::Light, window, cx);
+                cx.notify();
+            });
+        });
+
+        let cases: &[(&str, &str, usize, bool, Option<&str>)] = &[
+            ("synced", "synced", 0, false, None),
+            ("syncing", "syncing", 1, false, None),
+            ("pending_offline(12)", "pending_offline", 12, false, None),
+            ("conflict", "conflict", 0, false, None),
+            ("unconfigured", "unconfigured", 0, false, None),
+            ("update_available", "synced", 0, true, Some("0.8.0")),
+        ];
+
+        for &(vw, vh) in &[(1040.0_f32, 720.0_f32), (1280.0_f32, 800.0_f32)] {
+            vcx.simulate_resize(size(px(vw), px(vh)));
+            for &locale in &[Locale::En, Locale::ZhCn] {
+                vcx.update(|window, cx| {
+                    view.update(cx, |this, cx| {
+                        this.apply_locale_pref(locale, window, cx);
+                    });
+                });
+
+                let mut baseline_cmd: Option<Bounds<Pixels>> = None;
+                let mut baseline_new: Option<Bounds<Pixels>> = None;
+
+                for &(label, sync_state, pending_ops, update_available, latest) in cases {
+                    vcx.update(|window, cx| {
+                        view.update(cx, |this, cx| {
+                            let conn_gen = this.sync.generation();
+                            let _ = this.sync.on_ws_frame(
+                                conn_gen,
+                                crate::protocol::LocalWsFrame::SyncStatus {
+                                    state: sync_state.to_string(),
+                                    last_seq: 42,
+                                    pending_ops: Some(pending_ops),
+                                    latest_client_version: latest.map(ToOwned::to_owned),
+                                    min_client_version: None,
+                                    update_available: Some(update_available),
+                                    upgrade_required: Some(false),
+                                },
+                            );
+                            this.pending_offline_since = None;
+                            cx.notify();
+                        });
+                        TEST_CARD_BOUNDS.with(|m| m.borrow_mut().clear());
+                        window.refresh();
+                        window.draw(cx).clear(cx);
+                    });
+
+                    let (cmd_bounds, new_bounds) = TEST_CARD_BOUNDS.with(|m| {
+                        let map = m.borrow();
+                        (
+                            map.get("tb-cmd-pill").copied(),
+                            map.get("tb-new-block").copied(),
+                        )
+                    });
+                    let cmd_bounds = cmd_bounds.unwrap_or_else(|| {
+                        panic!("missing tb-cmd-pill bounds for {label} ({locale:?} {vw}x{vh})")
+                    });
+                    let new_bounds = new_bounds.unwrap_or_else(|| {
+                        panic!("missing tb-new-block bounds for {label} ({locale:?} {vw}x{vh})")
+                    });
+
+                    match (baseline_cmd, baseline_new) {
+                        (None, None) => {
+                            baseline_cmd = Some(cmd_bounds);
+                            baseline_new = Some(new_bounds);
+                        }
+                        (Some(base_cmd), Some(base_new)) => {
+                            assert!(
+                                (f32::from(cmd_bounds.origin.x) - f32::from(base_cmd.origin.x)).abs()
+                                    < 0.1
+                                    && (f32::from(cmd_bounds.size.width)
+                                        - f32::from(base_cmd.size.width))
+                                    .abs()
+                                        < 0.1,
+                                "tb-cmd-pill shifted on state {label} ({locale:?} {vw}x{vh}): base={base_cmd:?}, cur={cmd_bounds:?}"
+                            );
+                            assert!(
+                                (f32::from(new_bounds.origin.x) - f32::from(base_new.origin.x)).abs()
+                                    < 0.1
+                                    && (f32::from(new_bounds.size.width)
+                                        - f32::from(base_new.size.width))
+                                    .abs()
+                                        < 0.1,
+                                "tb-new-block shifted on state {label} ({locale:?} {vw}x{vh}): base={base_new:?}, cur={new_bounds:?}"
+                            );
+                        }
+                        _ => unreachable!(),
+                    }
+                }
+            }
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[gpui_kit::test]
+    fn english_locale_drawers_and_helpers_render_without_cjk_or_errors(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::component::Root;
+        fn contains_cjk(s: &str) -> bool {
+            s.chars()
+                .any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c))
+        }
+
+        // 1. Verify English i18n catalog & platform helpers contain zero CJK characters.
+        let s = crate::i18n::t(Locale::En);
+        assert!(!contains_cjk(s.clip_drawer_title));
+        assert!(!contains_cjk(s.clip_lightbox_copy));
+        assert!(!contains_cjk(s.plugins_panel_title));
+        assert!(!contains_cjk(s.trash_panel_title));
+        assert!(!contains_cjk(s.devices_panel_title));
+        assert!(!contains_cjk(s.history_panel_title));
+        assert!(!contains_cjk(
+            crate::platform_shell::HotkeyPreset::Disabled.macos_label_for(Locale::En)
+        ));
+        assert!(!contains_cjk(&crate::vault_biometric::BiometricAuthError::NotEnrolled.localized_message(Locale::En)));
+        assert!(!contains_cjk(
+            &crate::vault_biometric::BiometricAvailability::default().unlock_label_for(Locale::En)
+        ));
+        if let crate::platform_shell::LifecycleDecision::QuitBlocked { message, .. } =
+            crate::platform_shell::evaluate_window_close_localized(
+                true,
+                crate::sync_engine::ExitGuard::PendingInFlight { count: 2 },
+                Locale::En,
+            )
+        {
+            assert!(!contains_cjk(&message));
+        } else {
+            panic!("expected QuitBlocked");
+        }
+
+        // 2. Render Clipboard, History, Trash, Devices, Plugins drawers + Lightbox under Locale::En.
+        let _prefs_guard = PrefsBackupGuard::capture();
+        cx.update(gpui_kit::init);
+        cx.update(|cx| {
+            crate::actions::register_default_keybindings(cx);
+            crate::theme::apply_editorial_theme(ThemePreference::Light, None, cx);
+        });
+        let dir = std::env::temp_dir().join(format!(
+            "mynote_en_drawers_{}_{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::create_dir_all(&dir);
+
+        let view_slot: Rc<std::cell::RefCell<Option<Entity<DaemonWorkbenchView>>>> =
+            Rc::new(std::cell::RefCell::new(None));
+        let slot_init = view_slot.clone();
+        let (_root_handle, vcx) = cx.add_window_view(|window, cx| {
+            let v = cx.new(|cx| DaemonWorkbenchView::new_desktop(dir.clone(), false, window, cx));
+            *slot_init.borrow_mut() = Some(v.clone());
+            Root::new(v, window, cx)
+        });
+        let view = view_slot.borrow().clone().expect("view created");
+
+        vcx.simulate_resize(size(px(1200.0), px(800.0)));
+        vcx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                this.apply_locale_pref(Locale::En, window, cx);
+                this.clipboard_drawer.items = vec![crate::protocol::ClipItemDto {
+                    clip_id: "c1".into(),
+                    clip_kid: "kid-1".into(),
+                    device_id: "dev-1".into(),
+                    kind: "text".into(),
+                    mime: "text/plain;charset=utf-8".into(),
+                    source_mode: "auto".into(),
+                    created_at_ms: 1_700_000_000_000,
+                    expires_at_ms: 1_700_100_000_000,
+                    text_preview: Some("hello english clipboard".into()),
+                    has_blob: false,
+                    blob_bytes: Some(23),
+                    blob_sha256: None,
+                    width: None,
+                    height: None,
+                    thumb_mime: None,
+                    thumb_data_url: None,
+                    cached_locally: true,
+                }];
+                this.clipboard_drawer.total_count = 1;
+                this.clipboard_drawer.lightbox_clip_id = Some("c1".into());
+                this.clipboard_drawer.lightbox_loading = true;
+            });
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+
+        for drawer in [
+            ActiveDrawer::Clipboard,
+            ActiveDrawer::History,
+            ActiveDrawer::Trash,
+            ActiveDrawer::DevicesAndSpace,
+        ] {
+            vcx.update(|window, cx| {
+                view.update(cx, |this, cx| {
+                    this.clipboard_drawer.lightbox_clip_id = None;
+                    this.active_drawer = drawer;
+                    cx.notify();
+                });
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+        }
+
+        vcx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                this.active_drawer = ActiveDrawer::None;
+                this.active_modal = ActiveModal::PluginsManager;
+                cx.notify();
+            });
+            window.refresh();
+            window.draw(cx).clear(cx);
         });
 
         let _ = std::fs::remove_dir_all(&dir);

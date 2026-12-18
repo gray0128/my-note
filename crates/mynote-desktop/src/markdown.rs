@@ -15,6 +15,7 @@ use gpui_kit::{
 use image::{Frame, RgbaImage};
 
 use crate::mermaid::MermaidTextureCache;
+use crate::piclist::{PiclistImageLookup, PiclistMarkdownResolver, is_url_trusted_by_piclist};
 
 /// Shared observability counters for SEC-06 Markdown external resource blocking.
 #[derive(Clone, Default)]
@@ -262,6 +263,7 @@ struct BlockedImagePayload {
 struct BlockedImagePlugin {
     audit: MarkdownSecurityAudit,
     forced_dark: Option<bool>,
+    locale: crate::prefs::Locale,
 }
 
 impl MarkdownPlugin for BlockedImagePlugin {
@@ -281,12 +283,13 @@ impl MarkdownPlugin for BlockedImagePlugin {
             return None;
         }
         self.audit.record_blocked_image();
+        let s = crate::i18n::t(self.locale);
         let alt = if image.alt.trim().is_empty() {
-            "外链图片".to_string()
+            s.block_ext_img_label.to_string()
         } else {
             image.alt.clone()
         };
-        let label = format!("[已拦截外链图片: {alt}]");
+        let label = crate::i18n::format_placeholders(s.block_ext_img_blocked, &[("alt", &alt)]);
         Some(
             MarkdownNode::new(
                 self.name(),
@@ -306,11 +309,12 @@ impl MarkdownPlugin for BlockedImagePlugin {
         cx: &mut App,
     ) -> impl IntoElement {
         let (is_dark, colors) = resolve_theme(self.forced_dark, cx);
+        let s = crate::i18n::t(self.locale);
         let text = if let Some(payload) = node.data::<BlockedImagePayload>() {
-            format!(
-                "已拦截外链图片：{} ({})",
-                payload.alt,
-                truncate_chars(payload.url.as_ref(), 64)
+            let reason_url = truncate_chars(payload.url.as_ref(), 64);
+            crate::i18n::format_placeholders(
+                s.block_ext_img_tooltip,
+                &[("url", payload.alt.as_ref()), ("reason", reason_url.as_ref())],
             )
         } else {
             node.as_text().to_string()
@@ -333,6 +337,7 @@ struct MermaidBlockPlugin {
     cache: MermaidTextureCache,
     max_width_px: u32,
     forced_dark: Option<bool>,
+    locale: crate::prefs::Locale,
 }
 
 impl MarkdownPlugin for MermaidBlockPlugin {
@@ -404,15 +409,174 @@ impl MarkdownPlugin for MermaidBlockPlugin {
                             .h(px(logical_h)),
                     )
             }
-            Err(err) => div()
-                .p_2()
-                .rounded(px(6.0))
-                .bg(colors.danger.opacity(0.12))
-                .border_1()
-                .border_color(colors.danger.opacity(0.45))
-                .text_xs()
-                .text_color(colors.foreground)
-                .child(format!("Mermaid 离线渲染失败：{err}")),
+            Err(err) => {
+                let s = crate::i18n::t(self.locale);
+                div()
+                    .p_2()
+                    .rounded(px(6.0))
+                    .bg(colors.danger.opacity(0.12))
+                    .border_1()
+                    .border_color(colors.danger.opacity(0.45))
+                    .text_xs()
+                    .text_color(colors.foreground)
+                    .child(crate::i18n::format_placeholders(
+                        s.mermaid_render_failed,
+                        &[("err", &err)],
+                    ))
+            }
+        }
+    }
+}
+
+#[derive(Clone)]
+struct PiclistImagePayload {
+    alt: SharedString,
+    url: SharedString,
+}
+
+/// Inline Markdown plugin that renders allowlisted PicList images via the local Daemon proxy
+/// and bounded 32 MiB RAM texture cache exclusively on unlocked Tier 1 Markdown blocks.
+struct PiclistImagePlugin {
+    resolver: PiclistMarkdownResolver,
+    forced_dark: Option<bool>,
+    locale: crate::prefs::Locale,
+}
+
+impl MarkdownPlugin for PiclistImagePlugin {
+    fn is_block(&self) -> bool {
+        false
+    }
+
+    fn name(&self) -> &str {
+        "mynote-piclist-image"
+    }
+
+    fn parse(&self, node: &Node, _cx: &MarkdownParseContext<'_>) -> Option<MarkdownNode> {
+        let Node::Image(image) = node else {
+            return None;
+        };
+        let trimmed_url = image.url.trim();
+        if !is_url_trusted_by_piclist(trimmed_url, self.resolver.trusted_hosts()) {
+            return None;
+        }
+        let is_zh = matches!(self.locale, crate::prefs::Locale::ZhCn);
+        let alt = if image.alt.trim().is_empty() {
+            if is_zh { "图床图片" } else { "Image" }.to_string()
+        } else {
+            image.alt.clone()
+        };
+        let label = format!("![{alt}]({trimmed_url})");
+        Some(
+            MarkdownNode::new(
+                self.name(),
+                PiclistImagePayload {
+                    alt: alt.into(),
+                    url: trimmed_url.to_string().into(),
+                },
+            )
+            .text(label),
+        )
+    }
+
+    fn render(
+        &self,
+        node: &MarkdownNode,
+        _window: &mut Window,
+        cx: &mut App,
+    ) -> impl IntoElement {
+        let (is_dark, colors) = resolve_theme(self.forced_dark, cx);
+        let outline = if is_dark {
+            hsla(0.0, 0.0, 1.0, 0.12)
+        } else {
+            hsla(0.0, 0.0, 0.0, 0.09)
+        };
+        let Some(payload) = node.data::<PiclistImagePayload>().cloned() else {
+            return div().into_any_element();
+        };
+
+        match self.resolver.resolve(payload.url.as_ref()) {
+            PiclistImageLookup::TrustedReady {
+                image,
+                width,
+                height,
+            } => {
+                let nat_w = (width.max(1)) as f32;
+                let nat_h = (height.max(1)) as f32;
+                let fit = (680.0 / nat_w).min(520.0 / nat_h).min(1.0);
+                let logical_w = (nat_w * fit).max(1.0);
+                let logical_h = (nat_h * fit).max(1.0);
+                let card_bg = if is_dark {
+                    rgb(0x131210)
+                } else {
+                    rgb(0xfaf8f4)
+                };
+                div()
+                    .my_1()
+                    .p_1p5()
+                    .rounded(px(6.0))
+                    .bg(card_bg)
+                    .border_1()
+                    .border_color(outline)
+                    .child(
+                        img(ImageSource::Render(image))
+                            .w(px(logical_w))
+                            .h(px(logical_h)),
+                    )
+                    .into_any_element()
+            }
+            PiclistImageLookup::TrustedLoading => {
+                let loading_msg = if matches!(self.locale, crate::prefs::Locale::ZhCn) {
+                    format!("[正在加载 PicList 图片: {}…]", payload.alt)
+                } else {
+                    format!("[Loading PicList image: {}…]", payload.alt)
+                };
+                div()
+                    .px_2()
+                    .py_0p5()
+                    .rounded(px(4.0))
+                    .bg(colors.muted.opacity(0.35))
+                    .border_1()
+                    .border_color(outline)
+                    .text_xs()
+                    .text_color(colors.muted_foreground)
+                    .child(loading_msg)
+                    .into_any_element()
+            }
+            PiclistImageLookup::TrustedFailed(err) => {
+                let short_err = truncate_chars(&err, 48);
+                let failed_msg = if matches!(self.locale, crate::prefs::Locale::ZhCn) {
+                    format!("[PicList 图片加载失败: {} ({short_err})]", payload.alt)
+                } else {
+                    format!("[PicList image failed: {} ({short_err})]", payload.alt)
+                };
+                div()
+                    .px_2()
+                    .py_0p5()
+                    .rounded(px(4.0))
+                    .bg(colors.warning.opacity(0.14))
+                    .border_1()
+                    .border_color(colors.warning.opacity(0.45))
+                    .text_xs()
+                    .text_color(colors.foreground)
+                    .child(failed_msg)
+                    .into_any_element()
+            }
+            PiclistImageLookup::Untrusted => {
+                let blocked_msg = if matches!(self.locale, crate::prefs::Locale::ZhCn) {
+                    format!("[已拦截外链图片: {}]", payload.alt)
+                } else {
+                    format!("[Blocked external image: {}]", payload.alt)
+                };
+                div()
+                    .px_2()
+                    .py_0p5()
+                    .rounded(px(4.0))
+                    .bg(colors.warning.opacity(0.14))
+                    .text_xs()
+                    .text_color(colors.foreground)
+                    .child(blocked_msg)
+                    .into_any_element()
+            }
         }
     }
 }
@@ -423,16 +587,28 @@ fn build_safe_markdown_view_inner(
     mermaid_cache: MermaidTextureCache,
     audit: MarkdownSecurityAudit,
     forced_dark: Option<bool>,
+    locale: crate::prefs::Locale,
+    piclist: Option<PiclistMarkdownResolver>,
 ) -> TextView {
-    let extensions = MarkdownExtensions::default()
+    let mut extensions = MarkdownExtensions::default();
+    if let Some(resolver) = piclist {
+        extensions = extensions.plugin(PiclistImagePlugin {
+            resolver,
+            forced_dark,
+            locale,
+        });
+    }
+    let extensions = extensions
         .plugin(BlockedImagePlugin {
             audit: audit.clone(),
             forced_dark,
+            locale,
         })
         .plugin(MermaidBlockPlugin {
             cache: mermaid_cache,
             max_width_px: 1024,
             forced_dark,
+            locale,
         });
 
     let fallback_audit = audit;
@@ -489,7 +665,25 @@ pub fn build_safe_markdown_view(
     mermaid_cache: MermaidTextureCache,
     audit: MarkdownSecurityAudit,
 ) -> TextView {
-    build_safe_markdown_view_inner(id, markdown, mermaid_cache, audit, None)
+    build_safe_markdown_view_inner(
+        id,
+        markdown,
+        mermaid_cache,
+        audit,
+        None,
+        crate::prefs::Locale::En,
+        None,
+    )
+}
+
+pub fn build_safe_markdown_view_localized(
+    id: impl Into<ElementId>,
+    markdown: impl Into<SharedString>,
+    mermaid_cache: MermaidTextureCache,
+    audit: MarkdownSecurityAudit,
+    locale: crate::prefs::Locale,
+) -> TextView {
+    build_safe_markdown_view_inner(id, markdown, mermaid_cache, audit, None, locale, None)
 }
 
 /// Theme-explicit variant of [`build_safe_markdown_view`].
@@ -500,7 +694,48 @@ pub fn build_safe_markdown_view_themed(
     audit: MarkdownSecurityAudit,
     is_dark: bool,
 ) -> TextView {
-    build_safe_markdown_view_inner(id, markdown, mermaid_cache, audit, Some(is_dark))
+    build_safe_markdown_view_themed_localized(
+        id,
+        markdown,
+        mermaid_cache,
+        audit,
+        is_dark,
+        crate::prefs::Locale::En,
+    )
+}
+
+/// Theme-explicit and locale-aware variant of [`build_safe_markdown_view`].
+pub fn build_safe_markdown_view_themed_localized(
+    id: impl Into<ElementId>,
+    markdown: impl Into<SharedString>,
+    mermaid_cache: MermaidTextureCache,
+    audit: MarkdownSecurityAudit,
+    is_dark: bool,
+    locale: crate::prefs::Locale,
+) -> TextView {
+    build_safe_markdown_view_inner(id, markdown, mermaid_cache, audit, Some(is_dark), locale, None)
+}
+
+/// Theme-explicit, locale-aware Markdown `TextView` with optional allowlisted PicList image proxy
+/// rendering for unlocked Tier 1 `markdown` / `md` blocks.
+pub fn build_safe_markdown_view_with_piclist(
+    id: impl Into<ElementId>,
+    markdown: impl Into<SharedString>,
+    mermaid_cache: MermaidTextureCache,
+    audit: MarkdownSecurityAudit,
+    is_dark: bool,
+    locale: crate::prefs::Locale,
+    piclist: Option<PiclistMarkdownResolver>,
+) -> TextView {
+    build_safe_markdown_view_inner(
+        id,
+        markdown,
+        mermaid_cache,
+        audit,
+        Some(is_dark),
+        locale,
+        piclist,
+    )
 }
 
 #[cfg(test)]

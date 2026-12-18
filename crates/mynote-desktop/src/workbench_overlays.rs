@@ -1935,7 +1935,7 @@ pub fn render_vault_dialog(
                             Button::new("vault-dlg-bio-unlock")
                                 .primary()
                                 .icon(IconName::ShieldCheck)
-                                .label(avail.unlock_label)
+                                .label(avail.unlock_label_for(locale))
                                 .loading(auth_loading)
                                 .on_click(move |_, window, cx| {
                                     if let Some(ref cb) = on_bio {
@@ -2541,7 +2541,7 @@ pub fn render_appearance_popover(
                                             ButtonVariant::Secondary
                                         })
                                         .xsmall()
-                                        .label(preset.macos_label())
+                                        .label(preset.macos_label_for(prefs.locale))
                                         .on_click(move |_, window, cx| {
                                             if let Some(ref cb) = on_hk {
                                                 cb(preset, window, cx);

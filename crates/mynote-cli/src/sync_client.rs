@@ -3426,7 +3426,8 @@ mod tests {
         let err = client.pull_page_for_daemon(0, 500).await.unwrap_err();
         assert_eq!(err.code(), ErrorCode::SyncOffline);
         assert!(
-            err.message().contains("pull failed: error sending request for url"),
+            err.message()
+                .contains("pull failed: error sending request for url"),
             "unexpected error message: {}",
             err.message()
         );

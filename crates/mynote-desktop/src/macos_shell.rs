@@ -9,7 +9,28 @@ use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
 use std::io::Cursor;
 use std::ptr::{self, NonNull};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Mutex, OnceLock};
+
+static MACOS_TRAY_LOCALE: AtomicU8 = AtomicU8::new(0);
+
+pub fn set_tray_locale(locale: crate::prefs::Locale) {
+    MACOS_TRAY_LOCALE.store(
+        match locale {
+            crate::prefs::Locale::En => 0,
+            crate::prefs::Locale::ZhCn => 1,
+        },
+        Ordering::Relaxed,
+    );
+}
+
+fn current_tray_locale() -> crate::prefs::Locale {
+    if MACOS_TRAY_LOCALE.load(Ordering::Relaxed) == 1 {
+        crate::prefs::Locale::ZhCn
+    } else {
+        crate::prefs::Locale::En
+    }
+}
 
 use gpui_kit::Window;
 use image::codecs::png::PngEncoder;
@@ -383,22 +404,49 @@ fn build_status_menu(
     current_preset: HotkeyPreset,
     hide_dock: bool,
 ) -> Retained<NSMenu> {
+    let locale = current_tray_locale();
+    let is_zh = locale == crate::prefs::Locale::ZhCn;
+    let preset_label = current_preset.macos_label_for(locale);
     let menu = NSMenu::new(mtm);
     let toggle_label = if window_visible {
-        format!("隐藏窗口 ({})", current_preset.macos_label())
+        if is_zh {
+            format!("隐藏窗口 ({preset_label})")
+        } else {
+            format!("Hide Window ({preset_label})")
+        }
+    } else if is_zh {
+        format!("显示窗口 ({preset_label})")
     } else {
-        format!("显示窗口 ({})", current_preset.macos_label())
+        format!("Show Window ({preset_label})")
     };
     add_menu_item(&menu, &toggle_label, sel!(menuToggleWindow:), target, "");
-    add_menu_item(&menu, "新建笔记块", sel!(menuNewBlock:), target, "");
-    add_menu_item(&menu, "打开剪贴板", sel!(menuOpenClipboard:), target, "");
-    add_menu_item(&menu, "锁定保险库", sel!(menuLockVault:), target, "");
+    add_menu_item(
+        &menu,
+        if is_zh { "新建笔记块" } else { "New Block" },
+        sel!(menuNewBlock:),
+        target,
+        "",
+    );
+    add_menu_item(
+        &menu,
+        if is_zh { "打开剪贴板" } else { "Open Clipboard" },
+        sel!(menuOpenClipboard:),
+        target,
+        "",
+    );
+    add_menu_item(
+        &menu,
+        if is_zh { "锁定保险库" } else { "Lock Vault" },
+        sel!(menuLockVault:),
+        target,
+        "",
+    );
     menu.addItem(&NSMenuItem::separatorItem(mtm));
 
     let hk_root = unsafe {
         NSMenuItem::initWithTitle_action_keyEquivalent(
             NSMenuItem::alloc(mtm),
-            &NSString::from_str("全局呼出快捷键"),
+            &NSString::from_str(if is_zh { "全局呼出快捷键" } else { "Global Hotkey" }),
             None,
             &NSString::from_str(""),
         )
@@ -407,7 +455,7 @@ fn build_status_menu(
     for preset in HotkeyPreset::all_macos() {
         let item = add_menu_item(
             &hk_sub,
-            preset.macos_label(),
+            preset.macos_label_for(locale),
             sel!(menuSelectHotkey:),
             target,
             "",
@@ -424,7 +472,11 @@ fn build_status_menu(
 
     let dock_item = add_menu_item(
         &menu,
-        "仅菜单栏运行（隐藏 Dock 图标）",
+        if is_zh {
+            "仅菜单栏运行（隐藏 Dock 图标）"
+        } else {
+            "Menu Bar Only (Hide Dock Icon)"
+        },
         sel!(menuToggleHideDock:),
         target,
         "",
@@ -436,7 +488,13 @@ fn build_status_menu(
     });
 
     menu.addItem(&NSMenuItem::separatorItem(mtm));
-    add_menu_item(&menu, "退出 my-note", sel!(menuQuitApp:), target, "q");
+    add_menu_item(
+        &menu,
+        if is_zh { "退出 my-note" } else { "Quit my-note" },
+        sel!(menuQuitApp:),
+        target,
+        "q",
+    );
     menu
 }
 

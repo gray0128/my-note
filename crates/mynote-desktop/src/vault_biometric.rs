@@ -78,8 +78,29 @@ impl Default for BiometricAvailability {
         Self {
             available: false,
             biometry: BiometryKind::None,
-            unlock_label: "触控 ID 不可用",
+            unlock_label: "Touch ID Unavailable",
             unavailable_reason: None,
+        }
+    }
+}
+
+impl BiometricAvailability {
+    pub fn unlock_label_for(&self, locale: crate::prefs::Locale) -> &'static str {
+        match (locale, self.available, self.biometry) {
+            (crate::prefs::Locale::ZhCn, false, _) => "触控 ID 不可用",
+            (crate::prefs::Locale::En, false, _) => "Touch ID Unavailable",
+            (crate::prefs::Locale::ZhCn, true, BiometryKind::TouchId) => "触控 ID 解锁",
+            (crate::prefs::Locale::En, true, BiometryKind::TouchId) => "Touch ID",
+            (
+                crate::prefs::Locale::ZhCn,
+                true,
+                BiometryKind::FaceId | BiometryKind::OpticId,
+            ) => "生物识别解锁",
+            (crate::prefs::Locale::En, true, BiometryKind::FaceId | BiometryKind::OpticId) => {
+                "Biometrics"
+            }
+            (crate::prefs::Locale::ZhCn, true, _) => "系统认证解锁",
+            (crate::prefs::Locale::En, true, _) => "System Auth",
         }
     }
 }
@@ -94,15 +115,33 @@ pub enum BiometricAuthError {
     CorruptRecord,
 }
 
+impl BiometricAuthError {
+    pub fn localized_message(&self, locale: crate::prefs::Locale) -> String {
+        match locale {
+            crate::prefs::Locale::ZhCn => match self {
+                Self::Unavailable(msg) => format!("系统生物识别/认证不可用：{msg}"),
+                Self::NotEnrolled => "当前数据目录尚未启用触控 ID 解锁".to_string(),
+                Self::Cancelled => "已取消系统认证".to_string(),
+                Self::AuthFailed(msg) => format!("系统认证失败：{msg}"),
+                Self::KeychainAccessDenied(msg) => format!("钥匙串读取被拒绝：{msg}"),
+                Self::CorruptRecord => "钥匙串中的指纹解锁凭据已损坏".to_string(),
+            },
+            crate::prefs::Locale::En => self.to_string(),
+        }
+    }
+}
+
 impl fmt::Display for BiometricAuthError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Unavailable(msg) => write!(f, "系统生物识别/认证不可用：{msg}"),
-            Self::NotEnrolled => write!(f, "当前数据目录尚未启用触控 ID 解锁"),
-            Self::Cancelled => write!(f, "已取消系统认证"),
-            Self::AuthFailed(msg) => write!(f, "系统认证失败：{msg}"),
-            Self::KeychainAccessDenied(msg) => write!(f, "钥匙串读取被拒绝：{msg}"),
-            Self::CorruptRecord => write!(f, "钥匙串中的指纹解锁凭据已损坏"),
+            Self::Unavailable(msg) => write!(f, "System biometrics/authentication unavailable: {msg}"),
+            Self::NotEnrolled => {
+                write!(f, "Touch ID unlock is not enabled for this data directory")
+            }
+            Self::Cancelled => write!(f, "System authentication cancelled"),
+            Self::AuthFailed(msg) => write!(f, "System authentication failed: {msg}"),
+            Self::KeychainAccessDenied(msg) => write!(f, "Keychain access denied: {msg}"),
+            Self::CorruptRecord => write!(f, "Stored biometric passkey record in Keychain is corrupt"),
         }
     }
 }
@@ -171,8 +210,10 @@ impl BiometricBackend for UnsupportedBiometricBackend {
         BiometricAvailability {
             available: false,
             biometry: BiometryKind::None,
-            unlock_label: "触控 ID 不可用",
-            unavailable_reason: Some("仅 macOS 支持触控 ID / 系统认证解锁".to_string()),
+            unlock_label: "Touch ID Unavailable",
+            unavailable_reason: Some(
+                "Touch ID / system authentication unlock is only supported on macOS".to_string(),
+            ),
         }
     }
 
@@ -186,7 +227,7 @@ impl BiometricBackend for UnsupportedBiometricBackend {
         _record: &BiometricPassKeyRecord,
     ) -> Result<(), BiometricAuthError> {
         Err(BiometricAuthError::Unavailable(
-            "仅 macOS 支持触控 ID 解锁".to_string(),
+            "Touch ID unlock is only supported on macOS".to_string(),
         ))
     }
 
@@ -200,7 +241,7 @@ impl BiometricBackend for UnsupportedBiometricBackend {
         _reason: &str,
     ) -> Result<BiometricPassKeyRecord, BiometricAuthError> {
         Err(BiometricAuthError::Unavailable(
-            "仅 macOS 支持触控 ID 解锁".to_string(),
+            "Touch ID unlock is only supported on macOS".to_string(),
         ))
     }
 }
@@ -286,8 +327,8 @@ pub mod macos {
                 return BiometricAvailability {
                     available: false,
                     biometry: BiometryKind::None,
-                    unlock_label: "触控 ID 不可用",
-                    unavailable_reason: Some("已通过 MYNOTE_DISABLE_BIOMETRIC 禁用".to_string()),
+                    unlock_label: "Touch ID Unavailable",
+                    unavailable_reason: Some("Disabled via MYNOTE_DISABLE_BIOMETRIC".to_string()),
                 };
             }
 
@@ -296,8 +337,10 @@ pub mod macos {
                     return BiometricAvailability {
                         available: false,
                         biometry: BiometryKind::None,
-                        unlock_label: "触控 ID 不可用",
-                        unavailable_reason: Some("LocalAuthentication 框架未加载".to_string()),
+                        unlock_label: "Touch ID Unavailable",
+                        unavailable_reason: Some(
+                            "LocalAuthentication framework not loaded".to_string(),
+                        ),
                     };
                 };
 
@@ -332,19 +375,19 @@ pub mod macos {
                             BiometryKind::TouchId => BiometricAvailability {
                                 available: true,
                                 biometry: BiometryKind::TouchId,
-                                unlock_label: "触控 ID 解锁",
+                                unlock_label: "Touch ID",
                                 unavailable_reason: None,
                             },
                             BiometryKind::FaceId | BiometryKind::OpticId => BiometricAvailability {
                                 available: true,
                                 biometry: detected_biometry,
-                                unlock_label: "生物识别解锁",
+                                unlock_label: "Biometrics",
                                 unavailable_reason: None,
                             },
                             _ => BiometricAvailability {
                                 available: true,
                                 biometry: BiometryKind::OwnerAuthFallback,
-                                unlock_label: "系统认证解锁",
+                                unlock_label: "System Auth",
                                 unavailable_reason: None,
                             },
                         }
@@ -352,7 +395,7 @@ pub mod macos {
                         BiometricAvailability {
                             available: true,
                             biometry: BiometryKind::OwnerAuthFallback,
-                            unlock_label: "系统认证解锁",
+                            unlock_label: "System Auth",
                             unavailable_reason: None,
                         }
                     }
@@ -360,9 +403,10 @@ pub mod macos {
                     BiometricAvailability {
                         available: false,
                         biometry: BiometryKind::None,
-                        unlock_label: "触控 ID 不可用",
+                        unlock_label: "Touch ID Unavailable",
                         unavailable_reason: Some(
-                            owner_err_desc.unwrap_or_else(|| "设备未设置系统认证".to_string()),
+                            owner_err_desc
+                                .unwrap_or_else(|| "System authentication not configured".to_string()),
                         ),
                     }
                 }
@@ -411,7 +455,7 @@ pub mod macos {
         ) -> Result<(), BiometricAuthError> {
             if !should_use_macos_keychain(data_dir) {
                 return Err(BiometricAuthError::Unavailable(
-                    "当前临时或 CI 数据目录禁用了系统钥匙串".to_string(),
+                    "System Keychain is disabled for ephemeral or CI data directories".to_string(),
                 ));
             }
             let account = keychain_account_for(data_dir);
@@ -426,13 +470,13 @@ pub mod macos {
                     let _ = delete_generic_password(KEYCHAIN_SERVICE, &account);
                     set_generic_password(KEYCHAIN_SERVICE, &account, &*encoded).map_err(|e| {
                         BiometricAuthError::KeychainAccessDenied(format!(
-                            "写入登录钥匙串失败（OSStatus {}）",
+                            "Failed writing to login Keychain (OSStatus {})",
                             e.code()
                         ))
                     })
                 }
                 Err(err) => Err(BiometricAuthError::KeychainAccessDenied(format!(
-                    "写入登录钥匙串失败（OSStatus {}）",
+                    "Failed writing to login Keychain (OSStatus {})",
                     err.code()
                 ))),
             }
@@ -447,7 +491,7 @@ pub mod macos {
                 Ok(()) => Ok(()),
                 Err(err) if err.code() == errSecItemNotFound => Ok(()),
                 Err(err) => Err(BiometricAuthError::KeychainAccessDenied(format!(
-                    "删除钥匙串条目失败（OSStatus {}）",
+                    "Failed deleting Keychain item (OSStatus {})",
                     err.code()
                 ))),
             }
@@ -460,7 +504,7 @@ pub mod macos {
         ) -> Result<BiometricPassKeyRecord, BiometricAuthError> {
             if !should_use_macos_keychain(data_dir) {
                 return Err(BiometricAuthError::Unavailable(
-                    "当前临时或 CI 数据目录禁用了系统钥匙串".to_string(),
+                    "System Keychain is disabled for ephemeral or CI data directories".to_string(),
                 ));
             }
             if !self.is_enrolled(data_dir) {
@@ -470,7 +514,7 @@ pub mod macos {
             let auth_res = autoreleasepool(|_| {
                 let Some(ctx) = Self::create_la_context() else {
                     return Err(BiometricAuthError::Unavailable(
-                        "LocalAuthentication 框架未加载".to_string(),
+                        "LocalAuthentication framework not loaded".to_string(),
                     ));
                 };
 
@@ -487,7 +531,7 @@ pub mod macos {
                         .map(|e| (e.code(), e.localizedDescription().to_string()))
                         .unwrap_or((
                             LA_ERROR_BIOMETRY_NOT_AVAILABLE,
-                            "系统认证不可用".to_string(),
+                            "System authentication unavailable".to_string(),
                         ));
                     let _: () = unsafe { msg_send![&*ctx, invalidate] };
                     return Err(Self::map_la_error(code, desc));
@@ -504,7 +548,9 @@ pub mod macos {
                             err.localizedDescription().to_string(),
                         ))
                     } else {
-                        Err(BiometricAuthError::AuthFailed("系统认证未通过".to_string()))
+                        Err(BiometricAuthError::AuthFailed(
+                            "System authentication rejected".to_string(),
+                        ))
                     };
                     if let Ok(mut guard) = tx_slot.lock() {
                         if let Some(sender) = guard.take() {
@@ -524,7 +570,9 @@ pub mod macos {
                 };
 
                 let wait_res = rx.recv().unwrap_or_else(|_| {
-                    Err(BiometricAuthError::AuthFailed("系统认证回调意外中断".to_string()))
+                    Err(BiometricAuthError::AuthFailed(
+                        "System authentication callback interrupted".to_string(),
+                    ))
                 });
                 let _: () = unsafe { msg_send![&*ctx, invalidate] };
                 wait_res
@@ -543,12 +591,12 @@ pub mod macos {
                         || err.code() == ERR_SEC_INTERACTION_NOT_ALLOWED
                     {
                         BiometricAuthError::KeychainAccessDenied(format!(
-                            "钥匙串访问受限（OSStatus {}）",
+                            "Keychain access restricted (OSStatus {})",
                             err.code()
                         ))
                     } else {
                         BiometricAuthError::KeychainAccessDenied(format!(
-                            "读取登录钥匙串失败（OSStatus {}）",
+                            "Failed reading login Keychain (OSStatus {})",
                             err.code()
                         ))
                     }

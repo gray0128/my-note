@@ -1,6 +1,6 @@
 # Official plugins (`plugins/`)
 
-Release archives bundle clean runtime copies (`plugin.toml` plus `.wasm` or `.py` entrypoints) of the 10 official plugins and never enable plugins automatically.
+Release archives bundle clean runtime copies (`plugin.toml` plus `.wasm` or `.py` entrypoints) of the 11 official plugins and never enable plugins automatically.
 
 ## Catalog and trust boundaries
 
@@ -18,6 +18,7 @@ Release archives bundle clean runtime copies (`plugin.toml` plus `.wasm` or `.py
 | `html-capsule` | `exec` (`oneshot`) | No | `preview-html`, `export-html`, `export-capsule` — zero-CDN GFM HTML brief & PBKDF2/AES-GCM self-decrypting capsule |
 | `micro-handoff` | `exec` (`worker`) | No | `send-handoff`, `on-ephemeral-handoff` — zero-DB `--ephemeral` desktop link relay (`http(s)://` only, zero auto-exec) |
 | `oplog-timeline` | `exec` (`oneshot`) | No | `context-handoff`, `preview-timeline`, `export-postmortem` — read-only OpLog 5-minute session summary |
+| `piclist` | `exec` (`worker`) | No | `localize-images`, `inspect-images`, `check-health` — Markdown-only PicList auto-uploader & external article image localizer (zero local image backups) |
 | `query-runner` | `exec` (`worker`) | No | `run-http`, `run-sql`, `inspect-sql` — SSRF-guarded HTTP runner & isolated read-only SQLite query tool |
 
 ## Install and manage locally

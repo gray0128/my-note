@@ -1,0 +1,100 @@
+schema_version = 1
+id = "piclist"
+name = "PicList Image Auto-Uploader"
+version = "0.1.0"
+description = "Markdown-only PicList HTTP image uploader and article external image localizer (zero local image backups, raster magic-byte verification, SVG ban, and allowlisted inline preview)."
+slots = ["transform", "command", "inspector"]
+runtime = "exec"
+mode = "worker"
+timeout_ms = 30000
+scopes = ["block:read", "block:write"]
+entry = { launcher = "python", script = "main.py" }
+
+[[options]]
+key = "endpoint"
+kind = "string"
+label = "PicList Upload Endpoint"
+description = "PicList HTTP Server upload URL (e.g. http://192.168.31.254:36677/upload)"
+default = "http://192.168.31.254:36677/upload"
+
+[[options]]
+key = "server_key"
+kind = "secret"
+label = "PicList Server Key"
+description = "Optional PicList HTTP Server authentication key (?key=...), stored exclusively in the OS credential vault"
+
+[[options]]
+key = "picbed"
+kind = "string"
+label = "Target PicBed Type"
+description = "Optional PicList picbed type override (?picbed=..., e.g. s3, alist, github, smms, qiniu, upyun, tcyun, aliyun, webdav)"
+default = ""
+
+[[options]]
+key = "config_name"
+kind = "string"
+label = "PicBed Config Profile"
+description = "Optional PicList configuration profile name (?configName=...)"
+default = ""
+
+[[options]]
+key = "auto_upload_paste"
+kind = "boolean"
+label = "Auto-Upload Pasted & Dropped Images"
+description = "Automatically upload pasted or dragged raster images in unlocked Markdown blocks to PicList without local backups"
+default = true
+
+[[options]]
+key = "trusted_image_hosts"
+kind = "string"
+label = "Trusted Image Hosts"
+description = "Comma-separated image CDN domains or host:port entries (supports *.example.com) allowed for inline Markdown display and treated as already hosted"
+default = ""
+
+[[options]]
+key = "skip_domains"
+kind = "string"
+label = "Skip Domains During Localization"
+description = "Comma-separated external domains skipped when localizing article images"
+default = ""
+
+[[options]]
+key = "download_timeout_sec"
+kind = "number"
+label = "HTTP Timeout (Seconds)"
+description = "Per-image download and PicList upload timeout in seconds (2..=25)"
+default = 15
+
+[[options]]
+key = "max_images_per_run"
+kind = "number"
+label = "Max Images Per Localization Run"
+description = "Maximum number of unique external images localized in one invocation (1..=50)"
+default = 20
+
+[[options]]
+key = "allow_private_download"
+kind = "boolean"
+label = "Allow Private Network Image Downloads"
+description = "Allow downloading article images from private LAN/loopback addresses during localize-images (disabled by default for SSRF protection)"
+default = false
+
+[[contributes.transforms]]
+id = "localize-images"
+title = "Download & Upload External Article Images to PicList"
+languages = ["markdown", "md"]
+
+[[contributes.commands]]
+id = "localize-images"
+title = "Download & Upload External Article Images to PicList"
+languages = ["markdown", "md"]
+
+[[contributes.commands]]
+id = "check-health"
+title = "Check PicList Server Heartbeat & Configuration"
+languages = []
+
+[[contributes.inspectors]]
+id = "inspect-images"
+title = "Inspect Markdown Article Image Links"
+languages = ["markdown", "md"]

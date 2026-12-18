@@ -18,6 +18,84 @@ use std::sync::{Arc, Mutex};
 
 /// Default echo-suppression window (milliseconds) for M4a/M4b dual echo guard.
 pub const CLIP_ECHO_WINDOW_MS: u64 = 2_000;
+
+/// Parse `WAYLAND_DISPLAY=<value>` from `systemctl --user show-environment` output.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) fn parse_systemd_wayland_display(output: &str) -> Option<String> {
+    for line in output.lines() {
+        if let Some(raw) = line.strip_prefix("WAYLAND_DISPLAY=") {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() && !trimmed.contains('\0') {
+                return Some(trimmed.to_string());
+            }
+        }
+    }
+    None
+}
+
+/// Select the best live Wayland socket filename from `(name, has_lock, modified_secs)` candidates.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) fn select_wayland_socket_from_entries(entries: &[(String, bool, u64)]) -> Option<String> {
+    entries
+        .iter()
+        .filter(|(name, _, _)| {
+            name.starts_with("wayland-")
+                && !name.ends_with(".lock")
+                && !name.contains('/')
+                && !name.contains('\\')
+        })
+        .max_by(|(a_name, a_lock, a_mtime), (b_name, b_lock, b_mtime)| {
+            (*a_lock, *a_mtime, a_name.as_str()).cmp(&(*b_lock, *b_mtime, b_name.as_str()))
+        })
+        .map(|(name, _, _)| name.clone())
+}
+
+/// Single-line JSON wire event emitted by hidden `mynote clip __watch-wayland`.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(crate) enum WaylandWatchWireEvent {
+    Ready,
+    Clear,
+    Text {
+        text: String,
+    },
+    Image {
+        mime: String,
+        data_b64: String,
+        width: Option<u32>,
+        height: Option<u32>,
+    },
+}
+
+/// Single-line JSON response emitted by hidden `mynote clip __wayland-op`.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(crate) enum WaylandOpResponse {
+    Empty,
+    SkippedSensitive {
+        reason: String,
+    },
+    Text {
+        text: String,
+    },
+    Image {
+        mime: String,
+        data_b64: String,
+        width: Option<u32>,
+        height: Option<u32>,
+    },
+    Cleared,
+    Blake3 {
+        hex: Option<String>,
+    },
+    Error {
+        code: String,
+        message: String,
+        hint: String,
+    },
+}
 /// Maximum thumbnail width/height in pixels.
 pub const CLIP_THUMB_MAX_DIM: u32 = 320;
 /// Target upper bound for encoded thumbnails (`<= 12 KiB`, well inside `16 KiB` wire cap).
@@ -1206,7 +1284,97 @@ mod linux_impl {
         )
     }
 
-    pub fn read() -> Result<ReadClipboardResult, CoreError> {
+    fn resolve_runtime_dir() -> Option<PathBuf> {
+        if let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR") {
+            let pb = PathBuf::from(dir);
+            if pb.is_absolute() && pb.is_dir() {
+                return Some(pb);
+            }
+        }
+        let status = std::fs::read_to_string("/proc/self/status").ok()?;
+        for line in status.lines() {
+            if let Some(rest) = line.strip_prefix("Uid:") {
+                if let Some(uid_str) = rest.split_whitespace().next() {
+                    if uid_str.parse::<u32>().is_ok() {
+                        let candidate = PathBuf::from(format!("/run/user/{uid_str}"));
+                        if candidate.is_dir() {
+                            return Some(candidate);
+                        }
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    fn wayland_socket_connectable(display: &str, runtime_dir: Option<&Path>) -> bool {
+        if display.is_empty() || display.contains('\0') {
+            return false;
+        }
+        let disp_path = Path::new(display);
+        let socket_path = if disp_path.is_absolute() {
+            disp_path.to_path_buf()
+        } else if let Some(rt) = runtime_dir {
+            rt.join(disp_path)
+        } else {
+            return false;
+        };
+        std::os::unix::net::UnixStream::connect(socket_path).is_ok()
+    }
+
+    pub(crate) fn current_env_wayland_socket_live() -> bool {
+        let Ok(display) = std::env::var("WAYLAND_DISPLAY") else {
+            return false;
+        };
+        let rt_dir = resolve_runtime_dir();
+        wayland_socket_connectable(&display, rt_dir.as_deref())
+    }
+
+    pub(crate) fn discover_live_wayland_display() -> Option<(String, Option<PathBuf>)> {
+        let rt_dir = resolve_runtime_dir();
+        if let Ok(out) = Command::new("systemctl")
+            .args(["--user", "show-environment"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .output()
+        {
+            if out.status.success() {
+                if let Some(display) =
+                    super::parse_systemd_wayland_display(&String::from_utf8_lossy(&out.stdout))
+                {
+                    if wayland_socket_connectable(&display, rt_dir.as_deref()) {
+                        return Some((display, rt_dir));
+                    }
+                }
+            }
+        }
+
+        let dir = rt_dir?;
+        let read_dir = std::fs::read_dir(&dir).ok()?;
+        let mut entries = Vec::new();
+        for entry in read_dir.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if !name.starts_with("wayland-")
+                || name.ends_with(".lock")
+                || !wayland_socket_connectable(&name, Some(&dir))
+            {
+                continue;
+            }
+            let has_lock = dir.join(format!("{name}.lock")).exists();
+            let modified_secs = entry
+                .metadata()
+                .ok()
+                .and_then(|m| m.modified().ok())
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            entries.push((name, has_lock, modified_secs));
+        }
+        super::select_wayland_socket_from_entries(&entries).map(|disp| (disp, Some(dir)))
+    }
+
+    fn read_in_process() -> Result<ReadClipboardResult, CoreError> {
         let mimes_set = match get_mime_types(PasteClipboardType::Regular, Seat::Unspecified) {
             Ok(m) => m,
             Err(e) if is_empty_paste_err(&e) => return Ok(ReadClipboardResult::Empty),
@@ -1315,6 +1483,55 @@ mod linux_impl {
         }
     }
 
+    pub fn read() -> Result<ReadClipboardResult, CoreError> {
+        if current_env_wayland_socket_live() {
+            return read_in_process();
+        }
+        if let Some((display, rt_dir)) = discover_live_wayland_display() {
+            let resp = run_wayland_op_subprocess("read", &display, rt_dir.as_deref())?;
+            return match resp {
+                WaylandOpResponse::Empty => Ok(ReadClipboardResult::Empty),
+                WaylandOpResponse::SkippedSensitive { reason } => {
+                    Ok(ReadClipboardResult::SkippedSensitive(reason))
+                }
+                WaylandOpResponse::Text { text } => {
+                    Ok(ReadClipboardResult::Payload(ClipboardPayload::Text(text)))
+                }
+                WaylandOpResponse::Image {
+                    mime,
+                    data_b64,
+                    width,
+                    height,
+                } => {
+                    let bytes = base64::engine::general_purpose::STANDARD
+                        .decode(&data_b64)
+                        .map_err(|e| {
+                            CoreError::new(
+                                ErrorCode::IntegrityError,
+                                format!("invalid Wayland image wire payload: {e}"),
+                                "Retry reading clipboard",
+                            )
+                        })?;
+                    Ok(ReadClipboardResult::Payload(ClipboardPayload::Image {
+                        mime,
+                        bytes,
+                        width,
+                        height,
+                    }))
+                }
+                WaylandOpResponse::Error { code, message, hint } => {
+                    Err(CoreError::new(decode_core_error_code(&code), message, hint))
+                }
+                _ => Err(CoreError::new(
+                    ErrorCode::IntegrityError,
+                    "unexpected response from __wayland-op read",
+                    "Retry reading clipboard",
+                )),
+            };
+        }
+        read_in_process()
+    }
+
     fn build_sources(
         payload: &ClipboardPayload,
         opts: ClipboardWriteOpts,
@@ -1357,6 +1574,11 @@ mod linux_impl {
     }
 
     pub fn write(payload: &ClipboardPayload, opts: ClipboardWriteOpts) -> Result<WriteReceipt, CoreError> {
+        if !current_env_wayland_socket_live() {
+            if let Some((display, rt_dir)) = discover_live_wayland_display() {
+                return write_detached_with_env(payload, opts, Some((&display, rt_dir.as_deref())));
+            }
+        }
         let (sources, written_blake3) = build_sources(payload, opts)?;
         let mut copy_opts = Options::new();
         copy_opts
@@ -1374,12 +1596,29 @@ mod linux_impl {
         Ok(WriteReceipt { written_blake3 })
     }
 
-    pub fn clear() -> Result<(), CoreError> {
+    fn clear_in_process() -> Result<(), CoreError> {
         let _ = wl_clipboard_rs::copy::clear(CopyClipboardType::Regular, wl_clipboard_rs::copy::Seat::All);
         Ok(())
     }
 
-    pub fn current_mynote_blake3() -> Option<[u8; 32]> {
+    pub fn clear() -> Result<(), CoreError> {
+        if current_env_wayland_socket_live() {
+            return clear_in_process();
+        }
+        if let Some((display, rt_dir)) = discover_live_wayland_display() {
+            let resp = run_wayland_op_subprocess("clear", &display, rt_dir.as_deref())?;
+            return match resp {
+                WaylandOpResponse::Cleared => Ok(()),
+                WaylandOpResponse::Error { code, message, hint } => {
+                    Err(CoreError::new(decode_core_error_code(&code), message, hint))
+                }
+                _ => Ok(()),
+            };
+        }
+        clear_in_process()
+    }
+
+    fn current_mynote_blake3_in_process() -> Option<[u8; 32]> {
         let mimes_set = get_mime_types(PasteClipboardType::Regular, Seat::Unspecified).ok()?;
         if !mimes_set.contains(MIME_MYNOTE_SYNCED) {
             return None;
@@ -1409,6 +1648,148 @@ mod linux_impl {
         Some(*blake3::hash(&buf).as_bytes())
     }
 
+    pub fn current_mynote_blake3() -> Option<[u8; 32]> {
+        if current_env_wayland_socket_live() {
+            return current_mynote_blake3_in_process();
+        }
+        let (display, rt_dir) = discover_live_wayland_display()?;
+        let Ok(WaylandOpResponse::Blake3 { hex }) =
+            run_wayland_op_subprocess("mynote-blake3", &display, rt_dir.as_deref())
+        else {
+            return None;
+        };
+        let hex = hex?;
+        if hex.len() != 64 {
+            return None;
+        }
+        let mut out = [0u8; 32];
+        for (i, slot) in out.iter_mut().enumerate() {
+            *slot = u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).ok()?;
+        }
+        Some(out)
+    }
+
+    fn encode_core_error_code(code: ErrorCode) -> String {
+        serde_json::to_string(&code)
+            .map(|s| s.trim_matches('"').to_string())
+            .unwrap_or_else(|_| "INTEGRITY_ERROR".to_string())
+    }
+
+    fn decode_core_error_code(code: &str) -> ErrorCode {
+        serde_json::from_value(serde_json::Value::String(code.to_string()))
+            .unwrap_or(ErrorCode::IntegrityError)
+    }
+
+    fn run_wayland_op_subprocess(
+        op: &str,
+        display: &str,
+        runtime_dir: Option<&Path>,
+    ) -> Result<WaylandOpResponse, CoreError> {
+        let exe = std::env::current_exe().map_err(|e| {
+            CoreError::new(
+                ErrorCode::IntegrityError,
+                format!("cannot resolve current executable for __wayland-op: {e}"),
+                "Restart 'mynote daemon' or retry",
+            )
+        })?;
+        let mut cmd = Command::new(exe);
+        cmd.args(["clip", "__wayland-op", op])
+            .env("WAYLAND_DISPLAY", display)
+            .env_remove("MYNOTE_EXEC_PLUGIN_ID")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        if let Some(rt) = runtime_dir {
+            cmd.env("XDG_RUNTIME_DIR", rt);
+        }
+        let out = cmd.output().map_err(|e| {
+            CoreError::new(
+                ErrorCode::IntegrityError,
+                format!("failed spawning __wayland-op helper: {e}"),
+                "Ensure 'mynote' binary is accessible",
+            )
+        })?;
+        if !out.status.success() {
+            return Err(CoreError::new(
+                ErrorCode::IntegrityError,
+                format!("__wayland-op helper exited with {:?}", out.status.code()),
+                "Ensure a Wayland compositor with data-control protocol is running",
+            ));
+        }
+        let line = String::from_utf8_lossy(&out.stdout);
+        serde_json::from_str::<WaylandOpResponse>(line.trim()).map_err(|e| {
+            CoreError::new(
+                ErrorCode::IntegrityError,
+                format!("invalid __wayland-op JSON output: {e}"),
+                "Retry clipboard operation",
+            )
+        })
+    }
+
+    pub fn run_wayland_op_helper(op: &str) -> Result<(), CoreError> {
+        let resp = match op {
+            "read" => match read_in_process() {
+                Ok(ReadClipboardResult::Empty) => WaylandOpResponse::Empty,
+                Ok(ReadClipboardResult::SkippedSensitive(reason)) => {
+                    WaylandOpResponse::SkippedSensitive { reason }
+                }
+                Ok(ReadClipboardResult::Payload(ClipboardPayload::Text(text))) => {
+                    WaylandOpResponse::Text { text }
+                }
+                Ok(ReadClipboardResult::Payload(ClipboardPayload::Image {
+                    mime,
+                    bytes,
+                    width,
+                    height,
+                })) => WaylandOpResponse::Image {
+                    mime,
+                    data_b64: base64::engine::general_purpose::STANDARD.encode(&bytes),
+                    width,
+                    height,
+                },
+                Err(err) => WaylandOpResponse::Error {
+                    code: encode_core_error_code(err.code()),
+                    message: err.message().to_string(),
+                    hint: err.hint().to_string(),
+                },
+            },
+            "clear" => match clear_in_process() {
+                Ok(()) => WaylandOpResponse::Cleared,
+                Err(err) => WaylandOpResponse::Error {
+                    code: encode_core_error_code(err.code()),
+                    message: err.message().to_string(),
+                    hint: err.hint().to_string(),
+                },
+            },
+            "mynote-blake3" => {
+                let hex = current_mynote_blake3_in_process().map(|digest| {
+                    let mut s = String::with_capacity(64);
+                    for byte in digest {
+                        use std::fmt::Write as _;
+                        let _ = write!(s, "{byte:02x}");
+                    }
+                    s
+                });
+                WaylandOpResponse::Blake3 { hex }
+            }
+            other => WaylandOpResponse::Error {
+                code: "INVALID_ARGUMENT".to_string(),
+                message: format!("unknown __wayland-op '{other}'"),
+                hint: "Use one of: read, clear, mynote-blake3".to_string(),
+            },
+        };
+        let line = serde_json::to_string(&resp).map_err(|e| {
+            CoreError::new(
+                ErrorCode::IntegrityError,
+                format!("serialize __wayland-op response: {e}"),
+                "Internal helper command",
+            )
+        })?;
+        println!("{line}");
+        let _ = std::io::stdout().flush();
+        Ok(())
+    }
+
     #[derive(Serialize, Deserialize)]
     struct ServeWaylandPayload {
         kind: String,
@@ -1423,6 +1804,23 @@ mod linux_impl {
     pub fn write_detached_for_standalone_cli(
         payload: &ClipboardPayload,
         opts: ClipboardWriteOpts,
+    ) -> Result<WriteReceipt, CoreError> {
+        let discovered = if current_env_wayland_socket_live() {
+            None
+        } else {
+            discover_live_wayland_display()
+        };
+        write_detached_with_env(
+            payload,
+            opts,
+            discovered.as_ref().map(|(d, r)| (d.as_str(), r.as_deref())),
+        )
+    }
+
+    fn write_detached_with_env(
+        payload: &ClipboardPayload,
+        opts: ClipboardWriteOpts,
+        env_override: Option<(&str, Option<&Path>)>,
     ) -> Result<WriteReceipt, CoreError> {
         let b64 = base64::engine::general_purpose::STANDARD;
         let (kind, raw_bytes, written_blake3) = match payload {
@@ -1459,19 +1857,25 @@ mod linux_impl {
                 "Start 'mynote daemon' or retry",
             )
         })?;
-        let mut child = Command::new(exe)
-            .args(["clip", "__serve-wayland"])
+        let mut cmd = Command::new(exe);
+        cmd.args(["clip", "__serve-wayland"])
+            .env_remove("MYNOTE_EXEC_PLUGIN_ID")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|e| {
-                CoreError::new(
-                    ErrorCode::IntegrityError,
-                    format!("failed spawning __serve-wayland helper: {e}"),
-                    "Start 'mynote daemon' for persistent Wayland clipboard ownership",
-                )
-            })?;
+            .stderr(Stdio::null());
+        if let Some((display, rt_dir)) = env_override {
+            cmd.env("WAYLAND_DISPLAY", display);
+            if let Some(rt) = rt_dir {
+                cmd.env("XDG_RUNTIME_DIR", rt);
+            }
+        }
+        let mut child = cmd.spawn().map_err(|e| {
+            CoreError::new(
+                ErrorCode::IntegrityError,
+                format!("failed spawning __serve-wayland helper: {e}"),
+                "Start 'mynote daemon' for persistent Wayland clipboard ownership",
+            )
+        })?;
         if let Some(mut stdin) = child.stdin.take() {
             let _ = stdin.write_all(json.as_bytes());
             let _ = stdin.write_all(b"\n");
@@ -1555,7 +1959,9 @@ mod linux_impl {
 }
 
 #[cfg(target_os = "linux")]
-pub use linux_impl::{run_serve_wayland_helper, write_detached_for_standalone_cli};
+pub(crate) use linux_impl::{current_env_wayland_socket_live, discover_live_wayland_display};
+#[cfg(target_os = "linux")]
+pub use linux_impl::{run_serve_wayland_helper, run_wayland_op_helper, write_detached_for_standalone_cli};
 
 #[cfg(target_os = "windows")]
 mod windows_impl {
@@ -2564,5 +2970,89 @@ mod tests {
         assert!(!undo.has_undo());
         let (snap_payload, _, _) = mock.snapshot().unwrap();
         assert_eq!(snap_payload, ClipboardPayload::Text("original user text".into()));
+    }
+
+    #[test]
+    fn wayland_discovery_parsers_and_wire_events_roundtrip() {
+        assert_eq!(
+            parse_systemd_wayland_display(
+                "XDG_RUNTIME_DIR=/run/user/1000\nDISPLAY=:0\nWAYLAND_DISPLAY=wayland-1\nXDG_CURRENT_DESKTOP=Hyprland\n"
+            ),
+            Some("wayland-1".to_string())
+        );
+        assert_eq!(
+            parse_systemd_wayland_display("WAYLAND_DISPLAY=\nDISPLAY=:0\n"),
+            None
+        );
+        assert_eq!(parse_systemd_wayland_display("DISPLAY=:0\n"), None);
+
+        // Prefers lock-backed sockets, rejects `.lock` and path separators, and breaks ties by mtime/name.
+        assert_eq!(
+            select_wayland_socket_from_entries(&[
+                ("wayland-0.lock".into(), true, 9999),
+                ("../wayland-9".into(), true, 9999),
+                ("wayland-0".into(), false, 500),
+                ("wayland-1".into(), true, 100),
+                ("wayland-2".into(), true, 200),
+            ]),
+            Some("wayland-2".to_string())
+        );
+        assert_eq!(
+            select_wayland_socket_from_entries(&[
+                ("wayland-1".into(), false, 100),
+                ("wayland-2".into(), false, 200),
+            ]),
+            Some("wayland-2".to_string())
+        );
+        assert_eq!(select_wayland_socket_from_entries(&[]), None);
+
+        let wire_events = vec![
+            WaylandWatchWireEvent::Ready,
+            WaylandWatchWireEvent::Clear,
+            WaylandWatchWireEvent::Text {
+                text: "hello wayland".to_string(),
+            },
+            WaylandWatchWireEvent::Image {
+                mime: "image/png".to_string(),
+                data_b64: "iVBORw==".to_string(),
+                width: Some(64),
+                height: Some(48),
+            },
+        ];
+        for ev in wire_events {
+            let encoded = serde_json::to_string(&ev).unwrap();
+            let decoded: WaylandWatchWireEvent = serde_json::from_str(&encoded).unwrap();
+            assert_eq!(decoded, ev);
+        }
+
+        let op_resps = vec![
+            WaylandOpResponse::Empty,
+            WaylandOpResponse::SkippedSensitive {
+                reason: MIME_KDE_PASSWORD_HINT.to_string(),
+            },
+            WaylandOpResponse::Text {
+                text: "clip".to_string(),
+            },
+            WaylandOpResponse::Image {
+                mime: "image/png".to_string(),
+                data_b64: "AAAA".to_string(),
+                width: Some(10),
+                height: Some(20),
+            },
+            WaylandOpResponse::Cleared,
+            WaylandOpResponse::Blake3 {
+                hex: Some("a".repeat(64)),
+            },
+            WaylandOpResponse::Error {
+                code: "INTEGRITY_ERROR".to_string(),
+                message: "boom".to_string(),
+                hint: "retry".to_string(),
+            },
+        ];
+        for resp in op_resps {
+            let encoded = serde_json::to_string(&resp).unwrap();
+            let decoded: WaylandOpResponse = serde_json::from_str(&encoded).unwrap();
+            assert_eq!(decoded, resp);
+        }
     }
 }

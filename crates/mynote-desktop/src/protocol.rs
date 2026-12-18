@@ -598,6 +598,51 @@ pub struct UndoClipResponse {
     pub restored: bool,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PiclistConfigViewDto {
+    #[serde(default)]
+    pub installed: bool,
+    #[serde(default)]
+    pub endpoint: String,
+    #[serde(default)]
+    pub auto_upload_paste: bool,
+    #[serde(default)]
+    pub trusted_image_hosts: Vec<String>,
+    #[serde(default)]
+    pub picbed: String,
+    #[serde(default)]
+    pub config_name: String,
+    #[serde(default)]
+    pub server_key_configured: bool,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct PiclistUploadRequest {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub block_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lang: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub filename: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mime: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub data_b64: Option<String>,
+    #[serde(default)]
+    pub from_system_clipboard: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+pub struct PiclistUploadResponse {
+    pub url: String,
+    #[serde(default)]
+    pub mime: String,
+    #[serde(default)]
+    pub byte_size: usize,
+    #[serde(default)]
+    pub host: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HistoryEntryDto {
     pub op_id: String,

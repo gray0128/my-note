@@ -20,7 +20,7 @@ use gpui_kit::{
 };
 use mynote_core::plugin::{DeclarativeView, PluginResult, ToastLevel};
 
-use crate::markdown::{MarkdownSecurityAudit, build_safe_markdown_view};
+use crate::markdown::{MarkdownSecurityAudit, build_safe_markdown_view_localized};
 use crate::mermaid::MermaidTextureCache;
 use crate::word_diff::{DiffKind, InlineWordDiff, compute_inline_word_diff};
 
@@ -178,6 +178,7 @@ pub fn render_declarative_plugin_result(
     result: &PluginResult,
     mermaid_cache: MermaidTextureCache,
     security_audit: MarkdownSecurityAudit,
+    locale: crate::prefs::Locale,
 ) -> AnyElement {
     render_declarative_plugin_result_interactive(
         id_seed,
@@ -186,6 +187,7 @@ pub fn render_declarative_plugin_result(
         mermaid_cache,
         security_audit,
         PluginActionCallbacks::default(),
+        locale,
     )
 }
 
@@ -197,6 +199,7 @@ pub fn render_declarative_plugin_result_interactive(
     mermaid_cache: MermaidTextureCache,
     security_audit: MarkdownSecurityAudit,
     callbacks: PluginActionCallbacks,
+    locale: crate::prefs::Locale,
 ) -> AnyElement {
     DeclarativePluginResultElement {
         id_seed,
@@ -205,6 +208,7 @@ pub fn render_declarative_plugin_result_interactive(
         mermaid_cache,
         security_audit,
         callbacks,
+        locale,
     }
     .into_any_element()
 }
@@ -215,8 +219,16 @@ pub fn render_declarative_view(
     view: &DeclarativeView,
     mermaid_cache: MermaidTextureCache,
     security_audit: MarkdownSecurityAudit,
+    locale: crate::prefs::Locale,
 ) -> AnyElement {
-    render_declarative_view_interactive(id_seed, view, mermaid_cache, security_audit, None)
+    render_declarative_view_interactive(
+        id_seed,
+        view,
+        mermaid_cache,
+        security_audit,
+        None,
+        locale,
+    )
 }
 
 /// Render an interactive `DeclarativeView` with an optional copy notification hook.
@@ -226,6 +238,7 @@ pub fn render_declarative_view_interactive(
     mermaid_cache: MermaidTextureCache,
     security_audit: MarkdownSecurityAudit,
     on_copied: Option<PluginCopyFn>,
+    locale: crate::prefs::Locale,
 ) -> AnyElement {
     DeclarativeViewElement {
         id_seed,
@@ -233,6 +246,7 @@ pub fn render_declarative_view_interactive(
         mermaid_cache,
         security_audit,
         on_copied,
+        locale,
     }
     .into_any_element()
 }
@@ -245,6 +259,7 @@ struct DeclarativePluginResultElement {
     mermaid_cache: MermaidTextureCache,
     security_audit: MarkdownSecurityAudit,
     callbacks: PluginActionCallbacks,
+    locale: crate::prefs::Locale,
 }
 
 impl RenderOnce for DeclarativePluginResultElement {
@@ -253,6 +268,8 @@ impl RenderOnce for DeclarativePluginResultElement {
         let id_seed = self.id_seed;
         let plugin_id = self.plugin_id;
         let callbacks = self.callbacks;
+        let locale = self.locale;
+        let s = crate::i18n::t(locale);
 
         match self.result {
             PluginResult::Noop => {
@@ -269,14 +286,17 @@ impl RenderOnce for DeclarativePluginResultElement {
                     .border_color(pal.border_subtle)
                     .text_xs()
                     .text_color(pal.text_muted)
-                    .child(format!("插件 {plugin_id}：无输出"));
+                    .child(crate::i18n::format_placeholders(
+                        s.plugins_result_no_output,
+                        &[("id", plugin_id.as_str())],
+                    ));
 
                 if let Some(on_dismiss) = callbacks.on_dismiss.clone() {
                     row = row.child(
                         Button::new(("plugin-noop-dismiss", id_seed))
                             .ghost()
                             .xsmall()
-                            .label("关闭")
+                            .label(s.common_close)
                             .on_click(move |_, window, cx| on_dismiss(window, cx)),
                     );
                 }
@@ -309,7 +329,7 @@ impl RenderOnce for DeclarativePluginResultElement {
                         Button::new(("plugin-toast-dismiss", id_seed))
                             .ghost()
                             .xsmall()
-                            .label("关闭")
+                            .label(s.common_close)
                             .on_click(move |_, window, cx| on_dismiss(window, cx)),
                     );
                 }
@@ -328,7 +348,13 @@ impl RenderOnce for DeclarativePluginResultElement {
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(pal.text_muted)
                             .font_features(tnum_features())
-                            .child(format!("[{plugin_id}] 行侧注解 ({} 条 · 点击胶囊复制)", annotations.len())),
+                            .child(crate::i18n::format_placeholders(
+                                s.plugins_result_gutter_header,
+                                &[
+                                    ("id", plugin_id.as_str()),
+                                    ("count", &annotations.len().to_string()),
+                                ],
+                            )),
                     );
 
                 if let Some(on_dismiss) = callbacks.on_dismiss.clone() {
@@ -336,7 +362,7 @@ impl RenderOnce for DeclarativePluginResultElement {
                         Button::new(("plugin-gutter-clear", id_seed))
                             .ghost()
                             .xsmall()
-                            .label("清除")
+                            .label(s.common_clear)
                             .on_click(move |_, window, cx| on_dismiss(window, cx)),
                     );
                 }
@@ -402,7 +428,7 @@ impl RenderOnce for DeclarativePluginResultElement {
                         Button::new(("plugin-replace-apply", id_seed))
                             .primary()
                             .xsmall()
-                            .label("应用替换")
+                            .label(s.plugins_result_apply_replace)
                             .on_click(move |_, window, cx| {
                                 on_apply(apply_content.clone(), apply_lang.clone(), window, cx);
                             }),
@@ -413,7 +439,7 @@ impl RenderOnce for DeclarativePluginResultElement {
                         Button::new(("plugin-replace-dismiss", id_seed))
                             .ghost()
                             .xsmall()
-                            .label("关闭")
+                            .label(s.common_close)
                             .on_click(move |_, window, cx| on_dismiss(window, cx)),
                     );
                 }
@@ -441,8 +467,13 @@ impl RenderOnce for DeclarativePluginResultElement {
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(pal.green)
                                     .font_features(tnum_features())
-                                    .child(format!(
-                                        "[{plugin_id}] 已生成替换内容（{byte_len} B · 语言: {lang_label}）"
+                                    .child(crate::i18n::format_placeholders(
+                                        s.plugins_result_replace_summary,
+                                        &[
+                                            ("id", plugin_id.as_str()),
+                                            ("bytes", &byte_len.to_string()),
+                                            ("lang", lang_label),
+                                        ],
                                     )),
                             )
                             .child(actions_row),
@@ -481,7 +512,7 @@ impl RenderOnce for DeclarativePluginResultElement {
                         Button::new(("plugin-insert-apply", id_seed))
                             .primary()
                             .xsmall()
-                            .label("插入块")
+                            .label(s.plugins_result_insert_block)
                             .on_click(move |_, window, cx| {
                                 on_insert(
                                     ins_buf.clone(),
@@ -499,7 +530,7 @@ impl RenderOnce for DeclarativePluginResultElement {
                         Button::new(("plugin-insert-dismiss", id_seed))
                             .ghost()
                             .xsmall()
-                            .label("关闭")
+                            .label(s.common_close)
                             .on_click(move |_, window, cx| on_dismiss(window, cx)),
                     );
                 }
@@ -532,8 +563,14 @@ impl RenderOnce for DeclarativePluginResultElement {
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(pal.green)
                                     .font_features(tnum_features())
-                                    .child(format!(
-                                        "[{plugin_id}] 建议插入 {lang} 块{target_note}（{byte_len} B）"
+                                    .child(crate::i18n::format_placeholders(
+                                        s.plugins_result_insert_summary,
+                                        &[
+                                            ("id", plugin_id.as_str()),
+                                            ("lang", lang.as_str()),
+                                            ("target", target_note.as_str()),
+                                            ("bytes", &byte_len.to_string()),
+                                        ],
                                     )),
                             )
                             .child(actions_row),
@@ -572,7 +609,7 @@ impl RenderOnce for DeclarativePluginResultElement {
                         Button::new(("plugin-view-dismiss", id_seed))
                             .ghost()
                             .xsmall()
-                            .label("关闭")
+                            .label(s.common_close)
                             .on_click(move |_, window, cx| on_dismiss(window, cx)),
                     );
                 }
@@ -594,6 +631,7 @@ impl RenderOnce for DeclarativePluginResultElement {
                         self.mermaid_cache,
                         self.security_audit,
                         callbacks.on_copied,
+                        locale,
                     ))
                     .into_any_element()
             }
@@ -608,21 +646,24 @@ struct DeclarativeViewElement {
     mermaid_cache: MermaidTextureCache,
     security_audit: MarkdownSecurityAudit,
     on_copied: Option<PluginCopyFn>,
+    locale: crate::prefs::Locale,
 }
 
 impl RenderOnce for DeclarativeViewElement {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let pal = PluginPalette::from_cx(cx);
         let id_seed = self.id_seed;
+        let s = crate::i18n::t(self.locale);
 
         match self.view {
             DeclarativeView::Markdown { markdown } => div()
                 .w_full()
-                .child(build_safe_markdown_view(
+                .child(build_safe_markdown_view_localized(
                     ("plugin-md", id_seed),
                     markdown,
                     self.mermaid_cache,
                     self.security_audit,
+                    self.locale,
                 ))
                 .into_any_element(),
             DeclarativeView::Mermaid { source } => {
@@ -681,7 +722,10 @@ impl RenderOnce for DeclarativeViewElement {
                         .border_color(pal.red.opacity(0.35))
                         .text_xs()
                         .text_color(pal.red)
-                        .child(format!("离线 Mermaid 渲染失败：{err}"))
+                        .child(crate::i18n::format_placeholders(
+                            s.mermaid_render_failed,
+                            &[("err", &err)],
+                        ))
                         .into_any_element(),
                 }
             }
@@ -865,7 +909,7 @@ impl RenderOnce for DeclarativeViewElement {
                                 Button::new(("plugin-code-copy", id_seed))
                                     .ghost()
                                     .xsmall()
-                                    .label("复制")
+                                    .label(s.common_copy)
                                     .on_click(move |_, window, cx| {
                                         copy_text(copy_code.clone(), &on_copied, window, cx);
                                     }),
@@ -879,11 +923,12 @@ impl RenderOnce for DeclarativeViewElement {
                             .font_family(pal.mono_font.clone())
                             .text_xs()
                             .text_color(pal.text)
-                            .child(build_safe_markdown_view(
+                            .child(build_safe_markdown_view_localized(
                                 ("plugin-code-view", id_seed),
                                 fenced,
                                 self.mermaid_cache,
                                 self.security_audit,
+                                self.locale,
                             )),
                     )
                     .into_any_element()
@@ -1210,6 +1255,7 @@ mod tests {
                         self.cache.clone(),
                         self.audit.clone(),
                         cb.clone(),
+                        crate::prefs::Locale::En,
                     )
                 }))
         }

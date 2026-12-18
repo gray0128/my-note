@@ -10,6 +10,7 @@ ExecStart=/usr/bin/mynote daemon
 Restart=on-failure
 RestartSec=2
 Environment=RUST_LOG=info
+PassEnvironment=WAYLAND_DISPLAY XDG_RUNTIME_DIR DISPLAY XDG_CURRENT_DESKTOP
 # Harden privilege surface & default file mode (PrivateTmp=true is omitted because systemd --user
 # lacks mount namespace privileges on most setups and isolates /tmp fallback sockets)
 NoNewPrivileges=true

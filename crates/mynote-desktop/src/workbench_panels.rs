@@ -32,7 +32,7 @@ use image::{Frame, RgbaImage};
 use mynote_core::plugin::{PluginResult, PluginSlot};
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::i18n::t;
+use crate::i18n::{format_count, format_placeholders, t};
 use crate::markdown::MarkdownSecurityAudit;
 use crate::mermaid::{MermaidTextureCache, rasterize_svg_to_render_image};
 use crate::plugin_view::{render_declarative_plugin_result, render_inline_word_diff_lines};
@@ -855,6 +855,10 @@ pub fn localized_plugin_title_and_desc(
             "OpLog 变更时间线与换机审计",
             "可视化审阅本地与跨设备操作日志时间线及换机审计摘要。",
         )),
+        "piclist" => Some((
+            "PicList 图床自动上传与文章转存",
+            "专为 Markdown 块打造的 PicList HTTP 图床插件：支持粘贴截图零本地备份直传 PicList、一键下载并转存文章外链与 HTML <img> 图片，并通过同源白名单代理安全内联展示（禁止 SVG 与保险库密文外发）。",
+        )),
         "query-runner" => Some((
             "安全 HTTP 与只读 SQL 执行器",
             "内置防 SSRF 的受控 HTTP 请求与隔离只读 SQLite 查询执行器。",
@@ -873,7 +877,8 @@ pub fn localized_plugin_title_and_desc(
 
 impl From<PluginSummaryDto> for PluginCatalogItem {
     fn from(summary: PluginSummaryDto) -> Self {
-        let (builtin_actions, scenarios, builtin_options) = builtin_plugin_metadata(&summary.id);
+        let (builtin_actions, scenarios, builtin_options) =
+            builtin_plugin_metadata(&summary.id, false);
         let mut actions = Vec::new();
         for t in &summary.contributes.transforms {
             actions.push(PluginActionSpec {
@@ -938,6 +943,7 @@ impl From<PluginSummaryDto> for PluginCatalogItem {
 
 fn builtin_plugin_metadata(
     plugin_id: &str,
+    is_zh: bool,
 ) -> (
     Vec<PluginActionSpec>,
     Vec<PluginScenarioStep>,
@@ -949,27 +955,47 @@ fn builtin_plugin_metadata(
                 PluginActionSpec {
                     slot: PluginSlot::Inspector,
                     action_id: "eval-gutter".to_string(),
-                    title: "行内公式求值注解".to_string(),
+                    title: if is_zh {
+                        "行内公式求值注解".to_string()
+                    } else {
+                        "Inline Formula Annotations".to_string()
+                    },
                     languages: vec!["calc".into(), "markdown".into(), "text".into()],
                 },
                 PluginActionSpec {
                     slot: PluginSlot::Command,
                     action_id: "eval-table".to_string(),
-                    title: "计算结果表格".to_string(),
+                    title: if is_zh {
+                        "计算结果表格".to_string()
+                    } else {
+                        "Evaluation Table".to_string()
+                    },
                     languages: vec!["calc".into(), "markdown".into(), "text".into()],
                 },
                 PluginActionSpec {
                     slot: PluginSlot::Transform,
                     action_id: "eval-replace".to_string(),
-                    title: "原位替换求值结果".to_string(),
+                    title: if is_zh {
+                        "原位替换求值结果".to_string()
+                    } else {
+                        "Replace with Evaluated Results".to_string()
+                    },
                     languages: vec!["calc".into()],
                 },
             ],
             vec![
                 PluginScenarioStep {
                     step_index: 0,
-                    title: "步骤 1：载入示例表达式块".to_string(),
-                    description: "创建或填充一段包含变量赋值的 calc 文本块，无需联网即可沙箱求值。".to_string(),
+                    title: if is_zh {
+                        "步骤 1：载入示例表达式块".to_string()
+                    } else {
+                        "Step 1: Load sample expression block".to_string()
+                    },
+                    description: if is_zh {
+                        "创建或填充一段包含变量赋值的 calc 文本块，无需联网即可沙箱求值。".to_string()
+                    } else {
+                        "Insert or populate a calc block with variable assignments for offline sandboxed evaluation.".to_string()
+                    },
                     sample_lang: "calc".to_string(),
                     sample_content: "unit_price = 19.5\nqty = 4\nsubtotal = unit_price * qty\nsubtotal * 1.08".to_string(),
                     slot: PluginSlot::Inspector,
@@ -977,8 +1003,16 @@ fn builtin_plugin_metadata(
                 },
                 PluginScenarioStep {
                     step_index: 1,
-                    title: "步骤 2：执行只读/命令求值".to_string(),
-                    description: "调用 calc WASM 插件的 eval-table 或 eval-gutter，生成精确小数结果。".to_string(),
+                    title: if is_zh {
+                        "步骤 2：执行只读/命令求值".to_string()
+                    } else {
+                        "Step 2: Run read-only / command evaluation".to_string()
+                    },
+                    description: if is_zh {
+                        "调用 calc 沙箱插件的 eval-table 或 eval-gutter，生成精确小数结果。".to_string()
+                    } else {
+                        "Invoke calc plugin's eval-table or eval-gutter for exact decimal results.".to_string()
+                    },
                     sample_lang: "calc".to_string(),
                     sample_content: "unit_price = 19.5\nqty = 4\nsubtotal = unit_price * qty\nsubtotal * 1.08".to_string(),
                     slot: PluginSlot::Command,
@@ -986,8 +1020,16 @@ fn builtin_plugin_metadata(
                 },
                 PluginScenarioStep {
                     step_index: 2,
-                    title: "步骤 3：审阅表格或复制行内注解".to_string(),
-                    description: "查看下方 DeclarativeView 表格或点击行侧胶囊直接复制计算数值。".to_string(),
+                    title: if is_zh {
+                        "步骤 3：审阅表格或复制行内注解".to_string()
+                    } else {
+                        "Step 3: Inspect table or copy inline pills".to_string()
+                    },
+                    description: if is_zh {
+                        "查看下方表格视图或点击行侧胶囊直接复制计算数值。".to_string()
+                    } else {
+                        "Inspect the table view below or click any gutter pill to copy the computed value.".to_string()
+                    },
                     sample_lang: "calc".to_string(),
                     sample_content: "unit_price = 19.5\nqty = 4\nsubtotal = unit_price * qty\nsubtotal * 1.08".to_string(),
                     slot: PluginSlot::Transform,
@@ -996,8 +1038,16 @@ fn builtin_plugin_metadata(
             ],
             vec![PluginOptionSpec {
                 key: "precision".to_string(),
-                label: "小数精度".to_string(),
-                description: Some("最大保留小数位数（0..=8）".to_string()),
+                label: if is_zh {
+                    "小数精度".to_string()
+                } else {
+                    "Decimal Precision".to_string()
+                },
+                description: Some(if is_zh {
+                    "最大保留小数位数（0..=8）".to_string()
+                } else {
+                    "Maximum decimal places (0..=8)".to_string()
+                }),
                 kind: PluginOptionKind::Number,
                 required: false,
                 default_value: Some(serde_json::json!(8)),
@@ -1008,27 +1058,47 @@ fn builtin_plugin_metadata(
                 PluginActionSpec {
                     slot: PluginSlot::Inspector,
                     action_id: "inspect-kv".to_string(),
-                    title: "扁平路径 KV 检视".to_string(),
+                    title: if is_zh {
+                        "扁平路径 KV 检视".to_string()
+                    } else {
+                        "Flat Path KV Inspector".to_string()
+                    },
                     languages: vec!["json".into(), "jsonl".into()],
                 },
                 PluginActionSpec {
                     slot: PluginSlot::Command,
                     action_id: "inspect-table".to_string(),
-                    title: "JSON 记录表格视图".to_string(),
+                    title: if is_zh {
+                        "JSON 记录表格视图".to_string()
+                    } else {
+                        "JSON Records Table".to_string()
+                    },
                     languages: vec!["json".into(), "jsonl".into()],
                 },
                 PluginActionSpec {
                     slot: PluginSlot::Transform,
                     action_id: "canonical-json".to_string(),
-                    title: "按键名排序规范化".to_string(),
+                    title: if is_zh {
+                        "按键名排序规范化".to_string()
+                    } else {
+                        "Canonical Key-Sorted JSON".to_string()
+                    },
                     languages: vec!["json".into(), "jsonl".into()],
                 },
             ],
             vec![
                 PluginScenarioStep {
                     step_index: 0,
-                    title: "步骤 1：载入 JSON 样本".to_string(),
-                    description: "支持 Vault 解锁后的 Tier 2 密文块，在独立 zero-import WASM 线程运行。".to_string(),
+                    title: if is_zh {
+                        "步骤 1：载入 JSON 样本".to_string()
+                    } else {
+                        "Step 1: Load JSON sample".to_string()
+                    },
+                    description: if is_zh {
+                        "支持已解锁的保险库加密块，在独立隔离沙箱线程运行。".to_string()
+                    } else {
+                        "Supports unlocked Vault blocks inside an isolated sandbox thread.".to_string()
+                    },
                     sample_lang: "json".to_string(),
                     sample_content: "{\"z_env\":\"prod\",\"a_service\":{\"port\":8443,\"tls\":true}}".to_string(),
                     slot: PluginSlot::Inspector,
@@ -1036,8 +1106,16 @@ fn builtin_plugin_metadata(
                 },
                 PluginScenarioStep {
                     step_index: 1,
-                    title: "步骤 2：执行路径检视 / 排序".to_string(),
-                    description: "运行 inspect-kv 展开嵌套字段，或使用 canonical-json 规范化缩进。".to_string(),
+                    title: if is_zh {
+                        "步骤 2：执行路径检视 / 排序".to_string()
+                    } else {
+                        "Step 2: Inspect paths / sort keys".to_string()
+                    },
+                    description: if is_zh {
+                        "运行 inspect-kv 展开嵌套字段，或使用 canonical-json 规范化缩进。".to_string()
+                    } else {
+                        "Run inspect-kv to flatten nested fields or canonical-json to normalize indentation.".to_string()
+                    },
                     sample_lang: "json".to_string(),
                     sample_content: "{\"z_env\":\"prod\",\"a_service\":{\"port\":8443,\"tls\":true}}".to_string(),
                     slot: PluginSlot::Transform,
@@ -1045,8 +1123,16 @@ fn builtin_plugin_metadata(
                 },
                 PluginScenarioStep {
                     step_index: 2,
-                    title: "步骤 3：确认并应用输出".to_string(),
-                    description: "点击“应用替换”回写规范化结果，或点击 KV 条目复制字段值。".to_string(),
+                    title: if is_zh {
+                        "步骤 3：确认并应用输出".to_string()
+                    } else {
+                        "Step 3: Review and apply output".to_string()
+                    },
+                    description: if is_zh {
+                        "点击“应用替换”回写规范化结果，或点击 KV 条目复制字段值。".to_string()
+                    } else {
+                        "Click Apply Replacement to update the block or click any KV entry to copy.".to_string()
+                    },
                     sample_lang: "json".to_string(),
                     sample_content: "{\"z_env\":\"prod\",\"a_service\":{\"port\":8443,\"tls\":true}}".to_string(),
                     slot: PluginSlot::Command,
@@ -1055,13 +1141,305 @@ fn builtin_plugin_metadata(
             ],
             vec![PluginOptionSpec {
                 key: "indent".to_string(),
-                label: "缩进空格数".to_string(),
-                description: Some("0 表示紧凑单行，默认 2".to_string()),
+                label: if is_zh {
+                    "缩进空格数".to_string()
+                } else {
+                    "Indent Spaces".to_string()
+                },
+                description: Some(if is_zh {
+                    "0 表示紧凑单行，默认 2".to_string()
+                } else {
+                    "0 for compact single-line output, default 2".to_string()
+                }),
                 kind: PluginOptionKind::Number,
                 required: false,
                 default_value: Some(serde_json::json!(2)),
             }],
         ),
+        "piclist" => {
+            let sample_md = if is_zh {
+                concat!(
+                    "# WebGPU 渲染管线剪藏笔记\n\n",
+                    "剪藏自技术博客的架构示意图（待转存至 PicList 图床）：\n\n",
+                    "![帧图架构示意](https://images.unsplash.com/photo-1518770660439-4636190af475?auto=format&fit=crop&w=900&q=80 \"FrameGraph\")\n\n",
+                    "富文本复制进来的 HTML 图片标签也会自动转换为标准 Markdown 语法：\n\n",
+                    "<img src=\"https://images.unsplash.com/photo-1558494949-ef010cbdcc31?auto=format&fit=crop&w=900&q=80\" alt=\"机房拓扑快照\" width=\"640\" />\n\n",
+                    "```markdown\n",
+                    "![代码块中的示例链接绝不会被误改](https://example.com/do-not-touch.png)\n",
+                    "```"
+                )
+            } else {
+                concat!(
+                    "# WebGPU Render Pipeline Clip Note\n\n",
+                    "Architecture diagram clipped from a technical post (ready for PicList upload):\n\n",
+                    "![FrameGraph Diagram](https://images.unsplash.com/photo-1518770660439-4636190af475?auto=format&fit=crop&w=900&q=80 \"FrameGraph\")\n\n",
+                    "Rich-text HTML image tags are also normalized to standard Markdown syntax:\n\n",
+                    "<img src=\"https://images.unsplash.com/photo-1558494949-ef010cbdcc31?auto=format&fit=crop&w=900&q=80\" alt=\"Rack Topology Snapshot\" width=\"640\" />\n\n",
+                    "```markdown\n",
+                    "![Links inside fenced code blocks are never modified](https://example.com/do-not-touch.png)\n",
+                    "```"
+                )
+            };
+            (
+                vec![
+                    PluginActionSpec {
+                        slot: PluginSlot::Inspector,
+                        action_id: "inspect-images".to_string(),
+                        title: if is_zh {
+                            "盘点文章图片外链与转存状态".to_string()
+                        } else {
+                            "Inspect Markdown Article Image Links".to_string()
+                        },
+                        languages: vec!["markdown".into(), "md".into()],
+                    },
+                    PluginActionSpec {
+                        slot: PluginSlot::Command,
+                        action_id: "check-health".to_string(),
+                        title: if is_zh {
+                            "检测 PicList 服务心跳与图床配置".to_string()
+                        } else {
+                            "Check PicList Server Heartbeat & Config".to_string()
+                        },
+                        languages: vec![],
+                    },
+                    PluginActionSpec {
+                        slot: PluginSlot::Transform,
+                        action_id: "localize-images".to_string(),
+                        title: if is_zh {
+                            "下载并上传文章外链图片至 PicList".to_string()
+                        } else {
+                            "Download & Upload External Images to PicList".to_string()
+                        },
+                        languages: vec!["markdown".into(), "md".into()],
+                    },
+                    PluginActionSpec {
+                        slot: PluginSlot::Command,
+                        action_id: "localize-images".to_string(),
+                        title: if is_zh {
+                            "下载并上传文章外链图片至 PicList（命令）".to_string()
+                        } else {
+                            "Localize External Images to PicList (Command)".to_string()
+                        },
+                        languages: vec!["markdown".into(), "md".into()],
+                    },
+                ],
+                vec![
+                    PluginScenarioStep {
+                        step_index: 0,
+                        title: if is_zh {
+                            "步骤 1：盘点剪藏文章外链与 HTML 图片".to_string()
+                        } else {
+                            "Step 1: Inspect external Markdown & HTML images".to_string()
+                        },
+                        description: if is_zh {
+                            "载入含外链 Markdown 图片、HTML <img> 与围栏代码块的剪藏样本，自动忽略代码块并列出待转存条目。".to_string()
+                        } else {
+                            "Load a sample note with Markdown images, HTML <img> tags, and fenced code blocks while safely ignoring code fences.".to_string()
+                        },
+                        sample_lang: "markdown".to_string(),
+                        sample_content: sample_md.to_string(),
+                        slot: PluginSlot::Inspector,
+                        action_id: "inspect-images".to_string(),
+                    },
+                    PluginScenarioStep {
+                        step_index: 1,
+                        title: if is_zh {
+                            "步骤 2：检测局域网 PicList 服务心跳".to_string()
+                        } else {
+                            "Step 2: Check PicList server heartbeat".to_string()
+                        },
+                        description: if is_zh {
+                            "探测 http://192.168.31.254:36677/heartbeat 连通性与当前激活图床配置，也可直接在 Markdown 块按 Cmd/Ctrl+V 粘贴截图直传。".to_string()
+                        } else {
+                            "Probe http://192.168.31.254:36677/heartbeat connectivity and active image host profile, or paste screenshots via Cmd/Ctrl+V in Markdown blocks.".to_string()
+                        },
+                        sample_lang: "markdown".to_string(),
+                        sample_content: sample_md.to_string(),
+                        slot: PluginSlot::Command,
+                        action_id: "check-health".to_string(),
+                    },
+                    PluginScenarioStep {
+                        step_index: 2,
+                        title: if is_zh {
+                            "步骤 3：一键下载外链并转存至 PicList".to_string()
+                        } else {
+                            "Step 3: Localize external images to PicList".to_string()
+                        },
+                        description: if is_zh {
+                            "执行防盗链下载、位图魔数校验（禁 SVG）、SHA-256 去重上传与链接替换，并在预览中通过白名单代理安全内联展示（本地零备份）。".to_string()
+                        } else {
+                            "Download images, verify raster magic bytes (SVG blocked), upload to PicList with SHA-256 dedup, and preview via allowlisted proxy (zero local backups).".to_string()
+                        },
+                        sample_lang: "markdown".to_string(),
+                        sample_content: sample_md.to_string(),
+                        slot: PluginSlot::Transform,
+                        action_id: "localize-images".to_string(),
+                    },
+                ],
+                vec![
+                    PluginOptionSpec {
+                        key: "endpoint".to_string(),
+                        label: if is_zh {
+                            "PicList 上传接口地址".to_string()
+                        } else {
+                            "PicList Upload Endpoint".to_string()
+                        },
+                        description: Some(if is_zh {
+                            "默认 http://192.168.31.254:36677/upload".to_string()
+                        } else {
+                            "Default http://192.168.31.254:36677/upload".to_string()
+                        }),
+                        kind: PluginOptionKind::String,
+                        required: false,
+                        default_value: Some(serde_json::json!("http://192.168.31.254:36677/upload")),
+                    },
+                    PluginOptionSpec {
+                        key: "server_key".to_string(),
+                        label: if is_zh {
+                            "PicList 鉴权密钥".to_string()
+                        } else {
+                            "PicList Server Key".to_string()
+                        },
+                        description: Some(if is_zh {
+                            "可选 ?key=... 鉴权密钥，仅存于系统凭据保险库".to_string()
+                        } else {
+                            "Optional ?key=... auth token stored in OS credential vault".to_string()
+                        }),
+                        kind: PluginOptionKind::Secret,
+                        required: false,
+                        default_value: None,
+                    },
+                    PluginOptionSpec {
+                        key: "picbed".to_string(),
+                        label: if is_zh {
+                            "指定图床类型（picbed）".to_string()
+                        } else {
+                            "Target PicBed Type".to_string()
+                        },
+                        description: Some(if is_zh {
+                            "可选图床类型覆盖（如 s3、alist、github、smms、qiniu、webdav）".to_string()
+                        } else {
+                            "Optional picbed override (e.g. s3, alist, github, smms, qiniu, webdav)".to_string()
+                        }),
+                        kind: PluginOptionKind::String,
+                        required: false,
+                        default_value: Some(serde_json::json!("")),
+                    },
+                    PluginOptionSpec {
+                        key: "config_name".to_string(),
+                        label: if is_zh {
+                            "图床配置方案名（configName）".to_string()
+                        } else {
+                            "PicBed Config Profile".to_string()
+                        },
+                        description: Some(if is_zh {
+                            "可选 PicList 多配置方案名".to_string()
+                        } else {
+                            "Optional PicList config profile name".to_string()
+                        }),
+                        kind: PluginOptionKind::String,
+                        required: false,
+                        default_value: Some(serde_json::json!("")),
+                    },
+                    PluginOptionSpec {
+                        key: "auto_upload_paste".to_string(),
+                        label: if is_zh {
+                            "粘贴截图自动上传".to_string()
+                        } else {
+                            "Auto-Upload Pasted & Dropped Images".to_string()
+                        },
+                        description: Some(if is_zh {
+                            "在未加密 Markdown 块按 Cmd/Ctrl+V 粘贴系统剪贴板位图时直传 PicList（本地零备份）".to_string()
+                        } else {
+                            "Automatically upload pasted/dropped raster images in unlocked Markdown blocks without local backups".to_string()
+                        }),
+                        kind: PluginOptionKind::Boolean,
+                        required: false,
+                        default_value: Some(serde_json::json!(true)),
+                    },
+                    PluginOptionSpec {
+                        key: "trusted_image_hosts".to_string(),
+                        label: if is_zh {
+                            "可信图片内联展示域名白名单".to_string()
+                        } else {
+                            "Trusted Image Hosts".to_string()
+                        },
+                        description: Some(if is_zh {
+                            "逗号分隔的图床 CDN 域名或 host:port（支持 *.example.com）".to_string()
+                        } else {
+                            "Comma-separated CDN domains or host:port entries (supports *.example.com)".to_string()
+                        }),
+                        kind: PluginOptionKind::String,
+                        required: false,
+                        default_value: Some(serde_json::json!("")),
+                    },
+                    PluginOptionSpec {
+                        key: "skip_domains".to_string(),
+                        label: if is_zh {
+                            "转存跳过域名列表".to_string()
+                        } else {
+                            "Skip Domains During Localization".to_string()
+                        },
+                        description: Some(if is_zh {
+                            "文章图片批量转存时跳过的外部域名（逗号分隔）".to_string()
+                        } else {
+                            "Comma-separated external domains skipped during localization".to_string()
+                        }),
+                        kind: PluginOptionKind::String,
+                        required: false,
+                        default_value: Some(serde_json::json!("")),
+                    },
+                    PluginOptionSpec {
+                        key: "download_timeout_sec".to_string(),
+                        label: if is_zh {
+                            "单图下载/上传超时（秒）".to_string()
+                        } else {
+                            "HTTP Timeout (Seconds)".to_string()
+                        },
+                        description: Some(if is_zh {
+                            "单张图片下载与上传超时秒数（2..=25，默认 15）".to_string()
+                        } else {
+                            "Per-image download and upload timeout in seconds (2..=25, default 15)".to_string()
+                        }),
+                        kind: PluginOptionKind::Number,
+                        required: false,
+                        default_value: Some(serde_json::json!(15)),
+                    },
+                    PluginOptionSpec {
+                        key: "max_images_per_run".to_string(),
+                        label: if is_zh {
+                            "单次批量转存上限".to_string()
+                        } else {
+                            "Max Images Per Localization Run".to_string()
+                        },
+                        description: Some(if is_zh {
+                            "单次批量转存最大去重外链图片数（1..=50，默认 20）".to_string()
+                        } else {
+                            "Maximum unique external images localized per run (1..=50, default 20)".to_string()
+                        }),
+                        kind: PluginOptionKind::Number,
+                        required: false,
+                        default_value: Some(serde_json::json!(20)),
+                    },
+                    PluginOptionSpec {
+                        key: "allow_private_download".to_string(),
+                        label: if is_zh {
+                            "允许从内网地址下载文章原图".to_string()
+                        } else {
+                            "Allow Private Network Image Downloads".to_string()
+                        },
+                        description: Some(if is_zh {
+                            "默认关闭以防御 SSRF；仅在转存内网图片源时开启".to_string()
+                        } else {
+                            "Disabled by default for SSRF protection; enable only for private image sources".to_string()
+                        }),
+                        kind: PluginOptionKind::Boolean,
+                        required: false,
+                        default_value: Some(serde_json::json!(false)),
+                    },
+                ],
+            )
+        }
         _ => (Vec::new(), Vec::new(), Vec::new()),
     }
 }
@@ -1373,23 +1751,53 @@ pub fn render_plugin_manager_panel(
 /// Build an imperative `AlertDialog` for two-phase Trash shred confirmation (`confirm_nonce` bound).
 pub fn build_trash_confirm_alert_dialog(
     confirm: PendingTrashConfirmation,
+    locale: crate::prefs::Locale,
     actions: TrashPanelActions,
     cx: &mut App,
 ) -> AlertDialog {
+    let s = t(locale);
+    let is_zh = locale == crate::prefs::Locale::ZhCn;
     let commit_cb = actions.on_commit_pending.clone();
     let cancel_cb = actions.on_cancel_pending.clone();
     let action_title = match confirm.action.as_str() {
-        "expedite_shred" => "确认立即碎纸".to_string(),
-        "confirm_pending" => "确认待碎纸密钥".to_string(),
-        "purge_history" => "确认清理历史密钥".to_string(),
+        "expedite_shred" => {
+            if is_zh {
+                "确认立即碎纸".to_string()
+            } else {
+                s.shred_title_expedite.to_string()
+            }
+        }
+        "confirm_pending" => {
+            if is_zh {
+                "确认待碎纸密钥".to_string()
+            } else {
+                s.shred_title_pending.to_string()
+            }
+        }
+        "purge_history" => {
+            if is_zh {
+                "确认清理历史密钥".to_string()
+            } else {
+                s.shred_title_purge.to_string()
+            }
+        }
         other => other.to_string(),
     };
-    let description = format!(
-        "操作类型：{} · 影响密钥 {} 个 · 目标块 {} 个。\n7 天宽限期外或显式确认后将执行加密碎纸，此操作不可撤销（已绑定当前会话一次性 nonce）。",
-        confirm.action,
-        confirm.key_count,
-        confirm.target_block_ids.len()
-    );
+    let description = if is_zh {
+        format!(
+            "操作类型：{} · 影响密钥 {} 个 · 目标块 {} 个。\n7 天宽限期外或显式确认后将执行加密碎纸，此操作不可撤销（已绑定当前会话一次性 nonce）。",
+            confirm.action,
+            confirm.key_count,
+            confirm.target_block_ids.len()
+        )
+    } else {
+        format!(
+            "Action: {} · {} key(s) · {} block(s).\nOnce executed, encrypted keys are permanently erased and ciphertext cannot be recovered (bound to a single-use session confirmation).",
+            confirm.action,
+            confirm.key_count,
+            confirm.target_block_ids.len()
+        )
+    };
     let confirm_payload = confirm;
 
     AlertDialog::new(cx)
@@ -1397,9 +1805,9 @@ pub fn build_trash_confirm_alert_dialog(
         .centered()
         .title(action_title)
         .description(description)
-        .ok_text("确认执行碎纸")
+        .ok_text(s.shred_confirm_btn)
         .ok_variant(ButtonVariant::Danger)
-        .cancel_text("取消")
+        .cancel_text(s.common_cancel)
         .on_ok(move |_, window, cx| {
             if let Some(ref cb) = commit_cb {
                 cb(confirm_payload.clone(), window, cx);
@@ -1417,30 +1825,44 @@ pub fn build_trash_confirm_alert_dialog(
 /// Build an imperative `AlertDialog` for two-phase Device / Space action confirmation.
 pub fn build_device_confirm_alert_dialog(
     confirm: PendingDeviceConfirmation,
+    locale: crate::prefs::Locale,
     actions: DevicesPanelActions,
     cx: &mut App,
 ) -> AlertDialog {
+    let s = t(locale);
+    let is_zh = locale == crate::prefs::Locale::ZhCn;
     let commit_cb = actions.on_commit_pending.clone();
     let cancel_cb = actions.on_cancel_pending.clone();
     let is_destructive = confirm.action.contains("revoke") || confirm.action.contains("recover");
-    let description = format!(
-        "即将执行设备/空间操作：{}\n摘要：{}\n确认后将提交当前会话一次性 confirm_nonce。",
-        confirm.action, confirm.summary
-    );
+    let description = if is_zh {
+        format!(
+            "即将执行设备/空间操作：{}\n摘要：{}\n确认后将提交当前会话一次性 confirm_nonce。",
+            confirm.action, confirm.summary
+        )
+    } else {
+        format!(
+            "Device / space action: {}\nSummary: {}\nConfirming submits the single-use confirmation token for this session.",
+            confirm.action, confirm.summary
+        )
+    };
     let confirm_payload = confirm;
 
     AlertDialog::new(cx)
         .confirm()
         .centered()
-        .title("确认设备与空间操作")
+        .title(if is_zh {
+            "确认设备与空间操作"
+        } else {
+            "Confirm Device & Space Action"
+        })
         .description(description)
-        .ok_text("确认提交")
+        .ok_text(s.devices_confirm_submit)
         .ok_variant(if is_destructive {
             ButtonVariant::Danger
         } else {
             ButtonVariant::Primary
         })
-        .cancel_text("取消")
+        .cancel_text(s.common_cancel)
         .on_ok(move |_, window, cx| {
             if let Some(ref cb) = commit_cb {
                 cb(confirm_payload.clone(), window, cx);
@@ -1513,7 +1935,7 @@ impl RenderOnce for ClipboardPanelElement {
                 Button::new(("clip-refresh", id_seed))
                     .ghost()
                     .xsmall()
-                    .label("刷新")
+                    .label(s.common_refresh)
                     .on_click(move |_, window, cx| refresh_cb(window, cx)),
             );
         }
@@ -1522,7 +1944,7 @@ impl RenderOnce for ClipboardPanelElement {
                 Button::new(("clip-close", id_seed))
                     .ghost()
                     .xsmall()
-                    .label("关闭")
+                    .label(s.common_close)
                     .on_click(move |_, window, cx| close_cb(window, cx)),
             );
         }
@@ -1543,7 +1965,7 @@ impl RenderOnce for ClipboardPanelElement {
                             .text_sm()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(pal.text)
-                            .child("剪贴板抽屉"),
+                            .child(s.clip_drawer_title),
                     )
                     .child(
                         div()
@@ -1554,7 +1976,7 @@ impl RenderOnce for ClipboardPanelElement {
                             .text_xs()
                             .text_color(pal.text_muted)
                             .font_features(tnum_features())
-                            .child(format!("{} 项", state.total_count)),
+                            .child(format_count(s.clip_count_chip, state.total_count)),
                     ),
             )
             .child(header_actions);
@@ -1581,7 +2003,7 @@ impl RenderOnce for ClipboardPanelElement {
                 Switch::new(("clip-watch-en", id_seed))
                     .small()
                     .checked(watch_enabled)
-                    .label("自动捕获")
+                    .label(s.clip_watch_auto_label)
                     .on_change(move |checked, window, cx| {
                         if let Some(ref cb) = on_watch_en {
                             cb(*checked, window, cx);
@@ -1593,7 +2015,7 @@ impl RenderOnce for ClipboardPanelElement {
                     .small()
                     .checked(watch_paused)
                     .disabled(!watch_enabled)
-                    .label("暂停")
+                    .label(s.clip_watch_pause_label)
                     .on_change(move |checked, window, cx| {
                         if let Some(ref cb) = on_watch_pause {
                             cb(*checked, window, cx);
@@ -1607,17 +2029,14 @@ impl RenderOnce for ClipboardPanelElement {
                         div()
                             .text_xs()
                             .text_color(pal.text_muted)
-                            .child(if is_zh {
-                                format!(
-                                    "自动写入：{}",
-                                    match state.watch.auto_apply_mirror.as_str() {
-                                        "silent" | "on" | "true" => "静默",
-                                        "off" | "false" => "关闭",
-                                        _ => "已开启",
-                                    }
-                                )
-                            } else {
-                                format!("Auto-write: {}", state.watch.auto_apply_mirror)
+                            .child({
+                                let mode_label = match state.watch.auto_apply_mirror.as_str() {
+                                    "silent" | "on" | "true" => s.clip_watch_mode_silent,
+                                    "off" | "false" => s.clip_watch_mode_off,
+                                    "inbox-only" | "inbox" => s.clip_watch_mode_inbox,
+                                    _ => s.clip_watch_mode_on,
+                                };
+                                format_placeholders(s.clip_watch_auto_write, &[("mode", mode_label)])
                             }),
                     )
                 },
@@ -1626,11 +2045,11 @@ impl RenderOnce for ClipboardPanelElement {
 
         // Search & filter bar
         let mut filter_row = div().w_full().flex().items_center().gap_1p5();
-        let filters: [(&str, Option<&str>); 3] = if is_zh {
-            [("全部", None), ("文本", Some("text")), ("图片", Some("image"))]
-        } else {
-            [("All", None), ("Text", Some("text")), ("Image", Some("image"))]
-        };
+        let filters: [(&str, Option<&str>); 3] = [
+            (s.clip_filter_all, None),
+            (s.clip_filter_text, Some("text")),
+            (s.clip_filter_image, Some("image")),
+        ];
         for (label, kind_opt) in filters
         {
             let active = state.filter_kind.as_deref() == kind_opt;
@@ -1654,7 +2073,7 @@ impl RenderOnce for ClipboardPanelElement {
                 Input::new(search_input)
                     .small()
                     .cleanable(true)
-                    .prefix(div().text_xs().text_color(pal.text_muted).child("搜索")),
+                    .prefix(div().text_xs().text_color(pal.text_muted).child(s.clip_search_prefix)),
             );
         } else if !state.search_query.is_empty() {
             search_bar = search_bar.child(
@@ -1665,7 +2084,10 @@ impl RenderOnce for ClipboardPanelElement {
                     .bg(pal.bg_inset)
                     .text_xs()
                     .text_color(pal.text_muted)
-                    .child(format!("过滤词：{}", state.search_query)),
+                    .child(format_placeholders(
+                        s.clip_filter_query_label,
+                        &[("query", state.search_query.as_str())],
+                    )),
             );
         }
         search_bar = search_bar.child(filter_row);
@@ -1691,10 +2113,9 @@ impl RenderOnce for ClipboardPanelElement {
             list_body = list_body.child(
                 Empty::new().header(
                     EmptyHeader::new()
-                        .title(EmptyTitle::new().child("暂无剪贴板记录"))
+                        .title(EmptyTitle::new().child(s.clip_empty_title))
                         .description(
-                            EmptyDescription::new()
-                                .child("开启自动捕获或复制文本/位图后将在此安全同步展示。"),
+                            EmptyDescription::new().child(s.clip_empty_desc),
                         ),
                 ),
             );
@@ -1704,7 +2125,11 @@ impl RenderOnce for ClipboardPanelElement {
                 let preview = item
                     .text_preview
                     .as_deref()
-                    .unwrap_or(if item.kind == "image" { "[位图]" } else { "" })
+                    .unwrap_or(if item.kind == "image" {
+                        s.clip_bitmap_fallback
+                    } else {
+                        ""
+                    })
                     .to_string();
                 let size_text = item
                     .blob_bytes
@@ -1855,7 +2280,7 @@ impl RenderOnce for ClipboardPanelElement {
                                 )))
                                 .ghost()
                                 .xsmall()
-                                .label("应用复制")
+                                .label(s.clip_lightbox_copy)
                                 .on_click(move |_, window, cx| {
                                     if let Some(ref cb) = apply_cb {
                                         cb(id_copy.clone(), window, cx);
@@ -1872,7 +2297,7 @@ impl RenderOnce for ClipboardPanelElement {
                                 )))
                                 .secondary()
                                 .xsmall()
-                                .label("转为笔记块")
+                                .label(s.clip_promote)
                                 .on_click(move |_, window, cx| {
                                     if let Some(ref cb) = promote_cb {
                                         cb(id_promote.clone(), window, cx);
@@ -1885,7 +2310,7 @@ impl RenderOnce for ClipboardPanelElement {
                                 )))
                                 .ghost()
                                 .xsmall()
-                                .label("删除")
+                                .label(s.clip_delete)
                                 .on_click(move |_, window, cx| {
                                     if let Some(ref cb) = delete_cb {
                                         cb(id_delete.clone(), window, cx);
@@ -1903,7 +2328,7 @@ impl RenderOnce for ClipboardPanelElement {
                     Button::new(("clip-load-more", id_seed))
                         .secondary()
                         .small()
-                        .label("加载更多")
+                        .label(s.clip_load_more)
                         .on_click(move |_, window, cx| {
                             if let Some(ref cb) = load_more {
                                 cb(cursor.clone(), window, cx);
@@ -2112,6 +2537,7 @@ fn render_clip_cleanup_panel(
 }
 
 fn render_clip_quota_bar(state: &ClipboardDrawerState, pal: &PanelPalette) -> AnyElement {
+    let s = t(state.locale);
     let mut bar = div()
         .w_full()
         .flex()
@@ -2131,14 +2557,16 @@ fn render_clip_quota_bar(state: &ClipboardDrawerState, pal: &PanelPalette) -> An
                 .items_center()
                 .justify_between()
                 .text_color(pal.text_muted)
-                .child(format!(
-                    "本地缓存：{} ({} 文件)",
-                    format_bytes(state.local_blob_bytes),
-                    state.local_blob_files
+                .child(format_placeholders(
+                    s.clip_local_cache_summary,
+                    &[
+                        ("bytes", &format_bytes(state.local_blob_bytes)),
+                        ("files", &state.local_blob_files.to_string()),
+                    ],
                 ))
                 .when_else(
                     state.uncached_blob_items > 0,
-                    |d| d.child(format!("未拉取 {}", state.uncached_blob_items)),
+                    |d| d.child(format_count(s.clip_uncached_count, state.uncached_blob_items)),
                     |d| d,
                 ),
         );
@@ -2165,12 +2593,14 @@ fn render_clip_quota_bar(state: &ClipboardDrawerState, pal: &PanelPalette) -> An
                     .items_center()
                     .justify_between()
                     .text_color(if ratio >= 0.8 { fill_color } else { pal.text_secondary })
-                    .child(format!(
-                        "云端配额：{} / {} ({} / {} 条)",
-                        format_bytes(q.used_bytes),
-                        format_bytes(q.limit_bytes),
-                        q.item_count,
-                        q.item_limit
+                    .child(format_placeholders(
+                        s.clip_cloud_quota_summary,
+                        &[
+                            ("used", &format_bytes(q.used_bytes)),
+                            ("limit", &format_bytes(q.limit_bytes)),
+                            ("items", &q.item_count.to_string()),
+                            ("max", &q.item_limit.to_string()),
+                        ],
                     )),
             )
             .child(
@@ -2188,7 +2618,6 @@ fn render_clip_quota_bar(state: &ClipboardDrawerState, pal: &PanelPalette) -> An
                     ),
             );
         if ratio >= 0.8 {
-            let s = t(state.locale);
             bar = bar.child(
                 div()
                     .text_xs()
@@ -2203,18 +2632,13 @@ fn render_clip_quota_bar(state: &ClipboardDrawerState, pal: &PanelPalette) -> An
     }
 
     if state.rejected_svg_count > 0 {
-        let is_zh = state.locale == crate::prefs::Locale::ZhCn;
         bar = bar.child(
             div()
                 .text_color(pal.amber)
-                .child(if is_zh {
-                    format!("已拦截 {} 个不安全矢量图剪贴项", state.rejected_svg_count)
-                } else {
-                    format!(
-                        "Blocked {} unsafe SVG clipboard item(s)",
-                        state.rejected_svg_count
-                    )
-                }),
+                .child(format_count(
+                    s.clip_blocked_svg_notice,
+                    state.rejected_svg_count as usize,
+                )),
         );
     }
 
@@ -2234,6 +2658,8 @@ impl RenderOnce for HistoryPanelElement {
         let id_seed = self.id_seed;
         let state = self.state;
         let actions = self.actions;
+        let s = t(state.locale);
+        let is_zh = state.locale == crate::prefs::Locale::ZhCn;
 
         let mut header_actions = div().flex().items_center().gap_1p5();
         if let Some(refresh_cb) = actions.on_refresh.clone() {
@@ -2241,7 +2667,7 @@ impl RenderOnce for HistoryPanelElement {
                 Button::new(("hist-refresh", id_seed))
                     .ghost()
                     .xsmall()
-                    .label("刷新")
+                    .label(s.common_refresh)
                     .on_click(move |_, window, cx| refresh_cb(window, cx)),
             );
         }
@@ -2250,7 +2676,7 @@ impl RenderOnce for HistoryPanelElement {
                 Button::new(("hist-close", id_seed))
                     .ghost()
                     .xsmall()
-                    .label("关闭")
+                    .label(s.common_close)
                     .on_click(move |_, window, cx| close_cb(window, cx)),
             );
         }
@@ -2271,7 +2697,7 @@ impl RenderOnce for HistoryPanelElement {
                             .text_sm()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(pal.text)
-                            .child("块历史时间线"),
+                            .child(s.history_panel_title),
                     )
                     .child(
                         div()
@@ -2282,7 +2708,7 @@ impl RenderOnce for HistoryPanelElement {
                             .text_xs()
                             .text_color(pal.text_muted)
                             .font_features(tnum_features())
-                            .child(format!("{} 条", state.entries.len())),
+                            .child(format_count(s.history_count_chip, state.entries.len())),
                     )
                     .when_else(
                         state.is_locked_block,
@@ -2295,7 +2721,7 @@ impl RenderOnce for HistoryPanelElement {
                                     .bg(pal.amber_soft)
                                     .text_xs()
                                     .text_color(pal.amber)
-                                    .child("Tier 2"),
+                                    .child(s.history_vault_badge),
                             )
                         },
                         |d| d,
@@ -2317,7 +2743,7 @@ impl RenderOnce for HistoryPanelElement {
                     Button::new(("hist-revert", id_seed))
                         .primary()
                         .xsmall()
-                        .label("恢复到此版本")
+                        .label(s.history_revert_btn)
                         .on_click(move |_, window, cx| revert_cb(op_id.clone(), window, cx))
                 })
             });
@@ -2330,8 +2756,8 @@ impl RenderOnce for HistoryPanelElement {
                 .child(render_inline_word_diff_lines(
                     id_seed + 17,
                     diff,
-                    Some("历史版本"),
-                    Some("当前内容"),
+                    Some(s.history_diff_old_label),
+                    Some(s.history_diff_new_label),
                     cx,
                 ))
                 .when_some(revert_btn, |d, btn| {
@@ -2354,10 +2780,8 @@ impl RenderOnce for HistoryPanelElement {
             list_body = list_body.child(
                 Empty::new().header(
                     EmptyHeader::new()
-                        .title(EmptyTitle::new().child("暂无历史版本"))
-                        .description(
-                            EmptyDescription::new().child("选中任意笔记块后将展示其完整操作时间线。"),
-                        ),
+                        .title(EmptyTitle::new().child(s.history_empty))
+                        .description(EmptyDescription::new().child(s.history_empty_desc)),
                 ),
             );
         } else {
@@ -2405,16 +2829,9 @@ impl RenderOnce for HistoryPanelElement {
                                         .text_color(pal.text)
                                         .child(format!(
                                             "{} · {}",
-                                            localize_op_type(
-                                                &entry.op_type,
-                                                state.locale == crate::prefs::Locale::ZhCn
-                                            ),
+                                            localize_op_type(&entry.op_type, is_zh),
                                             if entry.actor == "human" {
-                                                if state.locale == crate::prefs::Locale::ZhCn {
-                                                    "人工编辑"
-                                                } else {
-                                                    "User"
-                                                }
+                                                s.history_actor_user
                                             } else {
                                                 entry.actor.as_str()
                                             }
@@ -2430,21 +2847,11 @@ impl RenderOnce for HistoryPanelElement {
                                             pal.text_muted
                                         })
                                         .child(if entry.shredded {
-                                            if state.locale == crate::prefs::Locale::ZhCn {
-                                                "已碎纸"
-                                            } else {
-                                                "Shredded"
-                                            }
+                                            s.history_tag_shredded
                                         } else if entry.is_locked {
-                                            if state.locale == crate::prefs::Locale::ZhCn {
-                                                "保险库"
-                                            } else {
-                                                "Vault"
-                                            }
-                                        } else if state.locale == crate::prefs::Locale::ZhCn {
-                                            "普通块"
+                                            s.history_vault_badge
                                         } else {
-                                            "Standard"
+                                            s.history_tag_standard
                                         }),
                                 ),
                         )
@@ -2457,10 +2864,7 @@ impl RenderOnce for HistoryPanelElement {
                                 .child(format!(
                                     "{} · {} ({})",
                                     format_date_time_ms(entry.created_at_ms),
-                                    format_relative_time_ms(
-                                        entry.created_at_ms,
-                                        state.locale == crate::prefs::Locale::ZhCn
-                                    ),
+                                    format_relative_time_ms(entry.created_at_ms, is_zh),
                                     short_id(&entry.device_id),
                                 )),
                         ),
@@ -2498,7 +2902,7 @@ impl RenderOnce for TrashPanelElement {
         let id_seed = self.id_seed;
         let state = self.state;
         let actions = self.actions;
-        let is_zh = state.locale == crate::prefs::Locale::ZhCn;
+        let s = t(state.locale);
 
         let mut header_actions = div().flex().items_center().gap_1p5();
         if !state.items.is_empty() {
@@ -2508,7 +2912,7 @@ impl RenderOnce for TrashPanelElement {
                     Button::new(("trash-expedite-all", id_seed))
                         .danger()
                         .xsmall()
-                        .label(if is_zh { "全部加速" } else { "Expedite all" })
+                        .label(s.trash_expedite_all)
                         .on_click(move |_, window, cx| {
                             expedite_all_cb(
                                 "expedite_shred".to_string(),
@@ -2525,7 +2929,7 @@ impl RenderOnce for TrashPanelElement {
                 Button::new(("trash-refresh", id_seed))
                     .ghost()
                     .xsmall()
-                    .label(if is_zh { "刷新" } else { "Refresh" })
+                    .label(s.common_refresh)
                     .on_click(move |_, window, cx| refresh_cb(window, cx)),
             );
         }
@@ -2534,7 +2938,7 @@ impl RenderOnce for TrashPanelElement {
                 Button::new(("trash-close", id_seed))
                     .ghost()
                     .xsmall()
-                    .label(if is_zh { "关闭" } else { "Close" })
+                    .label(s.common_close)
                     .on_click(move |_, window, cx| close_cb(window, cx)),
             );
         }
@@ -2555,7 +2959,7 @@ impl RenderOnce for TrashPanelElement {
                             .text_sm()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(pal.text)
-                            .child("回收站与碎纸"),
+                            .child(s.trash_panel_title),
                     )
                     .child(
                         div()
@@ -2566,7 +2970,7 @@ impl RenderOnce for TrashPanelElement {
                             .text_xs()
                             .text_color(pal.text_muted)
                             .font_features(tnum_features())
-                            .child(format!("{} 项", state.items.len())),
+                            .child(format_count(s.clip_count_chip, state.items.len())),
                     ),
             )
             .child(header_actions);
@@ -2600,16 +3004,13 @@ impl RenderOnce for TrashPanelElement {
                             .text_xs()
                             .text_color(pal.amber)
                             .font_features(tnum_features())
-                            .child(format!(
-                                "有 {} 个待确认碎纸密钥（7 天宽限期已到）",
-                                pending_count
-                            )),
+                            .child(format_count(s.trash_pending_alert, pending_count)),
                     )
                     .child(
                         Button::new(("trash-confirm-pending-all", id_seed))
                             .danger()
                             .xsmall()
-                            .label("确认待碎纸")
+                            .label(format_count(s.trash_confirm_pending, pending_count))
                             .on_click(move |_, window, cx| {
                                 if let Some(ref cb) = prep_cb {
                                     cb("confirm_pending".to_string(), target_ids.clone(), window, cx);
@@ -2642,9 +3043,12 @@ impl RenderOnce for TrashPanelElement {
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(pal.red)
                         .font_features(tnum_features())
-                        .child(format!(
-                            "二次确认：{}（影响 {} 个密钥，nonce 已绑定会话）",
-                            confirm.action, confirm.key_count
+                        .child(format_placeholders(
+                            s.trash_second_confirm_banner,
+                            &[
+                                ("action", confirm.action.as_str()),
+                                ("keys", &confirm.key_count.to_string()),
+                            ],
                         )),
                 )
                 .child(
@@ -2658,7 +3062,7 @@ impl RenderOnce for TrashPanelElement {
                             Button::new(("trash-commit-cancel", id_seed))
                                 .ghost()
                                 .xsmall()
-                                .label("取消")
+                                .label(s.common_cancel)
                                 .on_click(move |_, window, cx| {
                                     if let Some(ref cb) = cancel_cb {
                                         cb(window, cx);
@@ -2669,7 +3073,7 @@ impl RenderOnce for TrashPanelElement {
                             Button::new(("trash-commit-ok", id_seed))
                                 .danger()
                                 .xsmall()
-                                .label("确认执行碎纸")
+                                .label(s.shred_confirm_btn)
                                 .on_click(move |_, window, cx| {
                                     if let Some(ref cb) = commit_cb {
                                         cb(confirm_payload.clone(), window, cx);
@@ -2694,9 +3098,9 @@ impl RenderOnce for TrashPanelElement {
             list_body = list_body.child(
                 Empty::new().header(
                     EmptyHeader::new()
-                        .title(EmptyTitle::new().child("回收站为空"))
+                        .title(EmptyTitle::new().child(s.trash_empty))
                         .description(
-                            EmptyDescription::new().child("删除的块会在此保留至少 7 天宽限期。"),
+                            EmptyDescription::new().child(s.trash_empty_desc),
                         ),
                 ),
             );
@@ -2708,9 +3112,11 @@ impl RenderOnce for TrashPanelElement {
                 let id_shred = item.id.clone();
                 let is_locked = item.is_locked;
                 let preview_text = if item.is_locked {
-                    "[Tier 2 密文块 — 恢复时将自动解封并轮换 BDEK]".to_string()
+                    s.trash_locked_card_preview.to_string()
                 } else {
-                    item.preview.clone().unwrap_or_else(|| "(空块)".to_string())
+                    item.preview
+                        .clone()
+                        .unwrap_or_else(|| s.trash_empty_block_preview.to_string())
                 };
 
                 list_body = list_body.child(
@@ -2762,21 +3168,14 @@ impl RenderOnce for TrashPanelElement {
                                             pal.text_muted
                                         })
                                         .child(if item.shred_state == "pending_confirm" {
-                                            if is_zh {
-                                                "待确认碎纸".to_string()
-                                            } else {
-                                                "Pending shred".to_string()
-                                            }
+                                            s.trash_state_pending_confirm.to_string()
                                         } else if let Some(nb) = item.shred_not_before_ms {
-                                            if is_zh {
-                                                format!("最早碎纸 ≥ {}", format_date_time_ms(nb))
-                                            } else {
-                                                format!("Shred ≥ {}", format_date_time_ms(nb))
-                                            }
-                                        } else if is_zh {
-                                            "宽限期内".to_string()
+                                            format_placeholders(
+                                                s.trash_shred_earliest,
+                                                &[("time", &format_date_time_ms(nb))],
+                                            )
                                         } else {
-                                            "In grace period".to_string()
+                                            s.trash_within_grace.to_string()
                                         }),
                                 ),
                         )
@@ -2799,7 +3198,7 @@ impl RenderOnce for TrashPanelElement {
                                     )))
                                     .secondary()
                                     .xsmall()
-                                    .label("恢复")
+                                    .label(s.trash_restore)
                                     .on_click(move |_, window, cx| {
                                         if let Some(ref cb) = restore_cb {
                                             cb(id_restore.clone(), is_locked, window, cx);
@@ -2812,7 +3211,7 @@ impl RenderOnce for TrashPanelElement {
                                     )))
                                     .danger()
                                     .xsmall()
-                                    .label(if is_zh { "加速碎纸" } else { "Expedite shred" })
+                                    .label(s.trash_expedite)
                                     .on_click(move |_, window, cx| {
                                         if let Some(ref cb) = expedite_cb {
                                             cb(
@@ -2860,6 +3259,8 @@ impl RenderOnce for DevicesPanelElement {
         let id_seed = self.id_seed;
         let state = self.state;
         let actions = self.actions;
+        let s = t(state.locale);
+        let is_zh = state.locale == crate::prefs::Locale::ZhCn;
 
         let mut header_actions = div().flex().items_center().gap_1p5();
         if let Some(sync_cb) = actions.on_sync_now.clone() {
@@ -2867,7 +3268,7 @@ impl RenderOnce for DevicesPanelElement {
                 Button::new(("dev-sync", id_seed))
                     .secondary()
                     .xsmall()
-                    .label("立即同步")
+                    .label(s.devices_sync_now)
                     .on_click(move |_, window, cx| sync_cb(window, cx)),
             );
         }
@@ -2876,7 +3277,7 @@ impl RenderOnce for DevicesPanelElement {
                 Button::new(("dev-refresh", id_seed))
                     .ghost()
                     .xsmall()
-                    .label("刷新")
+                    .label(s.common_refresh)
                     .on_click(move |_, window, cx| refresh_cb(window, cx)),
             );
         }
@@ -2885,7 +3286,7 @@ impl RenderOnce for DevicesPanelElement {
                 Button::new(("dev-close", id_seed))
                     .ghost()
                     .xsmall()
-                    .label("关闭")
+                    .label(s.common_close)
                     .on_click(move |_, window, cx| close_cb(window, cx)),
             );
         }
@@ -2901,7 +3302,7 @@ impl RenderOnce for DevicesPanelElement {
                     .text_sm()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(pal.text)
-                    .child("设备与空间管理"),
+                    .child(s.devices_panel_title),
             )
             .child(header_actions);
 
@@ -2925,7 +3326,10 @@ impl RenderOnce for DevicesPanelElement {
                         .text_xs()
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(pal.amber)
-                        .child(format!("待确认设备操作：{}", confirm.action)),
+                        .child(format_placeholders(
+                            s.devices_pending_confirm,
+                            &[("action", confirm.action.as_str())],
+                        )),
                 )
                 .child(
                     div()
@@ -2945,7 +3349,7 @@ impl RenderOnce for DevicesPanelElement {
                             Button::new(("dev-confirm-cancel", id_seed))
                                 .ghost()
                                 .xsmall()
-                                .label("取消")
+                                .label(s.common_cancel)
                                 .on_click(move |_, window, cx| {
                                     if let Some(ref cb) = cancel_cb {
                                         cb(window, cx);
@@ -2956,7 +3360,7 @@ impl RenderOnce for DevicesPanelElement {
                             Button::new(("dev-confirm-ok", id_seed))
                                 .primary()
                                 .xsmall()
-                                .label("确认执行")
+                                .label(s.devices_confirm_submit)
                                 .on_click(move |_, window, cx| {
                                     if let Some(ref cb) = commit_cb {
                                         cb(confirm_payload.clone(), window, cx);
@@ -2966,7 +3370,6 @@ impl RenderOnce for DevicesPanelElement {
                 )
         });
 
-        let is_zh = state.locale == crate::prefs::Locale::ZhCn;
         let mut pinned_top = div().w_full().flex().flex_col().gap_2();
         let mut body = div()
             .id(("dev-scroll", id_seed))
@@ -2983,25 +3386,17 @@ impl RenderOnce for DevicesPanelElement {
             body = body.child(
                 Empty::new().header(
                     EmptyHeader::new()
-                        .title(EmptyTitle::new().child(if is_zh {
-                            "正在获取设备与同步状态..."
-                        } else {
-                            "Loading devices and sync status..."
-                        }))
-                        .description(EmptyDescription::new().child(if is_zh {
-                            "正在连接本地守护进程拉取空间配额与在线设备。"
-                        } else {
-                            "Fetching space quota and connected devices from local daemon."
-                        })),
+                        .title(EmptyTitle::new().child(s.devices_loading))
+                        .description(EmptyDescription::new().child(s.devices_loading_desc)),
                 ),
             );
         } else if state.unclaimed_fresh {
             // 3-tab onboarding switcher
             let mut tabs_row = div().w_full().flex().items_center().gap_1();
             for (tab, label) in [
-                (SpaceOnboardTab::Create, "创建空间"),
-                (SpaceOnboardTab::Claim, "配对认领"),
-                (SpaceOnboardTab::Recover, "24 词恢复"),
+                (SpaceOnboardTab::Create, s.onboard_tab_create),
+                (SpaceOnboardTab::Claim, s.onboard_tab_join),
+                (SpaceOnboardTab::Recover, s.onboard_tab_recover),
             ] {
                 let active = state.active_onboard_tab == tab;
                 let cb = actions.on_select_onboard_tab.clone();
@@ -3037,7 +3432,7 @@ impl RenderOnce for DevicesPanelElement {
                             div()
                                 .text_xs()
                                 .text_color(pal.text_secondary)
-                                .child("使用邀请码创建全新加密空间，并生成 24 词恢复包。"),
+                                .child(s.devices_create_space_hint),
                         )
                         .when_some(invite_ent.as_ref(), |d, inp| {
                             d.child(Input::new(inp).small().cleanable(true))
@@ -3049,7 +3444,7 @@ impl RenderOnce for DevicesPanelElement {
                             Button::new(("dev-onboard-create", id_seed))
                                 .primary()
                                 .small()
-                                .label("创建新空间")
+                                .label(s.onboard_tab_create)
                                 .on_click(move |_, window, cx| {
                                     let invite = invite_ent
                                         .as_ref()
@@ -3082,7 +3477,7 @@ impl RenderOnce for DevicesPanelElement {
                             div()
                                 .text_xs()
                                 .text_color(pal.text_secondary)
-                                .child("输入既有设备生成的一次性配对码，安全加入已有空间。"),
+                                .child(s.devices_join_space_hint),
                         )
                         .when_some(pair_ent.as_ref(), |d, inp| {
                             d.child(Input::new(inp).small().cleanable(true))
@@ -3091,7 +3486,7 @@ impl RenderOnce for DevicesPanelElement {
                             Button::new(("dev-onboard-claim", id_seed))
                                 .primary()
                                 .small()
-                                .label("配对认领加入")
+                                .label(s.devices_join_btn)
                                 .on_click(move |_, window, cx| {
                                     let code = pair_ent
                                         .as_ref()
@@ -3124,7 +3519,7 @@ impl RenderOnce for DevicesPanelElement {
                             div()
                                 .text_xs()
                                 .text_color(pal.text_secondary)
-                                .child("输入空间定位符与 24 词恢复口令离线恢复空间主密钥。"),
+                                .child(s.devices_recover_hint),
                         )
                         .when_some(loc_ent.as_ref(), |d, inp| {
                             d.child(Input::new(inp).small().cleanable(true))
@@ -3135,7 +3530,7 @@ impl RenderOnce for DevicesPanelElement {
                         .child(
                             Checkbox::new(("dev-recover-revoke", id_seed))
                                 .checked(revoke_existing)
-                                .label("恢复后吊销旧设备")
+                                .label(s.devices_recover_revoke_label)
                                 .on_click(move |checked, window, cx| {
                                     if let Some(ref cb) = toggle_revoke_cb {
                                         cb(*checked, window, cx);
@@ -3146,7 +3541,7 @@ impl RenderOnce for DevicesPanelElement {
                             Button::new(("dev-onboard-recover", id_seed))
                                 .primary()
                                 .small()
-                                .label("恢复空间")
+                                .label(s.devices_recover_btn)
                                 .on_click(move |_, window, cx| {
                                     let loc = loc_ent
                                         .as_ref()
@@ -3289,13 +3684,13 @@ impl RenderOnce for DevicesPanelElement {
                                     .text_xs()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(pal.amber)
-                                    .child("一次性凭据（关闭或切换后立即清零）"),
+                                    .child(s.devices_ephemeral_notice),
                             )
                             .child(
                                 Button::new(("dev-wipe-sec", id_seed))
                                     .ghost()
                                     .xsmall()
-                                    .label("立即擦除")
+                                    .label(s.devices_wipe_now)
                                     .on_click(move |_, window, cx| {
                                         if let Some(ref cb) = clear_cb {
                                             cb(window, cx);
@@ -3347,7 +3742,7 @@ impl RenderOnce for DevicesPanelElement {
                                 Button::new(("dev-copy-pair", id_seed))
                                     .ghost()
                                     .xsmall()
-                                    .label("复制")
+                                    .label(s.common_copy)
                                     .on_click(move |_, _, cx| {
                                         cx.write_to_clipboard(ClipboardItem::new_string(
                                             copy_code.clone(),
@@ -3379,7 +3774,7 @@ impl RenderOnce for DevicesPanelElement {
                                     Button::new(("dev-copy-words", id_seed))
                                         .ghost()
                                         .xsmall()
-                                        .label("复制 24 词")
+                                        .label(s.devices_copy_recovery_words)
                                         .on_click(move |_, _, cx| {
                                             cx.write_to_clipboard(ClipboardItem::new_string(
                                                 copy_words.clone(),
@@ -3401,16 +3796,8 @@ impl RenderOnce for DevicesPanelElement {
                 body = body.child(
                     Empty::new().header(
                         EmptyHeader::new()
-                            .title(EmptyTitle::new().child(if is_zh {
-                                "暂无已同步设备列表"
-                            } else {
-                                "No synced devices yet"
-                            }))
-                            .description(EmptyDescription::new().child(if is_zh {
-                                "点击刷新以从本地守护拉取空间设备状态。"
-                            } else {
-                                "Click Refresh to fetch synced devices from local daemon."
-                            })),
+                            .title(EmptyTitle::new().child(s.devices_empty_title))
+                            .description(EmptyDescription::new().child(s.devices_empty_desc)),
                     ),
                 );
             } else {
@@ -3644,6 +4031,8 @@ impl RenderOnce for PluginManagerPanelElement {
         let id_seed = self.id_seed;
         let state = self.state;
         let actions = self.actions;
+        let s = t(state.locale);
+        let is_zh = state.locale == crate::prefs::Locale::ZhCn;
 
         let query_lower = state.search_query.trim().to_ascii_lowercase();
         let filtered_catalog: Vec<&PluginCatalogItem> = state
@@ -3668,7 +4057,7 @@ impl RenderOnce for PluginManagerPanelElement {
                 Button::new(("pm-refresh", id_seed))
                     .ghost()
                     .xsmall()
-                    .label("刷新目录")
+                    .label(s.plugins_refresh)
                     .on_click(move |_, window, cx| refresh_cb(window, cx)),
             );
         }
@@ -3677,7 +4066,7 @@ impl RenderOnce for PluginManagerPanelElement {
                 Button::new(("pm-close", id_seed))
                     .ghost()
                     .xsmall()
-                    .label("关闭")
+                    .label(s.common_close)
                     .on_click(move |_, window, cx| close_cb(window, cx)),
             );
         }
@@ -3698,7 +4087,7 @@ impl RenderOnce for PluginManagerPanelElement {
                             .text_sm()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(pal.text)
-                            .child("插件管理与场景试玩"),
+                            .child(s.plugins_panel_title),
                     )
                     .child(
                         div()
@@ -3709,7 +4098,7 @@ impl RenderOnce for PluginManagerPanelElement {
                             .text_xs()
                             .text_color(pal.text_muted)
                             .font_features(tnum_features())
-                            .child(format!("{} 个已发现", state.catalog.len())),
+                            .child(format_count(s.plugins_found_chip, state.catalog.len())),
                     ),
             )
             .child(header_actions);
@@ -3745,7 +4134,7 @@ impl RenderOnce for PluginManagerPanelElement {
                     Button::new(("pm-copy-dir", id_seed))
                         .ghost()
                         .xsmall()
-                        .label("复制目录")
+                        .label(s.plugins_copy_dir)
                         .on_click(move |_, window, cx| {
                             cx.write_to_clipboard(ClipboardItem::new_string(dir_copy.clone()));
                             if let Some(ref cb) = copy_cb {
@@ -3773,7 +4162,7 @@ impl RenderOnce for PluginManagerPanelElement {
                         .text_xs()
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(pal.amber)
-                        .child(format!("发现 {} 个异常插件清单", state.errors.len())),
+                        .child(format_count(s.plugins_diag_heading, state.errors.len())),
                 );
             for diag in state.errors.iter().take(4) {
                 let who = diag
@@ -3838,9 +4227,9 @@ impl RenderOnce for PluginManagerPanelElement {
             catalog_col = catalog_col.child(
                 Empty::new().header(
                     EmptyHeader::new()
-                        .title(EmptyTitle::new().child("未发现插件"))
+                        .title(EmptyTitle::new().child(s.plugins_empty_title))
                         .description(
-                            EmptyDescription::new().child("将插件目录放置到 ~/.config/mynote/plugins 后刷新。"),
+                            EmptyDescription::new().child(s.plugins_empty_desc),
                         ),
                 ),
             );
@@ -3853,16 +4242,18 @@ impl RenderOnce for PluginManagerPanelElement {
                     &item.summary.id,
                     &item.summary.name,
                     item.summary.description.as_deref(),
-                    true,
+                    is_zh,
                 );
                 let is_exec = item.summary.runtime.eq_ignore_ascii_case("exec");
                 let is_vault_safe = item.summary.tier2_capable && !is_exec;
                 let runtime_label = if is_vault_safe {
-                    "保险库安全"
+                    if is_zh { "保险库安全" } else { "Vault Safe" }
                 } else if is_exec {
-                    "本机进程"
-                } else {
+                    if is_zh { "本机进程" } else { "Local Tool" }
+                } else if is_zh {
                     "标准沙箱"
+                } else {
+                    "Sandbox"
                 };
 
                 catalog_col = catalog_col.child(
@@ -3979,41 +4370,63 @@ impl RenderOnce for PluginManagerPanelElement {
 
         if let Some(item) = state.selected_plugin() {
             let pid = item.summary.id.clone();
+            let (bi_actions, bi_scenarios, bi_options) = builtin_plugin_metadata(&pid, is_zh);
             let (display_name, display_desc) = localized_plugin_title_and_desc(
                 &item.summary.id,
                 &item.summary.name,
                 item.summary.description.as_deref(),
-                true,
+                is_zh,
             );
             let is_exec = item.summary.runtime.eq_ignore_ascii_case("exec");
             let is_vault_safe = item.summary.tier2_capable && !is_exec;
             let runtime_badge = if is_vault_safe {
-                "保险库安全 · 离线沙箱"
+                s.plugins_runtime_vault_safe
             } else if is_exec {
-                "本机进程 · 仅普通块"
+                s.plugins_runtime_local_tool
             } else {
-                "标准沙箱 · 仅普通块"
+                s.plugins_runtime_standard_sandbox
             };
             let mem_note = item
                 .summary
                 .memory_limit_bytes
-                .map(|b| format!(" · 内存上限 {}", format_bytes(b as u64)))
+                .map(|b| {
+                    if is_zh {
+                        format!(" · 内存上限 {}", format_bytes(b as u64))
+                    } else {
+                        format!(" · Memory cap {}", format_bytes(b as u64))
+                    }
+                })
                 .unwrap_or_default();
             let scopes_line = if item.summary.scopes.is_empty() {
                 None
-            } else {
+            } else if is_zh {
                 Some(format!("权限：{}", item.summary.scopes.join(", ")))
+            } else {
+                Some(format!("Scopes: {}", item.summary.scopes.join(", ")))
             };
             let reactor_line = state.reactor_stats.get(&pid).map(|st| {
                 let err_suffix = st
                     .last_error_message
                     .as_deref()
-                    .map(|m| format!(" · 最近异常：{m}"))
+                    .map(|m| {
+                        if is_zh {
+                            format!(" · 最近异常：{m}")
+                        } else {
+                            format!(" · Last error: {m}")
+                        }
+                    })
                     .unwrap_or_default();
-                format!(
-                    "后台触发：{} 次（限流 {} 次）{}",
-                    st.invocations, st.rate_limited, err_suffix
-                )
+                if is_zh {
+                    format!(
+                        "后台触发：{} 次（限流 {} 次）{}",
+                        st.invocations, st.rate_limited, err_suffix
+                    )
+                } else {
+                    format!(
+                        "Background runs: {} ({} rate-limited){}",
+                        st.invocations, st.rate_limited, err_suffix
+                    )
+                }
             });
 
             detail_col = detail_col.child(
@@ -4086,16 +4499,29 @@ impl RenderOnce for PluginManagerPanelElement {
                             .text_xs()
                             .text_color(pal.text_muted)
                             .font_features(tnum_features())
-                            .child(format!(
-                                "能力槽位：{}{}",
-                                item.summary
-                                    .slots
-                                    .iter()
-                                    .map(|s| s.as_str())
-                                    .collect::<Vec<_>>()
-                                    .join(", "),
-                                mem_note
-                            )),
+                            .child(if is_zh {
+                                format!(
+                                    "能力槽位：{}{}",
+                                    item.summary
+                                        .slots
+                                        .iter()
+                                        .map(|s| s.as_str())
+                                        .collect::<Vec<_>>()
+                                        .join(", "),
+                                    mem_note
+                                )
+                            } else {
+                                format!(
+                                    "Slots: {}{}",
+                                    item.summary
+                                        .slots
+                                        .iter()
+                                        .map(|s| s.as_str())
+                                        .collect::<Vec<_>>()
+                                        .join(", "),
+                                    mem_note
+                                )
+                            }),
                     )
                     .when_some(scopes_line, |d, line| {
                         d.child(div().text_xs().text_color(pal.text_muted).child(line))
@@ -4119,11 +4545,16 @@ impl RenderOnce for PluginManagerPanelElement {
                     let act_pid = pid.clone();
                     let slot = act.slot;
                     let act_id = act.action_id.clone();
+                    let act_title = bi_actions
+                        .iter()
+                        .find(|b| b.action_id == act.action_id)
+                        .map(|b| b.title.as_str())
+                        .unwrap_or(act.title.as_str());
                     act_row = act_row.child(
                         Button::new(SharedString::from(format!("pm-act-{id_seed}-{a_idx}")))
                             .secondary()
                             .xsmall()
-                            .label(format!("[{}] {}", act.slot.as_str(), act.title))
+                            .label(format!("[{}] {}", act.slot.as_str(), act_title))
                             .on_click(move |_, window, cx| {
                                 if let Some(ref cb) = exec_cb {
                                     cb(act_pid.clone(), slot, act_id.clone(), window, cx);
@@ -4142,7 +4573,7 @@ impl RenderOnce for PluginManagerPanelElement {
                                 .text_xs()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(pal.text_secondary)
-                                .child("可执行动作"),
+                                .child(if is_zh { "可执行动作" } else { "Actions" }),
                         )
                         .child(act_row),
                 );
@@ -4164,7 +4595,7 @@ impl RenderOnce for PluginManagerPanelElement {
                         .text_xs()
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(pal.text_secondary)
-                        .child("配置项与凭据（密钥写入系统凭据库，永不回显明文）"),
+                        .child(s.plugins_section_options),
                 );
 
             if item.options.is_empty() {
@@ -4172,7 +4603,7 @@ impl RenderOnce for PluginManagerPanelElement {
                     div()
                         .text_xs()
                         .text_color(pal.text_muted)
-                        .child("该插件未声明可配置项。"),
+                        .child(s.plugins_options_empty),
                 );
             } else {
                 for (o_idx, opt) in item.options.iter().enumerate() {
@@ -4255,7 +4686,11 @@ impl RenderOnce for PluginManagerPanelElement {
                                                 .text_xs()
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(pal.text)
-                                                .child(format!("{} (密钥)", opt.label)),
+                                                .child(if is_zh {
+                                                    format!("{} (密钥)", opt.label)
+                                                } else {
+                                                    format!("{} (Secret)", opt.label)
+                                                }),
                                         )
                                         .child(
                                             div()
@@ -4271,9 +4706,9 @@ impl RenderOnce for PluginManagerPanelElement {
                                                             pal.text_muted
                                                         })
                                                         .child(if is_configured {
-                                                            "已配置（已脱敏）"
+                                                            s.plugins_secret_configured
                                                         } else {
-                                                            "未配置"
+                                                            s.plugins_secret_unset
                                                         }),
                                                 )
                                                 .when_else(
@@ -4287,7 +4722,7 @@ impl RenderOnce for PluginManagerPanelElement {
                                                             ))
                                                             .ghost()
                                                             .xsmall()
-                                                            .label("清除")
+                                                            .label(s.plugins_clear_secret)
                                                             .on_click(move |_, window, cx| {
                                                                 if let Some(ref cb) = unset_cb {
                                                                     cb(
@@ -4333,7 +4768,13 @@ impl RenderOnce for PluginManagerPanelElement {
                                                 .text_xs()
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(pal.text)
-                                                .child(opt.label.clone()),
+                                                .child(
+                                                    bi_options
+                                                        .iter()
+                                                        .find(|b| b.key == opt.key)
+                                                        .map(|b| b.label.clone())
+                                                        .unwrap_or_else(|| opt.label.clone()),
+                                                ),
                                         )
                                         .child(
                                             div()
@@ -4341,7 +4782,11 @@ impl RenderOnce for PluginManagerPanelElement {
                                                 .text_xs()
                                                 .text_color(pal.text_muted)
                                                 .font_features(tnum_features())
-                                                .child(format!("当前: {display_val}")),
+                                                .child(if is_zh {
+                                                    format!("当前: {display_val}")
+                                                } else {
+                                                    format!("Current: {display_val}")
+                                                }),
                                         ),
                                 )
                                 .when_some(opt_input.as_ref(), |d, inp| {
@@ -4368,7 +4813,11 @@ impl RenderOnce for PluginManagerPanelElement {
                                 .primary()
                                 .small()
                                 .disabled(saving)
-                                .label(if saving { "保存中..." } else { "保存配置" })
+                                .label(if saving {
+                                    if is_zh { "保存中..." } else { "Saving..." }
+                                } else {
+                                    s.plugins_save_options
+                                })
                                 .on_click(move |_, window, cx| {
                                     let mut vals = draft_vals.clone();
                                     for spec in &opt_specs {
@@ -4445,7 +4894,7 @@ impl RenderOnce for PluginManagerPanelElement {
                                     .text_xs()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(pal.text_secondary)
-                                    .child("三步交互场景试玩"),
+                                    .child(s.plugins_demo_title),
                             )
                             .child(
                                 div()
@@ -4460,7 +4909,12 @@ impl RenderOnce for PluginManagerPanelElement {
                             ),
                     );
 
-                for (s_idx, step) in item.scenarios.iter().enumerate() {
+                let scen_list: &[PluginScenarioStep] = if !bi_scenarios.is_empty() {
+                    &bi_scenarios
+                } else {
+                    &item.scenarios
+                };
+                for (s_idx, step) in scen_list.iter().enumerate() {
                     let is_current = s_idx == active_step;
                     let step_cb = actions.on_scenario_step.clone();
                     let s_pid = pid.clone();
@@ -4502,9 +4956,9 @@ impl RenderOnce for PluginManagerPanelElement {
                                         .xsmall()
                                         .when_else(is_current, |b| b.primary(), |b| b.secondary())
                                         .label(match s_idx {
-                                            0 => "载入示例",
-                                            1 => "运行试玩",
-                                            _ => "执行本步",
+                                            0 => s.plugins_demo_step_load,
+                                            1 => s.plugins_demo_step_run,
+                                            _ => s.plugins_demo_step_exec,
                                         })
                                         .on_click(move |_, window, cx| {
                                             if let Some(ref cb) = step_cb {
@@ -4554,6 +5008,7 @@ impl RenderOnce for PluginManagerPanelElement {
                         preview_res,
                         self.mermaid_cache,
                         self.security_audit,
+                        state.locale,
                     ));
                 }
 
@@ -4563,9 +5018,9 @@ impl RenderOnce for PluginManagerPanelElement {
             detail_col = detail_col.child(
                 Empty::new().header(
                     EmptyHeader::new()
-                        .title(EmptyTitle::new().child("请选择一个插件"))
+                        .title(EmptyTitle::new().child(s.plugins_select_title))
                         .description(
-                            EmptyDescription::new().child("从左侧目录选中插件以查看配置项、密钥与交互试玩。"),
+                            EmptyDescription::new().child(s.plugins_select_desc),
                         ),
                 ),
             );
@@ -4855,6 +5310,7 @@ mod tests {
                     key_count: 2,
                     target_block_ids: vec!["b1".into()],
                 },
+                crate::prefs::Locale::En,
                 TrashPanelActions::default(),
                 cx,
             );
@@ -4864,6 +5320,7 @@ mod tests {
                     confirm_nonce: "n2".into(),
                     summary: serde_json::json!({"device_id": "d1"}),
                 },
+                crate::prefs::Locale::En,
                 DevicesPanelActions::default(),
                 cx,
             );

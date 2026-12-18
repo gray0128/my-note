@@ -285,8 +285,14 @@ export interface LocalApiClient {
   ): () => void;
 }
 
+const REAL_HTTP_API_CLIENTS = new WeakSet<LocalApiClient>();
+
+export function isHttpBackedLocalApiClient(api: LocalApiClient): boolean {
+  return REAL_HTTP_API_CLIENTS.has(api);
+}
+
 export function createLocalApiClient(): LocalApiClient {
-  return {
+  const client: LocalApiClient = {
     bootstrap: () => reqJson<BootstrapResponse>("/v1/local/bootstrap"),
     getSyncStatus: () => reqJson<SyncStatusDto>("/v1/local/sync/status"),
     listBlocks: (bufferId) => reqJson<BlockDto[]>(`/v1/local/blocks?buffer_id=${encodeURIComponent(bufferId)}`),
@@ -397,16 +403,26 @@ export function createLocalApiClient(): LocalApiClient {
       }),
     getPluginWasmBytes: (id) => reqWasmBytes(`/v1/local/plugins/${encodeURIComponent(id)}/module.wasm`),
     getPluginOptions: (id) => reqJson<PluginOptionsViewDto>(`/v1/local/plugins/${encodeURIComponent(id)}/options`),
-    putPluginOptions: (id, input) =>
-      reqJson<PluginOptionsViewDto>(`/v1/local/plugins/${encodeURIComponent(id)}/options`, {
+    putPluginOptions: async (id, input) => {
+      const out = await reqJson<PluginOptionsViewDto>(`/v1/local/plugins/${encodeURIComponent(id)}/options`, {
         method: "PUT",
         body: JSON.stringify(input),
-      }),
-    uninstallPlugin: (id, opts) =>
-      reqJson<PluginUninstallReport>(
+      });
+      if (id === "piclist" && typeof window !== "undefined") {
+        window.dispatchEvent(new CustomEvent("mynote:piclist-options-mutated"));
+      }
+      return out;
+    },
+    uninstallPlugin: async (id, opts) => {
+      const out = await reqJson<PluginUninstallReport>(
         `/v1/local/plugins/${encodeURIComponent(id)}${opts?.purge_config ? "?purge_config=true" : ""}`,
         { method: "DELETE" },
-      ),
+      );
+      if (id === "piclist" && typeof window !== "undefined") {
+        window.dispatchEvent(new CustomEvent("mynote:piclist-options-mutated"));
+      }
+      return out;
+    },
     listDevices: () => reqJson<LocalDevicesListResponse>("/v1/local/devices"),
     prepareDeviceAction: (input) =>
       reqJson<DeviceActionPrepareResponse>("/v1/local/devices/actions/prepare", {
@@ -490,4 +506,93 @@ export function createLocalApiClient(): LocalApiClient {
       };
     },
   };
+  REAL_HTTP_API_CLIENTS.add(client);
+  return client;
+}
+
+export interface PiclistClientConfig {
+  readonly installed: boolean;
+  readonly endpoint: string;
+  readonly auto_upload_paste: boolean;
+  readonly trusted_image_hosts: readonly string[];
+  readonly picbed: string;
+  readonly config_name: string;
+  readonly server_key_configured: boolean;
+}
+
+export interface PiclistUploadInput {
+  readonly block_id: string;
+  readonly lang: string;
+  readonly filename?: string;
+  readonly mime?: string;
+  readonly data_b64: string;
+}
+
+export interface PiclistUploadResult {
+  readonly url: string;
+  readonly mime: string;
+  readonly byte_size: number;
+  readonly host: string;
+}
+
+export async function getPiclistConfig(): Promise<PiclistClientConfig> {
+  return reqJson<PiclistClientConfig>("/v1/local/piclist/config");
+}
+
+export async function uploadPiclistImage(input: PiclistUploadInput): Promise<PiclistUploadResult> {
+  return reqJson<PiclistUploadResult>("/v1/local/piclist/upload", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+export async function blobToStandardBase64(blob: Blob): Promise<string> {
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  const chunkSize = 0x8000;
+  const chunks: string[] = [];
+  for (let offset = 0; offset < bytes.length; offset += chunkSize) {
+    const slice = bytes.subarray(offset, Math.min(offset + chunkSize, bytes.length));
+    chunks.push(String.fromCharCode(...slice));
+  }
+  return btoa(chunks.join(""));
+}
+
+function piclistHostMatchesPattern(hostOnly: string, hostPort: string, rawPattern: string): boolean {
+  const pat = rawPattern.trim().replace(/[./]+$/g, "").toLowerCase();
+  if (!pat) return false;
+  if (pat.startsWith("*.")) {
+    const suffix = pat.slice(2);
+    return suffix.length > 0 && (hostOnly === suffix || hostOnly.endsWith(`.${suffix}`));
+  }
+  if (pat.includes(":") && !pat.endsWith("]")) {
+    return hostPort === pat;
+  }
+  return hostOnly === pat || hostPort === pat;
+}
+
+export function isPiclistTrustedImageUrl(
+  rawUrl: string,
+  trustedPatterns: readonly string[],
+): boolean {
+  if (!rawUrl || trustedPatterns.length === 0) return false;
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
+  if (parsed.username || parsed.password) return false;
+  const lowerPath = parsed.pathname.toLowerCase();
+  if (lowerPath.endsWith(".svg") || lowerPath.endsWith(".svgz")) return false;
+  const hostRaw = parsed.hostname.trim().replace(/\.+$/g, "").toLowerCase();
+  if (!hostRaw) return false;
+  const hostOnly = hostRaw.replace(/^\[|\]$/g, "");
+  const bracketed = hostOnly.includes(":") ? `[${hostOnly}]` : hostOnly;
+  const hostPort = parsed.port ? `${bracketed}:${parsed.port}` : bracketed;
+  return trustedPatterns.some((pat) => piclistHostMatchesPattern(hostOnly, hostPort, pat));
+}
+
+export function buildPiclistProxyImageUrl(externalUrl: string): string {
+  return `/v1/local/piclist/image?url=${encodeURIComponent(externalUrl)}`;
 }

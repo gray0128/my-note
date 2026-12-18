@@ -245,6 +245,12 @@ fn enforce_cli_exec_plugin_guard(cmd: &Commands) -> Result<(), CoreError> {
         Commands::Clip { action } => match action {
             #[cfg(target_os = "linux")]
             ClipCommand::ServeWayland => Ok(()),
+            #[cfg(target_os = "linux")]
+            ClipCommand::WatchWayland | ClipCommand::WaylandOp { .. } => Err(CoreError::new(
+                ErrorCode::PluginExecutionFailed,
+                format!("exec plugin '{pid}' cannot invoke internal Wayland clipboard helpers"),
+                "Only the desktop host may invoke internal clipboard helpers",
+            )),
             ClipCommand::Pull { .. } | ClipCommand::History { .. } | ClipCommand::Stats => {
                 crate::exec_host::enforce_exec_scope(&pid, &scopes, ExecScope::ClipRead)
             }
@@ -744,6 +750,24 @@ fn execute(cli: Cli, mode: OutputMode, started: Instant) -> i32 {
             action: crate::cli::ClipCommand::ServeWayland,
         } => {
             return match crate::clipboard::run_serve_wayland_helper() {
+                Ok(()) => 0,
+                Err(err) => emit_error(&err, mode, empty_meta(started), quiet),
+            };
+        }
+        #[cfg(target_os = "linux")]
+        Commands::Clip {
+            action: crate::cli::ClipCommand::WatchWayland,
+        } => {
+            return match crate::clip_watch::run_watch_wayland_helper() {
+                Ok(()) => 0,
+                Err(err) => emit_error(&err, mode, empty_meta(started), quiet),
+            };
+        }
+        #[cfg(target_os = "linux")]
+        Commands::Clip {
+            action: crate::cli::ClipCommand::WaylandOp { op },
+        } => {
+            return match crate::clipboard::run_wayland_op_helper(op) {
                 Ok(()) => 0,
                 Err(err) => emit_error(&err, mode, empty_meta(started), quiet),
             };

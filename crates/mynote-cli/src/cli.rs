@@ -825,6 +825,16 @@ pub enum ClipCommand {
     #[cfg(target_os = "linux")]
     #[command(name = "__serve-wayland", hide = true)]
     ServeWayland,
+
+    /// Internal Wayland clipboard watcher helper
+    #[cfg(target_os = "linux")]
+    #[command(name = "__watch-wayland", hide = true)]
+    WatchWayland,
+
+    /// Internal Wayland clipboard one-shot helper (read, clear, mynote-blake3)
+    #[cfg(target_os = "linux")]
+    #[command(name = "__wayland-op", hide = true)]
+    WaylandOp { op: String },
 }
 
 #[derive(Debug, Subcommand)]

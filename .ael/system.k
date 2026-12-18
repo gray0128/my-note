@@ -480,6 +480,7 @@ impl.Bind(ref.component("exec_plugins")) {
         impl.glob("plugins/html-capsule/**")
         impl.glob("plugins/micro-handoff/**")
         impl.glob("plugins/oplog-timeline/**")
+        impl.glob("plugins/piclist/**")
         impl.glob("plugins/query-runner/**")
     ]
     code = [impl.symbol("resolve_readonly_sqlite_uri", file="plugins/query-runner/main.py")]

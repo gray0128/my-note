@@ -380,6 +380,12 @@ const EN_MESSAGES = {
   // Markdown & Diagram Controls
   "md.blockedExtImg": "External image blocked:",
   "md.blockedImg": "Image blocked:",
+  "md.piclistUploading": "Uploading image to PicList...",
+  "md.piclistUploaded": "Image uploaded to PicList",
+  "md.piclistSvgBlocked":
+    "SEC-09: SVG images cannot be uploaded; convert to PNG/WebP or use a mermaid block.",
+  "md.piclistTooLarge": "Image exceeds 20 MiB PicList upload limit.",
+  "md.piclistUploadFailed": "PicList upload failed: {message}",
   "md.copyCode": "Copy",
   "md.copyTsv": "TSV",
   "md.copyMd": "MD",
@@ -1201,6 +1207,11 @@ const ZH_CN_MESSAGES: Record<MessageKey, string> = {
   // Markdown & Diagram Controls
   "md.blockedExtImg": "已拦截外链图片：",
   "md.blockedImg": "已拦截图片：",
+  "md.piclistUploading": "正在上传图片至 PicList…",
+  "md.piclistUploaded": "图片已上传至 PicList 图床",
+  "md.piclistSvgBlocked": "SEC-09：禁止直接上传 SVG 图片，请转为 PNG/WebP 或使用 mermaid 代码块。",
+  "md.piclistTooLarge": "图片超过 20 MiB 上传上限。",
+  "md.piclistUploadFailed": "PicList 图片上传失败：{message}",
   "md.copyCode": "复制",
   "md.copyTsv": "TSV",
   "md.copyMd": "MD",

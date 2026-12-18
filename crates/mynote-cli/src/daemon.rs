@@ -25,6 +25,8 @@ use axum::{Json, Router};
 mod daemon_clip;
 #[path = "daemon_devices.rs"]
 mod daemon_devices;
+#[path = "daemon_piclist.rs"]
+mod daemon_piclist;
 #[path = "daemon_plugins.rs"]
 mod daemon_plugins;
 use base64::Engine;
@@ -1453,6 +1455,18 @@ fn build_router(state: Arc<DaemonState>) -> Router {
         .route(
             "/v1/local/plugins/{id}/module.wasm",
             get(daemon_plugins::handle_get_plugin_wasm),
+        )
+        .route(
+            "/v1/local/piclist/config",
+            get(daemon_piclist::handle_get_piclist_config),
+        )
+        .route(
+            "/v1/local/piclist/upload",
+            post(daemon_piclist::handle_post_piclist_upload).layer(DefaultBodyLimit::max(28 * 1024 * 1024)),
+        )
+        .route(
+            "/v1/local/piclist/image",
+            get(daemon_piclist::handle_get_piclist_image),
         )
         .route("/v1/local/keys", get(handle_get_keys).post(handle_post_keys))
         .route("/v1/local/devices", get(daemon_devices::handle_list_devices))

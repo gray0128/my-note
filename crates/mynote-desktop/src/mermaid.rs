@@ -30,9 +30,9 @@ pub struct TextureCacheStats {
 pub fn render_mermaid_svg(source: &str) -> Result<String, String> {
     let trimmed = source.trim();
     if trimmed.is_empty() {
-        return Err("Mermaid 图表源码为空".to_string());
+        return Err("Mermaid diagram source is empty".to_string());
     }
-    oxmaid::render(trimmed).map_err(|err| format!("oxmaid 渲染失败: {err}"))
+    oxmaid::render(trimmed).map_err(|err| format!("oxmaid render failed: {err}"))
 }
 
 fn shared_font_resolver() -> &'static usvg::FontdbResolver {
@@ -419,7 +419,7 @@ pub fn rasterize_svg_to_render_image_themed(
     };
 
     let tree = usvg::Tree::from_str(svg_src, &opt, &resolvers)
-        .map_err(|err| format!("SVG 解析失败: {err}"))?;
+        .map_err(|err| format!("SVG parse failed: {err}"))?;
     let size = tree.size();
     let src_w = size.width().max(1.0);
     let src_h = size.height().max(1.0);
@@ -433,7 +433,7 @@ pub fn rasterize_svg_to_render_image_themed(
     let scale_factor = (out_w as f32 / src_w).min(out_h as f32 / src_h).max(0.5);
 
     let mut pixmap = Pixmap::new(out_w, out_h)
-        .ok_or_else(|| format!("无法分配 {out_w}x{out_h} 光栅缓冲区"))?;
+        .ok_or_else(|| format!("Failed allocating {out_w}x{out_h} raster buffer"))?;
     let canvas_bg = if is_dark {
         // Obsidian Carbon card canvas (#1C1B19)
         resvg::tiny_skia::Color::from_rgba8(28, 27, 25, 255)
@@ -469,7 +469,7 @@ pub fn rasterize_svg_to_render_image_themed(
 
     let pixel_bytes = bgra.len();
     let img_buf = RgbaImage::from_raw(out_w, out_h, bgra)
-        .ok_or_else(|| "构造 BGRA 图像缓冲失败".to_string())?;
+        .ok_or_else(|| "Failed constructing BGRA image buffer".to_string())?;
     let render_image = Arc::new(RenderImage::new(vec![Frame::new(img_buf)]));
 
     Ok(RenderedMermaid {

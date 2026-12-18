@@ -1370,6 +1370,210 @@ const OFFICIAL_CATALOG: Readonly<Record<string, OfficialPluginMeta>> = {
       ],
     },
   },
+
+  piclist: {
+    id: "piclist",
+    name: {
+      "zh-CN": "PicList 图床自动上传与文章转存",
+      en: "PicList Image Auto-Uploader",
+    },
+    description: {
+      "zh-CN":
+        "专为 Markdown 块打造的 PicList HTTP 图床插件：支持粘贴/拖拽截图零本地备份直传 PicList、一键下载并转存文章外链图片与 HTML <img> 标签，并通过同源白名单代理在预览中安全内联展示图片（严格禁止 SVG 与 Tier 2 保险库块外发）。",
+      en: "Markdown-only PicList HTTP image auto-uploader, external article image localizer, and allowlisted inline image previewer with zero local image backups.",
+    },
+    actions: {
+      "transform:localize-images": {
+        "zh-CN": "下载并上传文章外链图片至 PicList",
+        en: "Download & Upload External Article Images to PicList",
+      },
+      "command:localize-images": {
+        "zh-CN": "下载并上传文章外链图片至 PicList",
+        en: "Download & Upload External Article Images to PicList",
+      },
+      "command:check-health": {
+        "zh-CN": "检测 PicList 服务心跳与图床配置",
+        en: "Check PicList Server Heartbeat & Configuration",
+      },
+      "inspector:inspect-images": {
+        "zh-CN": "盘点文章图片外链与转存状态",
+        en: "Inspect Markdown Article Image Links",
+      },
+    },
+    options: {
+      endpoint: {
+        label: { "zh-CN": "PicList 上传接口地址", en: "PicList Upload Endpoint" },
+        description: {
+          "zh-CN": "PicList HTTP Server 上传地址（默认 http://192.168.31.254:36677/upload）。",
+          en: "PicList HTTP Server upload URL (e.g. http://192.168.31.254:36677/upload)",
+        },
+      },
+      server_key: {
+        label: { "zh-CN": "PicList 鉴权密钥", en: "PicList Server Key" },
+        description: {
+          "zh-CN": "可选 HTTP 鉴权密钥（?key=...），仅加密保存在系统凭据保险库中。",
+          en: "Optional PicList HTTP Server authentication key (?key=...), stored exclusively in the OS credential vault",
+        },
+      },
+      picbed: {
+        label: { "zh-CN": "指定图床类型（picbed）", en: "Target PicBed Type" },
+        description: {
+          "zh-CN": "可选图床标识覆盖（如 s3、alist、github、smms、qiniu、upyun、tcyun、aliyun、webdav；留空使用 PicList 当前默认图床）。",
+          en: "Optional PicList picbed type override (?picbed=...)",
+        },
+      },
+      config_name: {
+        label: { "zh-CN": "图床配置方案名（configName）", en: "PicBed Config Profile" },
+        description: {
+          "zh-CN": "可选 PicList 多配置方案名称（?configName=...）。",
+          en: "Optional PicList configuration profile name (?configName=...)",
+        },
+      },
+      auto_upload_paste: {
+        label: { "zh-CN": "粘贴与拖拽图片自动上传", en: "Auto-Upload Pasted & Dropped Images" },
+        description: {
+          "zh-CN": "在未加密 Markdown 块中粘贴剪贴板图片或拖入位图文件时，自动直传 PicList 并回填链接（本地零备份）。",
+          en: "Automatically upload pasted or dragged raster images in unlocked Markdown blocks to PicList without local backups",
+        },
+      },
+      trusted_image_hosts: {
+        label: { "zh-CN": "可信图片内联展示域名白名单", en: "Trusted Image Hosts" },
+        description: {
+          "zh-CN": "逗号分隔的图床 CDN 域名或 host:port（支持 *.example.com），允许在 Markdown 预览中内联展示并在转存时识别为已托管。",
+          en: "Comma-separated image CDN domains or host:port entries (supports *.example.com) allowed for inline Markdown display and treated as already hosted",
+        },
+      },
+      skip_domains: {
+        label: { "zh-CN": "转存跳过域名列表", en: "Skip Domains During Localization" },
+        description: {
+          "zh-CN": "执行文章外链图片转存时跳过的外部域名（逗号分隔）。",
+          en: "Comma-separated external domains skipped when localizing article images",
+        },
+      },
+      download_timeout_sec: {
+        label: { "zh-CN": "单图下载/上传超时（秒）", en: "HTTP Timeout (Seconds)" },
+        description: {
+          "zh-CN": "单张外链图片下载及 PicList 上传的超时秒数（2..=25，默认 15）。",
+          en: "Per-image download and PicList upload timeout in seconds (2..=25)",
+        },
+      },
+      max_images_per_run: {
+        label: { "zh-CN": "单次批量转存上限", en: "Max Images Per Localization Run" },
+        description: {
+          "zh-CN": "单次执行文章转存最多处理的去重外链图片数（1..=50，默认 20）。",
+          en: "Maximum number of unique external images localized in one invocation (1..=50)",
+        },
+      },
+      allow_private_download: {
+        label: { "zh-CN": "允许从内网地址下载文章原图", en: "Allow Private Network Image Downloads" },
+        description: {
+          "zh-CN": "允许在文章图片转存时抓取局域网/环回地址原图（默认关闭以防御 SSRF）。",
+          en: "Allow downloading article images from private LAN/loopback addresses during localize-images (disabled by default for SSRF protection)",
+        },
+      },
+    },
+    scenarios: [
+      {
+        title: {
+          "zh-CN": "剪藏技术文章外链与 HTML 图片盘点及一键转存",
+          en: "Clipped Article Image Audit & PicList Localization",
+        },
+        summary: {
+          "zh-CN":
+            "先用「盘点文章图片外链与转存状态」核查剪藏文章中的第三方外链、HTML <img> 与代码块示例（代码块自动忽略），再执行「下载并上传文章外链图片至 PicList」一键完成防盗链下载、SHA-256 去重上传与内联预览。",
+          en: "Audit external Markdown/HTML images while skipping fenced code blocks, then localize them to PicList in one click.",
+        },
+        sampleLang: "markdown",
+        sampleContent: [
+          "# WebGPU 渲染管线剪藏笔记",
+          "",
+          "剪藏自技术博客的架构示意图（待转存至 PicList 图床）：",
+          "",
+          '![帧图架构示意](https://images.unsplash.com/photo-1518770660439-4636190af475?auto=format&fit=crop&w=900&q=80 "FrameGraph")',
+          "",
+          "富文本网页复制进来的原生 HTML 标签也会自动转为标准 Markdown 图片语法：",
+          "",
+          '<img src="https://images.unsplash.com/photo-1558494949-ef010cbdcc31?auto=format&fit=crop&w=900&q=80" alt="机房拓扑快照" width="640" />',
+          "",
+          "```markdown",
+          "![代码块中的示例链接绝不会被误改](https://example.com/do-not-touch.png)",
+          "```",
+        ].join("\n"),
+        recommendedAction: { slot: "inspector", actionId: "inspect-images" },
+      },
+      {
+        title: {
+          "zh-CN": "PicList 局域网服务心跳自检与截图直传工作台",
+          en: "PicList Heartbeat Check & Screenshot Paste Scratchpad",
+        },
+        summary: {
+          "zh-CN":
+            "在此 Markdown 块中可直接 Cmd/Ctrl+V 粘贴系统截图或拖入 PNG/JPG/WebP/GIF 图片直传 http://192.168.31.254:36677/upload（本地零备份），或运行「检测 PicList 服务心跳与图床配置」确认连接状态。",
+          en: "Paste screenshots or drag PNG/JPEG/WebP/GIF files directly into this Markdown block, or check PicList server heartbeat.",
+        },
+        sampleLang: "markdown",
+        sampleContent: [
+          "# PicList 截图直传试玩区",
+          "",
+          "1. 可先在命令面板（Cmd/Ctrl+K）运行 **检测 PicList 服务心跳与图床配置** 验证 `http://192.168.31.254:36677/heartbeat` 连通性。",
+          "2. 将任意截图复制到剪贴板，聚焦下方空白处按 `Cmd/Ctrl+V`（或直接拖入图片文件）：",
+          "   - 编辑器会立即插入 `![Uploading piclist-...]` 占位符；",
+          "   - 上传成功后自动替换为图床永久链接，并在分栏/预览模式内联展示（本地不留任何图片备份）。",
+          "",
+        ].join("\n"),
+        recommendedAction: { slot: "command", actionId: "check-health" },
+      },
+    ],
+    storyboard: {
+      nodes: [
+        { "zh-CN": "粘贴截图 / 剪藏文章", en: "Paste / Clipped MD" },
+        { "zh-CN": "PicList 直传与去重", en: "PicList HTTP Upload" },
+        { "zh-CN": "白名单安全内联展示", en: "Allowlisted Preview" },
+      ],
+      stages: [
+        {
+          label: { "zh-CN": "1 仅限 Markdown 触发", en: "1 Markdown-Only Guard" },
+          caption: {
+            "zh-CN": "在未锁定的 markdown/md 块粘贴截图或剪藏外链文章；非 Markdown 块与 Tier 2 保险库块严禁外发。",
+            en: "Paste bitmaps or clipped external images in unlocked markdown/md blocks; non-MD and Vault blocks stay isolated.",
+          },
+          activeNode: 0,
+          frameHeader: "markdown · tier-1 unlocked",
+          lines: [
+            { code: "![Uploading piclist-m9x1...]()" },
+            { code: '<img src="https://blog.example/arch.png" alt="架构图">' },
+          ],
+        },
+        {
+          label: { "zh-CN": "2 零本地备份直传图床", en: "2 Zero-Backup Upload" },
+          caption: {
+            "zh-CN": "校验 PNG/JPEG/WebP/GIF 魔数（拒绝 SVG），支持防盗链重试与 SHA-256 去重，直传 192.168.31.254:36677。",
+            en: "Verifies raster magic bytes (banning SVG), deduplicates by SHA-256, and uploads directly to PicList.",
+          },
+          activeNode: 1,
+          frameHeader: "POST 192.168.31.254:36677/upload · 0 disk backup",
+          lines: [
+            { code: "sniff: image/png (magic ok, svg banned)", tone: "muted" },
+            { code: "dedup: sha256 match -> 1 upload", tone: "accent" },
+            { code: "host -> plugin_state/piclist.json (0600)", tone: "emerald" },
+          ],
+        },
+        {
+          label: { "zh-CN": "3 同源代理安全内联预览", en: "3 Proxied Inline Display" },
+          caption: {
+            "zh-CN": "已托管图床域名通过本地守护进程同源代理与 32 MiB 纯内存缓存内联展示，陌生追踪像素继续拦截。",
+            en: "Allowlisted PicList hosts render inline via the local RAM-cached proxy while arbitrary tracking pixels stay blocked.",
+          },
+          activeNode: 2,
+          frameHeader: "md-preview · SEC-06 CSP intact",
+          lines: [
+            { code: "![架构图](https://img.example.com/2026/arch.png)", badge: "INLINE", tone: "emerald" },
+            { code: "![tracker](https://ad.evil.example/1x1.gif)", badge: "BLOCKED", tone: "amber" },
+          ],
+        },
+      ],
+    },
+  },
 };
 
 export function getOfficialPluginMeta(pluginId: string): OfficialPluginMeta | null {

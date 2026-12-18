@@ -107,7 +107,7 @@ try {
     Copy-Item -LiteralPath 'plugins/README.md' -Destination "$stageDir/plugins/README.md" -Force
     $officialPlugins = @(
         'calc', 'json-inspect', 'dev-toolkit', 'agent-board', 'dead-drop',
-        'oplog-timeline', 'clip-inbox', 'micro-handoff', 'html-capsule', 'query-runner'
+        'oplog-timeline', 'clip-inbox', 'micro-handoff', 'html-capsule', 'piclist', 'query-runner'
     )
     foreach ($pluginId in $officialPlugins) {
         $srcPluginDir = Join-Path 'plugins' $pluginId

@@ -239,6 +239,51 @@ export interface BlockEditorCallbacks {
   hasInstalledPlugins?(): boolean;
   getPluginActionsForBlock?(block: BlockDto, editable: boolean): readonly BlockPluginMenuAction[];
   onInvokePluginAction?(block: BlockDto, item: BlockPluginMenuAction): Promise<void>;
+  onUploadMarkdownImage?(block: BlockDto, file: File): Promise<{ url: string; alt: string } | null>;
+  resolveTrustedMarkdownImage?(externalHref: string, block: BlockDto): string | null;
+}
+
+const ALLOWED_PICLIST_RASTER_MIMES = new Set([
+  "image/png",
+  "image/jpeg",
+  "image/jpg",
+  "image/webp",
+  "image/gif",
+]);
+
+function classifyDroppedOrPastedImageFiles(
+  dataTransfer: DataTransfer | null | undefined,
+): { rasterFiles: File[]; sawSvg: boolean } {
+  if (!dataTransfer) return { rasterFiles: [], sawSvg: false };
+  const candidates: File[] = [];
+  if (dataTransfer.items && dataTransfer.items.length > 0) {
+    for (const item of Array.from(dataTransfer.items)) {
+      if (item.kind === "file") {
+        const f = item.getAsFile();
+        if (f) candidates.push(f);
+      }
+    }
+  }
+  if (candidates.length === 0 && dataTransfer.files && dataTransfer.files.length > 0) {
+    candidates.push(...Array.from(dataTransfer.files));
+  }
+  const rasterFiles: File[] = [];
+  let sawSvg = false;
+  for (const file of candidates) {
+    const mime = (file.type || "").trim().toLowerCase();
+    const lowerName = (file.name || "").trim().toLowerCase();
+    if (mime.includes("svg") || lowerName.endsWith(".svg") || lowerName.endsWith(".svgz")) {
+      sawSvg = true;
+      continue;
+    }
+    if (
+      ALLOWED_PICLIST_RASTER_MIMES.has(mime) ||
+      /\.(png|jpe?g|webp|gif)$/i.test(lowerName)
+    ) {
+      rasterFiles.push(file);
+    }
+  }
+  return { rasterFiles, sawSvg };
 }
 
 type MountedPreview =
@@ -318,6 +363,7 @@ export class BlockStreamController {
   private submenuPointerTrail: { x: number; y: number; time: number } | null = null;
   private streamAddBtnEl: HTMLButtonElement | null = null;
   private streamShortcutHintsEl: HTMLElement | null = null;
+  private piclistUploadSeq = 0;
 
   constructor(private container: HTMLElement, private cb: BlockEditorCallbacks) {
     if (typeof IntersectionObserver !== "undefined") {
@@ -347,8 +393,20 @@ export class BlockStreamController {
     }
     document.addEventListener("pointerdown", this.onDocPointerDown);
     document.addEventListener("keydown", this.onDocKeyDown);
+    window.addEventListener("mynote:piclist-config-changed", this.onPiclistConfigChanged);
     this.container.addEventListener("click", this.onContainerClick);
   }
+
+  private onPiclistConfigChanged = (): void => {
+    for (const [blockId, mounted] of [...this.previewMounts.entries()]) {
+      if (mounted.kind !== "markdown") continue;
+      const blk = this.blocks.find((b) => b.id === blockId);
+      const card = this.cards.get(blockId);
+      if (blk && !blk.is_locked && isMarkdownLang(blk.lang) && card) {
+        this.syncPreviewForBlock(card, blk, true);
+      }
+    }
+  };
 
   private onContainerClick = (ev: MouseEvent): void => {
     if (ev.target !== this.container) return;
@@ -1103,6 +1161,7 @@ export class BlockStreamController {
     this.clearSubmenuCloseTimer();
     document.removeEventListener("pointerdown", this.onDocPointerDown);
     document.removeEventListener("keydown", this.onDocKeyDown);
+    window.removeEventListener("mynote:piclist-config-changed", this.onPiclistConfigChanged);
     this.container.removeEventListener("click", this.onContainerClick);
     this.observer?.disconnect();
     for (const id of [...this.saveTimers.keys()]) this.clearTimer(id);
@@ -2465,6 +2524,85 @@ export class BlockStreamController {
           }
           return false;
         },
+        paste: (ev, view) => {
+          const cur = this.blocks.find((x) => x.id === block.id);
+          if (
+            !cur ||
+            cur.is_locked ||
+            cur.has_conflict ||
+            !this.isEditable(cur) ||
+            !isMarkdownLang(cur.lang) ||
+            !this.cb.onUploadMarkdownImage ||
+            this.dirty.get(block.id)?.mismatch
+          ) {
+            return false;
+          }
+          const plain = ev.clipboardData?.getData("text/plain") ?? "";
+          if (plain.trim().length > 0) {
+            return false;
+          }
+          const { rasterFiles, sawSvg } = classifyDroppedOrPastedImageFiles(ev.clipboardData);
+          if (rasterFiles.length === 0) {
+            if (sawSvg) {
+              ev.preventDefault();
+              this.cb.onFeedback?.(t("md.piclistSvgBlocked"), true);
+              return true;
+            }
+            return false;
+          }
+          ev.preventDefault();
+          const sel = view.state.selection.main;
+          this.insertAndUploadMarkdownImages(cur.id, view, rasterFiles, sel.from, sel.to);
+          return true;
+        },
+        dragover: (ev) => {
+          const cur = this.blocks.find((x) => x.id === block.id);
+          if (
+            !cur ||
+            cur.is_locked ||
+            cur.has_conflict ||
+            !this.isEditable(cur) ||
+            !isMarkdownLang(cur.lang) ||
+            !this.cb.onUploadMarkdownImage
+          ) {
+            return false;
+          }
+          const hasFiles = Array.from(ev.dataTransfer?.types ?? []).includes("Files");
+          if (!hasFiles) return false;
+          ev.preventDefault();
+          if (ev.dataTransfer) {
+            ev.dataTransfer.dropEffect = "copy";
+          }
+          return true;
+        },
+        drop: (ev, view) => {
+          const cur = this.blocks.find((x) => x.id === block.id);
+          if (
+            !cur ||
+            cur.is_locked ||
+            cur.has_conflict ||
+            !this.isEditable(cur) ||
+            !isMarkdownLang(cur.lang) ||
+            !this.cb.onUploadMarkdownImage ||
+            this.dirty.get(block.id)?.mismatch
+          ) {
+            return false;
+          }
+          const { rasterFiles, sawSvg } = classifyDroppedOrPastedImageFiles(ev.dataTransfer);
+          if (rasterFiles.length === 0) {
+            if (sawSvg) {
+              ev.preventDefault();
+              this.cb.onFeedback?.(t("md.piclistSvgBlocked"), true);
+              return true;
+            }
+            return false;
+          }
+          ev.preventDefault();
+          const dropPos =
+            view.posAtCoords({ x: ev.clientX, y: ev.clientY }) ?? view.state.selection.main.head;
+          this.insertAndUploadMarkdownImages(cur.id, view, rasterFiles, dropPos, dropPos);
+          return true;
+        },
       }),
       EditorView.updateListener.of((u) => {
         if (u.focusChanged && u.view.hasFocus) {
@@ -3027,6 +3165,10 @@ export class BlockStreamController {
         isTier2: block.is_locked,
         onCopyFeedback: (msg, isError) => this.cb.onFeedback?.(msg, isError),
         onToggleTask: (nextSource) => this.handleTaskToggle(block.id, nextSource),
+        resolveTrustedImageSrc:
+          !block.is_locked && isMarkdownLang(block.lang) && this.cb.resolveTrustedMarkdownImage
+            ? (href) => this.cb.resolveTrustedMarkdownImage!(href, block)
+            : undefined,
       });
       this.previewMounts.set(block.id, { kind: "markdown", handle, lastSource: text });
     }
@@ -3061,5 +3203,104 @@ export class BlockStreamController {
     }
 
     void this.flushDirtyBlock(blockId, { fastSync: true, isMerge: false });
+  }
+
+  private insertAndUploadMarkdownImages(
+    blockId: string,
+    view: EditorView,
+    files: readonly File[],
+    fromPos: number,
+    toPos: number,
+  ): void {
+    const uploadCb = this.cb.onUploadMarkdownImage;
+    if (!uploadCb || files.length === 0) return;
+
+    const tasks = files.map((file) => {
+      this.piclistUploadSeq += 1;
+      const token = `piclist-${Date.now().toString(36)}-${this.piclistUploadSeq.toString(36)}`;
+      return {
+        file,
+        placeholder: `![Uploading ${token}...]()`,
+      };
+    });
+
+    const combinedInsert = tasks.map((item) => item.placeholder).join("\n");
+    view.dispatch({
+      changes: { from: fromPos, to: toPos, insert: combinedInsert },
+      selection: { anchor: fromPos + combinedInsert.length },
+    });
+    view.focus();
+
+    for (const task of tasks) {
+      void (async () => {
+        const snapshot = this.blocks.find((b) => b.id === blockId);
+        if (!snapshot || snapshot.is_locked || !isMarkdownLang(snapshot.lang)) {
+          this.replaceMarkdownUploadPlaceholder(blockId, task.placeholder, "");
+          return;
+        }
+        try {
+          const uploaded = await uploadCb(snapshot, task.file);
+          const latest = this.blocks.find((b) => b.id === blockId);
+          if (!latest || latest.is_locked || !isMarkdownLang(latest.lang)) {
+            this.replaceMarkdownUploadPlaceholder(blockId, task.placeholder, "");
+            return;
+          }
+          if (uploaded && uploaded.url) {
+            const cleanAlt =
+              (uploaded.alt || "image").replace(/[\[\]\r\n]/g, " ").trim() || "image";
+            this.replaceMarkdownUploadPlaceholder(
+              blockId,
+              task.placeholder,
+              `![${cleanAlt}](${uploaded.url})`,
+            );
+          } else {
+            this.replaceMarkdownUploadPlaceholder(blockId, task.placeholder, "");
+          }
+        } catch {
+          this.replaceMarkdownUploadPlaceholder(blockId, task.placeholder, "");
+        }
+      })();
+    }
+  }
+
+  private replaceMarkdownUploadPlaceholder(
+    blockId: string,
+    placeholder: string,
+    replacement: string,
+  ): void {
+    const blk = this.blocks.find((b) => b.id === blockId);
+    if (!blk || blk.is_locked) return;
+
+    const mounted = this.mounted.get(blockId);
+    if (mounted) {
+      const currentDoc = mounted.view.state.doc.toString();
+      const idx = currentDoc.indexOf(placeholder);
+      if (idx >= 0) {
+        mounted.view.dispatch({
+          changes: { from: idx, to: idx + placeholder.length, insert: replacement },
+        });
+        if (!blk.has_conflict && !this.dirty.get(blockId)?.mismatch) {
+          void this.flushDirtyBlock(blockId, { fastSync: true, isMerge: false });
+        }
+      }
+      return;
+    }
+
+    const draft = this.getBlockDraftContent(blockId);
+    const idx = draft.indexOf(placeholder);
+    if (idx < 0) return;
+    const nextText = draft.slice(0, idx) + replacement + draft.slice(idx + placeholder.length);
+    const prevDirty = this.dirty.get(blockId);
+    const baseHeads = prevDirty ? prevDirty.baseHeads : this.getExpectedHeadsForBlock(blockId);
+    const mismatch = prevDirty?.mismatch ?? false;
+    this.dirty.set(blockId, { text: nextText, baseHeads, mismatch });
+    this.updateDirtyBadge(blockId, mismatch ? "conflict" : "unsaved");
+    const card = this.cards.get(blockId);
+    if (card && this.getBlockViewMode(blockId) !== "source") {
+      this.syncPreviewForBlock(card, blk, true);
+    }
+    if (!blk.has_conflict && !mismatch) {
+      void this.flushDirtyBlock(blockId, { fastSync: true, isMerge: false });
+    }
   }
 }

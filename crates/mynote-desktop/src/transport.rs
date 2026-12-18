@@ -19,7 +19,8 @@ use crate::protocol::{
     CreateBufferRequest, DeleteBlockRequest, DeleteBufferResponse, DeviceActionCommitRequest,
     DeviceActionPrepareRequest, DeviceActionPrepareResponse, DevicesListResponse, HistoryEntryDto,
     InvokeTier1PluginRequest, LocalWsFrame, LockBlockRequest, PatchBlockRequest,
-    PatchBufferRequest, PatchClipWatchRequest, PluginDiscoveryReportDto, PluginOptionsResponse,
+    PatchBufferRequest, PatchClipWatchRequest, PiclistConfigViewDto, PiclistUploadRequest,
+    PiclistUploadResponse, PluginDiscoveryReportDto, PluginOptionsResponse,
     PluginUninstallResponse, PostClipRequest, PromoteClipRequest, PromoteClipResponse,
     PurgeHistoryRequest, PurgeHistoryResponse, PutPluginOptionsRequest, PutVaultHeaderRequest,
     RekeyBlockedOpRequest, ResolveBlockRequest, RevertBlockRequest, SessionCookie,
@@ -62,19 +63,19 @@ impl fmt::Display for TransportError {
         match self {
             Self::DaemonUnavailable(msg) => write!(f, "{msg}"),
             Self::RedirectRefused { status } => {
-                write!(f, "拒绝未预期的 HTTP {status} 重定向")
+                write!(f, "Refused unexpected HTTP {status} redirect")
             }
-            Self::Unauthorized => write!(f, "本地会话已失效 (HTTP 401)，需要重新经 IPC 取票"),
-            Self::Forbidden { code, message } => write!(f, "SEC-05 拒绝访问 [{code}]：{message}"),
+            Self::Unauthorized => write!(f, "Local session expired (HTTP 401); re-authenticating via IPC"),
+            Self::Forbidden { code, message } => write!(f, "SEC-05 access denied [{code}]: {message}"),
             Self::UpgradeRequired(body) => {
-                write!(f, "客户端版本不满足最低要求 (HTTP 426 [{}]): {}", body.code, body.message)
+                write!(f, "Client upgrade required (HTTP 426 [{}]): {}", body.code, body.message)
             }
-            Self::HeadMismatch(body) => write!(f, "版本冲突 [{}]: {}", body.code, body.message),
+            Self::HeadMismatch(body) => write!(f, "Version conflict [{}]: {}", body.code, body.message),
             Self::Api { status, body } => {
-                write!(f, "Daemon API 错误 HTTP {status} [{}]: {}", body.code, body.message)
+                write!(f, "Local service API error HTTP {status} [{}]: {}", body.code, body.message)
             }
-            Self::Network(msg) => write!(f, "本机传输失败：{msg}"),
-            Self::Protocol(msg) => write!(f, "协议解析失败：{msg}"),
+            Self::Network(msg) => write!(f, "Local transport failed: {msg}"),
+            Self::Protocol(msg) => write!(f, "Protocol parse error: {msg}"),
         }
     }
 }
@@ -124,7 +125,7 @@ impl LocalDaemonClient {
             .timeout(Duration::from_secs(10))
             .no_proxy()
             .build()
-            .map_err(|e| TransportError::Network(format!("初始化 HTTP 客户端失败: {e}")))?;
+            .map_err(|e| TransportError::Network(format!("Failed initializing HTTP client: {e}")))?;
 
         Ok(Self {
             data_dir: data_dir.as_ref().to_path_buf(),
@@ -165,11 +166,11 @@ impl LocalDaemonClient {
             local_ipc_client::open_ticket(&dir)
         })
         .await
-        .map_err(|e| TransportError::Network(format!("IPC 线程异常: {e}")))??;
+        .map_err(|e| TransportError::Network(format!("IPC worker panicked: {e}")))??;
 
         let port = ticket.port();
         let host_hv = HeaderValue::from_str(&ticket.host_header())
-            .map_err(|e| TransportError::Protocol(format!("非法 Host 头: {e}")))?;
+            .map_err(|e| TransportError::Protocol(format!("Invalid Host header: {e}")))?;
 
         let resp = self
             .http
@@ -177,11 +178,11 @@ impl LocalDaemonClient {
             .header(HOST, host_hv)
             .send()
             .await
-            .map_err(|_| TransportError::Network("票据兑换请求连接失败".to_string()))?;
+            .map_err(|_| TransportError::Network("Failed connecting to ticket exchange endpoint".to_string()))?;
 
         if resp.status() != StatusCode::SEE_OTHER {
             return Err(TransportError::Protocol(format!(
-                "票据兑换端点预期 HTTP 303，实际收到 HTTP {}",
+                "Expected HTTP 303 from ticket exchange, received HTTP {}",
                 resp.status().as_u16()
             )));
         }
@@ -193,7 +194,7 @@ impl LocalDaemonClient {
                 .filter_map(|v| v.to_str().ok()),
         )
         .ok_or_else(|| {
-            TransportError::Protocol("票据兑换 303 响应缺少 mynote_local_session Cookie".to_string())
+            TransportError::Protocol("Ticket exchange 303 response missing mynote_local_session Cookie".to_string())
         })?;
 
         *self.session.lock().unwrap() = Some(SessionState { port, cookie });
@@ -243,7 +244,7 @@ impl LocalDaemonClient {
         let mut req = self.http.request(method, &url).headers(headers);
         let body_json = if let Some(payload) = body {
             let serialized = serde_json::to_string(payload)
-                .map_err(|e| TransportError::Protocol(format!("序列化请求体失败: {e}")))?;
+                .map_err(|e| TransportError::Protocol(format!("Failed serializing request body: {e}")))?;
             req = req
                 .header(reqwest::header::CONTENT_TYPE, "application/json")
                 .body(serialized.clone());
@@ -258,7 +259,7 @@ impl LocalDaemonClient {
         let resp = req
             .send()
             .await
-            .map_err(|e| TransportError::Network(format!("本地 HTTP 请求失败: {e}")))?;
+            .map_err(|e| TransportError::Network(format!("Local HTTP request failed: {e}")))?;
         let status = resp.status();
 
         // Any 3xx on non-exchange `/v1/local/*` endpoints MUST be refused.
@@ -271,7 +272,7 @@ impl LocalDaemonClient {
         let text = resp
             .text()
             .await
-            .map_err(|e| TransportError::Network(format!("读取响应正文失败: {e}")))?;
+            .map_err(|e| TransportError::Network(format!("Failed reading response body: {e}")))?;
 
         if status == StatusCode::UNAUTHORIZED {
             return Err(TransportError::Unauthorized);
@@ -287,12 +288,12 @@ impl LocalDaemonClient {
         }
 
         let env = parsed_env.map_err(|e| {
-            TransportError::Protocol(format!("解析 Daemon JSON 信封失败: {e}"))
+            TransportError::Protocol(format!("Failed parsing local service JSON envelope: {e}"))
         })?;
         if !env.ok {
             let err_body = env.error.unwrap_or_else(|| ApiErrorBody {
                 code: "INVALID_RESPONSE".to_string(),
-                message: "Daemon 返回 ok=false".to_string(),
+                message: "Local service returned ok=false".to_string(),
                 hint: None,
                 retryable: None,
                 details: None,
@@ -303,7 +304,7 @@ impl LocalDaemonClient {
             });
         }
         env.data
-            .ok_or_else(|| TransportError::Protocol("Daemon 返回 ok=true 但缺少 data".to_string()))
+            .ok_or_else(|| TransportError::Protocol("Local service returned ok=true without data".to_string()))
     }
 
     /// Execute an idempotent GET with automatic one-shot IPC re-auth on HTTP 401.
@@ -926,6 +927,35 @@ impl LocalDaemonClient {
             .await
     }
 
+    pub async fn get_piclist_config(&self) -> Result<PiclistConfigViewDto, TransportError> {
+        self.get_json("/v1/local/piclist/config").await
+    }
+
+    pub async fn upload_piclist_image(
+        &self,
+        req: &PiclistUploadRequest,
+    ) -> Result<PiclistUploadResponse, TransportError> {
+        self.request_json_once(Method::POST, "/v1/local/piclist/upload", Some(req))
+            .await
+    }
+
+    pub async fn get_piclist_proxied_image(
+        &self,
+        external_url: &str,
+    ) -> Result<(String, Vec<u8>), TransportError> {
+        let qs = url::form_urlencoded::Serializer::new(String::new())
+            .append_pair("url", external_url)
+            .finish();
+        let path = format!("/v1/local/piclist/image?{qs}");
+        match self.get_bytes_with_content_type_once(&path).await {
+            Err(TransportError::Unauthorized) => {
+                self.authenticate().await?;
+                self.get_bytes_with_content_type_once(&path).await
+            }
+            other => other,
+        }
+    }
+
     /// Fetch verified Tier 2 `.wasm` bytes from `GET /v1/local/plugins/{id}/module.wasm`.
     /// Enforces SEC-05 `Host`, `Cookie`, and zero-redirect policy.
     pub async fn fetch_plugin_wasm(&self, plugin_id: &str) -> Result<Vec<u8>, TransportError> {
@@ -968,7 +998,7 @@ impl LocalDaemonClient {
             .headers(headers)
             .send()
             .await
-            .map_err(|e| TransportError::Network(format!("拉取本地二进制资源失败: {e}")))?;
+            .map_err(|e| TransportError::Network(format!("Failed fetching local binary asset: {e}")))?;
         let status = resp.status();
         if status.is_redirection() {
             return Err(TransportError::RedirectRefused {
@@ -995,7 +1025,7 @@ impl LocalDaemonClient {
         let bytes = resp
             .bytes()
             .await
-            .map_err(|e| TransportError::Network(format!("读取本地二进制响应失败: {e}")))?;
+            .map_err(|e| TransportError::Network(format!("Failed reading local binary response: {e}")))?;
         Ok((content_type, bytes.to_vec()))
     }
 
@@ -1021,7 +1051,7 @@ impl LocalDaemonClient {
         let ws_url = format!("ws://localhost:{}/v1/local/ws", sess.port);
         let mut req = ws_url
             .into_client_request()
-            .map_err(|e| TransportError::Protocol(format!("构造 WS 请求失败: {e}")))?;
+            .map_err(|e| TransportError::Protocol(format!("Failed building WS request: {e}")))?;
         let headers = req.headers_mut();
         headers.insert(
             HOST,
@@ -1041,7 +1071,7 @@ impl LocalDaemonClient {
 
         let (stream, _resp) = tokio_tungstenite::connect_async(req)
             .await
-            .map_err(|e| TransportError::Network(format!("WS 握手失败: {e}")))?;
+            .map_err(|e| TransportError::Network(format!("WS handshake failed: {e}")))?;
         Ok(stream)
     }
 
@@ -1056,7 +1086,7 @@ impl LocalDaemonClient {
                 Ok(Message::Text(txt)) => {
                     return Some(
                         serde_json::from_str::<LocalWsFrame>(txt.as_ref()).map_err(|e| {
-                            TransportError::Protocol(format!("解析 WS 帧失败: {e}"))
+                            TransportError::Protocol(format!("Failed parsing WS frame: {e}"))
                         }),
                     );
                 }
@@ -1064,7 +1094,7 @@ impl LocalDaemonClient {
                 Ok(Message::Ping(_)) | Ok(Message::Pong(_)) | Ok(Message::Binary(_)) => continue,
                 Ok(Message::Frame(_)) => continue,
                 Err(e) => {
-                    return Some(Err(TransportError::Network(format!("WS 读取中断: {e}"))));
+                    return Some(Err(TransportError::Network(format!("WS read interrupted: {e}"))));
                 }
             }
         }

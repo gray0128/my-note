@@ -572,14 +572,14 @@ impl SyncEngine {
         if self.upgrade_required {
             effects.push(SyncEffect::AlertBanner {
                 code: "CLIENT_UPGRADE_REQUIRED".to_string(),
-                message: "云端要求升级客户端版本，同步已暂停".to_string(),
+                message: "Client upgrade required by cloud server; sync paused".to_string(),
                 details: None,
             });
         }
         if self.device_revoked {
             effects.push(SyncEffect::AlertBanner {
                 code: "DEVICE_REVOKED".to_string(),
-                message: "当前设备已被吊销，请重新认领或恢复空间".to_string(),
+                message: "This device has been revoked; pair or recover space".to_string(),
                 details: None,
             });
         }
@@ -741,23 +741,23 @@ impl SyncEngine {
     ///
     /// Refuses `MultiLeafFork` (which MUST go through `/resolve`).
     pub fn confirm_single_leaf_overwrite(&mut self, block_id: &str) -> Result<SaveDispatch, &'static str> {
-        let entry = self.blocks.get(block_id).ok_or("块不存在")?;
+        let entry = self.blocks.get(block_id).ok_or("Block not found")?;
         match &entry.conflict {
             Some(ConflictState::SingleLeafStale { .. }) => {}
             Some(ConflictState::MultiLeafFork { .. }) => {
-                return Err("多叶分叉禁止自动覆盖，必须走 /resolve 接口显式合并");
+                return Err("Multi-leaf fork cannot be overwritten automatically; resolve explicitly");
             }
             Some(ConflictState::RemoteDeleted) => {
-                return Err("远端已删除，请另存为新块");
+                return Err("Deleted remotely; save as a new block");
             }
-            None => return Err("当前块无待解决冲突"),
+            None => return Err("Block has no pending conflict"),
         }
         if let Some(entry) = self.blocks.get_mut(block_id) {
             entry.conflict = None;
             entry.unknown_outcome = false;
         }
         self.take_next_save(block_id)
-            .ok_or("当前无法发起保存（Daemon 离线或无变更）")
+            .ok_or("Cannot save right now (local service offline or no changes)")
     }
 
     /// Record completion of an explicit `/v1/local/blocks/:id/resolve` call.
@@ -1026,14 +1026,14 @@ impl SyncEngine {
                     self.sync_status.upgrade_required = true;
                     effects.push(SyncEffect::AlertBanner {
                         code: "CLIENT_UPGRADE_REQUIRED".to_string(),
-                        message: "检测到客户端最低版本不满足要求 (426)，同步已暂停".to_string(),
+                        message: "Minimum client version not met (426); sync paused".to_string(),
                         details: None,
                     });
                 } else if state == "device_revoked" {
                     self.device_revoked = true;
                     effects.push(SyncEffect::AlertBanner {
                         code: "DEVICE_REVOKED".to_string(),
-                        message: "设备已被吊销 (401 DEVICE_REVOKED)".to_string(),
+                        message: "Device revoked (401 DEVICE_REVOKED)".to_string(),
                         details: None,
                     });
                 }

@@ -2,6 +2,7 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, Ordering};
 
 use gpui_kit::component::input::InputState;
 use gpui_kit::{Entity, Subscription};
@@ -17,7 +18,8 @@ use crate::protocol::{
     CloudClipQuotaDto, CreateBlockRequest, DeviceActionCommitRequest, DeviceActionPrepareRequest,
     DeviceActionPrepareResponse, DevicesListResponse, HistoryEntryDto,
     InvokeTier1PluginRequest, LocalWsFrame, LockBlockRequest, PatchBlockRequest,
-    PatchBufferRequest, PatchClipWatchRequest, PluginDiscoveryReportDto, PutPluginOptionsRequest,
+    PatchBufferRequest, PatchClipWatchRequest, PiclistConfigViewDto, PiclistUploadRequest,
+    PiclistUploadResponse, PluginDiscoveryReportDto, PutPluginOptionsRequest,
     PutVaultHeaderRequest, RekeyBlockedOpRequest, ResolveBlockRequest, RevertBlockRequest,
     SpaceClaimRequest, SpaceCreateRequest, SpaceRecoverRequest, SyncNowResponse,
     TrashActionCommitRequest, TrashActionPrepareRequest, TrashActionPrepareResponse, TrashItemDto,
@@ -220,6 +222,15 @@ pub(crate) enum BgCommand {
         record: BiometricPassKeyRecord,
     },
     BiometricUnenroll,
+    LoadPiclistConfig,
+    UploadClipboardImageToPiclist {
+        block_id: String,
+        lang: String,
+        placeholder: String,
+    },
+    FetchPiclistImage {
+        url: String,
+    },
     Shutdown,
 }
 
@@ -419,6 +430,24 @@ pub(crate) enum BgEvent {
     BiometricUnenrollResult {
         result: Result<(), BiometricAuthError>,
     },
+    PiclistConfigOk {
+        config: PiclistConfigViewDto,
+    },
+    PiclistUploadFinished {
+        block_id: String,
+        placeholder: String,
+        result: Result<PiclistUploadResponse, String>,
+    },
+    PiclistImageLoaded {
+        url: String,
+        image: Arc<gpui_kit::RenderImage>,
+        width: u32,
+        height: u32,
+    },
+    PiclistImageFailed {
+        url: String,
+        message: String,
+    },
     StatusNotice(String),
 }
 
@@ -426,9 +455,23 @@ pub(crate) struct BgBridge {
     pub(crate) cmd_tx: tokio::sync::mpsc::UnboundedSender<BgCommand>,
     pub(crate) evt_rx: std::sync::mpsc::Receiver<BgEvent>,
     _thread: std::thread::JoinHandle<()>,
+    locale: Arc<AtomicU8>,
     pub(crate) vault_panel: VaultPanelState,
     pub(crate) vault_passphrase_input: Entity<InputState>,
     _vault_passphrase_sub: Subscription,
+    pub(crate) piclist: crate::piclist::PiclistDesktopState,
+}
+
+fn current_locale(flag: &AtomicU8) -> crate::prefs::Locale {
+    if flag.load(Ordering::Relaxed) == 1 {
+        crate::prefs::Locale::ZhCn
+    } else {
+        crate::prefs::Locale::En
+    }
+}
+
+fn pick<'a>(is_zh: bool, zh: &'a str, en: &'a str) -> &'a str {
+    if is_zh { zh } else { en }
 }
 
 fn extract_upgrade_min(err: &TransportError) -> Option<String> {
@@ -441,13 +484,20 @@ fn extract_upgrade_min(err: &TransportError) -> Option<String> {
     })
 }
 
-fn send_transport_err(tx: &std::sync::mpsc::Sender<BgEvent>, label: &str, err: TransportError) {
+fn send_transport_err(
+    tx: &std::sync::mpsc::Sender<BgEvent>,
+    is_zh: bool,
+    zh: &str,
+    en: &str,
+    err: TransportError,
+) {
     if err.is_upgrade_required() {
         let _ = tx.send(BgEvent::UpgradeRequired {
             min_version: extract_upgrade_min(&err),
         });
     }
-    let _ = tx.send(BgEvent::StatusNotice(format!("{label}：{err}")));
+    let prefix = pick(is_zh, zh, en);
+    let _ = tx.send(BgEvent::StatusNotice(format!("{prefix}: {err}")));
 }
 
 impl BgBridge {
@@ -459,6 +509,8 @@ impl BgBridge {
     ) -> Self {
         let (cmd_tx, mut cmd_rx) = tokio::sync::mpsc::unbounded_channel::<BgCommand>();
         let (evt_tx, evt_rx) = std::sync::mpsc::channel::<BgEvent>();
+        let locale = Arc::new(AtomicU8::new(0));
+        let bg_locale = locale.clone();
         let thread = std::thread::Builder::new()
             .name("gpui-daemon-transport".to_string())
             .spawn(move || {
@@ -484,6 +536,8 @@ impl BgBridge {
                     let mut ws_abort: Option<tokio::task::AbortHandle> = None;
 
                     while let Some(cmd) = cmd_rx.recv().await {
+                        let is_zh = bg_locale.load(Ordering::Relaxed) == 1;
+                        let loc = current_locale(&bg_locale);
                         match cmd {
                             BgCommand::Shutdown => {
                                 if let Some(h) = ws_abort.take() {
@@ -496,7 +550,12 @@ impl BgBridge {
                                 let init_res = tokio::task::spawn_blocking(move || {
                                     let _ = std::fs::create_dir_all(&dir);
                                     let Some(cli_bin) = resolve_mynote_cli_binary() else {
-                                        return Err("未找到 mynote 可执行文件".to_string());
+                                        return Err(pick(
+                                            is_zh,
+                                            "未找到 mynote 可执行文件",
+                                            "`mynote` executable not found",
+                                        )
+                                        .to_string());
                                     };
                                     let status = std::process::Command::new(&cli_bin)
                                         .arg("--data-dir")
@@ -508,17 +567,37 @@ impl BgBridge {
                                         .status()
                                         .map_err(|e| e.to_string())?;
                                     if !status.success() {
-                                        return Err(format!("初始化本地笔记库失败（退出码 {:?}）", status.code()));
+                                        return Err(if is_zh {
+                                            format!(
+                                                "初始化本地笔记库失败（退出码 {:?}）",
+                                                status.code()
+                                            )
+                                        } else {
+                                            format!(
+                                                "Failed initializing local workspace (exit code {:?})",
+                                                status.code()
+                                            )
+                                        });
                                     }
                                     match ensure_existing_daemon_running(&dir) {
                                         DaemonAutostartOutcome::AlreadyRunning
                                         | DaemonAutostartOutcome::SpawnedAndReady => Ok(()),
                                         DaemonAutostartOutcome::SpawnFailed(e) => Err(e),
                                         DaemonAutostartOutcome::DaemonBinaryNotFound => {
-                                            Err("未找到 mynote 可执行文件".to_string())
+                                            Err(pick(
+                                                is_zh,
+                                                "未找到 mynote 可执行文件",
+                                                "`mynote` executable not found",
+                                            )
+                                            .to_string())
                                         }
                                         DaemonAutostartOutcome::FreshUninitialized => {
-                                            Err("初始化后未检测到数据库文件".to_string())
+                                            Err(pick(
+                                                is_zh,
+                                                "初始化后未检测到数据库文件",
+                                                "Workspace database file not found after initialization",
+                                            )
+                                            .to_string())
                                         }
                                     }
                                 })
@@ -533,6 +612,7 @@ impl BgBridge {
                                             &client,
                                             &evt_tx,
                                             &mut ws_abort,
+                                            loc,
                                         )
                                         .await;
                                     }
@@ -555,6 +635,7 @@ impl BgBridge {
                                     &client,
                                     &evt_tx,
                                     &mut ws_abort,
+                                    loc,
                                 )
                                 .await;
                             }
@@ -575,7 +656,13 @@ impl BgBridge {
                                                 blocks,
                                             });
                                         }
-                                        Err(e) => send_transport_err(&tx, "拉取笔记失败", e),
+                                        Err(e) => send_transport_err(
+                                            &tx,
+                                            is_zh,
+                                            "拉取笔记失败",
+                                            "Failed loading blocks",
+                                            e,
+                                        ),
                                     }
                                 });
                             }
@@ -587,7 +674,13 @@ impl BgBridge {
                                         Ok(buffer) => {
                                             let _ = tx.send(BgEvent::BufferCreated { buffer });
                                         }
-                                        Err(e) => send_transport_err(&tx, "创建笔记本失败", e),
+                                        Err(e) => send_transport_err(
+                                            &tx,
+                                            is_zh,
+                                            "创建笔记本失败",
+                                            "Failed creating notebook",
+                                            e,
+                                        ),
                                     }
                                 });
                             }
@@ -599,7 +692,13 @@ impl BgBridge {
                                         Ok(buffer) => {
                                             let _ = tx.send(BgEvent::BufferUpdated { buffer });
                                         }
-                                        Err(e) => send_transport_err(&tx, "更新笔记本失败", e),
+                                        Err(e) => send_transport_err(
+                                            &tx,
+                                            is_zh,
+                                            "更新笔记本失败",
+                                            "Failed updating notebook",
+                                            e,
+                                        ),
                                     }
                                 });
                             }
@@ -611,7 +710,13 @@ impl BgBridge {
                                         Ok(_) => {
                                             let _ = tx.send(BgEvent::BufferDeleted { buffer_id });
                                         }
-                                        Err(e) => send_transport_err(&tx, "删除笔记本失败", e),
+                                        Err(e) => send_transport_err(
+                                            &tx,
+                                            is_zh,
+                                            "删除笔记本失败",
+                                            "Failed deleting notebook",
+                                            e,
+                                        ),
                                     }
                                 });
                             }
@@ -634,7 +739,13 @@ impl BgBridge {
                                                 focus_after,
                                             });
                                         }
-                                        Err(e) => send_transport_err(&tx, "新建块失败", e),
+                                        Err(e) => send_transport_err(
+                                            &tx,
+                                            is_zh,
+                                            "新建块失败",
+                                            "Failed creating block",
+                                            e,
+                                        ),
                                     }
                                 });
                             }
@@ -649,7 +760,13 @@ impl BgBridge {
                                                 focus_after: true,
                                             });
                                         }
-                                        Err(e) => send_transport_err(&tx, "新建受保护块失败", e),
+                                        Err(e) => send_transport_err(
+                                            &tx,
+                                            is_zh,
+                                            "新建受保护块失败",
+                                            "Failed creating protected block",
+                                            e,
+                                        ),
                                     }
                                 });
                             }
@@ -752,7 +869,13 @@ impl BgBridge {
                                         Ok(dto) => {
                                             let _ = tx.send(BgEvent::BlockUpdated { dto });
                                         }
-                                        Err(e) => send_transport_err(&tx, "切换块语言失败", e),
+                                        Err(e) => send_transport_err(
+                                            &tx,
+                                            is_zh,
+                                            "切换块语言失败",
+                                            "Failed changing block language",
+                                            e,
+                                        ),
                                     }
                                 });
                             }
@@ -775,7 +898,13 @@ impl BgBridge {
                                         Ok(dto) => {
                                             let _ = tx.send(BgEvent::BlockUpdated { dto });
                                         }
-                                        Err(e) => send_transport_err(&tx, "调整块顺序失败", e),
+                                        Err(e) => send_transport_err(
+                                            &tx,
+                                            is_zh,
+                                            "调整块顺序失败",
+                                            "Failed reordering block",
+                                            e,
+                                        ),
                                     }
                                 });
                             }
@@ -790,7 +919,13 @@ impl BgBridge {
                                         Ok(_) => {
                                             let _ = tx.send(BgEvent::BlockDeleted { block_id });
                                         }
-                                        Err(e) => send_transport_err(&tx, "移入回收站失败", e),
+                                        Err(e) => send_transport_err(
+                                            &tx,
+                                            is_zh,
+                                            "移入回收站失败",
+                                            "Failed moving block to Trash",
+                                            e,
+                                        ),
                                     }
                                 });
                             }
@@ -802,7 +937,13 @@ impl BgBridge {
                                         Ok(dto) => {
                                             let _ = tx.send(BgEvent::BlockUpdated { dto });
                                         }
-                                        Err(e) => send_transport_err(&tx, "加密锁定失败", e),
+                                        Err(e) => send_transport_err(
+                                            &tx,
+                                            is_zh,
+                                            "加密锁定失败",
+                                            "Failed locking block in Vault",
+                                            e,
+                                        ),
                                     }
                                 });
                             }
@@ -814,7 +955,13 @@ impl BgBridge {
                                         Ok(dto) => {
                                             let _ = tx.send(BgEvent::BlockUpdated { dto });
                                         }
-                                        Err(e) => send_transport_err(&tx, "降级为标准块失败", e),
+                                        Err(e) => send_transport_err(
+                                            &tx,
+                                            is_zh,
+                                            "降级为标准块失败",
+                                            "Failed moving block out of Vault",
+                                            e,
+                                        ),
                                     }
                                 });
                             }
@@ -851,9 +998,13 @@ impl BgBridge {
                                         Ok(header) => {
                                             let _ = tx.send(BgEvent::VaultHeaderPutOk { header });
                                         }
-                                        Err(err) => {
-                                            send_transport_err(&tx, "更新保险库密钥头失败", err)
-                                        }
+                                        Err(err) => send_transport_err(
+                                            &tx,
+                                            is_zh,
+                                            "更新保险库密钥头失败",
+                                            "Failed updating Vault header",
+                                            err,
+                                        ),
                                     }
                                 });
                             }
@@ -894,7 +1045,13 @@ impl BgBridge {
                                                 resolved,
                                             });
                                         }
-                                        Err(err) => send_transport_err(&tx, "冲突解决失败", err),
+                                        Err(err) => send_transport_err(
+                                            &tx,
+                                            is_zh,
+                                            "冲突解决失败",
+                                            "Failed resolving conflict",
+                                            err,
+                                        ),
                                     }
                                 });
                             }
@@ -944,8 +1101,12 @@ impl BgBridge {
                                                         vault_gen,
                                                         block_id,
                                                         plugin_id,
-                                                        message: "保险库插件工作线程异常中止"
-                                                            .to_string(),
+                                                        message: pick(
+                                                            is_zh,
+                                                            "保险库插件工作线程异常中止",
+                                                            "Vault plugin worker thread exited unexpectedly",
+                                                        )
+                                                        .to_string(),
                                                     });
                                                 }
                                             }
@@ -984,22 +1145,71 @@ impl BgBridge {
                                     };
                                     match c.invoke_tier1_plugin(&plugin_id, &req).await {
                                         Ok(raw) => {
-                                            match serde_json::from_value::<PluginResult>(raw) {
-                                                Ok(result) => {
-                                                    let _ = tx.send(BgEvent::Tier1PluginDone {
-                                                        block_id,
-                                                        plugin_id,
-                                                        result,
+                                            if plugin_id == "piclist" {
+                                                if let Ok(cfg) = c.get_piclist_config().await {
+                                                    let _ = tx.send(BgEvent::PiclistConfigOk {
+                                                        config: cfg,
                                                     });
                                                 }
+                                            }
+                                            let applied_server_block = raw
+                                                .get("block")
+                                                .filter(|v| !v.is_null())
+                                                .and_then(|v| serde_json::from_value::<BlockDto>(v.clone()).ok());
+                                            let has_server_block = applied_server_block.is_some();
+                                            if let Some(dto) = applied_server_block {
+                                                let _ = tx.send(BgEvent::BlockUpdated { dto });
+                                            }
+                                            let result_val = raw
+                                                .get("result")
+                                                .cloned()
+                                                .unwrap_or(raw);
+                                            match serde_json::from_value::<PluginResult>(result_val) {
+                                                Ok(result) => match (&result, has_server_block) {
+                                                    (PluginResult::ReplaceContent { .. }, true) => {
+                                                        let _ = tx.send(BgEvent::StatusNotice(
+                                                            if is_zh {
+                                                                format!("已应用插件 {plugin_id} 更新")
+                                                            } else {
+                                                                format!("Applied update from plugin {plugin_id}")
+                                                            },
+                                                        ));
+                                                    }
+                                                    (PluginResult::InsertBlock { .. }, true) => {
+                                                        let _ = tx.send(BgEvent::StatusNotice(
+                                                            if is_zh {
+                                                                format!("插件 {plugin_id} 已插入新块")
+                                                            } else {
+                                                                format!("Inserted new block from plugin {plugin_id}")
+                                                            },
+                                                        ));
+                                                    }
+                                                    _ => {
+                                                        let _ = tx.send(BgEvent::Tier1PluginDone {
+                                                            block_id,
+                                                            plugin_id,
+                                                            result,
+                                                        });
+                                                    }
+                                                },
                                                 Err(parse_err) => {
-                                                    let _ = tx.send(BgEvent::StatusNotice(format!(
-                                                        "解析插件结果失败：{parse_err}"
-                                                    )));
+                                                    let _ = tx.send(BgEvent::StatusNotice(
+                                                        if is_zh {
+                                                            format!("解析插件结果失败：{parse_err}")
+                                                        } else {
+                                                            format!("Failed parsing plugin result: {parse_err}")
+                                                        },
+                                                    ));
                                                 }
                                             }
                                         }
-                                        Err(e) => send_transport_err(&tx, "执行插件失败", e),
+                                        Err(e) => send_transport_err(
+                                            &tx,
+                                            is_zh,
+                                            "执行插件失败",
+                                            "Failed running plugin",
+                                            e,
+                                        ),
                                     }
                                 });
                             }
@@ -1027,7 +1237,13 @@ impl BgBridge {
                                                 append,
                                             });
                                         }
-                                        Err(err) => send_transport_err(&tx, "拉取剪贴板失败", err),
+                                        Err(err) => send_transport_err(
+                                            &tx,
+                                            is_zh,
+                                            "拉取剪贴板失败",
+                                            "Failed loading clipboard",
+                                            err,
+                                        ),
                                     }
                                 });
                             }
@@ -1055,8 +1271,12 @@ impl BgBridge {
                                             } else {
                                                 let _ = tx.send(BgEvent::ClipBlobErr {
                                                     clip_id,
-                                                    message: "原图解码失败或格式不受支持"
-                                                        .to_string(),
+                                                    message: pick(
+                                                        is_zh,
+                                                        "原图解码失败或格式不受支持",
+                                                        "Original image decode failed or unsupported format",
+                                                    )
+                                                    .to_string(),
                                                 });
                                             }
                                         }
@@ -1084,10 +1304,18 @@ impl BgBridge {
                                                 focus_after: true,
                                             });
                                             let _ = tx.send(BgEvent::ClipboardMutated {
-                                                notice: "已保存到笔记流".to_string(),
+                                                notice: crate::i18n::t(loc)
+                                                    .bridge_clip_promoted
+                                                    .to_string(),
                                             });
                                         }
-                                        Err(e) => send_transport_err(&tx, "保存剪贴板失败", e),
+                                        Err(e) => send_transport_err(
+                                            &tx,
+                                            is_zh,
+                                            "保存剪贴板失败",
+                                            "Failed promoting clipboard item",
+                                            e,
+                                        ),
                                     }
                                 });
                             }
@@ -1098,10 +1326,18 @@ impl BgBridge {
                                     match c.apply_clip(&clip_id).await {
                                         Ok(_) => {
                                             let _ = tx.send(BgEvent::ClipboardMutated {
-                                                notice: "已复制到系统剪贴板".to_string(),
+                                                notice: crate::i18n::t(loc)
+                                                    .bridge_clip_applied
+                                                    .to_string(),
                                             });
                                         }
-                                        Err(e) => send_transport_err(&tx, "应用剪贴板失败", e),
+                                        Err(e) => send_transport_err(
+                                            &tx,
+                                            is_zh,
+                                            "应用剪贴板失败",
+                                            "Failed applying clipboard item",
+                                            e,
+                                        ),
                                     }
                                 });
                             }
@@ -1112,10 +1348,18 @@ impl BgBridge {
                                     match c.delete_clip(&clip_id).await {
                                         Ok(_) => {
                                             let _ = tx.send(BgEvent::ClipboardMutated {
-                                                notice: "已删除剪贴板条目".to_string(),
+                                                notice: crate::i18n::t(loc)
+                                                    .bridge_clip_deleted
+                                                    .to_string(),
                                             });
                                         }
-                                        Err(e) => send_transport_err(&tx, "删除剪贴板失败", e),
+                                        Err(e) => send_transport_err(
+                                            &tx,
+                                            is_zh,
+                                            "删除剪贴板失败",
+                                            "Failed deleting clipboard item",
+                                            e,
+                                        ),
                                     }
                                 });
                             }
@@ -1126,10 +1370,18 @@ impl BgBridge {
                                     match c.undo_clip().await {
                                         Ok(_) => {
                                             let _ = tx.send(BgEvent::ClipboardMutated {
-                                                notice: "已撤销刚才的剪贴板清理".to_string(),
+                                                notice: crate::i18n::t(loc)
+                                                    .bridge_clip_undone
+                                                    .to_string(),
                                             });
                                         }
-                                        Err(e) => send_transport_err(&tx, "撤销失败", e),
+                                        Err(e) => send_transport_err(
+                                            &tx,
+                                            is_zh,
+                                            "撤销失败",
+                                            "Failed undoing clipboard",
+                                            e,
+                                        ),
                                     }
                                 });
                             }
@@ -1141,7 +1393,13 @@ impl BgBridge {
                                         Ok(watch) => {
                                             let _ = tx.send(BgEvent::ClipboardWatchUpdated { watch });
                                         }
-                                        Err(e) => send_transport_err(&tx, "切换监听开关失败", e),
+                                        Err(e) => send_transport_err(
+                                            &tx,
+                                            is_zh,
+                                            "切换监听开关失败",
+                                            "Failed updating auto-watch",
+                                            e,
+                                        ),
                                     }
                                 });
                             }
@@ -1169,7 +1427,11 @@ impl BgBridge {
                                                 });
                                             }
                                             let _ = tx.send(BgEvent::ClipCleanupErr {
-                                                message: format!("剪贴板清理失败：{e}"),
+                                                message: if is_zh {
+                                                    format!("剪贴板清理失败：{e}")
+                                                } else {
+                                                    format!("Clipboard cleanup failed: {e}")
+                                                },
                                             });
                                         }
                                     }
@@ -1195,7 +1457,11 @@ impl BgBridge {
                                                 });
                                             }
                                             let _ = tx.send(BgEvent::ClipCleanupErr {
-                                                message: format!("清空剪贴板失败：{e}"),
+                                                message: if is_zh {
+                                                    format!("清空剪贴板失败：{e}")
+                                                } else {
+                                                    format!("Failed clearing clipboard: {e}")
+                                                },
                                             });
                                         }
                                     }
@@ -1216,7 +1482,13 @@ impl BgBridge {
                                                 entries,
                                             });
                                         }
-                                        Err(err) => send_transport_err(&tx, "拉取块历史失败", err),
+                                        Err(err) => send_transport_err(
+                                            &tx,
+                                            is_zh,
+                                            "拉取块历史失败",
+                                            "Failed loading block history",
+                                            err,
+                                        ),
                                     }
                                 });
                             }
@@ -1235,7 +1507,13 @@ impl BgBridge {
                                                 is_locked,
                                             });
                                         }
-                                        Err(e) => send_transport_err(&tx, "加载历史版本失败", e),
+                                        Err(e) => send_transport_err(
+                                            &tx,
+                                            is_zh,
+                                            "加载历史版本失败",
+                                            "Failed loading historical version",
+                                            e,
+                                        ),
                                     }
                                 });
                             }
@@ -1247,7 +1525,13 @@ impl BgBridge {
                                         Ok(dto) => {
                                             let _ = tx.send(BgEvent::BlockReverted { dto });
                                         }
-                                        Err(e) => send_transport_err(&tx, "回退版本失败", e),
+                                        Err(e) => send_transport_err(
+                                            &tx,
+                                            is_zh,
+                                            "回退版本失败",
+                                            "Failed reverting block",
+                                            e,
+                                        ),
                                     }
                                 });
                             }
@@ -1259,7 +1543,13 @@ impl BgBridge {
                                         Ok(items) => {
                                             let _ = tx.send(BgEvent::TrashListOk { items });
                                         }
-                                        Err(err) => send_transport_err(&tx, "拉取回收站失败", err),
+                                        Err(err) => send_transport_err(
+                                            &tx,
+                                            is_zh,
+                                            "拉取回收站失败",
+                                            "Failed loading Trash",
+                                            err,
+                                        ),
                                     }
                                 });
                             }
@@ -1274,10 +1564,18 @@ impl BgBridge {
                                                 focus_after: true,
                                             });
                                             let _ = tx.send(BgEvent::TrashMutated {
-                                                notice: "已从回收站恢复笔记块".to_string(),
+                                                notice: crate::i18n::t(loc)
+                                                    .bridge_trash_restored
+                                                    .to_string(),
                                             });
                                         }
-                                        Err(e) => send_transport_err(&tx, "恢复失败", e),
+                                        Err(e) => send_transport_err(
+                                            &tx,
+                                            is_zh,
+                                            "恢复失败",
+                                            "Failed restoring block",
+                                            e,
+                                        ),
                                     }
                                 });
                             }
@@ -1295,7 +1593,13 @@ impl BgBridge {
                                                 target_block_ids,
                                             });
                                         }
-                                        Err(e) => send_transport_err(&tx, "准备清理确认失败", e),
+                                        Err(e) => send_transport_err(
+                                            &tx,
+                                            is_zh,
+                                            "准备清理确认失败",
+                                            "Failed preparing erasure",
+                                            e,
+                                        ),
                                     }
                                 });
                             }
@@ -1306,10 +1610,18 @@ impl BgBridge {
                                     match c.commit_trash_action(&request).await {
                                         Ok(_) => {
                                             let _ = tx.send(BgEvent::TrashMutated {
-                                                notice: "已完成不可恢复清理".to_string(),
+                                                notice: crate::i18n::t(loc)
+                                                    .bridge_trash_confirmed
+                                                    .to_string(),
                                             });
                                         }
-                                        Err(e) => send_transport_err(&tx, "确认清理失败", e),
+                                        Err(e) => send_transport_err(
+                                            &tx,
+                                            is_zh,
+                                            "确认清理失败",
+                                            "Failed confirming erasure",
+                                            e,
+                                        ),
                                     }
                                 });
                             }
@@ -1325,7 +1637,13 @@ impl BgBridge {
                                             .unwrap_or_default();
                                             let _ = tx.send(BgEvent::DevicesListOk { resp, raw });
                                         }
-                                        Err(e) => send_transport_err(&tx, "拉取设备列表失败", e),
+                                        Err(e) => send_transport_err(
+                                            &tx,
+                                            is_zh,
+                                            "拉取设备列表失败",
+                                            "Failed loading devices",
+                                            e,
+                                        ),
                                     }
                                 });
                             }
@@ -1337,7 +1655,13 @@ impl BgBridge {
                                         Ok(resp) => {
                                             let _ = tx.send(BgEvent::SyncNowOk { resp });
                                         }
-                                        Err(e) => send_transport_err(&tx, "立即同步失败", e),
+                                        Err(e) => send_transport_err(
+                                            &tx,
+                                            is_zh,
+                                            "立即同步失败",
+                                            "Sync failed",
+                                            e,
+                                        ),
                                     }
                                 });
                             }
@@ -1348,10 +1672,18 @@ impl BgBridge {
                                     match c.space_create(&request).await {
                                         Ok(_) => {
                                             let _ = tx.send(BgEvent::DeviceMutated {
-                                                notice: "已创建云端空间".to_string(),
+                                                notice: crate::i18n::t(loc)
+                                                    .bridge_space_created
+                                                    .to_string(),
                                             });
                                         }
-                                        Err(e) => send_transport_err(&tx, "创建空间失败", e),
+                                        Err(e) => send_transport_err(
+                                            &tx,
+                                            is_zh,
+                                            "创建空间失败",
+                                            "Failed creating space",
+                                            e,
+                                        ),
                                     }
                                 });
                             }
@@ -1362,10 +1694,18 @@ impl BgBridge {
                                     match c.space_claim(&request).await {
                                         Ok(_) => {
                                             let _ = tx.send(BgEvent::DeviceMutated {
-                                                notice: "设备配对成功".to_string(),
+                                                notice: crate::i18n::t(loc)
+                                                    .bridge_space_joined
+                                                    .to_string(),
                                             });
                                         }
-                                        Err(e) => send_transport_err(&tx, "配对空间失败", e),
+                                        Err(e) => send_transport_err(
+                                            &tx,
+                                            is_zh,
+                                            "配对空间失败",
+                                            "Failed pairing device",
+                                            e,
+                                        ),
                                     }
                                 });
                             }
@@ -1376,10 +1716,18 @@ impl BgBridge {
                                     match c.space_recover(&request).await {
                                         Ok(_) => {
                                             let _ = tx.send(BgEvent::DeviceMutated {
-                                                notice: "空间恢复成功".to_string(),
+                                                notice: crate::i18n::t(loc)
+                                                    .bridge_space_recovered
+                                                    .to_string(),
                                             });
                                         }
-                                        Err(e) => send_transport_err(&tx, "恢复空间失败", e),
+                                        Err(e) => send_transport_err(
+                                            &tx,
+                                            is_zh,
+                                            "恢复空间失败",
+                                            "Failed recovering space",
+                                            e,
+                                        ),
                                     }
                                 });
                             }
@@ -1392,7 +1740,13 @@ impl BgBridge {
                                         Ok(resp) => {
                                             let _ = tx.send(BgEvent::DevicePrepared { action, resp });
                                         }
-                                        Err(e) => send_transport_err(&tx, "准备设备操作失败", e),
+                                        Err(e) => send_transport_err(
+                                            &tx,
+                                            is_zh,
+                                            "准备设备操作失败",
+                                            "Failed preparing device action",
+                                            e,
+                                        ),
                                     }
                                 });
                             }
@@ -1403,10 +1757,18 @@ impl BgBridge {
                                     match c.commit_device_action(&request).await {
                                         Ok(_) => {
                                             let _ = tx.send(BgEvent::DeviceMutated {
-                                                notice: "设备操作已提交".to_string(),
+                                                notice: crate::i18n::t(loc)
+                                                    .bridge_device_mutated
+                                                    .to_string(),
                                             });
                                         }
-                                        Err(e) => send_transport_err(&tx, "提交设备操作失败", e),
+                                        Err(e) => send_transport_err(
+                                            &tx,
+                                            is_zh,
+                                            "提交设备操作失败",
+                                            "Failed committing device action",
+                                            e,
+                                        ),
                                     }
                                 });
                             }
@@ -1418,7 +1780,13 @@ impl BgBridge {
                                         Ok(report) => {
                                             let _ = tx.send(BgEvent::PluginCatalogOk { report });
                                         }
-                                        Err(e) => send_transport_err(&tx, "加载插件目录失败", e),
+                                        Err(e) => send_transport_err(
+                                            &tx,
+                                            is_zh,
+                                            "加载插件目录失败",
+                                            "Failed loading plugin catalog",
+                                            e,
+                                        ),
                                     }
                                 });
                             }
@@ -1433,7 +1801,13 @@ impl BgBridge {
                                                 raw,
                                             });
                                         }
-                                        Err(e) => send_transport_err(&tx, "加载插件设置失败", e),
+                                        Err(e) => send_transport_err(
+                                            &tx,
+                                            is_zh,
+                                            "加载插件设置失败",
+                                            "Failed loading plugin settings",
+                                            e,
+                                        ),
                                     }
                                 });
                             }
@@ -1444,11 +1818,19 @@ impl BgBridge {
                                     match c.put_plugin_options(&plugin_id, &request).await {
                                         Ok(_) => {
                                             let _ = tx.send(BgEvent::PluginMutated {
-                                                notice: "插件设置已保存".to_string(),
+                                                notice: crate::i18n::t(loc)
+                                                    .bridge_plugins_saved
+                                                    .to_string(),
                                                 reload_catalog: true,
                                             });
                                         }
-                                        Err(e) => send_transport_err(&tx, "保存插件设置失败", e),
+                                        Err(e) => send_transport_err(
+                                            &tx,
+                                            is_zh,
+                                            "保存插件设置失败",
+                                            "Failed saving plugin settings",
+                                            e,
+                                        ),
                                     }
                                 });
                             }
@@ -1469,7 +1851,13 @@ impl BgBridge {
                                         Ok(dto) => {
                                             let _ = tx.send(BgEvent::BlockUpdated { dto });
                                         }
-                                        Err(e) => send_transport_err(&tx, "重新加密迁移失败", e),
+                                        Err(e) => send_transport_err(
+                                            &tx,
+                                            is_zh,
+                                            "重新加密迁移失败",
+                                            "Failed re-encrypting blocked update",
+                                            e,
+                                        ),
                                     }
                                 });
                             }
@@ -1507,7 +1895,7 @@ impl BgBridge {
                                     .await
                                     .unwrap_or_else(|e| {
                                         Err(BiometricAuthError::AuthFailed(format!(
-                                            "生物识别任务异常中止：{e}"
+                                            "Biometric unlock worker aborted: {e}"
                                         )))
                                     });
                                     let _ = tx.send(BgEvent::BiometricUnlockResult {
@@ -1527,7 +1915,7 @@ impl BgBridge {
                                     .await
                                     .unwrap_or_else(|e| {
                                         Err(BiometricAuthError::KeychainAccessDenied(format!(
-                                            "钥匙串写入任务异常中止：{e}"
+                                            "Keychain enroll task aborted: {e}"
                                         )))
                                     });
                                     let _ = tx.send(BgEvent::BiometricEnrollResult { result });
@@ -1544,10 +1932,85 @@ impl BgBridge {
                                     .await
                                     .unwrap_or_else(|e| {
                                         Err(BiometricAuthError::KeychainAccessDenied(format!(
-                                            "钥匙串清理任务异常中止：{e}"
+                                            "Keychain remove task aborted: {e}"
                                         )))
                                     });
                                     let _ = tx.send(BgEvent::BiometricUnenrollResult { result });
+                                });
+                            }
+                            BgCommand::LoadPiclistConfig => {
+                                let c = client.clone();
+                                let tx = evt_tx.clone();
+                                tokio::spawn(async move {
+                                    if let Ok(config) = c.get_piclist_config().await {
+                                        let _ = tx.send(BgEvent::PiclistConfigOk { config });
+                                    }
+                                });
+                            }
+                            BgCommand::UploadClipboardImageToPiclist {
+                                block_id,
+                                lang,
+                                placeholder,
+                            } => {
+                                let c = client.clone();
+                                let tx = evt_tx.clone();
+                                tokio::spawn(async move {
+                                    let req = PiclistUploadRequest {
+                                        block_id: Some(block_id.clone()),
+                                        lang: Some(lang),
+                                        from_system_clipboard: true,
+                                        ..Default::default()
+                                    };
+                                    let result = c
+                                        .upload_piclist_image(&req)
+                                        .await
+                                        .map_err(|e| e.to_string());
+                                    let _ = tx.send(BgEvent::PiclistUploadFinished {
+                                        block_id,
+                                        placeholder,
+                                        result,
+                                    });
+                                });
+                            }
+                            BgCommand::FetchPiclistImage { url } => {
+                                let c = client.clone();
+                                let tx = evt_tx.clone();
+                                tokio::spawn(async move {
+                                    match c.get_piclist_proxied_image(&url).await {
+                                        Ok((mime, bytes)) => {
+                                            let decoded = tokio::task::spawn_blocking(move || {
+                                                crate::workbench_panels::decode_safe_clip_image_bytes(
+                                                    &mime, &bytes,
+                                                )
+                                            })
+                                            .await
+                                            .ok()
+                                            .flatten();
+                                            if let Some((image, width, height)) = decoded {
+                                                let _ = tx.send(BgEvent::PiclistImageLoaded {
+                                                    url,
+                                                    image,
+                                                    width,
+                                                    height,
+                                                });
+                                            } else {
+                                                let _ = tx.send(BgEvent::PiclistImageFailed {
+                                                    url,
+                                                    message: if is_zh {
+                                                        "位图解码校验未通过".to_string()
+                                                    } else {
+                                                        "Bitmap decode check failed".to_string()
+                                                    },
+                                                });
+                                            }
+                                        }
+                                        Err(err) => {
+                                            let _ = tx.send(BgEvent::PiclistImageFailed {
+                                                url,
+                                                message: err.to_string(),
+                                            });
+                                        }
+                                    }
                                 });
                             }
                         }
@@ -1560,10 +2023,22 @@ impl BgBridge {
             cmd_tx,
             evt_rx,
             _thread: thread,
+            locale,
             vault_panel: VaultPanelState::default(),
             vault_passphrase_input,
             _vault_passphrase_sub: vault_passphrase_sub,
+            piclist: crate::piclist::PiclistDesktopState::default(),
         }
+    }
+
+    pub(crate) fn set_locale(&self, locale: crate::prefs::Locale) {
+        self.locale.store(
+            match locale {
+                crate::prefs::Locale::En => 0,
+                crate::prefs::Locale::ZhCn => 1,
+            },
+            Ordering::Relaxed,
+        );
     }
 
     pub(crate) fn send(&self, cmd: BgCommand) {
@@ -1584,10 +2059,12 @@ async fn connect_and_bootstrap(
     client: &LocalDaemonClient,
     evt_tx: &std::sync::mpsc::Sender<BgEvent>,
     ws_abort: &mut Option<tokio::task::AbortHandle>,
+    locale: crate::prefs::Locale,
 ) {
     if let Some(h) = ws_abort.take() {
         h.abort();
     }
+    let is_zh = locale == crate::prefs::Locale::ZhCn;
     if try_autostart {
         match ensure_existing_daemon_running(data_dir) {
             DaemonAutostartOutcome::FreshUninitialized => {
@@ -1597,10 +2074,17 @@ async fn connect_and_bootstrap(
             DaemonAutostartOutcome::DaemonBinaryNotFound => {
                 let _ = evt_tx.send(BgEvent::ConnectFailed {
                     conn_gen,
-                    message: format!(
-                        "检测到已有笔记库，但未找到 `mynote` 命令行程序以自动拉起服务。请手动运行 `MYNOTE_DATA_DIR={} mynote daemon`。",
-                        data_dir.display()
-                    ),
+                    message: if is_zh {
+                        format!(
+                            "检测到已有笔记库，但未找到 `mynote` 命令行程序以自动拉起服务。请手动运行 `MYNOTE_DATA_DIR={} mynote daemon`。",
+                            data_dir.display()
+                        )
+                    } else {
+                        format!(
+                            "Found an existing workspace, but could not find the `mynote` CLI binary to start the local service. Run `MYNOTE_DATA_DIR={} mynote daemon` manually.",
+                            data_dir.display()
+                        )
+                    },
                 });
                 return;
             }
@@ -1648,7 +2132,7 @@ async fn connect_and_bootstrap(
                         }
                         let _ = tx_ws.send(BgEvent::WsDisconnected {
                             conn_gen,
-                            reason: "本地连接已关闭".to_string(),
+                            reason: crate::i18n::t(locale).bridge_local_conn_closed.to_string(),
                         });
                     });
                     *ws_abort = Some(handle.abort_handle());

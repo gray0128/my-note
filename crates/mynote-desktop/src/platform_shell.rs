@@ -64,12 +64,22 @@ impl HotkeyPreset {
     }
 
     pub fn macos_label(self) -> &'static str {
+        self.macos_label_for(crate::prefs::Locale::En)
+    }
+
+    pub fn macos_label_for(self, locale: crate::prefs::Locale) -> &'static str {
         match self {
             Self::CtrlOptSpace => "⌃⌥Space",
             Self::OptSpace => "⌥Space",
             Self::OptCmdN => "⌥⌘N",
             Self::CtrlOptN => "⌃⌥N",
-            Self::Disabled => "已关闭",
+            Self::Disabled => {
+                if locale == crate::prefs::Locale::ZhCn {
+                    "已关闭"
+                } else {
+                    "Off"
+                }
+            }
         }
     }
 }
@@ -167,7 +177,7 @@ impl DesktopPlatformPolicy {
                         hotkey: HotkeyCapability::UnavailableWaylandFallback {
                             activate_command: "mynote-desktop --activate".to_string(),
                             tray_supported: true,
-                            compositor_hint: "Wayland 无统一全局热键协议；请使用系统托盘、桌面启动器或在合成器（如 Hyprland/Sway）绑定 `mynote-desktop --activate`",
+                            compositor_hint: "Wayland has no compositor-independent global hotkey protocol; use the system tray, desktop launcher, or bind `mynote-desktop --activate` in your compositor (e.g. Hyprland/Sway).",
                         },
                         hide_keeps_process_resident: true,
                         supports_system_tray: true,
@@ -203,24 +213,45 @@ pub enum LifecycleDecision {
 }
 
 pub fn evaluate_window_close(quit_requested: bool, guard: ExitGuard) -> LifecycleDecision {
+    evaluate_window_close_localized(quit_requested, guard, crate::prefs::Locale::En)
+}
+
+pub fn evaluate_window_close_localized(
+    quit_requested: bool,
+    guard: ExitGuard,
+    locale: crate::prefs::Locale,
+) -> LifecycleDecision {
     if !quit_requested {
         return LifecycleDecision::HideWindowAndKeepResident;
     }
+    let is_zh = locale == crate::prefs::Locale::ZhCn;
     match guard {
         ExitGuard::Clean => LifecycleDecision::QuitAllowed,
         ExitGuard::PendingInFlight { count } => LifecycleDecision::QuitBlocked {
             guard: ExitGuard::PendingInFlight { count },
-            message: format!("仍有 {count} 个在途保存请求，请等待完成或明确放弃"),
+            message: if is_zh {
+                format!("仍有 {count} 个在途保存请求，请等待完成或明确放弃")
+            } else {
+                format!("{count} save request(s) still in flight; wait for completion or discard explicitly")
+            },
         },
         ExitGuard::PendingSealedCommits { count } => LifecycleDecision::QuitBlocked {
             guard: ExitGuard::PendingSealedCommits { count },
-            message: format!("仍有 {count} 份未送达本机 Daemon 的密文草稿，禁止静默退出"),
+            message: if is_zh {
+                format!("仍有 {count} 份未送达本机服务的密文草稿，禁止静默退出")
+            } else {
+                format!("{count} encrypted draft(s) have not yet reached the local service; silent quit is blocked")
+            },
         },
         ExitGuard::UnsavedDrafts { ref block_ids } => {
             let n = block_ids.len();
             LifecycleDecision::QuitBlocked {
                 guard,
-                message: format!("仍有 {n} 个块存在未落盘草稿或未决冲突，禁止静默退出"),
+                message: if is_zh {
+                    format!("仍有 {n} 个块存在未落盘草稿或未决冲突，禁止静默退出")
+                } else {
+                    format!("{n} block(s) have unsaved drafts or unresolved conflicts; silent quit is blocked")
+                },
             }
         }
     }
@@ -629,5 +660,7 @@ pub fn ensure_existing_daemon_running(data_dir: &Path) -> DaemonAutostartOutcome
         }
         thread::sleep(Duration::from_millis(50));
     }
-    DaemonAutostartOutcome::SpawnFailed("Daemon 启动超时，请检查日志或手动运行 mynote daemon".to_string())
+    DaemonAutostartOutcome::SpawnFailed(
+        "Local service startup timed out; check logs or run `mynote daemon` manually".to_string(),
+    )
 }

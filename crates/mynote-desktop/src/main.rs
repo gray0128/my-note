@@ -39,38 +39,87 @@ fn attach_parent_console_if_present() {
     }
 }
 
-fn build_app_menus() -> Vec<Menu> {
+fn build_app_menus(locale: mynote_desktop::prefs::Locale) -> Vec<Menu> {
+    let is_zh = locale == mynote_desktop::prefs::Locale::ZhCn;
     vec![
         Menu::new("my-note").items([
             MenuItem::os_submenu("Services", SystemMenuType::Services),
             MenuItem::separator(),
-            MenuItem::action("隐藏窗口", HideWindow),
+            MenuItem::action(
+                if is_zh { "隐藏窗口" } else { "Hide Window" },
+                HideWindow,
+            ),
             MenuItem::separator(),
-            MenuItem::action("退出 my-note", RequestQuit),
+            MenuItem::action(
+                if is_zh { "退出 my-note" } else { "Quit my-note" },
+                RequestQuit,
+            ),
         ]),
-        Menu::new("File").items([
-            MenuItem::action("新建笔记块", NewBlockBelow),
-            MenuItem::action("新建笔记本", NewBuffer),
+        Menu::new(if is_zh { "文件" } else { "File" }).items([
+            MenuItem::action(
+                if is_zh { "新建笔记块" } else { "New Block" },
+                NewBlockBelow,
+            ),
+            MenuItem::action(
+                if is_zh { "新建笔记本" } else { "New Notebook" },
+                NewBuffer,
+            ),
             MenuItem::separator(),
-            MenuItem::action("关闭窗口（保持后台常驻）", HideWindow),
+            MenuItem::action(
+                if is_zh {
+                    "关闭窗口（保持后台常驻）"
+                } else {
+                    "Close Window (Keep Running in Background)"
+                },
+                HideWindow,
+            ),
         ]),
-        Menu::new("Edit").items([
-            MenuItem::os_action("撤销", gpui_kit::component::input::Undo, OsAction::Undo),
-            MenuItem::os_action("重做", gpui_kit::component::input::Redo, OsAction::Redo),
-            MenuItem::separator(),
-            MenuItem::os_action("剪切", gpui_kit::component::input::Cut, OsAction::Cut),
-            MenuItem::os_action("复制", gpui_kit::component::input::Copy, OsAction::Copy),
-            MenuItem::os_action("粘贴", gpui_kit::component::input::Paste, OsAction::Paste),
+        Menu::new(if is_zh { "编辑" } else { "Edit" }).items([
             MenuItem::os_action(
-                "全选",
+                if is_zh { "撤销" } else { "Undo" },
+                gpui_kit::component::input::Undo,
+                OsAction::Undo,
+            ),
+            MenuItem::os_action(
+                if is_zh { "重做" } else { "Redo" },
+                gpui_kit::component::input::Redo,
+                OsAction::Redo,
+            ),
+            MenuItem::separator(),
+            MenuItem::os_action(
+                if is_zh { "剪切" } else { "Cut" },
+                gpui_kit::component::input::Cut,
+                OsAction::Cut,
+            ),
+            MenuItem::os_action(
+                if is_zh { "复制" } else { "Copy" },
+                gpui_kit::component::input::Copy,
+                OsAction::Copy,
+            ),
+            MenuItem::os_action(
+                if is_zh { "粘贴" } else { "Paste" },
+                gpui_kit::component::input::Paste,
+                OsAction::Paste,
+            ),
+            MenuItem::os_action(
+                if is_zh { "全选" } else { "Select All" },
                 gpui_kit::component::input::SelectAll,
                 OsAction::SelectAll,
             ),
         ]),
-        Menu::new("View").items([
-            MenuItem::action("命令面板", ToggleCommandPalette),
-            MenuItem::action("切换侧边栏", ToggleSidebar),
-            MenuItem::action("剪贴板抽屉", ToggleClipboardDrawer),
+        Menu::new(if is_zh { "视图" } else { "View" }).items([
+            MenuItem::action(
+                if is_zh { "命令面板" } else { "Command Palette" },
+                ToggleCommandPalette,
+            ),
+            MenuItem::action(
+                if is_zh { "切换侧边栏" } else { "Toggle Sidebar" },
+                ToggleSidebar,
+            ),
+            MenuItem::action(
+                if is_zh { "剪贴板抽屉" } else { "Clipboard Drawer" },
+                ToggleClipboardDrawer,
+            ),
         ]),
     ]
 }
@@ -120,10 +169,15 @@ fn handle_quit_request(window: &mut Window, view: &Entity<DaemonWorkbenchView>, 
         }
         LifecycleDecision::QuitBlocked { message, .. } => {
             show_and_activate_main_window(window, view, cx);
+            let is_zh = DesktopPrefs::load().locale == mynote_desktop::prefs::Locale::ZhCn;
             window.open_alert_dialog(cx, move |alert: AlertDialog, _, _| {
                 alert
                     .centered()
-                    .title("尚有未完成保存的内容")
+                    .title(if is_zh {
+                        "尚有未完成保存的内容"
+                    } else {
+                        "Unsaved Changes Pending"
+                    })
                     .description(message.clone())
                     .confirm()
                     .on_ok(|_, _, cx| {
@@ -287,7 +341,7 @@ fn main() {
                     initial_corpus = kind;
                 } else {
                     eprintln!(
-                        "未知语料 `{}`，可选：empty | 1000 | 1mib | mixed",
+                        "Unknown corpus `{}`; valid values: empty | 1000 | 1mib | mixed",
                         args[i]
                     );
                     std::process::exit(2);
@@ -301,8 +355,8 @@ fn main() {
                 #[cfg(windows)]
                 attach_parent_console_if_present();
                 println!(
-                    "mynote-desktop — my-note 原生 GPUI 桌面工作台\n\
-                     用法:\n\
+                    "mynote-desktop — Native GPUI desktop workbench for my-note\n\
+                     Usage:\n\
                        mynote-desktop [--data-dir <PATH>] [--activate]\n\
                        mynote-desktop --corpus empty|1000|1mib|mixed\n\
                        mynote-desktop --bench [--samples N]\n\
@@ -313,7 +367,7 @@ fn main() {
             other => {
                 #[cfg(windows)]
                 attach_parent_console_if_present();
-                eprintln!("未知参数：{other}（使用 --help 查看帮助）");
+                eprintln!("Unknown argument: {other} (run with --help for usage)");
                 std::process::exit(2);
             }
         }
@@ -368,10 +422,11 @@ fn main() {
         gpui_kit::init(cx);
         mynote_desktop::mermaid::prewarm_font_resolver();
         register_default_keybindings(cx);
-        cx.set_menus(build_app_menus());
+        cx.set_menus(build_app_menus(prefs.locale));
 
         #[cfg(target_os = "macos")]
         {
+            macos_shell::set_tray_locale(prefs.locale);
             macos_shell::install_shell_hooks_inside_gpui_run(
                 shell_tx.clone(),
                 prefs.hotkey_preset,

@@ -2559,6 +2559,25 @@ dialog.buffer-delete-dialog::backdrop {
   font-weight: 500;
 }
 
+.md-piclist-figure {
+  display: inline-block;
+  max-width: 100%;
+  margin: 6px 0;
+  vertical-align: middle;
+}
+
+.md-piclist-img {
+  display: block;
+  max-width: 100%;
+  max-height: 520px;
+  width: auto;
+  height: auto;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--hairline);
+  background: var(--bg-inset);
+  object-fit: contain;
+}
+
 .md-mermaid-slot {
   margin: 0.85em 0;
 }

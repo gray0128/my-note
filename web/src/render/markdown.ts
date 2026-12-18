@@ -25,6 +25,13 @@ export interface MountMarkdownOptions {
   onCopyFeedback?: (msg: string, isError?: boolean) => void;
   diagramRenderer?: DiagramRenderer;
   isTier2?: boolean;
+  resolveTrustedImageSrc?: (externalHref: string) => string | null;
+}
+
+interface ImageTokenSlotMeta {
+  readonly externalHref: string | null;
+  readonly alt: string;
+  readonly title: string | null;
 }
 
 export interface MountedMarkdownPreview {
@@ -366,9 +373,12 @@ function sanitizeHtmlToElement(rawHtml: string): HTMLElement {
   return parsedDoc.body;
 }
 
-export function renderSafeMarkdown(source: string): SafeMarkdownResult {
+function renderSafeMarkdownInternal(
+  source: string,
+): SafeMarkdownResult & { readonly imageSlots: readonly ImageTokenSlotMeta[] } {
   const mermaidBlocks: string[] = [];
   const codeBlocks: CodeBlockMeta[] = [];
+  const imageSlots: ImageTokenSlotMeta[] = [];
   let insideAnchor = false;
 
   const instance = new Marked({
@@ -382,9 +392,16 @@ export function renderSafeMarkdown(source: string): SafeMarkdownResult {
         return escapeHtml(text);
       },
 
-      image({ href, text }: Tokens.Image): string {
+      image({ href, title, text }: Tokens.Image): string {
         const externalHref = sanitizeExternalImageHref(href);
-        const label = escapeHtml(text.trim() || (href ?? "").trim() || "image");
+        const plainAlt = stripControlChars(text.trim() || (href ?? "").trim() || "image");
+        const cleanTitle = title ? stripControlChars(title).trim() || null : null;
+        imageSlots.push({
+          externalHref,
+          alt: plainAlt,
+          title: cleanTitle,
+        });
+        const label = escapeHtml(plainAlt);
         if (externalHref) {
           const prefix = escapeHtml(t("md.blockedExtImg"));
           if (insideAnchor) {
@@ -439,6 +456,16 @@ export function renderSafeMarkdown(source: string): SafeMarkdownResult {
 
   return {
     html: sanitizedBody.innerHTML,
+    mermaidBlocks,
+    codeBlocks,
+    imageSlots,
+  };
+}
+
+export function renderSafeMarkdown(source: string): SafeMarkdownResult {
+  const { html, mermaidBlocks, codeBlocks } = renderSafeMarkdownInternal(source);
+  return {
+    html,
     mermaidBlocks,
     codeBlocks,
   };
@@ -758,7 +785,7 @@ export function mountMarkdownPreview(
   source: string,
   options: MountMarkdownOptions,
 ): MountedMarkdownPreview {
-  const rendered = renderSafeMarkdown(source);
+  const rendered = renderSafeMarkdownInternal(source);
   let cachedPayloadSource = source;
   let cachedPayloadLocale: Locale = getLocale();
   let cleanPayload = buildCleanCopyPayload(rendered);
@@ -776,12 +803,19 @@ export function mountMarkdownPreview(
   const localeRefreshes: Array<() => void> = [];
   let destroyed = false;
 
-  // Post-sanitization icon decoration for blocked images (keeps rendered.html 100% <svg>-free for SEC-06).
+  // Post-sanitization icon decoration for blocked images (keeps rendered.html 100% <svg>-free for SEC-06),
+  // plus optional same-origin PicList proxy hydration for allowlisted Tier 1 Markdown images.
   const initialExtPrefix = t("md.blockedExtImg");
   const initialGenPrefix = t("md.blockedImg");
-  for (const badge of Array.from(previewRoot.querySelectorAll(".md-blocked-img"))) {
+  const blockedBadges = Array.from(previewRoot.querySelectorAll(".md-blocked-img"));
+  blockedBadges.forEach((badge, idx) => {
+    const slotMeta = rendered.imageSlots[idx];
+    const anchorHref = badge.querySelector("a")?.getAttribute("href") ?? null;
+    const externalHref = slotMeta?.externalHref ?? sanitizeExternalImageHref(anchorHref);
+
     const firstNode = badge.firstChild;
     const isExt =
+      Boolean(externalHref) ||
       badge.querySelector("a") !== null ||
       (firstNode?.nodeType === 3 && (firstNode.textContent ?? "").startsWith(initialExtPrefix));
     if (firstNode && firstNode.nodeType === 3) {
@@ -800,7 +834,35 @@ export function mountMarkdownPreview(
     } else {
       badge.insertBefore(createIcon("image-off", "xs"), badge.firstChild);
     }
-  }
+
+    if (!options.isTier2 && externalHref && options.resolveTrustedImageSrc) {
+      const proxiedSrc = options.resolveTrustedImageSrc(externalHref);
+      if (typeof proxiedSrc === "string" && proxiedSrc.startsWith("/v1/local/piclist/image?")) {
+        const figure = document.createElement("span");
+        figure.className = "md-piclist-figure";
+        const img = document.createElement("img");
+        img.className = "md-piclist-img";
+        img.loading = "lazy";
+        img.decoding = "async";
+        img.referrerPolicy = "no-referrer";
+        img.alt = slotMeta?.alt || "image";
+        if (slotMeta?.title) {
+          img.title = slotMeta.title;
+        }
+        const onError = (): void => {
+          img.removeEventListener("error", onError);
+          if (figure.isConnected) {
+            figure.replaceWith(badge);
+          }
+        };
+        img.addEventListener("error", onError);
+        cleanups.push(() => img.removeEventListener("error", onError));
+        img.src = proxiedSrc;
+        figure.appendChild(img);
+        badge.replaceWith(figure);
+      }
+    }
+  });
 
   let currentSource = source;
   const checkboxes = Array.from(

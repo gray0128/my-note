@@ -719,7 +719,10 @@ impl VaultRuntime {
             }
         } else {
             for snap in dirty_snapshots.drain(..) {
-                failed_blocks.push((snap.block_id, "Vault 已锁定，拒绝封包".to_string()));
+                failed_blocks.push((
+                    snap.block_id,
+                    "Vault is locked; refused to seal draft".to_string(),
+                ));
             }
         }
 

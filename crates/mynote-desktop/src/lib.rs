@@ -11,6 +11,7 @@ pub use mynote_ipc_client as local_ipc_client;
 pub mod macos_shell;
 pub mod markdown;
 pub mod mermaid;
+pub mod piclist;
 pub mod platform_shell;
 pub mod plugin_view;
 pub mod prefs;

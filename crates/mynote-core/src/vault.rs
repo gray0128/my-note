@@ -1470,9 +1470,15 @@ mod tests {
         let retired_block_id = BlockId::from_ulid(g.next(1_795_522_100_251, [7; 10]));
         let retired_op_id = OpId::from_ulid(g.next(1_795_522_100_252, [8; 10]));
         let retired_bdek = [0xD2; 32];
-        let retired_mnw1 =
-            crate::crypto::encrypt_mnw1(kid1, &[0xA1; 32], retired_key_id, retired_block_id, &retired_bdek, [9; 24])
-                .unwrap();
+        let retired_mnw1 = crate::crypto::encrypt_mnw1(
+            kid1,
+            &[0xA1; 32],
+            retired_key_id,
+            retired_block_id,
+            &retired_bdek,
+            [9; 24],
+        )
+        .unwrap();
         let retired_mnb1 = crate::crypto::encrypt_mnb1(
             retired_block_id.as_bytes(),
             retired_op_id,

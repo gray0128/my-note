@@ -51,7 +51,9 @@ pub(super) fn handle_clip(
 ) -> Result<i32, CoreError> {
     match action {
         #[cfg(target_os = "linux")]
-        ClipCommand::ServeWayland => unreachable!("handled prior to opening store"),
+        ClipCommand::ServeWayland | ClipCommand::WatchWayland | ClipCommand::WaylandOp { .. } => {
+            unreachable!("handled prior to opening store")
+        }
 
         ClipCommand::Push {
             stdin,

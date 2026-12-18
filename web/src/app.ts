@@ -1,4 +1,15 @@
-import { LocalApiError, type LocalApiClient, type Tier2WritePayload } from "./api";
+import {
+  LocalApiError,
+  blobToStandardBase64,
+  buildPiclistProxyImageUrl,
+  getPiclistConfig,
+  isHttpBackedLocalApiClient,
+  isPiclistTrustedImageUrl,
+  uploadPiclistImage,
+  type LocalApiClient,
+  type PiclistClientConfig,
+  type Tier2WritePayload,
+} from "./api";
 import { applyMoveTargetOrder, computeMoveTarget, type BufferMoveTarget } from "./components/bufferMatch";
 import { BufferSwitcherController } from "./components/bufferSwitcher";
 import { BufferTabsController } from "./components/bufferTabs";
@@ -209,6 +220,7 @@ export class MyNoteApp {
   private shortcutsBackdropEl!: HTMLElement;
   private shortcutsModalEl!: HTMLElement;
   private toastEl!: HTMLElement;
+  private piclistConfig: PiclistClientConfig | null = null;
   public stream!: BlockStreamController;
 
   constructor(
@@ -222,8 +234,13 @@ export class MyNoteApp {
     this.pluginViewModal = new PluginViewModalController((msg, isError) => this.showToast(msg, isError));
     this.buildShell();
     this.bindGlobalKeys();
+    window.addEventListener("mynote:piclist-options-mutated", this.onPiclistOptionsMutated);
     this.unsubLocale = subscribeLocale(() => this.applyLocale());
   }
+
+  private onPiclistOptionsMutated = (): void => {
+    void this.refreshPiclistConfig();
+  };
 
   async start(): Promise<void> {
     const boot = await this.api.bootstrap();
@@ -291,6 +308,7 @@ export class MyNoteApp {
     this.stream.destroy();
     window.removeEventListener("keydown", this.onWindowKeyDown);
     document.removeEventListener("visibilitychange", this.onVisibilityChange);
+    window.removeEventListener("mynote:piclist-options-mutated", this.onPiclistOptionsMutated);
     window.removeEventListener("pagehide", this.onPageHide);
     window.removeEventListener("beforeunload", this.onBeforeUnload);
   }
@@ -693,6 +711,8 @@ export class MyNoteApp {
       hasInstalledPlugins: () => this.plugins.length > 0,
       getPluginActionsForBlock: (blk, editable) => this.getPluginActionsForBlock(blk, editable),
       onInvokePluginAction: (blk, item) => this.invokePluginFromBlockMenu(blk, item),
+      onUploadMarkdownImage: (blk, file) => this.uploadMarkdownImageToPiclist(blk, file),
+      resolveTrustedMarkdownImage: (href, blk) => this.resolveTrustedPiclistImage(href, blk),
     });
 
     // Recycle Bin drawer
@@ -4398,10 +4418,110 @@ export class MyNoteApp {
       if (this.isCommandPaletteOpen()) {
         this.renderCommandPaletteList();
       }
+      await this.refreshPiclistConfig();
     } catch (err) {
       if (!opts.silent) {
         this.handleErr(err);
       }
+    }
+  }
+
+  private notifyPiclistConfigChanged(): void {
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new CustomEvent("mynote:piclist-config-changed"));
+    }
+  }
+
+  private async refreshPiclistConfig(): Promise<void> {
+    const hasPiclist = this.plugins.some((p) => p.id === "piclist");
+    if (!hasPiclist || !isHttpBackedLocalApiClient(this.api)) {
+      if (this.piclistConfig !== null) {
+        this.piclistConfig = null;
+        this.notifyPiclistConfigChanged();
+      }
+      return;
+    }
+    try {
+      const next = await getPiclistConfig();
+      const prevJson = JSON.stringify(this.piclistConfig);
+      this.piclistConfig = next;
+      if (JSON.stringify(next) !== prevJson) {
+        this.notifyPiclistConfigChanged();
+      }
+    } catch {
+      // Non-fatal: keep existing config state if daemon endpoint is unavailable.
+    }
+  }
+
+  private resolveTrustedPiclistImage(externalHref: string, block: BlockDto): string | null {
+    if (block.is_locked) return null;
+    const normLang = block.lang.trim().toLowerCase();
+    if (normLang !== "markdown" && normLang !== "md") return null;
+    const cfg = this.piclistConfig;
+    if (!cfg || !cfg.installed) return null;
+    if (!isPiclistTrustedImageUrl(externalHref, cfg.trusted_image_hosts)) {
+      return null;
+    }
+    return buildPiclistProxyImageUrl(externalHref);
+  }
+
+  private async uploadMarkdownImageToPiclist(
+    block: BlockDto,
+    file: File,
+  ): Promise<{ url: string; alt: string } | null> {
+    if (block.is_locked) return null;
+    const normLang = block.lang.trim().toLowerCase();
+    if (normLang !== "markdown" && normLang !== "md") return null;
+    if (!isHttpBackedLocalApiClient(this.api)) return null;
+
+    if (!this.piclistConfig && this.plugins.some((p) => p.id === "piclist")) {
+      await this.refreshPiclistConfig();
+    }
+    const cfg = this.piclistConfig;
+    if (!cfg || !cfg.installed || !cfg.auto_upload_paste) {
+      return null;
+    }
+
+    const mime = (file.type || "").trim().toLowerCase();
+    if (mime.includes("svg") || /\.svgz?$/i.test(file.name || "")) {
+      this.showToast(t("md.piclistSvgBlocked"), true);
+      return null;
+    }
+    if (file.size > 20 * 1024 * 1024) {
+      this.showToast(t("md.piclistTooLarge"), true);
+      return null;
+    }
+
+    this.showToast(t("md.piclistUploading"));
+    try {
+      const dataB64 = await blobToStandardBase64(file);
+      const uploaded = await uploadPiclistImage({
+        block_id: block.id,
+        lang: block.lang,
+        filename: file.name || undefined,
+        mime: mime || undefined,
+        data_b64: dataB64,
+      });
+      if (uploaded.host && !cfg.trusted_image_hosts.includes(uploaded.host)) {
+        this.piclistConfig = {
+          ...cfg,
+          trusted_image_hosts: [...cfg.trusted_image_hosts, uploaded.host],
+        };
+        this.notifyPiclistConfigChanged();
+      }
+      const stem = (file.name || "")
+        .replace(/\.[^.]+$/, "")
+        .replace(/[\[\]\r\n]+/g, " ")
+        .trim();
+      this.showToast(t("md.piclistUploaded"));
+      return {
+        url: uploaded.url,
+        alt: stem || "image",
+      };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.showToast(t("md.piclistUploadFailed", { message: msg }), true);
+      return null;
     }
   }
 
@@ -5085,6 +5205,9 @@ export class MyNoteApp {
         isBlockLocked: false,
         expectedHeads: cur ? this.stream.getExpectedHeadsForBlock(cur.id) : undefined,
       });
+      if (plugin.id === "piclist" && resp.result.kind === "replace_content") {
+        await this.refreshPiclistConfig();
+      }
       this.applyTier1PluginResult(cur, plugin, resp.result, resp.block);
     } catch (err) {
       this.handleErr(err);
