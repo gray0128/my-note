@@ -484,6 +484,10 @@ impl VaultRuntime {
             .filter(|out| out.vault_gen == self.generation())
     }
 
+    pub fn clear_plugin_output(&mut self, block_id: &str) -> bool {
+        self.plugin_outputs.remove(block_id).is_some()
+    }
+
     pub fn decrypted_cache_len(&self) -> usize {
         self.decrypted_cache.len()
     }

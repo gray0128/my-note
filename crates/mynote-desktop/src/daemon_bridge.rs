@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 
 use gpui_kit::component::input::InputState;
 use gpui_kit::{Entity, Subscription};
-use mynote_core::plugin::{PluginResult, PluginSlot};
+use mynote_core::plugin::{DeclarativeView, PluginResult, PluginSlot};
 use zeroize::Zeroizing;
 
 use crate::platform_shell::{
@@ -123,11 +123,11 @@ pub(crate) enum BgCommand {
     },
     InvokeTier1Plugin {
         plugin_id: String,
-        block_id: String,
+        block_id: Option<String>,
         slot: PluginSlot,
         action: String,
-        content: String,
-        lang: String,
+        content: Option<String>,
+        lang: Option<String>,
         expected_heads: Vec<String>,
     },
     LoadClipboard {
@@ -327,7 +327,7 @@ pub(crate) enum BgEvent {
         message: String,
     },
     Tier1PluginDone {
-        block_id: String,
+        block_id: Option<String>,
         plugin_id: String,
         result: PluginResult,
     },
@@ -511,7 +511,12 @@ fn send_transport_err(
         });
     }
     let prefix = pick(is_zh, zh, en);
-    let _ = tx.send(BgEvent::StatusNotice(format!("{prefix}: {err}")));
+    let detail = match &err {
+        TransportError::Api { body, .. } => body.message.clone(),
+        _ => err.to_string(),
+    };
+    let sep = if is_zh { "：" } else { ": " };
+    let _ = tx.send(BgEvent::StatusNotice(format!("{prefix}{sep}{detail}")));
 }
 
 impl BgBridge {
@@ -1151,11 +1156,11 @@ impl BgBridge {
                                     let req = InvokeTier1PluginRequest {
                                         slot: Some(slot),
                                         action: Some(action),
-                                        block_id: Some(block_id.clone()),
+                                        block_id: block_id.clone(),
                                         expected_heads,
                                         args: Default::default(),
-                                        content: Some(content),
-                                        lang: Some(lang),
+                                        content,
+                                        lang,
                                     };
                                     match c.invoke_tier1_plugin(&plugin_id, &req).await {
                                         Ok(raw) => {
@@ -1196,6 +1201,27 @@ impl BgBridge {
                                                             } else {
                                                                 format!("Inserted new block from plugin {plugin_id}")
                                                             },
+                                                        ));
+                                                    }
+                                                    (PluginResult::Toast { message, .. }, _)
+                                                        if block_id.is_none() =>
+                                                    {
+                                                        let _ = tx.send(BgEvent::StatusNotice(
+                                                            message.clone(),
+                                                        ));
+                                                    }
+                                                    (PluginResult::View { title, view }, _)
+                                                        if block_id.is_none() =>
+                                                    {
+                                                        let summary = match view {
+                                                            DeclarativeView::Kv { items } => items
+                                                                .first()
+                                                                .map(|kv| format!("{title}: {} = {}", kv.key, kv.value))
+                                                                .unwrap_or_else(|| title.clone()),
+                                                            _ => title.clone(),
+                                                        };
+                                                        let _ = tx.send(BgEvent::StatusNotice(
+                                                            summary,
                                                         ));
                                                     }
                                                     _ => {

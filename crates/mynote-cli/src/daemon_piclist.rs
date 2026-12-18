@@ -996,12 +996,50 @@ pub(crate) async fn handle_post_piclist_upload(
     }))
 }
 
-fn is_private_or_loopback_ip(ip: IpAddr) -> bool {
-    let canonical = match ip {
+fn canonical_ip(ip: IpAddr) -> IpAddr {
+    match ip {
         IpAddr::V6(v6) => v6.to_ipv4_mapped().map(IpAddr::V4).unwrap_or(IpAddr::V6(v6)),
         other => other,
-    };
-    match canonical {
+    }
+}
+
+fn is_public_fqdn(host: &str) -> bool {
+    let clean = host
+        .trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    if clean.is_empty() || clean == "localhost" || !clean.contains('.') {
+        return false;
+    }
+    if clean.parse::<IpAddr>().is_ok() {
+        return false;
+    }
+    const LOCAL_SUFFIXES: [&str; 5] = [".local", ".localhost", ".lan", ".home.arpa", ".internal"];
+    !LOCAL_SUFFIXES.iter().any(|sfx| clean.ends_with(sfx))
+}
+
+fn is_fake_ipv4(ip: IpAddr) -> bool {
+    match canonical_ip(ip) {
+        IpAddr::V4(v4) => v4.octets()[0] == 198 && (v4.octets()[1] & 0xfe) == 18,
+        IpAddr::V6(_) => false,
+    }
+}
+
+fn is_fake_ipv6(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V6(v6) if v6.to_ipv4_mapped().is_none() => {
+            let segs = v6.segments();
+            (segs[0] == 0xfc00 && (segs[1] & 0xc000) == 0)
+                || (segs[0] == 0xfdfe && segs[1] == 0xdcba && segs[2] == 0x9876)
+        }
+        _ => false,
+    }
+}
+
+fn is_private_or_loopback_ip(ip: IpAddr) -> bool {
+    match canonical_ip(ip) {
         IpAddr::V4(v4) => {
             v4.is_loopback()
                 || v4.is_private()
@@ -1019,6 +1057,23 @@ fn is_private_or_loopback_ip(ip: IpAddr) -> bool {
                 || (v6.segments()[0] & 0xffc0) == 0xfe80
         }
     }
+}
+
+fn check_redirect_ips_allowed(host_only: &str, ips: &[IpAddr]) -> Result<(), IpAddr> {
+    let public_fqdn = is_public_fqdn(host_only);
+    let has_fake_v4 = public_fqdn && ips.iter().copied().any(is_fake_ipv4);
+    for &ip in ips {
+        if public_fqdn && is_fake_ipv4(ip) {
+            continue;
+        }
+        if has_fake_v4 && is_fake_ipv6(ip) {
+            continue;
+        }
+        if is_fake_ipv4(ip) || is_private_or_loopback_ip(ip) {
+            return Err(ip);
+        }
+    }
+    Ok(())
 }
 
 async fn verify_redirect_target_allowed(
@@ -1053,25 +1108,21 @@ async fn verify_redirect_target_allowed(
                 "Verify network connectivity or add the CDN host to trusted_image_hosts",
             )
         })?;
-    let mut saw_any = false;
-    for sock in addrs {
-        saw_any = true;
-        if is_private_or_loopback_ip(sock.ip()) {
-            return Err(CoreError::new(
-                ErrorCode::InvalidArgument,
-                format!(
-                    "SSRF guard blocked untrusted redirect to private/loopback address '{}'",
-                    sock.ip()
-                ),
-                "Add trusted LAN object-storage host:port explicitly to piclist 'trusted_image_hosts'",
-            ));
-        }
-    }
-    if !saw_any {
+    let ips: Vec<IpAddr> = addrs.map(|sock| sock.ip()).collect();
+    if ips.is_empty() {
         return Err(CoreError::new(
             ErrorCode::PluginExecutionFailed,
             format!("DNS lookup returned no addresses for '{host_only}'"),
             "Verify CDN domain resolution",
+        ));
+    }
+    if let Err(blocked_ip) = check_redirect_ips_allowed(&host_only, &ips) {
+        return Err(CoreError::new(
+            ErrorCode::InvalidArgument,
+            format!(
+                "SSRF guard blocked untrusted redirect to private/loopback address '{blocked_ip}'"
+            ),
+            "Add trusted LAN object-storage host:port explicitly to piclist 'trusted_image_hosts'",
         ));
     }
     Ok(())
@@ -1354,5 +1405,21 @@ mod tests {
         }
         assert!(cache.get(&dir, "https://cdn.example/0.png").is_none());
         assert!(cache.get(&dir, "https://cdn.example/39.png").is_some());
+    }
+
+    #[test]
+    fn redirect_ssrf_allows_public_fqdn_fake_ip_pair_and_blocks_private_or_raw_ip() {
+        let fake_v4: IpAddr = "198.18.0.208".parse().unwrap();
+        let fake_v6: IpAddr = "fc00::591".parse().unwrap();
+        let lan_v4: IpAddr = "192.168.31.1".parse().unwrap();
+        let loopback: IpAddr = "127.0.0.1".parse().unwrap();
+
+        assert!(check_redirect_ips_allowed("cdn.example.com", &[fake_v4, fake_v6]).is_ok());
+        assert!(check_redirect_ips_allowed("cdn.example.com", &[fake_v4]).is_ok());
+        assert!(check_redirect_ips_allowed("cdn.example.com", &[fake_v6]).is_err());
+        assert!(check_redirect_ips_allowed("198.18.0.208", &[fake_v4]).is_err());
+        assert!(check_redirect_ips_allowed("nas.local", &[fake_v4]).is_err());
+        assert!(check_redirect_ips_allowed("cdn.example.com", &[fake_v4, loopback]).is_err());
+        assert!(check_redirect_ips_allowed("cdn.example.com", &[lan_v4]).is_err());
     }
 }

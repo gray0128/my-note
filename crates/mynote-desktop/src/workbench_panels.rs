@@ -875,6 +875,721 @@ pub fn localized_plugin_title_and_desc(
     }
 }
 
+pub fn localized_plugin_short_name(id: &str, fallback_name: &str, is_zh: bool) -> String {
+    if !is_zh {
+        let short = match id {
+            "agent-board" => Some("Agent Board"),
+            "calc" => Some("Calculator"),
+            "clip-inbox" => Some("Clip Inbox"),
+            "dead-drop" => Some("Dead Drop"),
+            "dev-toolkit" => Some("Dev Toolkit"),
+            "html-capsule" => Some("HTML Capsule"),
+            "json-inspect" => Some("JSON Inspect"),
+            "micro-handoff" => Some("Micro Handoff"),
+            "oplog-timeline" => Some("OpLog Timeline"),
+            "piclist" => Some("PicList"),
+            "query-runner" => Some("Query Runner"),
+            _ => None,
+        };
+        return short.unwrap_or(fallback_name).to_string();
+    }
+    let short = match id {
+        "agent-board" => Some("协同看板"),
+        "calc" => Some("活算纸"),
+        "clip-inbox" => Some("灵感收件箱"),
+        "dead-drop" => Some("盲投递信箱"),
+        "dev-toolkit" => Some("研发工具箱"),
+        "html-capsule" => Some("离线密囊"),
+        "json-inspect" => Some("JSON 检视"),
+        "micro-handoff" => Some("微接力"),
+        "oplog-timeline" => Some("OpLog 时间线"),
+        "piclist" => Some("PicList"),
+        "query-runner" => Some("查询执行器"),
+        _ => None,
+    };
+    short.unwrap_or(fallback_name).to_string()
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PluginActionDisplayMeta {
+    pub title: String,
+    pub description: String,
+    pub slot_label: &'static str,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BlockPluginMenuAction {
+    pub plugin_id: String,
+    pub plugin_name: String,
+    pub slot: PluginSlot,
+    pub action_id: String,
+    pub title: String,
+    pub description: String,
+    pub slot_label: &'static str,
+    pub raw_title: String,
+    pub languages: Vec<String>,
+    pub is_tier2: bool,
+    pub is_lang_specific: bool,
+    pub disabled_reason: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BlockPluginMenuGroup {
+    pub plugin_id: String,
+    pub plugin_name: String,
+    pub is_tier2: bool,
+    pub is_exec: bool,
+    pub items: Vec<BlockPluginMenuAction>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BlockPluginMenuData {
+    pub groups: Vec<BlockPluginMenuGroup>,
+    pub total_actions: usize,
+    pub hidden_tier1_count: usize,
+}
+
+fn slot_label_for(slot: PluginSlot, is_zh: bool) -> &'static str {
+    match (slot, is_zh) {
+        (PluginSlot::Transform, true) => "改写",
+        (PluginSlot::Transform, false) => "Transform",
+        (PluginSlot::Inspector, true) => "检视",
+        (PluginSlot::Inspector, false) => "Inspect",
+        (PluginSlot::Command, true) => "命令",
+        (PluginSlot::Command, false) => "Command",
+        (PluginSlot::Reactor, true) => "响应",
+        (PluginSlot::Reactor, false) => "Reactor",
+    }
+}
+
+pub fn format_required_languages_hint(languages: &[String], is_zh: bool) -> String {
+    if languages.is_empty() {
+        return if is_zh {
+            "适用于所有块".to_string()
+        } else {
+            "Works on any block".to_string()
+        };
+    }
+    let joined = languages.join("/");
+    if is_zh {
+        format!("仅支持 {joined} 块")
+    } else {
+        format!("Requires {joined} block")
+    }
+}
+
+/// Deduplicate actions contributed to multiple slots with the same `(action_id, is_global)`
+/// so Command Palette, Block Submenu, and Plugin Manager never show duplicate rows.
+pub fn deduplicated_plugin_actions(actions: &[PluginActionSpec]) -> Vec<PluginActionSpec> {
+    fn slot_rank(slot: PluginSlot) -> u8 {
+        match slot {
+            PluginSlot::Inspector => 3,
+            PluginSlot::Command => 2,
+            PluginSlot::Transform => 1,
+            PluginSlot::Reactor => 0,
+        }
+    }
+
+    let mut out: Vec<PluginActionSpec> = Vec::new();
+    let mut keys: Vec<(String, bool)> = Vec::new();
+    for act in actions {
+        let key = (act.action_id.clone(), act.languages.is_empty());
+        if let Some(pos) = keys.iter().position(|k| k == &key) {
+            let existing = &mut out[pos];
+            // Merge language filters (empty = universal)
+            if existing.languages.is_empty() || act.languages.is_empty() {
+                existing.languages.clear();
+            } else {
+                for lang in &act.languages {
+                    if !existing
+                        .languages
+                        .iter()
+                        .any(|l| l.eq_ignore_ascii_case(lang))
+                    {
+                        existing.languages.push(lang.clone());
+                    }
+                }
+            }
+            if slot_rank(act.slot) > slot_rank(existing.slot) {
+                existing.slot = act.slot;
+                existing.title = act.title.clone();
+            }
+        } else {
+            keys.push(key);
+            out.push(act.clone());
+        }
+    }
+    out
+}
+
+pub fn localized_plugin_action_meta(
+    plugin_id: &str,
+    slot: PluginSlot,
+    action_id: &str,
+    fallback_title: &str,
+    languages: &[String],
+    plugin_desc: Option<&str>,
+    is_zh: bool,
+) -> PluginActionDisplayMeta {
+    let custom: Option<(&'static str, &'static str, Option<&'static str>)> = match (plugin_id, slot, action_id, is_zh) {
+        // PicList
+        ("piclist", PluginSlot::Inspector, "inspect-images", true) => Some((
+            "盘点文章图片外链与转存状态",
+            "只读扫描 Markdown 图片与 <img> 标签（跳过代码块），列出待转存或已托管状态。",
+            Some("检视"),
+        )),
+        ("piclist", PluginSlot::Inspector, "inspect-images", false) => Some((
+            "Inspect Markdown Image Links",
+            "Read-only audit of Markdown & <img> links (skips code fences) showing hosted vs pending status.",
+            Some("Inspect"),
+        )),
+        ("piclist", _, "check-health", true) => Some((
+            "检测 PicList 服务心跳与图床配置",
+            "探测 PicList /heartbeat 连通性，并查看当前激活图床、白名单域名与跳过域名。",
+            Some("命令"),
+        )),
+        ("piclist", _, "check-health", false) => Some((
+            "Check PicList Heartbeat & Config",
+            "Probe PicList /heartbeat connectivity and view active picbed, allowlisted hosts, and skip domains.",
+            Some("Command"),
+        )),
+        ("piclist", _, "localize-images", true) => Some((
+            "下载并转存文章外链图片至 PicList",
+            "下载外链位图（禁 SVG）并上传至 PicList，原地将链接和 <img> 替换为图床永久地址。",
+            Some("改写"),
+        )),
+        ("piclist", _, "localize-images", false) => Some((
+            "Localize External Images to PicList",
+            "Download external raster images (no SVG), upload to PicList, and rewrite links & <img> in place.",
+            Some("Transform"),
+        )),
+
+        // Calc
+        ("calc", PluginSlot::Inspector, "eval-gutter", true) => Some((
+            "行内实时计算胶囊注解",
+            "只读在每行末尾显示公式求值胶囊，点击结果即可复制，不改动正文内容。",
+            Some("检视"),
+        )),
+        ("calc", PluginSlot::Inspector, "eval-gutter", false) => Some((
+            "Inline Formula Gutter",
+            "Show read-only calculated result pills beside each expression line with click-to-copy.",
+            Some("Inspect"),
+        )),
+        ("calc", _, "eval-table", true) => Some((
+            "将变量与算式汇总为结果表",
+            "只读弹窗汇总当前块内所有变量赋值与表达式求值结果表格。",
+            Some("命令"),
+        )),
+        ("calc", _, "eval-table", false) => Some((
+            "Evaluate Expressions as Table",
+            "Summarize all variable assignments and expression results into a read-only table view.",
+            Some("Command"),
+        )),
+        ("calc", _, "eval-replace", true) => Some((
+            "求值并写回表达式结果",
+            "计算当前块中的变量与表达式，并在行尾写回/更新求值结果。",
+            Some("改写"),
+        )),
+        ("calc", _, "eval-replace", false) => Some((
+            "Evaluate & Write Back Results",
+            "Evaluate variables and math expressions and write inline results back into the block.",
+            Some("Transform"),
+        )),
+
+        // JSON Inspect
+        ("json-inspect", _, "canonical-json", true) => Some((
+            "规范化缩进并按字典序重排键名",
+            "递归按字典序排列 JSON 键名并格式化缩进（支持 JSON/JSONL 原地替换）。",
+            Some("改写"),
+        )),
+        ("json-inspect", _, "canonical-json", false) => Some((
+            "Canonicalize & Sort JSON Keys",
+            "Recursively sort JSON keys alphabetically and format indentation in place (JSON/JSONL).",
+            Some("Transform"),
+        )),
+        ("json-inspect", _, "inspect-kv", true) => Some((
+            "展开扁平化键值路径视图",
+            "只读将嵌套 JSON 展开为 dot-path 键值对列表，便于快速查找与复制字段。",
+            Some("检视"),
+        )),
+        ("json-inspect", _, "inspect-kv", false) => Some((
+            "Inspect Flattened JSON Paths",
+            "Flatten nested JSON into a read-only key/value path view for quick lookup and copying.",
+            Some("Inspect"),
+        )),
+        ("json-inspect", _, "inspect-table", true) => Some((
+            "以二维表格检视 JSON 记录",
+            "只读将 JSON 数组或 JSONL 多行记录解析为可浏览的列对齐表格。",
+            Some("检视"),
+        )),
+        ("json-inspect", _, "inspect-table", false) => Some((
+            "Inspect JSON Records as Table",
+            "Render a JSON array or JSONL lines into a read-only column-aligned table.",
+            Some("Inspect"),
+        )),
+
+        // Dev Toolkit
+        ("dev-toolkit", _, "base64-encode", true) => Some((
+            "Base64 编码（原地替换）",
+            "将当前块文本编码为 Base64 字符串并原地写回。",
+            Some("改写"),
+        )),
+        ("dev-toolkit", _, "base64-encode", false) => Some((
+            "Base64 Encode",
+            "Encode block text as Base64 and replace the block content in place.",
+            Some("Transform"),
+        )),
+        ("dev-toolkit", _, "base64-decode", true) => Some((
+            "Base64 解码（兼容 URL-Safe）",
+            "将标准或 URL-Safe Base64 内容解码为 UTF-8 文本并原地写回。",
+            Some("改写"),
+        )),
+        ("dev-toolkit", _, "base64-decode", false) => Some((
+            "Base64 Decode",
+            "Decode standard or URL-safe Base64 back to UTF-8 text in place.",
+            Some("Transform"),
+        )),
+        ("dev-toolkit", _, "url-encode", true) => Some((
+            "URL 百分号编码",
+            "对当前文本执行 RFC 3986 百分号编码并原地写回。",
+            Some("改写"),
+        )),
+        ("dev-toolkit", _, "url-encode", false) => Some((
+            "URL Percent-Encode",
+            "Percent-encode block text and replace the block content in place.",
+            Some("Transform"),
+        )),
+        ("dev-toolkit", _, "url-decode", true) => Some((
+            "URL 百分号解码",
+            "解码 URL 百分号转义字符并原地写回原文。",
+            Some("改写"),
+        )),
+        ("dev-toolkit", _, "url-decode", false) => Some((
+            "URL Percent-Decode",
+            "Decode URL percent-escapes back to plain text in place.",
+            Some("Transform"),
+        )),
+        ("dev-toolkit", _, "semantic-diff", true) => Some((
+            "双段文本 / JSON 语义对比",
+            "只读按分隔线（===）或键规范化对比两段文本/JSON 差异。",
+            Some("检视"),
+        )),
+        ("dev-toolkit", _, "semantic-diff", false) => Some((
+            "Semantic Diff",
+            "Read-only canonical JSON/text diff across two sections split by delimiter (===).",
+            Some("Inspect"),
+        )),
+        ("dev-toolkit", _, "inspect-tokens", true) => Some((
+            "解析 JWT / 时间戳 / URL / CIDR / Cron",
+            "只读离线提取并解码块内的 JWT 载荷、Unix 时间戳、URL 参数、CIDR 网段与 Cron。",
+            Some("检视"),
+        )),
+        ("dev-toolkit", _, "inspect-tokens", false) => Some((
+            "Inspect Tokens (JWT / Epoch / URL / CIDR / Cron)",
+            "Read-only offline decoder for JWT payloads, timestamps, URLs, CIDRs, and Cron expressions.",
+            Some("Inspect"),
+        )),
+        ("dev-toolkit", _, "inline-hints", true) => Some((
+            "行内标注时间戳、CIDR 与 JWT",
+            "只读在每行末尾以行内胶囊显示人类可读时间、网段范围与 JWT 到期状态。",
+            Some("检视"),
+        )),
+        ("dev-toolkit", _, "inline-hints", false) => Some((
+            "Inline Token & Timestamp Gutter",
+            "Show read-only inline pills for timestamps, CIDR ranges, and JWT claims beside each line.",
+            Some("Inspect"),
+        )),
+
+        // Agent Board
+        ("agent-board", _, "init-board", true) => Some((
+            "初始化 Agent 任务交接看板",
+            "在专用 handoff 笔记本创建标准任务看板 JSON 结构，用于多机协同。",
+            Some("命令"),
+        )),
+        ("agent-board", _, "init-board", false) => Some((
+            "Initialize Agent Handoff Board",
+            "Create a canonical task board JSON block in the dedicated handoff notebook.",
+            Some("Command"),
+        )),
+        ("agent-board", _, "claim-task", true) => Some((
+            "乐观锁认领看板任务",
+            "使用 expected_heads 原子认领当前看板中的首个待办任务并更新负责人。",
+            Some("命令"),
+        )),
+        ("agent-board", _, "claim-task", false) => Some((
+            "Claim Task on Agent Board",
+            "Atomically claim the next open task using expected_heads optimistic locking.",
+            Some("Command"),
+        )),
+        ("agent-board", _, "handoff-task", true) => Some((
+            "提交进度并交棒给对端设备",
+            "更新任务状态与交接备注并通过端到端同步交付给下一台设备。",
+            Some("命令"),
+        )),
+        ("agent-board", _, "handoff-task", false) => Some((
+            "Handoff Task to Peer Agent",
+            "Record progress notes and hand off the active task to a peer agent.",
+            Some("Command"),
+        )),
+        ("agent-board", _, "inspect-board", true) => Some((
+            "渲染任务看板 Mermaid 流转图",
+            "只读生成当前任务看板的状态流转 Mermaid 拓扑图。",
+            Some("检视"),
+        )),
+        ("agent-board", _, "inspect-board", false) => Some((
+            "Render Agent Board Mermaid Flow",
+            "Render a read-only Mermaid state diagram of tasks on the board.",
+            Some("Inspect"),
+        )),
+        ("agent-board", _, "inspect-board-kv", true) => Some((
+            "检视任务责任人与进度摘要",
+            "只读统计看板各状态任务数量、当前负责人与交接状态。",
+            Some("检视"),
+        )),
+        ("agent-board", _, "inspect-board-kv", false) => Some((
+            "Inspect Agent Board Summary",
+            "Show a read-only key/value summary of task counts, owners, and handoff state.",
+            Some("Inspect"),
+        )),
+
+        // Clip Inbox
+        ("clip-inbox", _, "triage-latest", true) => Some((
+            "立即分拣匹配剪贴板至收件箱",
+            "扫描最近云端/本地文本剪贴板，将匹配前缀的条目去重归档至收件箱笔记本。",
+            Some("命令"),
+        )),
+        ("clip-inbox", _, "triage-latest", false) => Some((
+            "Triage Matching Clips into Inbox",
+            "Scan recent clipboard items and promote prefix-matching text into the inbox notebook.",
+            Some("Command"),
+        )),
+
+        // Dead Drop
+        ("dead-drop", _, "send-drop", true) => Some((
+            "封装并发送加密盲投递信封",
+            "将当前块内容封装为 mynote-drop/v1 密文信封并推入受限剪贴板投递通道。",
+            Some("命令"),
+        )),
+        ("dead-drop", _, "send-drop", false) => Some((
+            "Send E2EE Dead-Drop Envelope",
+            "Seal block content into a mynote-drop/v1 encrypted envelope and push to the relay.",
+            Some("Command"),
+        )),
+        ("dead-drop", _, "render-drop-client", true) => Some((
+            "生成外部机器单向投递命令模板",
+            "生成零依赖的独立投递脚本片段，供无 SMK 的外部机器单向盲投递。",
+            Some("命令"),
+        )),
+        ("dead-drop", _, "render-drop-client", false) => Some((
+            "Render Standalone Drop Client Snippet",
+            "Generate a standalone clip-write snippet for blind drops from untrusted machines.",
+            Some("Command"),
+        )),
+        ("dead-drop", _, "inspect-drop", true) => Some((
+            "解析检视盲投递信封元数据",
+            "只读检查当前 JSON/文本中的盲投递信封版本、载荷摘要与合法性。",
+            Some("检视"),
+        )),
+        ("dead-drop", _, "inspect-drop", false) => Some((
+            "Inspect Dead-Drop Envelope",
+            "Read-only check of dead-drop envelope metadata, version, and payload structure.",
+            Some("Inspect"),
+        )),
+
+        // HTML Capsule
+        ("html-capsule", _, "export-html", true) => Some((
+            "导出零外链离线单文件 HTML",
+            "将当前块渲染为不依赖任何外部 CDN 的自包含离线 HTML 简报。",
+            Some("命令"),
+        )),
+        ("html-capsule", _, "export-html", false) => Some((
+            "Export Self-Contained Offline HTML",
+            "Export the block as a zero-dependency standalone HTML brief.",
+            Some("Command"),
+        )),
+        ("html-capsule", _, "export-capsule", true) => Some((
+            "导出 WebCrypto 口令自解密密囊",
+            "使用 WebCrypto AES-GCM 口令加密当前块并生成可在浏览器离线自解密的 HTML。",
+            Some("命令"),
+        )),
+        ("html-capsule", _, "export-capsule", false) => Some((
+            "Export Encrypted WebCrypto HTML Capsule",
+            "Encrypt the block with a passphrase into an offline self-decrypting HTML capsule.",
+            Some("Command"),
+        )),
+        ("html-capsule", _, "preview-html", true) => Some((
+            "预览离线 HTML 源码结构",
+            "只读预览生成的零外链 HTML 源码与内联样式结构，不写磁盘。",
+            Some("检视"),
+        )),
+        ("html-capsule", _, "preview-html", false) => Some((
+            "Preview Self-Contained HTML Source",
+            "Read-only preview of the generated standalone HTML source without writing files.",
+            Some("Inspect"),
+        )),
+
+        // Micro Handoff
+        ("micro-handoff", _, "send-handoff", true) => Some((
+            "向在线桌面瞬态直推当前块",
+            "通过加密瞬态剪贴板通道将当前块内容即时推送到其他在线桌面（不长期留存）。",
+            Some("命令"),
+        )),
+        ("micro-handoff", _, "send-handoff", false) => Some((
+            "Send Ephemeral Handoff to Desktops",
+            "Push block content over the ephemeral encrypted channel to online peer desktops.",
+            Some("Command"),
+        )),
+
+        // OpLog Timeline
+        ("oplog-timeline", _, "context-handoff", true) => Some((
+            "生成近期跨端改动交接摘要",
+            "汇总最近跨设备编辑 OpLog 与活动摘要，便于切换设备或交接 Agent 时快速对齐。",
+            Some("命令"),
+        )),
+        ("oplog-timeline", _, "context-handoff", false) => Some((
+            "Context Handoff Digest",
+            "Summarize recent cross-device OpLog edits for quick device or agent context handoff.",
+            Some("Command"),
+        )),
+        ("oplog-timeline", PluginSlot::Command, "preview-timeline", true) => Some((
+            "预览全局 OpLog 编辑会话时间线",
+            "只读查看整个笔记库按时间聚合的跨设备操作会话流。",
+            Some("命令"),
+        )),
+        ("oplog-timeline", PluginSlot::Command, "preview-timeline", false) => Some((
+            "Preview Global OpLog Timeline",
+            "Read-only timeline of cross-device editing sessions across the vault.",
+            Some("Command"),
+        )),
+        ("oplog-timeline", PluginSlot::Inspector, "preview-timeline", true) => Some((
+            "检视当前块编辑会话时间线",
+            "只读追踪当前块的历史操作设备来源与时间线分布。",
+            Some("检视"),
+        )),
+        ("oplog-timeline", PluginSlot::Inspector, "preview-timeline", false) => Some((
+            "Inspect Block Session Timeline",
+            "Read-only OpLog session timeline scoped to the current block.",
+            Some("Inspect"),
+        )),
+        ("oplog-timeline", _, "export-postmortem", true) => Some((
+            "导出时间线复盘草稿至 postmortem",
+            "将近期 OpLog 变更序列整理为结构化 Markdown 复盘草稿并写入 postmortem 笔记本。",
+            Some("命令"),
+        )),
+        ("oplog-timeline", _, "export-postmortem", false) => Some((
+            "Export OpLog Postmortem Draft",
+            "Compile recent OpLog history into a Markdown postmortem block in the postmortem notebook.",
+            Some("Command"),
+        )),
+
+        // Query Runner
+        ("query-runner", _, "run-http", true) => Some((
+            "发送 HTTP 请求并在下方插入响应",
+            "执行块内 HTTP 请求（默认防 SSRF 拦截内网）并在当前块下方插入响应结果块。",
+            Some("命令"),
+        )),
+        ("query-runner", _, "run-http", false) => Some((
+            "Run HTTP Request & Insert Response",
+            "Execute the HTTP request block (with SSRF guard) and insert the response block below.",
+            Some("Command"),
+        )),
+        ("query-runner", _, "run-sql", true) => Some((
+            "执行只读 SQL 并插入 Markdown 表格",
+            "在隔离或只读 SQLite 上执行查询，并将 Markdown 结果表插在当前块下方。",
+            Some("命令"),
+        )),
+        ("query-runner", _, "run-sql", false) => Some((
+            "Run SQL & Insert Markdown Table",
+            "Execute read-only SQLite query and insert a Markdown table block below.",
+            Some("Command"),
+        )),
+        ("query-runner", _, "inspect-sql", true) => Some((
+            "预览 SQL 查询结果表格",
+            "只读运行当前 SQL 查询并在内联面板中预览结果表，不插入新块。",
+            Some("检视"),
+        )),
+        ("query-runner", _, "inspect-sql", false) => Some((
+            "Preview SQL Result Table",
+            "Run read-only SQL query and preview the table inline without inserting a new block.",
+            Some("Inspect"),
+        )),
+
+        _ => None,
+    };
+
+    if let Some((title, desc, custom_slot)) = custom {
+        return PluginActionDisplayMeta {
+            title: title.to_string(),
+            description: desc.to_string(),
+            slot_label: custom_slot.unwrap_or_else(|| slot_label_for(slot, is_zh)),
+        };
+    }
+
+    let slot_label = slot_label_for(slot, is_zh);
+    let lang_hint = format_required_languages_hint(languages, is_zh);
+    let slot_effect = match (slot, is_zh) {
+        (PluginSlot::Transform, true) => "原地改写块内容",
+        (PluginSlot::Transform, false) => "Transforms block content in place",
+        (PluginSlot::Inspector, true) => "只读检视结果（不修改原文）",
+        (PluginSlot::Inspector, false) => "Read-only inspection view",
+        (PluginSlot::Command, true) => "执行插件命令",
+        (PluginSlot::Command, false) => "Executes plugin command",
+        (PluginSlot::Reactor, true) => "后台事件响应",
+        (PluginSlot::Reactor, false) => "Background event reactor",
+    };
+    let desc = match plugin_desc.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(d) => {
+            if is_zh {
+                format!("{slot_effect} · {lang_hint} — {d}")
+            } else {
+                format!("{slot_effect} · {lang_hint} — {d}")
+            }
+        }
+        None => format!("{slot_effect} · {lang_hint}"),
+    };
+    PluginActionDisplayMeta {
+        title: fallback_title.to_string(),
+        description: desc,
+        slot_label,
+    }
+}
+
+pub fn build_block_plugin_menu_groups(
+    locale: crate::prefs::Locale,
+    block_lang: &str,
+    block_locked: bool,
+    vault_unlocked: bool,
+    catalog: &[PluginCatalogItem],
+) -> BlockPluginMenuData {
+    let is_zh = locale == crate::prefs::Locale::ZhCn;
+    let s = t(locale);
+    let mut data = BlockPluginMenuData::default();
+    let mut specific_groups: Vec<BlockPluginMenuGroup> = Vec::new();
+    let mut universal_groups: Vec<BlockPluginMenuGroup> = Vec::new();
+
+    for item in catalog {
+        let is_exec = item.summary.runtime.eq_ignore_ascii_case("exec");
+        let is_tier2 = item.summary.tier2_capable && !is_exec;
+        let short_name =
+            localized_plugin_short_name(&item.summary.id, &item.summary.name, is_zh);
+        let (_, loc_desc) = localized_plugin_title_and_desc(
+            &item.summary.id,
+            &item.summary.name,
+            item.summary.description.as_deref(),
+            is_zh,
+        );
+
+        let deduped = deduplicated_plugin_actions(&item.actions);
+        let mut matched_actions: Vec<BlockPluginMenuAction> = Vec::new();
+        for act in deduped {
+            let is_lang_specific = !act.languages.is_empty();
+            let lang_ok = !is_lang_specific
+                || act
+                    .languages
+                    .iter()
+                    .any(|cand| cand.eq_ignore_ascii_case(block_lang));
+            if !lang_ok {
+                continue;
+            }
+            if block_locked && !is_tier2 {
+                data.hidden_tier1_count += 1;
+                continue;
+            }
+            let disabled_reason = if block_locked && is_tier2 && !vault_unlocked {
+                Some(s.vault_locked.to_string())
+            } else {
+                None
+            };
+            let meta = localized_plugin_action_meta(
+                &item.summary.id,
+                act.slot,
+                &act.action_id,
+                &act.title,
+                &act.languages,
+                loc_desc.as_deref(),
+                is_zh,
+            );
+            matched_actions.push(BlockPluginMenuAction {
+                plugin_id: item.summary.id.clone(),
+                plugin_name: short_name.clone(),
+                slot: act.slot,
+                action_id: act.action_id,
+                title: meta.title,
+                description: meta.description,
+                slot_label: meta.slot_label,
+                raw_title: act.title,
+                languages: act.languages,
+                is_tier2,
+                is_lang_specific,
+                disabled_reason,
+            });
+        }
+
+        if matched_actions.is_empty() {
+            continue;
+        }
+        // Language-specific actions appear before universal actions within each plugin group.
+        matched_actions.sort_by(|a, b| b.is_lang_specific.cmp(&a.is_lang_specific));
+        let has_specific = matched_actions.iter().any(|a| a.is_lang_specific);
+        data.total_actions += matched_actions.len();
+        let group = BlockPluginMenuGroup {
+            plugin_id: item.summary.id.clone(),
+            plugin_name: short_name,
+            is_tier2,
+            is_exec,
+            items: matched_actions,
+        };
+        if has_specific {
+            specific_groups.push(group);
+        } else {
+            universal_groups.push(group);
+        }
+    }
+
+    specific_groups.extend(universal_groups);
+    data.groups = specific_groups;
+    data
+}
+
+pub fn filter_block_plugin_menu_groups(
+    data: &BlockPluginMenuData,
+    query: &str,
+) -> Vec<BlockPluginMenuGroup> {
+    let q = query.trim();
+    if q.is_empty() {
+        return data.groups.clone();
+    }
+    let mut out = Vec::new();
+    for group in &data.groups {
+        let mut matched_items = Vec::new();
+        for item in &group.items {
+            let haystack = format!(
+                "{} {} {} {} {} {} {}",
+                item.title,
+                item.description,
+                item.plugin_name,
+                item.plugin_id,
+                item.raw_title,
+                item.action_id,
+                item.slot_label
+            );
+            if crate::buffer_match::match_buffer_name(&haystack, q).is_some() {
+                matched_items.push(item.clone());
+            }
+        }
+        if !matched_items.is_empty() {
+            out.push(BlockPluginMenuGroup {
+                plugin_id: group.plugin_id.clone(),
+                plugin_name: group.plugin_name.clone(),
+                is_tier2: group.is_tier2,
+                is_exec: group.is_exec,
+                items: matched_items,
+            });
+        }
+    }
+    out
+}
+
 impl From<PluginSummaryDto> for PluginCatalogItem {
     fn from(summary: PluginSummaryDto) -> Self {
         let (builtin_actions, scenarios, builtin_options) =
@@ -4459,7 +5174,7 @@ impl RenderOnce for PluginManagerPanelElement {
 
         if let Some(item) = state.selected_plugin() {
             let pid = item.summary.id.clone();
-            let (bi_actions, bi_scenarios, _) = builtin_plugin_metadata(&pid, is_zh);
+            let (_bi_actions, bi_scenarios, _) = builtin_plugin_metadata(&pid, is_zh);
             let bi_guide = builtin_plugin_guide(&pid, is_zh);
             let (display_name, display_desc) = localized_plugin_title_and_desc(
                 &item.summary.id,
@@ -4581,7 +5296,7 @@ impl RenderOnce for PluginManagerPanelElement {
                                     .child(runtime_badge),
                             ),
                     )
-                    .when_some(display_desc, |d, desc| {
+                    .when_some(display_desc.clone(), |d, desc| {
                         d.child(div().text_xs().text_color(pal.text_secondary).child(desc))
                     })
                     .child(
@@ -4627,24 +5342,30 @@ impl RenderOnce for PluginManagerPanelElement {
                     }),
             );
 
-            // Contributed actions
-            if !item.actions.is_empty() {
+            // Contributed actions (deduplicated, with localized title + hover tooltip description)
+            let deduped_actions = deduplicated_plugin_actions(&item.actions);
+            if !deduped_actions.is_empty() {
                 let mut act_row = div().w_full().flex().flex_wrap().gap_1p5();
-                for (a_idx, act) in item.actions.iter().enumerate() {
+                for (a_idx, act) in deduped_actions.iter().enumerate() {
                     let exec_cb = actions.on_execute_action.clone();
                     let act_pid = pid.clone();
                     let slot = act.slot;
                     let act_id = act.action_id.clone();
-                    let act_title = bi_actions
-                        .iter()
-                        .find(|b| b.action_id == act.action_id)
-                        .map(|b| b.title.as_str())
-                        .unwrap_or(act.title.as_str());
+                    let meta = localized_plugin_action_meta(
+                        &pid,
+                        slot,
+                        &act_id,
+                        &act.title,
+                        &act.languages,
+                        display_desc.as_deref(),
+                        is_zh,
+                    );
                     act_row = act_row.child(
                         Button::new(SharedString::from(format!("pm-act-{id_seed}-{a_idx}")))
                             .secondary()
                             .xsmall()
-                            .label(format!("[{}] {}", act.slot.as_str(), act_title))
+                            .label(format!("[{}] {}", meta.slot_label, meta.title))
+                            .tooltip(meta.description)
                             .on_click(move |_, window, cx| {
                                 if let Some(ref cb) = exec_cb {
                                     cb(act_pid.clone(), slot, act_id.clone(), window, cx);

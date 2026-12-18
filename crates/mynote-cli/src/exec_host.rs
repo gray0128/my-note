@@ -1635,6 +1635,13 @@ impl ExecPluginHost {
             )));
         }
 
+        if let Some(err_msg) = parse_worker_error_envelope(trimmed) {
+            return Err(execution_failed(format!(
+                "plugin '{}' failed: {err_msg}",
+                manifest.id
+            )));
+        }
+
         let result = PluginResult::from_json_bytes(trimmed.as_bytes())?;
         let non_empty_input = !params.content.is_empty();
         result.validate_for_slot(params.slot, non_empty_input)?;
@@ -1712,7 +1719,7 @@ impl ExecPluginHost {
             reused = false;
         }
 
-        let call_res = {
+        let call_res: Result<(String, u32, bool), (bool, CoreError)> = {
             let w = slot.worker.as_mut().unwrap();
             let pid = w.pid;
             if let Err(e) = w
@@ -1721,7 +1728,7 @@ impl ExecPluginHost {
                 .and_then(|_| w.stdin.flush())
             {
                 Err((
-                    pid,
+                    true,
                     execution_failed(format!(
                         "failed writing NDJSON request to worker '{}' (pid={pid}): {e}",
                         manifest.id
@@ -1730,14 +1737,25 @@ impl ExecPluginHost {
             } else {
                 match w.line_rx.recv_timeout(timeout) {
                     Ok(Ok(line)) => {
-                        if serde_json::from_str::<PluginResult>(line.trim()).is_err() {
+                        let trimmed = line.trim();
+                        if serde_json::from_str::<PluginResult>(trimmed).is_ok() {
+                            w.last_active = Instant::now();
+                            Ok((line, pid, reused))
+                        } else if let Some(err_msg) = parse_worker_error_envelope(trimmed) {
+                            w.stderr_tail.lock().unwrap().clear();
+                            w.last_active = Instant::now();
+                            Err((
+                                false,
+                                execution_failed(format!("plugin '{}' failed: {err_msg}", manifest.id)),
+                            ))
+                        } else {
                             let stderr_tail = w.stderr_tail.lock().unwrap().trim().to_string();
                             Err((
-                                pid,
+                                true,
                                 execution_failed(format!(
                                     "exec worker '{}' (pid={pid}) emitted invalid PluginResult NDJSON: {}{}",
                                     manifest.id,
-                                    line.trim(),
+                                    trimmed,
                                     if stderr_tail.is_empty() {
                                         String::new()
                                     } else {
@@ -1745,15 +1763,12 @@ impl ExecPluginHost {
                                     }
                                 )),
                             ))
-                        } else {
-                            w.last_active = Instant::now();
-                            Ok((line, pid, reused))
                         }
                     }
                     Ok(Err(chan_err)) => {
                         let stderr_tail = w.stderr_tail.lock().unwrap().trim().to_string();
                         Err((
-                            pid,
+                            true,
                             execution_failed(format!(
                                 "exec worker '{}' (pid={pid}) failed: {chan_err}{}",
                                 manifest.id,
@@ -1766,7 +1781,7 @@ impl ExecPluginHost {
                         ))
                     }
                     Err(mpsc::RecvTimeoutError::Timeout) => Err((
-                        pid,
+                        true,
                         resource_exceeded(format!(
                             "exec worker '{}' (pid={pid}) timed out after {} ms; worker process tree terminated",
                             manifest.id,
@@ -1776,7 +1791,7 @@ impl ExecPluginHost {
                     Err(mpsc::RecvTimeoutError::Disconnected) => {
                         let stderr_tail = w.stderr_tail.lock().unwrap().trim().to_string();
                         Err((
-                            pid,
+                            true,
                             execution_failed(format!(
                                 "exec worker '{}' (pid={pid}) closed stdout unexpectedly{}",
                                 manifest.id,
@@ -1798,9 +1813,11 @@ impl ExecPluginHost {
                 cvar.notify_all();
                 Ok(triple)
             }
-            Err((_pid, err)) => {
-                if let Some(dead) = slot.worker.take() {
-                    dead.kill_and_reap();
+            Err((kill_worker, err)) => {
+                if kill_worker {
+                    if let Some(dead) = slot.worker.take() {
+                        dead.kill_and_reap();
+                    }
                 }
                 let (_, cvar) = &*self.pool;
                 cvar.notify_all();
@@ -1856,5 +1873,145 @@ fn classify_subprocess_error(plugin_id: &PluginId, err: SubprocessError) -> Core
             execution_failed(format!("exec plugin '{}' emitted non-UTF-8 stdout", plugin_id))
         }
         other => execution_failed(format!("exec plugin '{}' failed: {other}", plugin_id)),
+    }
+}
+
+fn parse_worker_error_envelope(trimmed: &str) -> Option<String> {
+    let val: serde_json::Value = serde_json::from_str(trimmed).ok()?;
+    let obj = val.as_object()?;
+    if obj.get("kind").and_then(|v| v.as_str()) != Some("error") {
+        return None;
+    }
+    let msg = obj
+        .get("error")
+        .or_else(|| obj.get("message"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+    Some(msg.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_worker_error_envelope_extracts_clean_error_message() {
+        assert_eq!(
+            parse_worker_error_envelope(r#"{"kind":"error","error":"bad input"}"#).as_deref(),
+            Some("bad input")
+        );
+        assert_eq!(
+            parse_worker_error_envelope(r#"{"kind":"error","message":"fallback msg"}"#).as_deref(),
+            Some("fallback msg")
+        );
+        assert_eq!(parse_worker_error_envelope(r#"{"kind":"noop"}"#), None);
+        assert_eq!(parse_worker_error_envelope(r#"{"kind":"error","error":"  "}"#), None);
+        assert_eq!(parse_worker_error_envelope("not json"), None);
+    }
+
+    #[test]
+    fn worker_error_envelope_surfaces_clean_message_and_reuses_warm_worker() {
+        static NEXT_ID: AtomicUsize = AtomicUsize::new(1);
+        let seq = NEXT_ID.fetch_add(1, Ordering::SeqCst);
+        let dir = std::env::temp_dir().join(format!("mn-exec-err-{}-{seq}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        struct DirGuard(PathBuf);
+        impl Drop for DirGuard {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let _guard = DirGuard(dir.clone());
+
+        let script = dir.join("worker.py");
+        fs::write(
+            &script,
+            r#"import json, sys
+for line in sys.stdin:
+    req = json.loads(line)
+    if req.get("action") == "fail":
+        sys.stderr.write("diagnostic stderr detail\n")
+        sys.stderr.flush()
+        sys.stdout.write(json.dumps({"kind": "error", "error": "bad input"}) + "\n")
+    else:
+        sys.stdout.write(json.dumps({"kind": "toast", "level": "info", "message": "ok"}) + "\n")
+    sys.stdout.flush()
+"#,
+        )
+        .unwrap();
+
+        let manifest = PluginManifestV1::from_toml_str(
+            r#"schema_version = 1
+id = "err-worker"
+name = "Err Worker"
+version = "0.1.0"
+slots = ["command"]
+runtime = "exec"
+mode = "worker"
+entry = { launcher = "python", script = "worker.py" }
+"#,
+        )
+        .unwrap();
+
+        let host = ExecPluginHost::new();
+        let merged_args = BTreeMap::new();
+
+        let err = host
+            .invoke_exec_plugin(
+                &manifest,
+                &dir,
+                &ExecInvokeParams {
+                    slot: PluginSlot::Command,
+                    action: "fail",
+                    content: "",
+                    lang: "text",
+                    block_id: None,
+                    buffer_id: None,
+                    is_locked: false,
+                    requires_clip_read: false,
+                    requires_clip_write: false,
+                    event: None,
+                    merged_args: &merged_args,
+                    data_dir: None,
+                    device_id: None,
+                },
+            )
+            .unwrap_err();
+        assert_eq!(err.code(), ErrorCode::PluginExecutionFailed);
+        assert!(err.message().contains("bad input"), "got {}", err.message());
+        assert!(
+            !err.message().contains("emitted invalid PluginResult NDJSON"),
+            "unexpected raw NDJSON error: {}",
+            err.message()
+        );
+
+        let ok = host
+            .invoke_exec_plugin(
+                &manifest,
+                &dir,
+                &ExecInvokeParams {
+                    slot: PluginSlot::Command,
+                    action: "succeed",
+                    content: "",
+                    lang: "text",
+                    block_id: None,
+                    buffer_id: None,
+                    is_locked: false,
+                    requires_clip_read: false,
+                    requires_clip_write: false,
+                    event: None,
+                    merged_args: &merged_args,
+                    data_dir: None,
+                    device_id: None,
+                },
+            )
+            .unwrap();
+        assert!(
+            ok.reused_worker,
+            "clean plugin error envelope must preserve warm worker"
+        );
+        assert_eq!(host.spawn_count(), 1);
     }
 }

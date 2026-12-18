@@ -123,6 +123,8 @@ pub struct CommandPaletteEntry {
     pub group: String,
     pub title: String,
     pub subtitle: Option<String>,
+    pub plugin_tag: Option<String>,
+    pub search_keywords: String,
     pub shortcut: Option<String>,
     pub badge: Option<String>,
     pub disabled_reason: Option<String>,
@@ -148,6 +150,13 @@ impl CommandPaletteState {
                     return Some((1000u32.saturating_sub(ix as u32), ix, entry));
                 }
                 let title_m = match_buffer_name(&entry.title, q);
+                let tag_m = entry
+                    .plugin_tag
+                    .as_deref()
+                    .and_then(|tag| match_buffer_name(tag, q));
+                let kw_m = (!entry.search_keywords.is_empty())
+                    .then(|| match_buffer_name(&entry.search_keywords, q))
+                    .flatten();
                 let group_m = match_buffer_name(&entry.group, q);
                 let sub_m = entry
                     .subtitle
@@ -155,6 +164,8 @@ impl CommandPaletteState {
                     .and_then(|s| match_buffer_name(s, q));
                 let best = [
                     title_m.map(|m| m.score + 50),
+                    tag_m.map(|m| m.score + 30),
+                    kw_m.map(|m| m.score + 20),
                     sub_m.map(|m| m.score + 10),
                     group_m.map(|m| m.score),
                 ]
@@ -220,245 +231,172 @@ pub fn build_command_palette_entries(
     catalog: &[PluginCatalogItem],
 ) -> Vec<CommandPaletteEntry> {
     let s = t(locale);
+    let builtin = |id: &str,
+                   title: String,
+                   shortcut: Option<&str>,
+                   action: CommandPaletteAction| CommandPaletteEntry {
+        id: id.into(),
+        group: s.cmd_group_builtin.into(),
+        title,
+        subtitle: None,
+        plugin_tag: None,
+        search_keywords: String::new(),
+        shortcut: shortcut.map(format_shortcut),
+        badge: None,
+        disabled_reason: None,
+        action,
+    };
     let entries = vec![
-        CommandPaletteEntry {
-            id: "cmd-new-block".into(),
-            group: s.cmd_group_builtin.into(),
-            title: s.topbar_new_block.into(),
-            subtitle: None,
-            shortcut: Some(format_shortcut("Mod+Enter")),
-            badge: None,
-            disabled_reason: None,
-            action: CommandPaletteAction::NewBlock,
-        },
-        CommandPaletteEntry {
-            id: "cmd-new-buffer".into(),
-            group: s.cmd_group_builtin.into(),
-            title: if locale == Locale::ZhCn {
+        builtin(
+            "cmd-new-block",
+            s.topbar_new_block.into(),
+            Some("Mod+Enter"),
+            CommandPaletteAction::NewBlock,
+        ),
+        builtin(
+            "cmd-new-buffer",
+            if locale == Locale::ZhCn {
                 "新建笔记本"
             } else {
                 "New Notebook"
             }
             .into(),
-            subtitle: None,
-            shortcut: Some(format_shortcut("Mod+N")),
-            badge: None,
-            disabled_reason: None,
-            action: CommandPaletteAction::NewBuffer,
-        },
-        CommandPaletteEntry {
-            id: "cmd-switch-buffer".into(),
-            group: s.cmd_group_builtin.into(),
-            title: s.shortcuts_item_switch_buffer.into(),
-            subtitle: None,
-            shortcut: Some(format_shortcut("Mod+P")),
-            badge: None,
-            disabled_reason: None,
-            action: CommandPaletteAction::OpenBufferSwitcher,
-        },
-        CommandPaletteEntry {
-            id: "cmd-find".into(),
-            group: s.cmd_group_builtin.into(),
-            title: s.topbar_find.into(),
-            subtitle: None,
-            shortcut: Some(format_shortcut("Mod+F")),
-            badge: None,
-            disabled_reason: None,
-            action: CommandPaletteAction::ToggleFindBar,
-        },
-        CommandPaletteEntry {
-            id: "cmd-sidebar".into(),
-            group: s.cmd_group_builtin.into(),
-            title: if locale == Locale::ZhCn {
+            Some("Mod+N"),
+            CommandPaletteAction::NewBuffer,
+        ),
+        builtin(
+            "cmd-switch-buffer",
+            s.shortcuts_item_switch_buffer.into(),
+            Some("Mod+P"),
+            CommandPaletteAction::OpenBufferSwitcher,
+        ),
+        builtin(
+            "cmd-find",
+            s.topbar_find.into(),
+            Some("Mod+F"),
+            CommandPaletteAction::ToggleFindBar,
+        ),
+        builtin(
+            "cmd-sidebar",
+            if locale == Locale::ZhCn {
                 "显示 / 隐藏侧边栏"
             } else {
                 "Toggle Sidebar"
             }
             .into(),
-            subtitle: None,
-            shortcut: Some(format_shortcut("Mod+B")),
-            badge: None,
-            disabled_reason: None,
-            action: CommandPaletteAction::ToggleSidebar,
-        },
-        CommandPaletteEntry {
-            id: "cmd-clip".into(),
-            group: s.cmd_group_builtin.into(),
-            title: s.clip_title.into(),
-            subtitle: None,
-            shortcut: Some(format_shortcut("Mod+\\")),
-            badge: None,
-            disabled_reason: None,
-            action: CommandPaletteAction::ToggleClipboard,
-        },
-        CommandPaletteEntry {
-            id: "cmd-history".into(),
-            group: s.cmd_group_builtin.into(),
-            title: s.block_history.into(),
-            subtitle: None,
-            shortcut: None,
-            badge: None,
-            disabled_reason: None,
-            action: CommandPaletteAction::OpenHistory,
-        },
-        CommandPaletteEntry {
-            id: "cmd-trash".into(),
-            group: s.cmd_group_builtin.into(),
-            title: s.trash_title.into(),
-            subtitle: None,
-            shortcut: None,
-            badge: None,
-            disabled_reason: None,
-            action: CommandPaletteAction::OpenTrash,
-        },
-        CommandPaletteEntry {
-            id: "cmd-devices".into(),
-            group: s.cmd_group_builtin.into(),
-            title: s.devices_title.into(),
-            subtitle: None,
-            shortcut: None,
-            badge: None,
-            disabled_reason: None,
-            action: CommandPaletteAction::OpenDevices,
-        },
-        CommandPaletteEntry {
-            id: "cmd-plugins".into(),
-            group: s.cmd_group_builtin.into(),
-            title: s.plugins_title.into(),
-            subtitle: None,
-            shortcut: None,
-            badge: None,
-            disabled_reason: None,
-            action: CommandPaletteAction::OpenPlugins,
-        },
-        CommandPaletteEntry {
-            id: "cmd-vault".into(),
-            group: s.cmd_group_builtin.into(),
-            title: if vault_unlocked {
+            Some("Mod+B"),
+            CommandPaletteAction::ToggleSidebar,
+        ),
+        builtin(
+            "cmd-clip",
+            s.clip_title.into(),
+            Some("Mod+\\"),
+            CommandPaletteAction::ToggleClipboard,
+        ),
+        builtin(
+            "cmd-history",
+            s.block_history.into(),
+            None,
+            CommandPaletteAction::OpenHistory,
+        ),
+        builtin(
+            "cmd-trash",
+            s.trash_title.into(),
+            None,
+            CommandPaletteAction::OpenTrash,
+        ),
+        builtin(
+            "cmd-devices",
+            s.devices_title.into(),
+            None,
+            CommandPaletteAction::OpenDevices,
+        ),
+        builtin(
+            "cmd-plugins",
+            s.plugins_title.into(),
+            None,
+            CommandPaletteAction::OpenPlugins,
+        ),
+        builtin(
+            "cmd-vault",
+            if vault_unlocked {
                 s.vault_lock_now_btn.into()
             } else {
                 s.vault_unlock_action.into()
             },
-            subtitle: None,
-            shortcut: Some(format_shortcut("Mod+Shift+L")),
-            badge: None,
-            disabled_reason: None,
-            action: CommandPaletteAction::ToggleVault,
-        },
-        CommandPaletteEntry {
-            id: "cmd-format".into(),
-            group: s.cmd_group_builtin.into(),
-            title: s.block_format.into(),
-            subtitle: None,
-            shortcut: Some(format_shortcut("Mod+Shift+F")),
-            badge: None,
-            disabled_reason: None,
-            action: CommandPaletteAction::FormatFocusedBlock,
-        },
-        CommandPaletteEntry {
-            id: "cmd-copy-block".into(),
-            group: s.cmd_group_builtin.into(),
-            title: s.block_copy.into(),
-            subtitle: None,
-            shortcut: Some(format_shortcut("Mod+Shift+C")),
-            badge: None,
-            disabled_reason: None,
-            action: CommandPaletteAction::CopyFocusedBlock,
-        },
-        CommandPaletteEntry {
-            id: "cmd-cycle-view".into(),
-            group: s.cmd_group_builtin.into(),
-            title: s.shortcuts_item_toggle_markdown.into(),
-            subtitle: None,
-            shortcut: Some(format_shortcut("Mod+E")),
-            badge: None,
-            disabled_reason: None,
-            action: CommandPaletteAction::CycleViewMode,
-        },
-        CommandPaletteEntry {
-            id: "cmd-lang-picker".into(),
-            group: s.cmd_group_builtin.into(),
-            title: s.block_lang_label.into(),
-            subtitle: None,
-            shortcut: Some(format_shortcut("Mod+L")),
-            badge: None,
-            disabled_reason: None,
-            action: CommandPaletteAction::OpenLanguagePicker,
-        },
-        CommandPaletteEntry {
-            id: "cmd-sync-now".into(),
-            group: s.cmd_group_builtin.into(),
-            title: s.devices_sync_now.into(),
-            subtitle: None,
-            shortcut: None,
-            badge: None,
-            disabled_reason: None,
-            action: CommandPaletteAction::TriggerSyncNow,
-        },
-        CommandPaletteEntry {
-            id: "cmd-theme-system".into(),
-            group: s.cmd_group_builtin.into(),
-            title: format!("{} · {}", s.theme_label, s.theme_system),
-            subtitle: None,
-            shortcut: None,
-            badge: None,
-            disabled_reason: None,
-            action: CommandPaletteAction::SwitchTheme(ThemePreference::System),
-        },
-        CommandPaletteEntry {
-            id: "cmd-theme-light".into(),
-            group: s.cmd_group_builtin.into(),
-            title: format!("{} · {}", s.theme_label, s.theme_light),
-            subtitle: None,
-            shortcut: None,
-            badge: None,
-            disabled_reason: None,
-            action: CommandPaletteAction::SwitchTheme(ThemePreference::Light),
-        },
-        CommandPaletteEntry {
-            id: "cmd-theme-dark".into(),
-            group: s.cmd_group_builtin.into(),
-            title: format!("{} · {}", s.theme_label, s.theme_dark),
-            subtitle: None,
-            shortcut: None,
-            badge: None,
-            disabled_reason: None,
-            action: CommandPaletteAction::SwitchTheme(ThemePreference::Dark),
-        },
-        CommandPaletteEntry {
-            id: "cmd-locale".into(),
-            group: s.cmd_group_builtin.into(),
-            title: s.lang_switch_label.into(),
-            subtitle: None,
-            shortcut: None,
-            badge: None,
-            disabled_reason: None,
-            action: CommandPaletteAction::ToggleLocale,
-        },
-        CommandPaletteEntry {
-            id: "cmd-vim".into(),
-            group: s.cmd_group_builtin.into(),
-            title: s.topbar_vim.into(),
-            subtitle: None,
-            shortcut: None,
-            badge: None,
-            disabled_reason: None,
-            action: CommandPaletteAction::ToggleVimMode,
-        },
-        CommandPaletteEntry {
-            id: "cmd-shortcuts".into(),
-            group: s.cmd_group_builtin.into(),
-            title: s.topbar_shortcuts.into(),
-            subtitle: None,
-            shortcut: Some(format_shortcut("Mod+/")),
-            badge: None,
-            disabled_reason: None,
-            action: CommandPaletteAction::OpenShortcuts,
-        },
+            Some("Mod+Shift+L"),
+            CommandPaletteAction::ToggleVault,
+        ),
+        builtin(
+            "cmd-format",
+            s.block_format.into(),
+            Some("Mod+Shift+F"),
+            CommandPaletteAction::FormatFocusedBlock,
+        ),
+        builtin(
+            "cmd-copy-block",
+            s.block_copy.into(),
+            Some("Mod+Shift+C"),
+            CommandPaletteAction::CopyFocusedBlock,
+        ),
+        builtin(
+            "cmd-cycle-view",
+            s.shortcuts_item_toggle_markdown.into(),
+            Some("Mod+E"),
+            CommandPaletteAction::CycleViewMode,
+        ),
+        builtin(
+            "cmd-lang-picker",
+            s.block_lang_label.into(),
+            Some("Mod+L"),
+            CommandPaletteAction::OpenLanguagePicker,
+        ),
+        builtin(
+            "cmd-sync-now",
+            s.devices_sync_now.into(),
+            None,
+            CommandPaletteAction::TriggerSyncNow,
+        ),
+        builtin(
+            "cmd-theme-system",
+            format!("{} · {}", s.theme_label, s.theme_system),
+            None,
+            CommandPaletteAction::SwitchTheme(ThemePreference::System),
+        ),
+        builtin(
+            "cmd-theme-light",
+            format!("{} · {}", s.theme_label, s.theme_light),
+            None,
+            CommandPaletteAction::SwitchTheme(ThemePreference::Light),
+        ),
+        builtin(
+            "cmd-theme-dark",
+            format!("{} · {}", s.theme_label, s.theme_dark),
+            None,
+            CommandPaletteAction::SwitchTheme(ThemePreference::Dark),
+        ),
+        builtin(
+            "cmd-locale",
+            s.lang_switch_label.into(),
+            None,
+            CommandPaletteAction::ToggleLocale,
+        ),
+        builtin(
+            "cmd-vim",
+            s.topbar_vim.into(),
+            None,
+            CommandPaletteAction::ToggleVimMode,
+        ),
+        builtin(
+            "cmd-shortcuts",
+            s.topbar_shortcuts.into(),
+            Some("Mod+/"),
+            CommandPaletteAction::OpenShortcuts,
+        ),
     ];
 
     let is_zh = locale == Locale::ZhCn;
-    // Rank plugin actions by focused block language affinity and place them FIRST
+    // Rank deduplicated plugin actions by enabled state + focused block language affinity and place them FIRST
     // (matching Web's Command Palette where plugin actions appear immediately above the fold).
     let mut plugin_entries: Vec<(bool, bool, CommandPaletteEntry)> = Vec::new();
     for item in catalog {
@@ -477,34 +415,85 @@ pub fn build_command_palette_entries(
             item.summary.description.as_deref(),
             is_zh,
         );
-        for act in &item.actions {
-            let lang_affinity = focused_lang.is_some_and(|l| {
-                act.languages.is_empty()
-                    || act
-                        .languages
+        let short_name = crate::workbench_panels::localized_plugin_short_name(
+            &item.summary.id,
+            &item.summary.name,
+            is_zh,
+        );
+        let deduped = crate::workbench_panels::deduplicated_plugin_actions(&item.actions);
+        for act in deduped {
+            let lang_matches = act.languages.is_empty()
+                || focused_lang.is_some_and(|l| {
+                    act.languages
                         .iter()
                         .any(|candidate| candidate.eq_ignore_ascii_case(l))
-            });
+                });
+            let is_lang_specific_match = !act.languages.is_empty() && lang_matches;
             let disabled_reason = if focused_block_locked {
                 if !vault_unlocked {
                     Some(s.vault_locked.to_string())
                 } else if !is_tier2 {
                     Some(s.plugins_runtime_standard_sandbox.to_string())
+                } else if !lang_matches {
+                    Some(crate::workbench_panels::format_required_languages_hint(
+                        &act.languages,
+                        is_zh,
+                    ))
                 } else {
                     None
                 }
+            } else if !lang_matches {
+                Some(crate::workbench_panels::format_required_languages_hint(
+                    &act.languages,
+                    is_zh,
+                ))
+            } else if focused_lang.is_none() && act.slot != PluginSlot::Command {
+                Some(
+                    if is_zh {
+                        "需先选中块"
+                    } else {
+                        "No active block"
+                    }
+                    .to_string(),
+                )
             } else {
                 None
             };
+            let meta = crate::workbench_panels::localized_plugin_action_meta(
+                &item.summary.id,
+                act.slot,
+                &act.action_id,
+                &act.title,
+                &act.languages,
+                loc_desc.as_deref(),
+                is_zh,
+            );
             let is_enabled = disabled_reason.is_none();
+            let search_keywords = format!(
+                "{} {} {} {} {} {} {}",
+                item.summary.id,
+                loc_name,
+                item.summary.name,
+                act.action_id,
+                act.title,
+                act.slot.as_str(),
+                act.languages.join(" "),
+            );
             plugin_entries.push((
                 is_enabled,
-                lang_affinity,
+                is_lang_specific_match,
                 CommandPaletteEntry {
-                    id: format!("plugin-{}-{}", item.summary.id, act.action_id),
+                    id: format!(
+                        "plugin-{}-{}-{}",
+                        item.summary.id,
+                        act.slot.as_str(),
+                        act.action_id
+                    ),
                     group: s.cmd_group_plugins.into(),
-                    title: format!("{loc_name} · {}", act.title),
-                    subtitle: loc_desc.clone(),
+                    title: meta.title,
+                    subtitle: Some(meta.description),
+                    plugin_tag: Some(format!("{short_name} · {}", meta.slot_label)),
+                    search_keywords,
                     shortcut: None,
                     badge: Some(badge.clone()),
                     disabled_reason,
@@ -928,7 +917,13 @@ pub fn render_command_palette_modal(
                     highlighted: false,
                 }]
             };
-            let mut title_el = div().flex().items_center().min_w_0();
+            let mut title_el = div()
+                .flex()
+                .items_center()
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap();
             for seg in title_segments {
                 title_el = title_el.child(
                     div()
@@ -987,6 +982,21 @@ pub fn render_command_palette_modal(
                                 .gap_2()
                                 .min_w_0()
                                 .child(title_el)
+                                .when_some(entry.plugin_tag.clone(), |el, tag| {
+                                    el.child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .px(px(6.0))
+                                            .py(px(1.0))
+                                            .rounded(px(4.0))
+                                            .bg(pal.bg_elev)
+                                            .border_1()
+                                            .border_color(pal.border_subtle)
+                                            .text_xs()
+                                            .text_color(pal.text_secondary)
+                                            .child(tag),
+                                    )
+                                })
                                 .when_some(entry.badge.clone(), |el, badge| {
                                     el.child(
                                         div()
@@ -1066,7 +1076,7 @@ pub fn render_command_palette_modal(
     );
     render_modal_backdrop(
         "modal-command-palette",
-        600.0,
+        640.0,
         actions.on_close,
         body.into_any_element(),
         cx,

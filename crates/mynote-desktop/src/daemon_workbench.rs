@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{Align, POPUP_PRIORITY, Positioner};
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
-use gpui_kit::component::input::{GutterStyle, InputEvent, InputState, Position};
+use gpui_kit::component::input::{GutterStyle, Input, InputEvent, InputState, Position};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{
@@ -79,8 +79,9 @@ use crate::workbench_overlays::{
 use crate::workbench_panels::{
     ActiveDrawer, ClipboardDrawerState, ClipboardPanelActions, DevicesPanelActions,
     HistoryPanelActions, HistoryPanelState, PluginManagerActions, PluginManagerState,
-    SpaceDevicePanelState, TrashPanelActions, TrashPanelState, build_device_confirm_alert_dialog,
-    build_trash_confirm_alert_dialog, format_bytes, render_clipboard_panel, render_devices_panel,
+    SpaceDevicePanelState, TrashPanelActions, TrashPanelState, build_block_plugin_menu_groups,
+    build_device_confirm_alert_dialog, build_trash_confirm_alert_dialog,
+    filter_block_plugin_menu_groups, format_bytes, render_clipboard_panel, render_devices_panel,
     render_history_panel, render_plugin_manager_panel, render_trash_panel,
 };
 
@@ -401,6 +402,15 @@ impl AlertBannerState {
 
 /// Live Stage B/C/D GPUI workbench connected to an isolated/local `mynote` Daemon over IPC + SEC-05 HTTP/WS,
 /// hosting the shared `mynote-core` VaultSession and dedicated-thread zero-import `wasmi` Tier 2 plugins.
+#[derive(Clone, Debug)]
+struct PendingPluginInvoke {
+    block_id: String,
+    plugin_id: String,
+    slot: PluginSlot,
+    action_id: String,
+}
+
+    // Native GPUI workbench view backed by local `mynote` daemon.
 pub struct DaemonWorkbenchView {
     data_dir: PathBuf,
     bridge: BgBridge,
@@ -424,6 +434,11 @@ pub struct DaemonWorkbenchView {
     focused_block_id: Option<String>,
     overflow_menu_block_id: Option<String>,
     overflow_menu_open_scroll_y: Option<Pixels>,
+    overflow_plugins_submenu_open: bool,
+    overflow_plugin_filter_query: String,
+    overflow_menu_bounds: Rc<std::cell::RefCell<Option<Bounds<Pixels>>>>,
+    overflow_plugins_trigger_bounds: Rc<std::cell::RefCell<Option<Bounds<Pixels>>>>,
+    overflow_plugins_submenu_bounds: Rc<std::cell::RefCell<Option<Bounds<Pixels>>>>,
     sidebar_menu_buffer_id: Option<String>,
     overflow_anchor_bounds: Rc<std::cell::RefCell<HashMap<String, Bounds<Pixels>>>>,
     sidebar_anchor_bounds: Rc<std::cell::RefCell<HashMap<String, Bounds<Pixels>>>>,
@@ -464,6 +479,7 @@ pub struct DaemonWorkbenchView {
     last_draft_lens: HashMap<String, usize>,
     pending_resolve_plaintexts: HashMap<String, Zeroizing<String>>,
     tier1_plugin_outputs: HashMap<String, (String, PluginResult)>,
+    pending_plugin_invoke: Option<PendingPluginInvoke>,
     secret_nudge_block_id: Option<String>,
     dismissed_secret_blocks: HashSet<String>,
     goal_column: Option<usize>,
@@ -484,6 +500,7 @@ pub struct DaemonWorkbenchView {
     device_locator_input: Entity<InputState>,
     device_recovery_input: Entity<InputState>,
     plugin_search_input: Entity<InputState>,
+    overflow_plugin_filter_input: Entity<InputState>,
     plugin_option_inputs: BTreeMap<String, Entity<InputState>>,
     plugin_secret_inputs: BTreeMap<String, Entity<InputState>>,
     _aux_subs: Vec<Subscription>,
@@ -603,6 +620,9 @@ impl DaemonWorkbenchView {
             cx.new(|cx| InputState::new(window, cx).placeholder(s.onboard_words_placeholder));
         let plugin_search_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder(s.plugins_filter_placeholder)
+        });
+        let overflow_plugin_filter_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(s.block_plugins_filter_placeholder)
         });
 
         let mut aux_subs = Vec::new();
@@ -733,6 +753,16 @@ impl DaemonWorkbenchView {
                 }
             },
         ));
+        aux_subs.push(cx.subscribe_in(
+            &overflow_plugin_filter_input,
+            window,
+            |this, input, event: &InputEvent, _window, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.overflow_plugin_filter_query = input.read(cx).value().to_string();
+                    cx.notify();
+                }
+            },
+        ));
 
         let bridge = BgBridge::spawn_with_biometric(
             data_dir.clone(),
@@ -808,6 +838,11 @@ impl DaemonWorkbenchView {
             focused_block_id: None,
             overflow_menu_block_id: None,
             overflow_menu_open_scroll_y: None,
+            overflow_plugins_submenu_open: false,
+            overflow_plugin_filter_query: String::new(),
+            overflow_menu_bounds: Rc::new(std::cell::RefCell::new(None)),
+            overflow_plugins_trigger_bounds: Rc::new(std::cell::RefCell::new(None)),
+            overflow_plugins_submenu_bounds: Rc::new(std::cell::RefCell::new(None)),
             sidebar_menu_buffer_id: None,
             overflow_anchor_bounds: Rc::new(std::cell::RefCell::new(HashMap::new())),
             sidebar_anchor_bounds: Rc::new(std::cell::RefCell::new(HashMap::new())),
@@ -846,6 +881,7 @@ impl DaemonWorkbenchView {
             last_draft_lens: HashMap::new(),
             pending_resolve_plaintexts: HashMap::new(),
             tier1_plugin_outputs: HashMap::new(),
+            pending_plugin_invoke: None,
             secret_nudge_block_id: None,
             dismissed_secret_blocks: HashSet::new(),
             goal_column: None,
@@ -864,6 +900,7 @@ impl DaemonWorkbenchView {
             device_locator_input,
             device_recovery_input,
             plugin_search_input,
+            overflow_plugin_filter_input,
             plugin_option_inputs: BTreeMap::new(),
             plugin_secret_inputs: BTreeMap::new(),
             _aux_subs: aux_subs,
@@ -971,7 +1008,7 @@ impl DaemonWorkbenchView {
 
     pub fn open_drawer(&mut self, drawer: ActiveDrawer, cx: &mut Context<Self>) {
         self.note_activity();
-        self.overflow_menu_block_id = None;
+        self.clear_overflow_menu_state();
         self.sidebar_menu_buffer_id = None;
         if drawer == ActiveDrawer::DevicesAndSpace {
             // Devices & Sync is a centered Modal (matching Web), not a narrow right drawer.
@@ -1117,7 +1154,7 @@ impl DaemonWorkbenchView {
 
     pub fn open_vault_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.note_activity();
-        self.overflow_menu_block_id = None;
+        self.clear_overflow_menu_state();
         self.sidebar_menu_buffer_id = None;
         self.bridge.vault_panel.open = true;
         self.active_modal = ActiveModal::VaultDialog;
@@ -1407,7 +1444,10 @@ impl DaemonWorkbenchView {
         self.devices_panel.clear_sensitive();
         self.bridge.vault_panel.open = false;
         self.active_modal = ActiveModal::None;
-        self.overflow_menu_block_id = None;
+        self.clear_overflow_menu_state();
+        self.overflow_plugin_filter_input
+            .update(cx, |state, cx| state.set_value("", window, cx));
+        self.pending_plugin_invoke = None;
         self.sidebar_menu_buffer_id = None;
         self.secret_nudge_block_id = None;
         self.bridge.vault_panel.clear_sensitive();
@@ -2021,7 +2061,14 @@ impl DaemonWorkbenchView {
                     self.focused_block_id = None;
                 }
                 if self.overflow_menu_block_id.as_deref() == Some(block_id.as_str()) {
-                    self.overflow_menu_block_id = None;
+                    self.clear_overflow_menu_state();
+                }
+                if self
+                    .pending_plugin_invoke
+                    .as_ref()
+                    .is_some_and(|p| p.block_id == block_id)
+                {
+                    self.pending_plugin_invoke = None;
                 }
                 self.overflow_anchor_bounds.borrow_mut().remove(&block_id);
                 self.view_modes.remove(&block_id);
@@ -2042,15 +2089,53 @@ impl DaemonWorkbenchView {
                 request_id,
                 updated,
             } => {
+                let updated_id = updated.id.clone();
+                let updated_content = updated.content.clone();
+                let updated_lang = updated.lang.clone();
+                let updated_heads = updated.head_op_ids.clone();
                 let fx = self.sync.on_save_ok(conn_gen, request_id, updated);
                 self.status_note = SharedString::new_static("");
                 self.apply_sync_effects(fx, window, cx);
+                if self
+                    .pending_plugin_invoke
+                    .as_ref()
+                    .is_some_and(|p| p.block_id == updated_id)
+                {
+                    if let Some(pending) = self.pending_plugin_invoke.take() {
+                        let content = self
+                            .sync
+                            .block(&updated_id)
+                            .map(|e| e.draft_text.clone())
+                            .or(updated_content);
+                        let heads = self
+                            .sync
+                            .block(&updated_id)
+                            .map(|e| e.confirmed.head_op_ids.clone())
+                            .unwrap_or(updated_heads);
+                        self.bridge.send(BgCommand::InvokeTier1Plugin {
+                            plugin_id: pending.plugin_id,
+                            block_id: Some(pending.block_id),
+                            slot: pending.slot,
+                            action: pending.action_id,
+                            content,
+                            lang: Some(updated_lang),
+                            expected_heads: heads,
+                        });
+                    }
+                }
             }
             BgEvent::SaveHeadMismatch {
                 conn_gen,
                 request_id,
                 block_id,
             } => {
+                if self
+                    .pending_plugin_invoke
+                    .as_ref()
+                    .is_some_and(|p| p.block_id == block_id)
+                {
+                    self.pending_plugin_invoke = None;
+                }
                 if let Some(buf_id) = self.sync.active_buffer_id().map(ToOwned::to_owned) {
                     self.bridge.send(BgCommand::RefreshBlockForMismatch {
                         conn_gen,
@@ -2076,6 +2161,13 @@ impl DaemonWorkbenchView {
                 block_id,
                 message,
             } => {
+                if self
+                    .pending_plugin_invoke
+                    .as_ref()
+                    .is_some_and(|p| p.block_id == block_id)
+                {
+                    self.pending_plugin_invoke = None;
+                }
                 let fx = self
                     .sync
                     .on_save_timeout_or_unknown(conn_gen, request_id, &block_id);
@@ -2136,9 +2228,23 @@ impl DaemonWorkbenchView {
                 plugin_id,
                 result,
             } => {
-                self.bump_plugin_output_rev(&block_id);
-                self.tier1_plugin_outputs
-                    .insert(block_id, (plugin_id, result));
+                if let Some(bid) = block_id {
+                    self.bump_plugin_output_rev(&bid);
+                    self.tier1_plugin_outputs.insert(bid, (plugin_id, result));
+                } else {
+                    let msg = match result {
+                        PluginResult::Toast { message, .. } => message,
+                        PluginResult::View { title, .. } => title,
+                        _ => {
+                            if self.prefs.locale == Locale::ZhCn {
+                                format!("插件 {plugin_id} 执行完成")
+                            } else {
+                                format!("Plugin {plugin_id} finished")
+                            }
+                        }
+                    };
+                    self.status_note = SharedString::from(msg);
+                }
             }
             BgEvent::ClipboardPageOk { page, append } => {
                 self.clipboard_drawer.apply_page(page, append);
@@ -2718,7 +2824,8 @@ impl DaemonWorkbenchView {
         let (conn_gen, req_seq) = self.sync.begin_buffer_load(buffer_id.clone());
         self.editor_pool.clear();
         self.focused_block_id = None;
-        self.overflow_menu_block_id = None;
+        self.clear_overflow_menu_state();
+        self.pending_plugin_invoke = None;
         self.sidebar_menu_buffer_id = None;
         self.overflow_anchor_bounds.borrow_mut().clear();
         self.measured_card_heights.borrow_mut().clear();
@@ -2740,7 +2847,7 @@ impl DaemonWorkbenchView {
 
     pub fn create_new_block_after(&mut self, after_id: Option<String>, cx: &mut Context<Self>) {
         self.note_activity();
-        self.overflow_menu_block_id = None;
+        self.clear_overflow_menu_state();
         self.sidebar_menu_buffer_id = None;
         if let Some(buf_id) = self.sync.active_buffer_id().map(ToOwned::to_owned) {
             self.bridge.send(BgCommand::CreateBlock {
@@ -2761,8 +2868,7 @@ impl DaemonWorkbenchView {
             }
             changed = true;
         }
-        if self.overflow_menu_block_id.take().is_some() {
-            self.overflow_menu_open_scroll_y = None;
+        if self.clear_overflow_menu_state() {
             changed = true;
         }
         if self.sidebar_menu_buffer_id.take().is_some() {
@@ -2789,10 +2895,20 @@ impl DaemonWorkbenchView {
         }
     }
 
+    fn clear_overflow_menu_state(&mut self) -> bool {
+        let was_open = self.overflow_menu_block_id.take().is_some();
+        self.overflow_menu_open_scroll_y = None;
+        self.overflow_plugins_submenu_open = false;
+        self.overflow_plugin_filter_query.clear();
+        *self.overflow_menu_bounds.borrow_mut() = None;
+        *self.overflow_plugins_trigger_bounds.borrow_mut() = None;
+        *self.overflow_plugins_submenu_bounds.borrow_mut() = None;
+        was_open
+    }
+
     fn dismiss_menus(&mut self) -> bool {
         let mut changed = false;
-        if self.overflow_menu_block_id.take().is_some() {
-            self.overflow_menu_open_scroll_y = None;
+        if self.clear_overflow_menu_state() {
             changed = true;
         }
         if self.sidebar_menu_buffer_id.take().is_some() {
@@ -3164,16 +3280,20 @@ impl DaemonWorkbenchView {
         }
     }
 
+    fn target_block_for_palette(&self) -> Option<&BlockSyncEntry> {
+        self.focused_block_id
+            .as_deref()
+            .and_then(|id| self.sync.block(id))
+            .or_else(|| self.sync.ordered_blocks().first().copied())
+    }
+
     fn open_command_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.note_activity();
-        self.overflow_menu_block_id = None;
+        self.clear_overflow_menu_state();
         self.sidebar_menu_buffer_id = None;
-        let focused_entry = self
-            .focused_block_id
-            .as_deref()
-            .and_then(|id| self.sync.block(id));
-        let focused_lang = focused_entry.map(|e| e.confirmed.lang.as_str());
-        let focused_locked = focused_entry.is_some_and(|e| e.is_locked());
+        let target_entry = self.target_block_for_palette();
+        let focused_lang = target_entry.map(|e| e.confirmed.lang.as_str());
+        let focused_locked = target_entry.is_some_and(|e| e.is_locked());
         self.command_palette.entries = build_command_palette_entries(
             self.prefs.locale,
             focused_lang,
@@ -3195,7 +3315,7 @@ impl DaemonWorkbenchView {
 
     fn open_buffer_switcher(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.note_activity();
-        self.overflow_menu_block_id = None;
+        self.clear_overflow_menu_state();
         self.sidebar_menu_buffer_id = None;
         self.buffer_switcher.query.clear();
         let active_id = self.sync.active_buffer_id().map(str::to_string);
@@ -3360,11 +3480,28 @@ impl DaemonWorkbenchView {
                 requires_vault,
             } => {
                 let target_bid = self
-                    .focused_block_id
-                    .clone()
-                    .or_else(|| self.sync.ordered_blocks().first().map(|e| e.confirmed.id.clone()));
+                    .target_block_for_palette()
+                    .map(|e| e.confirmed.id.clone());
                 if let Some(bid) = target_bid {
-                    self.invoke_plugin_for_block(&bid, &plugin_id, slot, &action_id, requires_vault, window, cx);
+                    self.invoke_plugin_for_block(
+                        &bid,
+                        &plugin_id,
+                        slot,
+                        &action_id,
+                        requires_vault,
+                        window,
+                        cx,
+                    );
+                } else if slot == PluginSlot::Command && !requires_vault {
+                    self.bridge.send(BgCommand::InvokeTier1Plugin {
+                        plugin_id,
+                        block_id: None,
+                        slot,
+                        action: action_id,
+                        content: None,
+                        lang: None,
+                        expected_heads: Vec::new(),
+                    });
                 }
             }
         }
@@ -3392,14 +3529,28 @@ impl DaemonWorkbenchView {
             }
             let _ = self.run_tier2_plugin_on_block(block_id, plugin_id, slot, action_id, cx);
         } else {
+            if entry.is_dirty() && entry.in_flight.is_none() {
+                self.pending_debounces.remove(block_id);
+                self.dispatch_save_for_block(block_id);
+            }
+            let after_flush = self.sync.block(block_id).cloned().unwrap_or(entry);
+            if after_flush.in_flight.is_some() {
+                self.pending_plugin_invoke = Some(PendingPluginInvoke {
+                    block_id: block_id.to_string(),
+                    plugin_id: plugin_id.to_string(),
+                    slot,
+                    action_id: action_id.to_string(),
+                });
+                return;
+            }
             self.bridge.send(BgCommand::InvokeTier1Plugin {
                 plugin_id: plugin_id.to_string(),
-                block_id: block_id.to_string(),
+                block_id: Some(block_id.to_string()),
                 slot,
                 action: action_id.to_string(),
-                content: entry.draft_text,
-                lang: entry.confirmed.lang,
-                expected_heads: entry.confirmed.head_op_ids,
+                content: Some(after_flush.draft_text),
+                lang: Some(after_flush.confirmed.lang),
+                expected_heads: after_flush.confirmed.head_op_ids,
             });
         }
     }
@@ -3456,6 +3607,10 @@ impl DaemonWorkbenchView {
             .update(cx, |st, cx| st.set_placeholder(s.onboard_words_placeholder, window, cx));
         self.plugin_search_input
             .update(cx, |st, cx| st.set_placeholder(s.plugins_filter_placeholder, window, cx));
+        self.overflow_plugin_filter_input
+            .update(cx, |st, cx| {
+                st.set_placeholder(s.block_plugins_filter_placeholder, window, cx)
+            });
         self.sync_plugin_option_inputs(window, cx);
         self.editor_pool
             .set_all_placeholders(block_editor_placeholder(locale), window, cx);
@@ -3463,7 +3618,7 @@ impl DaemonWorkbenchView {
     }
 
     fn toggle_find_bar_action(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.overflow_menu_block_id = None;
+        self.clear_overflow_menu_state();
         self.sidebar_menu_buffer_id = None;
         if !self.find_bar.open {
             self.find_bar.open = true;
@@ -3480,7 +3635,7 @@ impl DaemonWorkbenchView {
     }
 
     fn open_new_buffer_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.overflow_menu_block_id = None;
+        self.clear_overflow_menu_state();
         self.sidebar_menu_buffer_id = None;
         self.buffer_name_input.update(cx, |state, cx| {
             state.set_value("", window, cx);
@@ -3517,7 +3672,7 @@ impl DaemonWorkbenchView {
     }
 
     fn open_plugins_modal(&mut self, cx: &mut Context<Self>) {
-        self.overflow_menu_block_id = None;
+        self.clear_overflow_menu_state();
         self.sidebar_menu_buffer_id = None;
         self.active_modal = ActiveModal::PluginsManager;
         self.bridge.send(BgCommand::LoadPluginCatalog);
@@ -3533,10 +3688,22 @@ impl DaemonWorkbenchView {
             cx.notify();
             return;
         }
-        // 2) Inline block overflow menu & sidebar buffer menu
-        if self.overflow_menu_block_id.take().is_some()
+        // 2a) Block overflow Plugins submenu -> primary overflow menu
+        if self.overflow_plugins_submenu_open {
+            self.overflow_plugins_submenu_open = false;
+            self.overflow_plugin_filter_query.clear();
+            self.overflow_plugin_filter_input
+                .update(cx, |st, cx| st.set_value("", window, cx));
+            *self.overflow_plugins_submenu_bounds.borrow_mut() = None;
+            self.restore_editor_focus(window, cx);
+            cx.notify();
+            return;
+        }
+        // 2b) Inline block overflow menu & sidebar buffer menu
+        if self.clear_overflow_menu_state()
             || self.sidebar_menu_buffer_id.take().is_some()
         {
+            self.restore_editor_focus(window, cx);
             cx.notify();
             return;
         }
@@ -5095,7 +5262,7 @@ impl DaemonWorkbenchView {
                                         .label(lang_display_name(&entry.confirmed.lang))
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             cx.stop_propagation();
-                                            this.overflow_menu_block_id = None;
+                                            this.clear_overflow_menu_state();
                                             this.active_modal = ActiveModal::LanguagePicker {
                                                 block_id: b_lang.clone(),
                                             };
@@ -5127,7 +5294,7 @@ impl DaemonWorkbenchView {
                                                     .hover(|h| h.text_color(pal.text))
                                             })
                                             .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.overflow_menu_block_id = None;
+                                                this.clear_overflow_menu_state();
                                                 this.view_modes.insert(b_target.clone(), target);
                                                 cx.notify();
                                             }))
@@ -5194,7 +5361,7 @@ impl DaemonWorkbenchView {
                                         .tooltip(s.block_format)
                                         .on_click(cx.listener(move |this, _, window, cx| {
                                             cx.stop_propagation();
-                                            this.overflow_menu_block_id = None;
+                                            this.clear_overflow_menu_state();
                                             this.format_any_block_in_memory(&b_fmt, window, cx);
                                         })),
                                 )
@@ -5206,7 +5373,7 @@ impl DaemonWorkbenchView {
                                         .tooltip(s.block_copy)
                                         .on_click(cx.listener(move |this, _, window, cx| {
                                             cx.stop_propagation();
-                                            this.overflow_menu_block_id = None;
+                                            this.clear_overflow_menu_state();
                                             if let Some(e) = this.sync.block(&b_copy) {
                                                 cx.write_to_clipboard(ClipboardItem::new_string(
                                                     e.draft_text.clone(),
@@ -5254,10 +5421,7 @@ impl DaemonWorkbenchView {
                                                                         .as_deref()
                                                                         == Some(expected.as_str())
                                                                     {
-                                                                        this.overflow_menu_block_id =
-                                                                            None;
-                                                                        this.overflow_menu_open_scroll_y =
-                                                                            None;
+                                                                        this.clear_overflow_menu_state();
                                                                         cx.notify();
                                                                     }
                                                                 });
@@ -5280,15 +5444,19 @@ impl DaemonWorkbenchView {
                                                 .xsmall()
                                                 .icon(IconName::Ellipsis)
                                                 .tooltip(s.block_more)
-                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                .on_click(cx.listener(move |this, _, window, cx| {
                                                     cx.stop_propagation();
                                                     this.sidebar_menu_buffer_id = None;
                                                     if this.overflow_menu_block_id.as_deref()
                                                         == Some(b_more.as_str())
                                                     {
-                                                        this.overflow_menu_block_id = None;
-                                                        this.overflow_menu_open_scroll_y = None;
+                                                        this.clear_overflow_menu_state();
                                                     } else {
+                                                        this.clear_overflow_menu_state();
+                                                        this.overflow_plugin_filter_input.update(
+                                                            cx,
+                                                            |st, cx| st.set_value("", window, cx),
+                                                        );
                                                         this.overflow_menu_block_id =
                                                             Some(b_more.clone());
                                                         this.overflow_menu_open_scroll_y =
@@ -6620,6 +6788,7 @@ impl DaemonWorkbenchView {
                 let target = b_dis.clone();
                 e3.update(cx, |this, cx| {
                     this.tier1_plugin_outputs.remove(&target);
+                    this.vault.clear_plugin_output(&target);
                     this.bump_plugin_output_rev(&target);
                     cx.notify();
                 });
@@ -6727,7 +6896,7 @@ impl DaemonWorkbenchView {
                                 MouseButton::Right,
                                 cx.listener(move |this, _, _, cx| {
                                     cx.stop_propagation();
-                                    this.overflow_menu_block_id = None;
+                                    this.clear_overflow_menu_state();
                                     this.sidebar_menu_buffer_id = Some(bid_rclick.clone());
                                     cx.notify();
                                 }),
@@ -6832,7 +7001,7 @@ impl DaemonWorkbenchView {
                                                     .on_click(cx.listener(
                                                         move |this, _, _, cx| {
                                                             cx.stop_propagation();
-                                                            this.overflow_menu_block_id = None;
+                                                            this.clear_overflow_menu_state();
                                                             this.sidebar_menu_buffer_id = if this
                                                                 .sidebar_menu_buffer_id
                                                                 .as_deref()
@@ -6996,7 +7165,7 @@ impl DaemonWorkbenchView {
                             false,
                         )
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.overflow_menu_block_id = None;
+                            this.clear_overflow_menu_state();
                             this.sidebar_menu_buffer_id = None;
                             this.active_modal = ActiveModal::Shortcuts;
                             cx.notify();
@@ -7010,40 +7179,62 @@ impl DaemonWorkbenchView {
         &mut self,
         pal: &EditorialPalette,
         cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        let block_id = self.overflow_menu_block_id.clone()?;
+    ) -> Vec<AnyElement> {
+        let Some(block_id) = self.overflow_menu_block_id.clone() else {
+            return Vec::new();
+        };
         if let Some(open_y) = self.overflow_menu_open_scroll_y {
             if (self.scroll_handle.offset().y - open_y).abs() > px(2.0) {
-                self.overflow_menu_block_id = None;
-                self.overflow_menu_open_scroll_y = None;
-                return None;
+                self.clear_overflow_menu_state();
+                return Vec::new();
             }
         }
-        let (is_first_block, is_last_block, is_blk_locked, heads) = {
+        let Some((is_first_block, is_last_block, is_blk_locked, heads, block_lang)) = ({
             let ordered = self.sync.ordered_blocks();
-            let ix = ordered
+            ordered
                 .iter()
-                .position(|entry| entry.confirmed.id == block_id)?;
-            let entry = ordered[ix];
-            if entry.is_locked() && self.vault.is_locked() {
-                return None;
-            }
-            (
-                ix == 0,
-                ix + 1 == ordered.len(),
-                entry.is_locked(),
-                entry.confirmed.head_op_ids.clone(),
-            )
+                .position(|entry| entry.confirmed.id == block_id)
+                .and_then(|ix| {
+                    let entry = ordered[ix];
+                    if entry.is_locked() && self.vault.is_locked() {
+                        None
+                    } else {
+                        Some((
+                            ix == 0,
+                            ix + 1 == ordered.len(),
+                            entry.is_locked(),
+                            entry.confirmed.head_op_ids.clone(),
+                            entry.confirmed.lang.clone(),
+                        ))
+                    }
+                })
+        }) else {
+            return Vec::new();
         };
-        let trigger_bounds = self
+        let Some(trigger_bounds) = self
             .overflow_anchor_bounds
             .borrow()
             .get(&block_id)
             .copied()
-            .filter(|b| b.size.width > px(0.0) && b.size.height > px(0.0))?;
+            .filter(|b| b.size.width > px(0.0) && b.size.height > px(0.0))
+        else {
+            return Vec::new();
+        };
 
         let s = t(self.prefs.locale);
         let lid = self.local_id_for(&block_id);
+        let menu_data = build_block_plugin_menu_groups(
+            self.prefs.locale,
+            &block_lang,
+            is_blk_locked,
+            !self.vault.is_locked(),
+            &self.plugin_manager.catalog,
+        );
+        let has_plugin_output = self.tier1_plugin_outputs.contains_key(&block_id)
+            || self.vault.plugin_output(&block_id).is_some();
+        let show_plugins_row = menu_data.total_actions > 0
+            || has_plugin_output
+            || !self.plugin_manager.catalog.is_empty();
 
         let b_hist = block_id.clone();
         let b_lock = block_id.clone();
@@ -7051,11 +7242,32 @@ impl DaemonWorkbenchView {
         let b_dn = block_id.clone();
         let b_new = block_id.clone();
         let b_del = block_id.clone();
-        let b_out = block_id;
+        let b_out = block_id.clone();
+        let b_out_sub = block_id.clone();
 
-        let menu_panel = div()
+        let primary_bounds_cell = self.overflow_menu_bounds.clone();
+        let sub_bounds_for_primary = self.overflow_plugins_submenu_bounds.clone();
+        let sub_trigger_bounds_cell = self.overflow_plugins_trigger_bounds.clone();
+        let primary_bounds_for_sub = self.overflow_menu_bounds.clone();
+        let sub_bounds_cell = self.overflow_plugins_submenu_bounds.clone();
+
+        let hover_close_sub = || {
+            cx.listener(|this, &hovered, _, cx| {
+                if hovered
+                    && this.overflow_plugins_submenu_open
+                    && this.overflow_plugin_filter_query.trim().is_empty()
+                {
+                    this.overflow_plugins_submenu_open = false;
+                    *this.overflow_plugins_submenu_bounds.borrow_mut() = None;
+                    cx.notify();
+                }
+            })
+        };
+
+        let mut menu_panel = div()
             .id(("ov-popover", lid.0))
-            .w(px(208.0))
+            .w(px(214.0))
+            .relative()
             .flex()
             .flex_col()
             .gap(px(2.0))
@@ -7069,13 +7281,27 @@ impl DaemonWorkbenchView {
                 cx.stop_propagation();
             })
             .on_mouse_down_out(cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                let inside_sub = sub_bounds_for_primary
+                    .borrow()
+                    .is_some_and(|b| b.contains(&ev.position));
                 if !trigger_bounds.contains(&ev.position)
+                    && !inside_sub
                     && this.overflow_menu_block_id.as_deref() == Some(b_out.as_str())
                 {
-                    this.overflow_menu_block_id = None;
+                    this.clear_overflow_menu_state();
                     cx.notify();
                 }
             }))
+            .child(
+                canvas(
+                    move |bounds, _, _| {
+                        *primary_bounds_cell.borrow_mut() = Some(bounds);
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .inset_0(),
+            )
             .child(
                 render_menu_item(
                     ("ov-hist", lid.0),
@@ -7085,9 +7311,10 @@ impl DaemonWorkbenchView {
                     false,
                     pal,
                 )
+                .on_hover(hover_close_sub())
                 .on_click(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
-                    this.overflow_menu_block_id = None;
+                    this.clear_overflow_menu_state();
                     this.focused_block_id = Some(b_hist.clone());
                     this.active_drawer = ActiveDrawer::History;
                     this.bridge.send(BgCommand::LoadBlockHistory {
@@ -7114,16 +7341,122 @@ impl DaemonWorkbenchView {
                     false,
                     pal,
                 )
+                .on_hover(hover_close_sub())
                 .on_click(cx.listener(move |this, _, window, cx| {
                     cx.stop_propagation();
-                    this.overflow_menu_block_id = None;
+                    this.clear_overflow_menu_state();
                     if is_blk_locked {
                         this.unlock_block_to_tier1(&b_lock, window, cx);
                     } else {
                         this.lock_block_by_id(&b_lock, window, cx);
                     }
                 })),
-            )
+            );
+
+        if show_plugins_row {
+            let sub_open = self.overflow_plugins_submenu_open;
+            let count_badge = (menu_data.total_actions > 0).then(|| menu_data.total_actions.to_string());
+            menu_panel = menu_panel
+                .child(div().w_full().h(px(1.0)).my(px(2.0)).bg(pal.border_subtle))
+                .child(
+                    div()
+                        .relative()
+                        .w_full()
+                        .child(
+                            canvas(
+                                move |bounds, _, _| {
+                                    *sub_trigger_bounds_cell.borrow_mut() = Some(bounds);
+                                },
+                                |_, _, _, _| {},
+                            )
+                            .absolute()
+                            .inset_0(),
+                        )
+                        .child(
+                            div()
+                                .id(("ov-plugins", lid.0))
+                                .w_full()
+                                .flex()
+                                .items_center()
+                                .justify_start()
+                                .gap_2()
+                                .px_2()
+                                .py(px(5.0))
+                                .rounded(px(5.0))
+                                .text_xs()
+                                .text_color(pal.text)
+                                .cursor_pointer()
+                                .when(sub_open, |el| el.bg(pal.bg_active))
+                                .hover(|h| h.bg(pal.bg_hover))
+                                .on_hover(cx.listener(|this, &hovered, _, cx| {
+                                    if hovered && !this.overflow_plugins_submenu_open {
+                                        this.overflow_plugins_submenu_open = true;
+                                        cx.notify();
+                                    }
+                                }))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    let next = !this.overflow_plugins_submenu_open;
+                                    this.overflow_plugins_submenu_open = next;
+                                    if !next {
+                                        this.overflow_plugin_filter_query.clear();
+                                        this.overflow_plugin_filter_input
+                                            .update(cx, |st, cx| st.set_value("", window, cx));
+                                        *this.overflow_plugins_submenu_bounds.borrow_mut() = None;
+                                    }
+                                    cx.notify();
+                                }))
+                                .child(
+                                    div()
+                                        .w(px(16.0))
+                                        .h(px(16.0))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .flex_shrink_0()
+                                        .text_color(if sub_open { pal.accent } else { pal.text_muted })
+                                        .child(IconName::Puzzle),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .text_left()
+                                        .overflow_hidden()
+                                        .text_ellipsis()
+                                        .whitespace_nowrap()
+                                        .font_weight(if sub_open {
+                                            FontWeight::MEDIUM
+                                        } else {
+                                            FontWeight::NORMAL
+                                        })
+                                        .child(s.block_plugins_submenu),
+                                )
+                                .when_some(count_badge, |el, badge| {
+                                    el.child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .px(px(5.0))
+                                            .py(px(1.0))
+                                            .rounded(px(4.0))
+                                            .bg(pal.bg_inset)
+                                            .text_xs()
+                                            .text_color(pal.text_muted)
+                                            .font_features(tnum_features())
+                                            .child(badge),
+                                    )
+                                })
+                                .child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .text_color(pal.text_muted)
+                                        .child(IconName::ChevronRight),
+                                ),
+                        ),
+                );
+        }
+
+        menu_panel = menu_panel
             .child(div().w_full().h(px(1.0)).my(px(2.0)).bg(pal.border_subtle))
             .child(
                 render_menu_item(
@@ -7134,10 +7467,11 @@ impl DaemonWorkbenchView {
                     is_first_block,
                     pal,
                 )
+                .on_hover(hover_close_sub())
                 .when(!is_first_block, |el| {
                     el.on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
-                        this.overflow_menu_block_id = None;
+                        this.clear_overflow_menu_state();
                         this.move_block_relative(&b_up, -1);
                         cx.notify();
                     }))
@@ -7152,10 +7486,11 @@ impl DaemonWorkbenchView {
                     is_last_block,
                     pal,
                 )
+                .on_hover(hover_close_sub())
                 .when(!is_last_block, |el| {
                     el.on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
-                        this.overflow_menu_block_id = None;
+                        this.clear_overflow_menu_state();
                         this.move_block_relative(&b_dn, 1);
                         cx.notify();
                     }))
@@ -7170,9 +7505,10 @@ impl DaemonWorkbenchView {
                     false,
                     pal,
                 )
+                .on_hover(hover_close_sub())
                 .on_click(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
-                    this.overflow_menu_block_id = None;
+                    this.clear_overflow_menu_state();
                     this.create_new_block_after(Some(b_new.clone()), cx);
                 })),
             )
@@ -7186,9 +7522,10 @@ impl DaemonWorkbenchView {
                     false,
                     pal,
                 )
+                .on_hover(hover_close_sub())
                 .on_click(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
-                    this.overflow_menu_block_id = None;
+                    this.clear_overflow_menu_state();
                     this.bridge.send(BgCommand::DeleteBlock {
                         block_id: b_del.clone(),
                         expected_heads: heads.clone(),
@@ -7197,7 +7534,7 @@ impl DaemonWorkbenchView {
                 })),
             );
 
-        Some(
+        let mut layers = vec![
             deferred(
                 Positioner::side(trigger_bounds)
                     .placement(Placement::Bottom)
@@ -7209,7 +7546,376 @@ impl DaemonWorkbenchView {
             )
             .with_priority(POPUP_PRIORITY)
             .into_any_element(),
-        )
+        ];
+
+        if self.overflow_plugins_submenu_open {
+            let sub_anchor = self
+                .overflow_plugins_trigger_bounds
+                .borrow()
+                .filter(|b| b.size.width > px(0.0) && b.size.height > px(0.0))
+                .unwrap_or(trigger_bounds);
+            let filtered_groups =
+                filter_block_plugin_menu_groups(&menu_data, &self.overflow_plugin_filter_query);
+            let filtered_count: usize = filtered_groups.iter().map(|g| g.items.len()).sum();
+            let show_filter = menu_data.total_actions >= 6
+                || !self.overflow_plugin_filter_query.trim().is_empty();
+
+            let mut submenu_panel = div()
+                .id(("ov-plugins-sub", lid.0))
+                .w(px(308.0))
+                .relative()
+                .flex()
+                .flex_col()
+                .rounded(px(8.0))
+                .bg(pal.bg_card)
+                .border_1()
+                .border_color(pal.border)
+                .shadow_md()
+                .overflow_hidden()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                    cx.stop_propagation();
+                })
+                .on_scroll(|_, _, cx| {
+                    cx.stop_propagation();
+                })
+                .on_mouse_down_out(cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                    let inside_primary = primary_bounds_for_sub
+                        .borrow()
+                        .is_some_and(|b| b.contains(&ev.position));
+                    if !trigger_bounds.contains(&ev.position)
+                        && !inside_primary
+                        && this.overflow_menu_block_id.as_deref() == Some(b_out_sub.as_str())
+                    {
+                        this.clear_overflow_menu_state();
+                        cx.notify();
+                    }
+                }))
+                .child(
+                    canvas(
+                        move |bounds, _, _| {
+                            *sub_bounds_cell.borrow_mut() = Some(bounds);
+                        },
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .inset_0(),
+                );
+
+            if show_filter {
+                submenu_panel = submenu_panel.child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .gap_1p5()
+                        .px_2p5()
+                        .py_1p5()
+                        .border_b_1()
+                        .border_color(pal.border_subtle)
+                        .bg(pal.bg_elev)
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .text_xs()
+                                .text_color(pal.text_muted)
+                                .child(IconName::Search),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(
+                                    Input::new(&self.overflow_plugin_filter_input)
+                                        .appearance(false)
+                                        .cleanable(true),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .text_xs()
+                                .text_color(pal.text_muted)
+                                .font_features(tnum_features())
+                                .child(format!("{filtered_count}/{}", menu_data.total_actions)),
+                        ),
+                );
+            }
+
+            let mut scroll_body = div()
+                .id(("ov-plugins-scroll", lid.0))
+                .w_full()
+                .max_h(px(340.0))
+                .overflow_y_scrollbar()
+                .p_1p5()
+                .flex()
+                .flex_col()
+                .gap_1();
+
+            if filtered_groups.is_empty() {
+                scroll_body = scroll_body.child(
+                    div()
+                        .px_2()
+                        .py_4()
+                        .text_xs()
+                        .text_color(pal.text_muted)
+                        .child(if self.overflow_plugin_filter_query.trim().is_empty() {
+                            s.block_plugins_empty_available
+                        } else {
+                            s.block_plugins_empty_match
+                        }),
+                );
+            } else {
+                for (g_ix, group) in filtered_groups.iter().enumerate() {
+                    let mut group_el = div()
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.0))
+                        .when(g_ix > 0, |el| {
+                            el.pt_1()
+                                .border_t_1()
+                                .border_color(pal.border_subtle)
+                        })
+                        .child(
+                            div()
+                                .w_full()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .px_2()
+                                .py(px(3.0))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .overflow_hidden()
+                                        .text_ellipsis()
+                                        .whitespace_nowrap()
+                                        .text_xs()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(pal.text_muted)
+                                        .child(group.plugin_name.clone()),
+                                )
+                                .when(group.is_tier2, |el| {
+                                    el.child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .px(px(5.0))
+                                            .py(px(1.0))
+                                            .rounded(px(4.0))
+                                            .bg(pal.amber_soft)
+                                            .text_xs()
+                                            .text_color(pal.amber)
+                                            .child(s.plugins_runtime_vault_safe),
+                                    )
+                                }),
+                        );
+
+                    for (a_ix, act) in group.items.iter().enumerate() {
+                        let slot_icon = match act.slot {
+                            PluginSlot::Transform => IconName::Code,
+                            PluginSlot::Inspector => IconName::Eye,
+                            PluginSlot::Command | PluginSlot::Reactor => IconName::Terminal,
+                        };
+                        let disabled = act.disabled_reason.is_some();
+                        let b_act = block_id.clone();
+                        let pid_act = act.plugin_id.clone();
+                        let act_id = act.action_id.clone();
+                        let slot = act.slot;
+                        let is_tier2 = act.is_tier2;
+
+                        group_el = group_el.child(
+                            div()
+                                .id(("ov-plug-act", g_ix * 64 + a_ix))
+                                .w_full()
+                                .flex()
+                                .items_start()
+                                .gap_2()
+                                .px_2()
+                                .py(px(5.0))
+                                .rounded(px(5.0))
+                                .when(disabled, |el| el.cursor_default().opacity(0.65))
+                                .when(!disabled, |el| {
+                                    el.cursor_pointer().hover(|h| h.bg(pal.bg_hover)).on_click(
+                                        cx.listener(move |this, _, window, cx| {
+                                            cx.stop_propagation();
+                                            this.clear_overflow_menu_state();
+                                            this.overflow_plugin_filter_input
+                                                .update(cx, |st, cx| st.set_value("", window, cx));
+                                            this.invoke_plugin_for_block(
+                                                &b_act,
+                                                &pid_act,
+                                                slot,
+                                                &act_id,
+                                                is_tier2,
+                                                window,
+                                                cx,
+                                            );
+                                            cx.notify();
+                                        }),
+                                    )
+                                })
+                                .child(
+                                    div()
+                                        .w(px(16.0))
+                                        .h(px(16.0))
+                                        .mt(px(1.0))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .flex_shrink_0()
+                                        .text_color(pal.text_muted)
+                                        .child(slot_icon),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(1.0))
+                                        .child(
+                                            div()
+                                                .w_full()
+                                                .flex()
+                                                .items_center()
+                                                .gap_1p5()
+                                                .min_w_0()
+                                                .child(
+                                                    div()
+                                                        .flex_1()
+                                                        .min_w_0()
+                                                        .overflow_hidden()
+                                                        .text_ellipsis()
+                                                        .whitespace_nowrap()
+                                                        .text_xs()
+                                                        .font_weight(FontWeight::MEDIUM)
+                                                        .text_color(if disabled {
+                                                            pal.text_muted
+                                                        } else {
+                                                            pal.text
+                                                        })
+                                                        .child(act.title.clone()),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .flex_shrink_0()
+                                                        .px(px(4.0))
+                                                        .rounded(px(3.0))
+                                                        .bg(pal.bg_inset)
+                                                        .text_xs()
+                                                        .text_color(pal.text_muted)
+                                                        .child(act.slot_label),
+                                                ),
+                                        )
+                                        .child(
+                                            div()
+                                                .w_full()
+                                                .overflow_hidden()
+                                                .text_ellipsis()
+                                                .whitespace_nowrap()
+                                                .text_xs()
+                                                .text_color(if act.disabled_reason.is_some() {
+                                                    pal.amber
+                                                } else {
+                                                    pal.text_muted
+                                                })
+                                                .child(
+                                                    act.disabled_reason
+                                                        .clone()
+                                                        .unwrap_or_else(|| act.description.clone()),
+                                                ),
+                                        ),
+                                ),
+                        );
+                    }
+                    scroll_body = scroll_body.child(group_el);
+                }
+            }
+
+            submenu_panel = submenu_panel.child(scroll_body);
+
+            let b_clr = block_id.clone();
+            let mut footer = div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .p_1p5()
+                .border_t_1()
+                .border_color(pal.border_subtle)
+                .bg(pal.bg_elev);
+
+            if menu_data.hidden_tier1_count > 0 {
+                footer = footer.child(
+                    div()
+                        .px_2()
+                        .py(px(2.0))
+                        .text_xs()
+                        .text_color(pal.text_muted)
+                        .child(format_count(
+                            s.block_plugins_locked_hidden,
+                            menu_data.hidden_tier1_count,
+                        )),
+                );
+            }
+            if has_plugin_output {
+                footer = footer.child(
+                    render_menu_item(
+                        ("ov-plug-clr", lid.0),
+                        IconName::Eraser,
+                        s.block_plugins_clear_output,
+                        false,
+                        false,
+                        pal,
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.tier1_plugin_outputs.remove(&b_clr);
+                        this.vault.clear_plugin_output(&b_clr);
+                        this.bump_plugin_output_rev(&b_clr);
+                        this.clear_overflow_menu_state();
+                        this.overflow_plugin_filter_input
+                            .update(cx, |st, cx| st.set_value("", window, cx));
+                        cx.notify();
+                    })),
+                );
+            }
+            footer = footer.child(
+                render_menu_item(
+                    ("ov-plug-mgr", lid.0),
+                    IconName::Puzzle,
+                    s.block_plugins_manage,
+                    false,
+                    false,
+                    pal,
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.overflow_plugin_filter_input
+                        .update(cx, |st, cx| st.set_value("", window, cx));
+                    this.open_plugins_modal(cx);
+                })),
+            );
+            submenu_panel = submenu_panel.child(footer);
+
+            layers.push(
+                deferred(
+                    Positioner::side(sub_anchor)
+                        .placement(Placement::Left)
+                        .align(Align::Start)
+                        .offset(px(4.0))
+                        .margin(px(8.0))
+                        .occlude()
+                        .child(submenu_panel),
+                )
+                .with_priority(POPUP_PRIORITY + 1)
+                .into_any_element(),
+            );
+        }
+
+        layers
     }
 
     fn render_sidebar_menu_overlay(
@@ -7782,7 +8488,7 @@ impl Render for DaemonWorkbenchView {
                                     .text_color(pal.text_secondary)
                                     .hover(|h| h.bg(pal.bg_hover).text_color(pal.text))
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        this.overflow_menu_block_id = None;
+                                        this.clear_overflow_menu_state();
                                         this.sidebar_menu_buffer_id = None;
                                         this.sidebar_open = !this.sidebar_open;
                                         this.prefs.sidebar_collapsed = !this.sidebar_open;
@@ -8093,7 +8799,7 @@ impl Render for DaemonWorkbenchView {
                                             .icon(IconName::SlidersHorizontal)
                                             .tooltip(s.prefs_title)
                                             .on_click(cx.listener(|this, _, _, cx| {
-                                                this.overflow_menu_block_id = None;
+                                                this.clear_overflow_menu_state();
                                                 this.sidebar_menu_buffer_id = None;
                                                 this.active_modal =
                                                     if this.active_modal == ActiveModal::AppearancePopover {
@@ -8415,9 +9121,7 @@ impl Render for DaemonWorkbenchView {
                             }),
                         )
                         .on_scroll(cx.listener(|this, _, _, cx| {
-                            if this.overflow_menu_block_id.is_some() {
-                                this.overflow_menu_block_id = None;
-                                this.overflow_menu_open_scroll_y = None;
+                            if this.clear_overflow_menu_state() {
                                 cx.notify();
                             }
                         }))
@@ -8487,6 +9191,7 @@ impl Render for DaemonWorkbenchView {
             .flex()
             .items_center()
             .justify_between()
+            .gap_3()
             .px_4()
             .bg(pal.bg_elev)
             .border_t_1()
@@ -8495,6 +9200,11 @@ impl Render for DaemonWorkbenchView {
             .text_color(pal.text_muted)
             .child(
                 div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .whitespace_nowrap()
                     .flex()
                     .items_center()
                     .gap_2()
@@ -8507,6 +9217,7 @@ impl Render for DaemonWorkbenchView {
                         };
                         el.child(
                             div()
+                                .flex_shrink_0()
                                 .px(px(6.0))
                                 .py(px(1.0))
                                 .rounded(px(4.0))
@@ -8517,12 +9228,21 @@ impl Render for DaemonWorkbenchView {
                         )
                     })
                     .when(!self.status_note.is_empty(), |el| {
-                        el.child(self.status_note.clone())
+                        el.child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .text_ellipsis()
+                                .whitespace_nowrap()
+                                .child(self.status_note.clone()),
+                        )
                     })
                     .when(!footer_hint.is_empty(), |el| el.child(footer_hint)),
             )
             .child(
                 div()
+                    .flex_shrink_0()
                     .flex()
                     .items_center()
                     .gap_2()
@@ -9356,7 +10076,7 @@ impl Render for DaemonWorkbenchView {
                 }
             }))
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| {
-                this.overflow_menu_block_id = None;
+                this.clear_overflow_menu_state();
                 this.sidebar_menu_buffer_id = None;
                 this.sidebar_open = !this.sidebar_open;
                 this.prefs.sidebar_collapsed = !this.sidebar_open;
@@ -9376,7 +10096,7 @@ impl Render for DaemonWorkbenchView {
                 this.open_drawer(ActiveDrawer::Clipboard, cx);
             }))
             .on_action(cx.listener(|this, _: &ToggleShortcutsDialog, _, cx| {
-                this.overflow_menu_block_id = None;
+                this.clear_overflow_menu_state();
                 this.sidebar_menu_buffer_id = None;
                 this.active_modal = if this.active_modal == ActiveModal::Shortcuts {
                     ActiveModal::None
@@ -9582,10 +10302,10 @@ impl Render for DaemonWorkbenchView {
             .child(title_bar)
             .child(workspace);
 
-        let overflow_menu_layer = self.render_overflow_menu_overlay(&pal, cx);
+        let overflow_menu_layers = self.render_overflow_menu_overlay(&pal, cx);
         let sidebar_menu_layer = self.render_sidebar_menu_overlay(&buffers, &pal, cx);
 
-        if let Some(menu) = overflow_menu_layer {
+        for menu in overflow_menu_layers {
             root_shell = root_shell.child(menu);
         }
         if let Some(menu) = sidebar_menu_layer {
@@ -13281,6 +14001,203 @@ mod tests {
                     "drop should insert placeholder: {md_text}"
                 );
             });
+        });
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[gpui_kit::test]
+    async fn block_overflow_menu_plugins_submenu_opens_filters_and_dismisses(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::component::Root;
+
+        let _prefs_guard = PrefsBackupGuard::capture();
+        cx.update(gpui_kit::init);
+        cx.update(|cx| {
+            crate::actions::register_default_keybindings(cx);
+            crate::theme::apply_editorial_theme(ThemePreference::Light, None, cx);
+        });
+
+        let dir = std::env::temp_dir().join(format!(
+            "mn-gpui-plugins-sub-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let view_slot: Rc<std::cell::RefCell<Option<Entity<DaemonWorkbenchView>>>> =
+            Rc::new(std::cell::RefCell::new(None));
+        let slot_init = view_slot.clone();
+        let (_root_handle, vcx) = cx.add_window_view(|window, cx| {
+            let v = cx.new(|cx| DaemonWorkbenchView::new_desktop(dir.clone(), false, window, cx));
+            *slot_init.borrow_mut() = Some(v.clone());
+            Root::new(v, window, cx)
+        });
+        let view = view_slot.borrow().clone().expect("view created");
+
+        let report: crate::protocol::PluginDiscoveryReportDto = serde_json::from_value(serde_json::json!({
+            "plugins_dir": "/tmp/plugins",
+            "plugins": [
+                {
+                    "id": "piclist",
+                    "name": "PicList Image Auto-Uploader",
+                    "version": "0.1.0",
+                    "runtime": "exec",
+                    "tier2_capable": false,
+                    "slots": ["transform", "command", "inspector"],
+                    "contributes": {
+                        "transforms": [{ "id": "localize-images", "title": "Localize", "languages": ["markdown", "md"] }],
+                        "commands": [
+                            { "id": "localize-images", "title": "Localize", "languages": ["markdown", "md"] },
+                            { "id": "check-health", "title": "Check Health", "languages": [] }
+                        ],
+                        "inspectors": [{ "id": "inspect-images", "title": "Inspect", "languages": ["markdown", "md"] }]
+                    }
+                },
+                {
+                    "id": "calc",
+                    "name": "Scratchpad Calculator",
+                    "version": "0.1.0",
+                    "runtime": "wasm",
+                    "tier2_capable": true,
+                    "slots": ["command", "inspector"],
+                    "contributes": {
+                        "commands": [
+                            { "id": "eval-replace", "title": "Eval Replace", "languages": ["markdown"] },
+                            { "id": "eval-table", "title": "Eval Table", "languages": ["markdown"] }
+                        ],
+                        "inspectors": [{ "id": "eval-gutter", "title": "Eval Gutter", "languages": ["markdown"] }]
+                    }
+                }
+            ],
+            "errors": []
+        }))
+        .unwrap();
+
+        let block = BlockDto {
+            id: "blk-md".to_string(),
+            buffer_id: "buf-1".to_string(),
+            buffer_name: Some("Main".to_string()),
+            position: "a0".to_string(),
+            lang: "markdown".to_string(),
+            is_locked: false,
+            has_unlocked_concurrent_version: false,
+            public_hint: None,
+            head_op_ids: vec!["op-1".to_string()],
+            display_op_id: Some("op-1".to_string()),
+            has_conflict: false,
+            content: Some("Hello".to_string()),
+            versions: vec![],
+            updated_at_ms: 1,
+        };
+
+        vcx.simulate_resize(size(px(1080.0), px(760.0)));
+        vcx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                this.connected_port = Some(19876);
+                this.plugin_manager.apply_discovery_report(&report);
+                let conn_gen = this.sync.generation();
+                let _ = this.sync.on_ws_frame(
+                    conn_gen,
+                    crate::protocol::LocalWsFrame::BuffersChanged {
+                        upserted: vec![crate::protocol::BufferDto {
+                            id: "buf-1".to_string(),
+                            name: "Main".to_string(),
+                            position: "a0".to_string(),
+                            block_count: Some(1),
+                            updated_at_ms: 1,
+                        }],
+                        deleted_ids: vec![],
+                    },
+                );
+                let (cg, req_seq) = this.sync.begin_buffer_load("buf-1".to_string());
+                let fx = this.sync.apply_buffer_blocks(cg, "buf-1", req_seq, vec![block]).unwrap();
+                this.apply_sync_effects(fx, window, cx);
+                let _ = this.focus_block("blk-md", window, cx);
+            });
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        vcx.run_until_parked();
+
+        // Click `...` button to open block overflow menu
+        let trigger_pt = vcx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+            view.read(cx)
+                .overflow_anchor_bounds
+                .borrow()
+                .get("blk-md")
+                .copied()
+                .expect("blk-md overflow anchor bounds")
+                .center()
+        });
+        vcx.simulate_click(trigger_pt, gpui_kit::Modifiers::default());
+        vcx.run_until_parked();
+
+        // Draw primary menu to populate `overflow_plugins_trigger_bounds`, then click `Plugins` row
+        let plugins_row_pt = vcx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+            assert_eq!(view.read(cx).overflow_menu_block_id.as_deref(), Some("blk-md"));
+            assert!(!view.read(cx).overflow_plugins_submenu_open);
+            view.read(cx)
+                .overflow_plugins_trigger_bounds
+                .borrow()
+                .expect("plugins trigger bounds captured")
+                .center()
+        });
+        vcx.simulate_click(plugins_row_pt, gpui_kit::Modifiers::default());
+        vcx.run_until_parked();
+
+        // Secondary submenu is now open and captures bounds
+        let sub_bounds = vcx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+            let r = view.read(cx);
+            assert!(r.overflow_plugins_submenu_open, "submenu must open on click");
+            r.overflow_plugins_submenu_bounds
+                .borrow()
+                .expect("submenu bounds captured")
+        });
+        assert!(sub_bounds.size.width > px(250.0));
+
+        // Clicking inside the submenu filter input does NOT dismiss either menu and accepts real input
+        vcx.simulate_click(
+            point(sub_bounds.center().x, sub_bounds.top() + px(14.0)),
+            gpui_kit::Modifiers::default(),
+        );
+        vcx.run_until_parked();
+        vcx.simulate_input("心跳");
+        vcx.run_until_parked();
+        vcx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+            let r = view.read(cx);
+            assert_eq!(r.overflow_menu_block_id.as_deref(), Some("blk-md"));
+            assert!(r.overflow_plugins_submenu_open);
+            assert_eq!(r.overflow_plugin_filter_query, "心跳");
+        });
+
+        // First Escape closes the submenu (and clears filter), second Escape closes the primary menu
+        vcx.update(|window, cx| {
+            window.dispatch_action(Box::new(DismissTopOverlay), cx);
+        });
+        vcx.run_until_parked();
+        vcx.update(|window, cx| {
+            let r = view.read(cx);
+            assert!(!r.overflow_plugins_submenu_open);
+            assert_eq!(r.overflow_menu_block_id.as_deref(), Some("blk-md"));
+            window.dispatch_action(Box::new(DismissTopOverlay), cx);
+        });
+        vcx.run_until_parked();
+        vcx.update(|_, cx| {
+            assert_eq!(view.read(cx).overflow_menu_block_id, None);
         });
 
         let _ = std::fs::remove_dir_all(&dir);

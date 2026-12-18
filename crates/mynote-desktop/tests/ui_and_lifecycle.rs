@@ -459,3 +459,142 @@ fn shortcut_formatter_renders_arrows_and_return_glyphs() {
     let enter = format_shortcut("Mod+Enter");
     assert!(enter.contains('↵'), "expected return glyph, got {enter}");
 }
+
+#[test]
+fn plugin_actions_deduplicate_and_distinguish_titles_and_descriptions() {
+    use std::collections::HashSet;
+    use mynote_core::plugin::PluginSlot;
+    use mynote_desktop::prefs::Locale;
+    use mynote_desktop::protocol::PluginDiscoveryReportDto;
+    use mynote_desktop::workbench_overlays::{CommandPaletteState, build_command_palette_entries};
+    use mynote_desktop::workbench_panels::{
+        PluginManagerState, build_block_plugin_menu_groups, deduplicated_plugin_actions,
+        filter_block_plugin_menu_groups,
+    };
+
+    let report: PluginDiscoveryReportDto = serde_json::from_value(serde_json::json!({
+        "plugins_dir": "/tmp/plugins",
+        "plugins": [
+            {
+                "id": "piclist",
+                "name": "PicList Image Auto-Uploader",
+                "version": "0.1.0",
+                "runtime": "exec",
+                "tier2_capable": false,
+                "slots": ["transform", "command", "inspector"],
+                "contributes": {
+                    "transforms": [{ "id": "localize-images", "title": "Download & Upload External Article Images to PicList", "languages": ["markdown", "md"] }],
+                    "commands": [
+                        { "id": "localize-images", "title": "Download & Upload External Article Images to PicList", "languages": ["markdown", "md"] },
+                        { "id": "check-health", "title": "Check PicList Server Heartbeat & Configuration", "languages": [] }
+                    ],
+                    "inspectors": [{ "id": "inspect-images", "title": "Inspect Markdown Article Image Links", "languages": ["markdown", "md"] }]
+                }
+            },
+            {
+                "id": "calc",
+                "name": "Scratchpad Calculator",
+                "version": "0.1.0",
+                "runtime": "wasm",
+                "tier2_capable": true,
+                "slots": ["transform", "command", "inspector"],
+                "contributes": {
+                    "transforms": [{ "id": "eval-replace", "title": "Evaluate Math Expressions", "languages": ["calc"] }],
+                    "commands": [
+                        { "id": "eval-replace", "title": "Append Inline Math Results", "languages": ["text", "markdown", "calc"] },
+                        { "id": "eval-table", "title": "Evaluate Expressions as Table", "languages": ["text", "markdown", "calc"] }
+                    ],
+                    "inspectors": [{ "id": "eval-gutter", "title": "Inline Math Gutter", "languages": ["text", "markdown", "calc"] }]
+                }
+            },
+            {
+                "id": "oplog-timeline",
+                "name": "OpLog Timeline & Context Handoff",
+                "version": "0.1.0",
+                "runtime": "exec",
+                "tier2_capable": false,
+                "slots": ["command", "inspector"],
+                "contributes": {
+                    "commands": [
+                        { "id": "context-handoff", "title": "Context Handoff Digest", "languages": [] },
+                        { "id": "preview-timeline", "title": "Preview OpLog Session Timeline", "languages": [] }
+                    ],
+                    "inspectors": [
+                        { "id": "preview-timeline", "title": "Inspect Block Session Timeline", "languages": ["text", "markdown"] }
+                    ]
+                }
+            }
+        ],
+        "errors": []
+    }))
+    .unwrap();
+
+    let mut mgr = PluginManagerState::default();
+    mgr.apply_discovery_report(&report);
+
+    // piclist had 4 entries (transform+command localize-images, check-health, inspect-images) -> 3 after dedup
+    let pic_dedup = deduplicated_plugin_actions(&mgr.catalog[0].actions);
+    assert_eq!(pic_dedup.len(), 3);
+    assert!(pic_dedup.iter().any(|a| a.action_id == "localize-images" && a.slot == PluginSlot::Command));
+
+    // oplog-timeline keeps both global command:preview-timeline and block-scoped inspector:preview-timeline
+    let oplog_dedup = deduplicated_plugin_actions(&mgr.catalog[2].actions);
+    assert_eq!(oplog_dedup.len(), 3);
+
+    // Command palette on markdown block: piclist entries have 3 distinct titles & descriptions
+    let mut palette = CommandPaletteState::default();
+    palette.entries =
+        build_command_palette_entries(Locale::ZhCn, Some("markdown"), false, false, &mgr.catalog);
+    let pic_entries: Vec<_> = palette
+        .entries
+        .iter()
+        .filter(|e| e.id.starts_with("plugin-piclist-"))
+        .collect();
+    assert_eq!(pic_entries.len(), 3);
+    let titles: HashSet<_> = pic_entries.iter().map(|e| e.title.as_str()).collect();
+    let subs: HashSet<_> = pic_entries.iter().filter_map(|e| e.subtitle.as_deref()).collect();
+    assert_eq!(titles.len(), 3, "piclist titles must be distinct: {titles:?}");
+    assert_eq!(subs.len(), 3, "piclist descriptions must be distinct: {subs:?}");
+    assert!(pic_entries.iter().all(|e| e.disabled_reason.is_none()));
+
+    // Keyword search works for plugin id ("pic") and Chinese action terms ("心跳", "转存")
+    palette.query = "pic".into();
+    assert_eq!(
+        palette.filtered_entries().iter().filter(|(_, e)| e.id.starts_with("plugin-piclist-")).count(),
+        3
+    );
+    palette.query = "心跳".into();
+    assert_eq!(palette.filtered_entries().len(), 1);
+    palette.query = "转存".into();
+    assert!(!palette.filtered_entries().is_empty());
+
+    // On a `text` block, markdown-only piclist actions are disabled while check-health stays enabled
+    let text_entries =
+        build_command_palette_entries(Locale::ZhCn, Some("text"), false, false, &mgr.catalog);
+    let text_pic: Vec<_> = text_entries
+        .iter()
+        .filter(|e| e.id.starts_with("plugin-piclist-"))
+        .collect();
+    assert_eq!(text_pic.len(), 3);
+    let health_row = text_pic.iter().find(|e| e.id.ends_with("check-health")).unwrap();
+    assert_eq!(health_row.disabled_reason, None);
+    for md_only in text_pic.iter().filter(|e| !e.id.ends_with("check-health")) {
+        assert_eq!(md_only.disabled_reason.as_deref(), Some("仅支持 markdown/md 块"));
+    }
+
+    // Block overflow plugin menu groups: markdown block includes piclist, calc, oplog; specific before universal
+    let md_menu = build_block_plugin_menu_groups(Locale::ZhCn, "markdown", false, false, &mgr.catalog);
+    assert_eq!(md_menu.total_actions, 9);
+    assert_eq!(md_menu.hidden_tier1_count, 0);
+    assert_eq!(md_menu.groups[0].plugin_id, "piclist");
+    let filtered = filter_block_plugin_menu_groups(&md_menu, "心跳");
+    assert_eq!(filtered.len(), 1);
+    assert_eq!(filtered[0].items[0].action_id, "check-health");
+
+    // Locked Tier 2 block hides Tier 1 exec/standard actions and counts them cleanly
+    let locked_menu = build_block_plugin_menu_groups(Locale::ZhCn, "markdown", true, true, &mgr.catalog);
+    assert_eq!(locked_menu.hidden_tier1_count, 6);
+    assert_eq!(locked_menu.groups.len(), 1);
+    assert_eq!(locked_menu.groups[0].plugin_id, "calc");
+    assert_eq!(locked_menu.total_actions, 3);
+}

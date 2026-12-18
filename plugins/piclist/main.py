@@ -639,13 +639,52 @@ def looks_like_svg_url(raw_url: str) -> bool:
     return path.endswith((".svg", ".svgz"))
 
 
-def _is_forbidden_download_ip(ip_str: str) -> bool:
+FAKE_IPV4_NET = ipaddress.IPv4Network("198.18.0.0/15")
+FAKE_IPV6_NETS = (
+    ipaddress.IPv6Network("fc00::/18"),
+    ipaddress.IPv6Network("fdfe:dcba:9876::/48"),
+)
+LOCAL_HOST_SUFFIXES = (".local", ".localhost", ".lan", ".home.arpa", ".internal")
+
+
+def _parse_canonical_ip(ip_str: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
     try:
         addr = ipaddress.ip_address(ip_str.split("%", 1)[0])
     except ValueError:
-        return True
+        return None
     if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
-        addr = addr.ipv4_mapped
+        return addr.ipv4_mapped
+    return addr
+
+
+def _is_public_fqdn(host_only: str) -> bool:
+    clean = host_only.strip().lower().strip("[]").rstrip(".")
+    if not clean or clean == "localhost" or "." not in clean:
+        return False
+    try:
+        ipaddress.ip_address(clean)
+        return False
+    except ValueError:
+        pass
+    return not any(clean.endswith(sfx) for sfx in LOCAL_HOST_SUFFIXES)
+
+
+def _is_fake_ipv4(addr: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    return isinstance(addr, ipaddress.IPv4Address) and addr in FAKE_IPV4_NET
+
+
+def _is_fake_ipv6(addr: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    return (
+        isinstance(addr, ipaddress.IPv6Address)
+        and addr.ipv4_mapped is None
+        and any(addr in net for net in FAKE_IPV6_NETS)
+    )
+
+
+def _is_forbidden_download_ip(ip_str: str) -> bool:
+    addr = _parse_canonical_ip(ip_str)
+    if addr is None:
+        return True
     return (
         addr.is_loopback
         or addr.is_private
@@ -671,8 +710,20 @@ def verify_download_target_ssrf(raw_url: str, allow_private: bool) -> None:
         raise PiclistError(f"DNS lookup failed for '{host_only}': {exc}") from exc
     if not infos:
         raise PiclistError(f"DNS lookup returned no addresses for '{host_only}'")
-    for info in infos:
-        ip_str = str(info[4][0])
+
+    ip_strs = [str(info[4][0]) for info in infos]
+    parsed_addrs = [_parse_canonical_ip(ip_str) for ip_str in ip_strs]
+    is_public_fqdn = _is_public_fqdn(host_only)
+    has_fake_v4 = is_public_fqdn and any(
+        addr is not None and _is_fake_ipv4(addr) for addr in parsed_addrs
+    )
+
+    for ip_str, addr in zip(ip_strs, parsed_addrs):
+        if addr is not None:
+            if is_public_fqdn and _is_fake_ipv4(addr):
+                continue
+            if has_fake_v4 and _is_fake_ipv6(addr):
+                continue
         if _is_forbidden_download_ip(ip_str):
             raise PiclistError(
                 f"SSRF guard blocked private/loopback address '{ip_str}' for '{host_only}' "
