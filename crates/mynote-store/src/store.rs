@@ -3394,7 +3394,7 @@ impl LocalStore {
                 shred_state,
             });
         }
-        // `docs/interface-contracts.md`: sort by `shred_not_before_ms` ASC NULLS LAST
+        // `.ael/system.k`: sort by `shred_not_before_ms` ASC NULLS LAST
         out.sort_by(|a, b| match (a.shred_not_before_ms, b.shred_not_before_ms) {
             (Some(x), Some(y)) => x.cmp(&y).then_with(|| a.id.cmp(&b.id)),
             (Some(_), None) => std::cmp::Ordering::Less,

@@ -186,6 +186,8 @@ ael.Component("desktop_gpui") {
         ref.invariant("daemon_zero_tier2_plaintext")
         ref.invariant("localhost_sec05_and_local_ipc_isolation")
         ref.invariant("zero_import_wasm_and_tier2_exec_ban")
+        ref.invariant("gpui_two_process_isolation")
+        ref.invariant("ux_design_system_and_accessibility_parity")
     ]
 }
 impl.Bind(ref.component("desktop_gpui")) {
@@ -196,6 +198,8 @@ impl.Bind(ref.component("desktop_gpui")) {
         impl.symbol("Tier2PluginWorker")
         impl.symbol("SyncEngine")
         impl.symbol("DesktopPlatformPolicy")
+        impl.symbol("EditorialPalette")
+        impl.symbol("UiButton")
     ]
 }
 
@@ -241,6 +245,7 @@ ael.Component("web_shared") {
     preserves = [
         ref.invariant("sanitized_declarative_rendering_and_csp")
         ref.invariant("clipboard_physical_isolation")
+        ref.invariant("ux_design_system_and_accessibility_parity")
     ]
 }
 impl.Bind(ref.component("web_shared")) {
@@ -312,6 +317,7 @@ ael.Component("desktop_web") {
     preserves = [
         ref.invariant("daemon_zero_tier2_plaintext")
         ref.invariant("sanitized_declarative_rendering_and_csp")
+        ref.invariant("ux_design_system_and_accessibility_parity")
     ]
 }
 impl.Bind(ref.component("desktop_web")) {
@@ -354,6 +360,7 @@ ael.Component("mobile_pwa") {
         ref.invariant("anti_302_and_non_destructive_cli_fuses")
         ref.invariant("non_destructive_revocation_and_upgrade_gate")
         ref.invariant("sanitized_declarative_rendering_and_csp")
+        ref.invariant("ux_design_system_and_accessibility_parity")
     ]
 }
 impl.Bind(ref.component("mobile_pwa")) {
@@ -993,6 +1000,7 @@ ael.Invariant("localhost_sec05_and_local_ipc_isolation") {
 }
 impl.Bind(ref.invariant("localhost_sec05_and_local_ipc_isolation")) {
     verified_by = [
+        impl.file("scripts/check-architecture.py")
         impl.file("crates/mynote-cli/tests/daemon_and_sync.rs")
         impl.file("crates/mynote-cli/tests/sec_win_pipe.rs")
         impl.file("crates/mynote-desktop/tests/stage_b.rs")
@@ -1050,6 +1058,7 @@ ael.Invariant("zero_import_wasm_and_tier2_exec_ban") {
 }
 impl.Bind(ref.invariant("zero_import_wasm_and_tier2_exec_ban")) {
     verified_by = [
+        impl.file("scripts/check-architecture.py")
         impl.symbol("exec_with_tier2_capable_true_is_rejected_in_toml_and_json")
         impl.symbol("path_traversal_absolute_paths_and_batch_scripts_are_rejected")
         impl.file("crates/mynote-cli/tests/m5_p2_wasm_plugins.rs")
@@ -1081,8 +1090,22 @@ ael.Invariant("edge_zero_wakeup_and_multitenant_do_hygiene") {
 }
 impl.Bind(ref.invariant("edge_zero_wakeup_and_multitenant_do_hygiene")) {
     verified_by = [
+        impl.file("scripts/check-architecture.py")
         impl.file("cloud-cf/test/version.test.ts")
         impl.file("cloud-cf/test/multitenant.test.ts")
+    ]
+}
+
+ael.Invariant("gpui_two_process_isolation") {
+    category = "security"
+    title = "Physical two-process GPUI desktop isolation and in-memory Tier 2 formatting (D14)"
+    statement = "mynote-desktop stays excluded from the headless workspace with its own Cargo.lock and toolchain, headless crates link zero GUI dependencies, mynote-desktop links zero rusqlite/mynote-store/mynote-cli dependencies, and unlocked blocks format strictly in-memory via mynote-core without calling /v1/local/format."
+    scope = [ref.component("core"), ref.component("cli_daemon"), ref.component("desktop_gpui")]
+}
+impl.Bind(ref.invariant("gpui_two_process_isolation")) {
+    verified_by = [
+        impl.file("scripts/check-architecture.py")
+        impl.file("crates/mynote-desktop/tests/stage_b.rs")
     ]
 }
 
@@ -1101,8 +1124,29 @@ impl.Bind(ref.invariant("non_destructive_revocation_and_upgrade_gate")) {
     ]
 }
 
+ael.Invariant("ux_design_system_and_accessibility_parity") {
+    category = "consistency"
+    title = "Unified editorial paper & optical chrome UX, WCAG 2.1 AA parity, and closed tactile controls (D15)"
+    statement = "GPUI Desktop and Web/PWA share byte-exact 64-token parity across all 4 (EditorialWarm|QuartzCool) x (Light|Dark) palettes with WCAG AAA (>= 7.0:1) body text and WCAG AA (>= 4.5:1) UI/CTA/soft-pill ink; GPUI shadowed surfaces stay 100% opaque with halved-sigma shadows, native .inset() curved specular rims, airy light scrim (<= 0.25), and ascending dark luminance ladder; desktop controls route exclusively through UiButton/ui_close_button/ui_segmented_*/ui_keycap (zero Button::new, zero rogue *Palette, zero raw Tailwind shadow_*, zero UI emojis across GPUI/Web, zero external font CDNs) with pointer/not-allowed cursors, distinct Rest/Hover/Active states, titlebar prevent_default(), CJK IME yield, in-place theme/locale switch, and two-phase destructive confirmation."
+    scope = [
+        ref.component("desktop_gpui")
+        ref.component("web_shared")
+        ref.component("desktop_web")
+        ref.component("mobile_pwa")
+    ]
+}
+impl.Bind(ref.invariant("ux_design_system_and_accessibility_parity")) {
+    verified_by = [
+        impl.file("scripts/check-architecture.py")
+        impl.file("crates/mynote-desktop/tests/ux_contract.rs")
+        impl.file("evals/ux/run_ux_eval.py")
+        impl.file("web/test/theme_i18n.test.ts")
+        impl.file("tests/e2e/test_ui_cdp_equivalence.py")
+    ]
+}
+
 # ==============================================================================
-# 5. Architectural Decisions & Negative Knowledge (D1-D13 Rejected Alternatives)
+# 5. Architectural Decisions & Negative Knowledge (D1-D15 Rejected Alternatives)
 # ==============================================================================
 
 ael.Decision("d1_d8_readonly_mobile_and_isolated_clipboard") {
@@ -1202,4 +1246,23 @@ ael.Decision("d14_gpui_desktop_two_process_isolation_and_parallel_rollout") {
         "delete_desktop_web_before_observation_cycle" = "Removing desktop_web and EmbeddedWebAssets before one stable parallel release cycle removes the zero-migration mynote open --web fallback path."
     }
     governs = [ref.component("core"), ref.component("ipc_client"), ref.component("cli_daemon"), ref.component("desktop_gpui")]
+}
+
+ael.Decision("d15_editorial_paper_and_optical_chrome_ux") {
+    title = "Paper for content, optical chrome for controls, closed semantic actions, and calm security-legible UX (D15)"
+    statement = "Content blocks stay calm, high-contrast, 100% opaque paper/obsidian cards while floating chrome (topbar, popovers, command palette, modals, segmented lens) conveys depth via concentric radii, native .inset() curved specular rims, and halved-sigma elevation shadows; all desktop actions converge on one closed UiButton/ActionTone/ControlSize contract with byte-exact 4-palette GPUI/Web parity, WCAG 2.1 AA/AAA legibility, keyboard-first CJK-IME-safe editing, and deliberate friction for irreversible actions."
+    rationale = "Prevents ad-hoc button/palette proliferation, GPUI shadow grey-haze and bleed-through, cursor/press drift, emoji visual noise, and silent data loss across long-session editing without coupling CI to non-deterministic visual model scoring."
+    rejected_alternatives = {
+        "full_card_frosted_glass_or_translucent_shadowed_surfaces" = "Translucent content cards degrade reading contrast and let GPUI drop shadows bleed through element interiors."
+        "adhoc_buttons_and_divergent_local_palettes" = "Mixing gpui-component Button::new, bare text links, and local PanelPalette/PluginPalette structs breaks contrast hierarchy, pointer cursors, and dark-mode elevation."
+        "raw_tailwind_gpui_shadows_and_emoji_ui_chrome" = "Unhalved Tailwind blur creates 2x grey wash because GPUI blur_radius is Gaussian sigma (CSS/2), and platform emojis clash with editorial typography."
+        "ime_hijacking_or_remount_on_theme_switch" = "Intercepting keys during CJK IME composition corrupts input, and remounting editors on theme/locale toggle drops drafts and RAM Vault state."
+        "single_click_permanent_delete_or_non_deterministic_ci_visual_judge" = "Single-click destructive actions risk irreversible note loss, and stochastic visual model gates violate D6 deterministic CI (fresh-context screenshot rubric stays on-demand in evals/ux/ux_principles.json)."
+    }
+    governs = [
+        ref.component("desktop_gpui")
+        ref.component("web_shared")
+        ref.component("desktop_web")
+        ref.component("mobile_pwa")
+    ]
 }

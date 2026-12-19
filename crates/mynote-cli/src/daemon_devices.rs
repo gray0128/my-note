@@ -1,5 +1,5 @@
 //! Local Daemon M6 device lifecycle & two-step confirmation REST endpoints
-//! (`docs/interface-contracts.md` `/v1/local/devices*`, D11 `M6-1`).
+//! (`.ael/system.k` `/v1/local/devices*`, D11 `M6-1`).
 //!
 //! Security & privacy invariants:
 //! - NEVER exposes plaintext `device_token` over `/v1/local/devices*`.

@@ -9,13 +9,12 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{Align, POPUP_PRIORITY, Positioner};
-use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::input::{GutterStyle, Input, InputEvent, InputState, Position};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{
-    ActiveTheme as _, Placement, Sizable as _, TitleBar, VirtualListScrollHandle, WindowExt as _,
-    v_virtual_list, window_border,
+    ActiveTheme as _, Icon, Placement, Sizable as _, TitleBar, VirtualListScrollHandle,
+    WindowExt as _, v_virtual_list, window_border,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -23,7 +22,8 @@ use gpui_kit::{
     EntityInputHandler, ExternalPaths, FocusHandle, FontWeight, ImageFormat, InteractiveElement,
     IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, ParentElement, Pixels, Render,
     ScrollStrategy, SharedString, Size, StatefulInteractiveElement, Styled, Subscription, Window,
-    canvas, deferred, div, point, px, relative, size,
+    canvas, deferred, div, linear_color_stop, linear_gradient, point, px, relative, size,
+    transparent_black,
 };
 use mynote_core::error::{CoreError, ErrorCode};
 use mynote_core::format::format_snippet;
@@ -35,8 +35,9 @@ use crate::actions::{
     FindNextMatch, FindPrevMatch, FocusNextBlock, FocusPrevBlock, FormatFocusedBlock,
     MoveBlockDown, MoveBlockUp, NewBlockBelow, NewBuffer, NextBuffer, OpenDevicesDialog,
     OpenHistorySheet, OpenLanguagePicker, OpenPluginsDialog, OpenTrashSheet, PrevBuffer, SaveNow,
-    SelectAllOrBuffer, SetBlockModePreview, SetBlockModeSource, SetBlockModeSplit, SwitchThemeDark,
-    SwitchThemeLight, SwitchThemeSystem, ToggleBlockSplitMode, ToggleBufferSwitcher,
+    SelectAllOrBuffer, SetBlockModePreview, SetBlockModeSource, SetBlockModeSplit,
+    SwitchPaletteQuartz, SwitchPaletteWarm, SwitchThemeDark, SwitchThemeLight, SwitchThemeSystem,
+    ToggleBlockSplitMode, ToggleBufferSwitcher,
     ToggleClipboardDrawer, ToggleCommandPalette, ToggleFindBar, ToggleLocale, ToggleQuickCapture,
     ToggleReaderMode, ToggleShortcutsDialog, ToggleSidebar, ToggleVaultDialog, ToggleVimMode,
     TriggerSyncNow, format_shortcut,
@@ -59,7 +60,7 @@ use crate::platform_shell::{
 use crate::plugin_view::{
     PluginActionCallbacks, render_declarative_plugin_result_interactive, render_inline_word_diff_lines,
 };
-use crate::prefs::{DesktopPrefs, Locale, ThemePreference};
+use crate::prefs::{DesktopPrefs, Locale, ThemePalette, ThemePreference};
 use crate::protocol::{
     BlockDto, BlockedTier2OpDto, DeviceActionCommitRequest, DeviceActionPrepareRequest,
     PatchBufferRequest, PatchClipWatchRequest, PutPluginOptionsRequest, ResolveBlockRequest,
@@ -67,8 +68,15 @@ use crate::protocol::{
     Tier2RekeyPayload, TrashActionCommitRequest, TrashActionPrepareRequest, UnlockBlockRequest,
 };
 use crate::sync_engine::{BlockSyncEntry, ConflictState, ExitGuard, SyncEngine};
-use crate::theme::{EditorialPalette, apply_editorial_theme, tnum_features};
+use crate::theme::{EditorialPalette, apply_desktop_theme, tnum_features};
 use crate::tier2_plugin_host::Tier2PluginOutcome;
+use crate::ui::{
+    ActionTone, R_CARD, R_POPOVER, UiButton, shadow_card_focus, shadow_card_hover,
+    shadow_card_rest, shadow_control, shadow_control_active, shadow_control_hover,
+    shadow_primary_cta, shadow_primary_cta_active, shadow_primary_cta_hover, shadow_vault_card,
+    ui_close_button, ui_keycap, ui_menu_item, ui_modal_surface, ui_popover_surface,
+    ui_segmented_item, ui_segmented_track, ui_status_dot,
+};
 use crate::vault_biometric::{BiometricAvailability, BiometricBackend, default_biometric_backend};
 use crate::vault_runtime::{AtomicLockOutcome, VaultRuntime, extract_existing_key_material};
 use crate::vim::{VimCommand, VimMode, VimState};
@@ -449,6 +457,9 @@ pub struct DaemonWorkbenchView {
     overflow_plugins_trigger_bounds: Rc<std::cell::RefCell<Option<Bounds<Pixels>>>>,
     overflow_plugins_submenu_bounds: Rc<std::cell::RefCell<Option<Bounds<Pixels>>>>,
     sidebar_menu_buffer_id: Option<String>,
+    new_block_menu_open: bool,
+    new_block_anchor_bounds: Rc<std::cell::RefCell<Option<Bounds<Pixels>>>>,
+    pending_new_tier2_after_unlock: Option<Option<String>>,
     overflow_anchor_bounds: Rc<std::cell::RefCell<HashMap<String, Bounds<Pixels>>>>,
     sidebar_anchor_bounds: Rc<std::cell::RefCell<HashMap<String, Bounds<Pixels>>>>,
     pending_scroll_reset_buffer_id: Option<String>,
@@ -478,7 +489,7 @@ pub struct DaemonWorkbenchView {
     vault_dialog_tab: VaultDialogTab,
     command_palette: CommandPaletteState,
     quick_capture: QuickCaptureState,
-    reader_mode_open: bool,
+    reader_block_id: Option<String>,
     reader_anchor_idx: usize,
     reader_plugin_output: Option<(String, PluginResult)>,
     pending_jump_after_buffer_load: Option<String>,
@@ -916,6 +927,9 @@ impl DaemonWorkbenchView {
             overflow_plugins_trigger_bounds: Rc::new(std::cell::RefCell::new(None)),
             overflow_plugins_submenu_bounds: Rc::new(std::cell::RefCell::new(None)),
             sidebar_menu_buffer_id: None,
+            new_block_menu_open: false,
+            new_block_anchor_bounds: Rc::new(std::cell::RefCell::new(None)),
+            pending_new_tier2_after_unlock: None,
             overflow_anchor_bounds: Rc::new(std::cell::RefCell::new(HashMap::new())),
             sidebar_anchor_bounds: Rc::new(std::cell::RefCell::new(HashMap::new())),
             pending_scroll_reset_buffer_id: None,
@@ -943,7 +957,7 @@ impl DaemonWorkbenchView {
             vault_dialog_tab: VaultDialogTab::UnlockOrStatus,
             command_palette: CommandPaletteState::default(),
             quick_capture: QuickCaptureState::default(),
-            reader_mode_open: false,
+            reader_block_id: None,
             reader_anchor_idx: 0,
             reader_plugin_output: None,
             pending_jump_after_buffer_load: None,
@@ -1271,6 +1285,7 @@ impl DaemonWorkbenchView {
                 self.recording_hotkey_slot = None;
                 self.active_drawer = ActiveDrawer::None;
                 self.devices_panel.loading = true;
+                self.devices_panel.load_error = None;
                 self.active_modal = ActiveModal::DevicesAndSpace;
                 self.bridge.send(BgCommand::LoadDevices);
             }
@@ -1313,7 +1328,7 @@ impl DaemonWorkbenchView {
         cx.notify();
     }
 
-    /// Evaluate window hide vs. process quit lifecycle transition (`docs/gpui-desktop.md`).
+    /// Evaluate window hide vs. process quit lifecycle transition (`.ael/system.k`).
     pub fn handle_window_close_request(
         &mut self,
         quit_requested: bool,
@@ -1429,6 +1444,9 @@ impl DaemonWorkbenchView {
         }
         self.bridge.vault_panel.error_message = None;
         self.bridge.vault_panel.info_message = None;
+        if self.vault.is_locked() {
+            self.pending_new_tier2_after_unlock = None;
+        }
         self.clear_vault_passphrase_input(window, cx);
         cx.notify();
     }
@@ -1506,6 +1524,7 @@ impl DaemonWorkbenchView {
             self.bridge.send(BgCommand::BiometricEnroll { record });
         }
         self.status_note = SharedString::from(t(self.prefs.locale).vault_toast_unlocked);
+        self.run_pending_after_vault_unlock(window, cx);
         cx.notify();
         Ok(vault_gen)
     }
@@ -1552,24 +1571,53 @@ impl DaemonWorkbenchView {
         public_hint: Option<String>,
         cx: &mut Context<Self>,
     ) -> Result<String, CoreError> {
+        self.create_tier2_block_after(content, lang, public_hint, None, cx)
+    }
+
+    /// Seal and submit a brand-new Tier 2 block optionally inserted after `after_id`.
+    pub fn create_tier2_block_after(
+        &mut self,
+        content: &str,
+        lang: &str,
+        public_hint: Option<String>,
+        after_id: Option<String>,
+        cx: &mut Context<Self>,
+    ) -> Result<String, CoreError> {
         let s = t(self.prefs.locale);
         let buffer_id = self
             .sync
             .active_buffer_id()
             .map(ToOwned::to_owned)
             .ok_or_else(|| CoreError::new(ErrorCode::NotFound, s.err_no_active_notebook, s.err_wait_init))?;
+        let valid_after = after_id.filter(|id| self.sync.block(id).is_some());
         let (request, sealed) = self.vault.seal_new_tier2_block(
             &buffer_id,
             content,
             lang,
             public_hint,
-            None,
+            valid_after,
             Some("human".to_string()),
         )?;
         let block_id = sealed.block_id.to_string();
+        self.pending_focus_block_id = Some(block_id.clone());
         self.bridge.send(BgCommand::CreateTier2Block { request });
         cx.notify();
         Ok(block_id)
+    }
+
+    fn run_pending_after_vault_unlock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(after_id) = self.pending_new_tier2_after_unlock.take() {
+            if !self.vault.is_locked() {
+                match self.create_tier2_block_after("", "markdown", None, after_id, cx) {
+                    Ok(_) => {
+                        self.push_toast(t(self.prefs.locale).new_block_kind_vault, window, cx);
+                    }
+                    Err(err) => {
+                        self.push_toast(err.message().to_string(), window, cx);
+                    }
+                }
+            }
+        }
     }
 
     /// Unlock the Tier 2 Vault using passphrase and decrypt all currently loaded locked blocks.
@@ -1599,6 +1647,7 @@ impl DaemonWorkbenchView {
         }
         self.clear_vault_passphrase_input(window, cx);
         self.status_note = SharedString::from(t(self.prefs.locale).vault_toast_unlocked);
+        self.run_pending_after_vault_unlock(window, cx);
         cx.notify();
         Ok(vault_gen)
     }
@@ -1634,7 +1683,7 @@ impl DaemonWorkbenchView {
         }
     }
 
-    /// Execute the four-step synchronous hide-window / lock-vault atomic sequence (`docs/gpui-desktop.md`).
+    /// Execute the four-step synchronous hide-window / lock-vault atomic sequence (`.ael/system.k`).
     pub fn hide_or_lock_atomic(
         &mut self,
         window: &mut Window,
@@ -1688,9 +1737,7 @@ impl DaemonWorkbenchView {
         self.search_hits.clear();
         self.measured_card_heights.borrow_mut().clear();
         self.pending_measured_updates.borrow_mut().clear();
-        self.reader_mode_open = false;
-        self.reader_anchor_idx = 0;
-        self.reader_plugin_output = None;
+        self.close_reader_mode();
         self.pending_jump_after_buffer_load = None;
         self.quick_capture.scrub();
         self.quick_capture_input
@@ -2585,7 +2632,7 @@ impl DaemonWorkbenchView {
                             }
                         }
                     };
-                    if self.reader_mode_open && matches!(result, PluginResult::View { .. }) {
+                    if self.is_reader_open() && matches!(result, PluginResult::View { .. }) {
                         self.reader_plugin_output = Some((plugin_id.clone(), result));
                     }
                     self.status_note = SharedString::from(msg);
@@ -2802,6 +2849,7 @@ impl DaemonWorkbenchView {
             }
             BgEvent::DevicesListOk { resp, raw } => {
                 self.devices_panel.loading = false;
+                self.devices_panel.load_error = None;
                 self.devices_panel.devices_json = Some(raw);
                 self.devices_panel.unclaimed_fresh = resp.unclaimed_fresh;
                 self.devices_panel.space_id =
@@ -3008,6 +3056,7 @@ impl DaemonWorkbenchView {
                             self.clear_vault_passphrase_input(window, cx);
                             self.status_note =
                                 SharedString::from(t(self.prefs.locale).vault_toast_unlocked);
+                            self.run_pending_after_vault_unlock(window, cx);
                         }
                         Err(err) if err.code() == ErrorCode::AuthRequired => {
                             self.bridge.send(BgCommand::BiometricUnenroll);
@@ -3067,6 +3116,12 @@ impl DaemonWorkbenchView {
                 }
             },
             BgEvent::StatusNotice(msg) => {
+                if self.devices_panel.loading
+                    && (msg.contains("拉取设备列表失败") || msg.contains("Failed loading devices"))
+                {
+                    self.devices_panel.loading = false;
+                    self.devices_panel.load_error = Some(msg.clone());
+                }
                 self.status_note = SharedString::from(msg);
             }
         }
@@ -3199,10 +3254,28 @@ impl DaemonWorkbenchView {
         self.create_new_block_after(after_id, cx);
     }
 
+    pub fn create_new_block_with_lang(&mut self, lang: &str, cx: &mut Context<Self>) {
+        let after_id = self.focused_block_id.clone();
+        self.note_activity();
+        self.clear_overflow_menu_state();
+        self.sidebar_menu_buffer_id = None;
+        self.new_block_menu_open = false;
+        if let Some(buf_id) = self.sync.active_buffer_id().map(ToOwned::to_owned) {
+            self.bridge.send(BgCommand::CreateBlock {
+                buffer_id: buf_id,
+                lang: lang.to_string(),
+                after_id,
+                focus_after: true,
+            });
+            cx.notify();
+        }
+    }
+
     pub fn create_new_block_after(&mut self, after_id: Option<String>, cx: &mut Context<Self>) {
         self.note_activity();
         self.clear_overflow_menu_state();
         self.sidebar_menu_buffer_id = None;
+        self.new_block_menu_open = false;
         if let Some(buf_id) = self.sync.active_buffer_id().map(ToOwned::to_owned) {
             self.bridge.send(BgCommand::CreateBlock {
                 buffer_id: buf_id,
@@ -3251,13 +3324,14 @@ impl DaemonWorkbenchView {
 
     fn clear_overflow_menu_state(&mut self) -> bool {
         let was_open = self.overflow_menu_block_id.take().is_some();
+        let was_nb_open = std::mem::replace(&mut self.new_block_menu_open, false);
         self.overflow_menu_open_scroll_y = None;
         self.overflow_plugins_submenu_open = false;
         self.overflow_plugin_filter_query.clear();
         *self.overflow_menu_bounds.borrow_mut() = None;
         *self.overflow_plugins_trigger_bounds.borrow_mut() = None;
         *self.overflow_plugins_submenu_bounds.borrow_mut() = None;
-        was_open
+        was_open || was_nb_open
     }
 
     fn dismiss_menus(&mut self) -> bool {
@@ -3266,6 +3340,10 @@ impl DaemonWorkbenchView {
             changed = true;
         }
         if self.sidebar_menu_buffer_id.take().is_some() {
+            changed = true;
+        }
+        if self.new_block_menu_open {
+            self.new_block_menu_open = false;
             changed = true;
         }
         changed
@@ -3871,6 +3949,9 @@ impl DaemonWorkbenchView {
             CommandPaletteAction::SwitchTheme(pref) => {
                 self.apply_theme_pref(pref, window, cx);
             }
+            CommandPaletteAction::SwitchPalette(palette) => {
+                self.apply_palette_pref(palette, window, cx);
+            }
             CommandPaletteAction::ToggleLocale => {
                 let next = match self.prefs.locale {
                     Locale::ZhCn => Locale::En,
@@ -3969,7 +4050,14 @@ impl DaemonWorkbenchView {
     fn apply_theme_pref(&mut self, pref: ThemePreference, window: &mut Window, cx: &mut Context<Self>) {
         self.prefs.theme = pref;
         self.prefs.save();
-        apply_editorial_theme(pref, Some(window), cx);
+        apply_desktop_theme(pref, self.prefs.palette, Some(window), cx);
+        cx.notify();
+    }
+
+    fn apply_palette_pref(&mut self, palette: ThemePalette, window: &mut Window, cx: &mut Context<Self>) {
+        self.prefs.palette = palette;
+        self.prefs.save();
+        apply_desktop_theme(self.prefs.theme, palette, Some(window), cx);
         cx.notify();
     }
 
@@ -4298,22 +4386,75 @@ impl DaemonWorkbenchView {
         cx.notify();
     }
 
+    pub fn reader_block_id(&self) -> Option<&str> {
+        self.reader_block_id.as_deref()
+    }
+
+    fn is_reader_open(&self) -> bool {
+        self.reader_block_id.is_some()
+    }
+
+    fn close_reader_mode(&mut self) {
+        self.reader_block_id = None;
+        self.reader_anchor_idx = 0;
+        self.reader_plugin_output = None;
+    }
+
+    pub fn open_reader_for_block(
+        &mut self,
+        block_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.dismiss_menus();
+        let Some(entry) = self.sync.block(block_id) else {
+            return;
+        };
+        if entry.is_locked() {
+            self.push_toast(t(self.prefs.locale).reader_vault_redacted_card, window, cx);
+            return;
+        }
+        self.flush_dirty_blocks();
+        self.find_bar.open = false;
+        self.focused_block_id = Some(block_id.to_string());
+        self.reader_block_id = Some(block_id.to_string());
+        self.reader_anchor_idx = 0;
+        self.reader_plugin_output = None;
+        self.focus_handle.focus(window, cx);
+        cx.notify();
+    }
+
     pub fn toggle_reader_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.dismiss_menus();
-        if self.reader_mode_open {
-            self.reader_mode_open = false;
+        if let Some(prev_bid) = self.reader_block_id.take() {
             self.reader_anchor_idx = 0;
             self.reader_plugin_output = None;
+            self.focused_block_id = Some(prev_bid);
             self.restore_editor_focus(window, cx);
-        } else {
-            self.flush_dirty_blocks();
-            self.find_bar.open = false;
-            self.reader_mode_open = true;
-            self.reader_anchor_idx = 0;
-            self.reader_plugin_output = None;
-            self.focus_handle.focus(window, cx);
+            cx.notify();
+            return;
         }
-        cx.notify();
+        if let Some(bid) = self.focused_block_id.clone() {
+            if let Some(entry) = self.sync.block(&bid) {
+                if entry.is_locked() {
+                    self.push_toast(t(self.prefs.locale).reader_vault_redacted_card, window, cx);
+                    return;
+                }
+                self.open_reader_for_block(&bid, window, cx);
+                return;
+            }
+        }
+        let fallback_bid = self
+            .sync
+            .ordered_blocks()
+            .into_iter()
+            .find(|e| !e.is_locked())
+            .map(|e| e.confirmed.id.clone());
+        if let Some(bid) = fallback_bid {
+            self.open_reader_for_block(&bid, window, cx);
+        } else {
+            self.push_toast(t(self.prefs.locale).reader_empty_standard, window, cx);
+        }
     }
 
     fn exit_reader_and_edit_block(
@@ -4322,9 +4463,7 @@ impl DaemonWorkbenchView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.reader_mode_open = false;
-        self.reader_anchor_idx = 0;
-        self.reader_plugin_output = None;
+        self.close_reader_mode();
         if self.view_modes.get(block_id) == Some(&BlockViewMode::Preview) {
             self.view_modes.remove(block_id);
         }
@@ -4336,56 +4475,42 @@ impl DaemonWorkbenchView {
     fn render_focus_reader_surface(
         &self,
         notebook_title: &str,
-        ordered: &[&BlockSyncEntry],
+        entry: &BlockSyncEntry,
         pal: &EditorialPalette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let s = t(self.prefs.locale);
         // SECURITY HARD INVARIANT: never read `draft_text` for Tier 2 (`entry.is_locked()`) blocks!
-        let inputs: Vec<crate::reader_capture::ReaderBlockInput<'_>> = ordered
-            .iter()
-            .map(|entry| {
-                if entry.is_locked() {
-                    crate::reader_capture::ReaderBlockInput {
-                        block_id: entry.confirmed.id.as_str(),
-                        lang: entry.confirmed.lang.as_str(),
-                        is_tier2: true,
-                        content: "",
-                    }
-                } else {
-                    crate::reader_capture::ReaderBlockInput {
-                        block_id: entry.confirmed.id.as_str(),
-                        lang: entry.confirmed.lang.as_str(),
-                        is_tier2: false,
-                        content: entry.draft_text.as_str(),
-                    }
-                }
-            })
-            .collect();
-        let projection = crate::reader_capture::reader_mode_helpers::project_blocks(&inputs);
+        let input = if entry.is_locked() {
+            crate::reader_capture::ReaderBlockInput {
+                block_id: entry.confirmed.id.as_str(),
+                lang: entry.confirmed.lang.as_str(),
+                is_tier2: true,
+                content: "",
+            }
+        } else {
+            crate::reader_capture::ReaderBlockInput {
+                block_id: entry.confirmed.id.as_str(),
+                lang: entry.confirmed.lang.as_str(),
+                is_tier2: false,
+                content: entry.draft_text.as_str(),
+            }
+        };
+        let projection = crate::reader_capture::reader_mode_helpers::project_single_block(input);
+        let block_id = entry.confirmed.id.clone();
+        let block_title = projection
+            .toc
+            .first()
+            .map(|item| item.clean_title.as_str())
+            .unwrap_or_else(|| lang_display_name(&entry.confirmed.lang));
 
         let html_capsule_installed = self
             .plugin_manager
             .catalog
             .iter()
             .any(|p| p.summary.id == "html-capsule");
-        let first_tier1_block_id: Option<String> = self
-            .focused_block_id
-            .as_ref()
-            .filter(|bid| {
-                ordered
-                    .iter()
-                    .any(|e| &e.confirmed.id == *bid && !e.is_locked())
-            })
-            .cloned()
-            .or_else(|| {
-                ordered
-                    .iter()
-                    .find(|e| !e.is_locked())
-                    .map(|e| e.confirmed.id.clone())
-            });
         let can_export_html =
-            html_capsule_installed && !projection.has_tier2_blocks && first_tier1_block_id.is_some();
+            html_capsule_installed && !projection.has_tier2_blocks && !projection.segments.is_empty();
         let export_markdown = can_export_html.then(|| {
             projection
                 .segments
@@ -4403,7 +4528,8 @@ impl DaemonWorkbenchView {
                 .join("\n\n")
         });
 
-        // Top reader toolbar (title + badge + HTML brief trigger + Exit Reader button)
+        let bid_edit_hdr = block_id.clone();
+        // Top reader toolbar (notebook · block title + badge + HTML brief trigger + Edit + Exit Reader button)
         let header_bar = div()
             .w_full()
             .px_6()
@@ -4419,17 +4545,36 @@ impl DaemonWorkbenchView {
                 div()
                     .flex()
                     .items_center()
-                    .gap_2p5()
+                    .gap_2()
                     .min_w_0()
                     .child(
                         div()
+                            .flex_shrink_0()
                             .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(pal.text)
+                            .text_color(pal.text_muted)
                             .child(notebook_title.to_string()),
                     )
                     .child(
                         div()
+                            .flex_shrink_0()
+                            .text_sm()
+                            .text_color(pal.text_muted)
+                            .child("·"),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .whitespace_nowrap()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(pal.text)
+                            .child(block_title.to_string()),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
                             .px_2()
                             .py(px(2.0))
                             .rounded(px(4.0))
@@ -4441,6 +4586,7 @@ impl DaemonWorkbenchView {
             )
             .child(
                 div()
+                    .flex_shrink_0()
                     .flex()
                     .items_center()
                     .gap_2()
@@ -4453,9 +4599,9 @@ impl DaemonWorkbenchView {
                     .when(can_export_html, |el| {
                         let combined_md = export_markdown.clone().unwrap_or_default();
                         el.child(
-                            Button::new("reader-export-html")
-                                .xsmall()
+                            UiButton::new("reader-export-html")
                                 .secondary()
+                                .compact()
                                 .label(s.reader_export_html)
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.flush_dirty_blocks();
@@ -4473,10 +4619,22 @@ impl DaemonWorkbenchView {
                                 })),
                         )
                     })
+                    .when(!projection.has_tier2_blocks, |el| {
+                        el.child(
+                            UiButton::new("reader-edit-btn")
+                                .secondary()
+                                .compact()
+                                .icon(IconName::SquarePen)
+                                .label(s.reader_edit_block)
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.exit_reader_and_edit_block(&bid_edit_hdr, window, cx);
+                                })),
+                        )
+                    })
                     .child(
-                        Button::new("reader-exit-btn")
-                            .xsmall()
+                        UiButton::new("reader-exit-btn")
                             .ghost()
+                            .compact()
                             .icon(IconName::X)
                             .label(s.topbar_reader_exit)
                             .on_click(cx.listener(|this, _, window, cx| {
@@ -4495,8 +4653,8 @@ impl DaemonWorkbenchView {
             .bg(pal.bg)
             .child(header_bar);
 
-        // Compact horizontal TOC jump bar when headings exist
-        if !projection.toc.is_empty() {
+        // Compact horizontal intra-block TOC jump bar when the block has 2+ headings
+        if projection.toc.len() >= 2 {
             let mut toc_row = div()
                 .w_full()
                 .px_6()
@@ -4518,9 +4676,10 @@ impl DaemonWorkbenchView {
                 );
             if self.reader_anchor_idx > 0 {
                 toc_row = toc_row.child(
-                    Button::new("reader-toc-reset")
-                        .xsmall()
+                    UiButton::new("reader-toc-reset")
                         .secondary()
+                        .compact()
+                        .pill()
                         .icon(IconName::ArrowUp)
                         .label(s.reader_toc_top)
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -4538,13 +4697,14 @@ impl DaemonWorkbenchView {
                     _ => "  · ",
                 };
                 toc_row = toc_row.child(
-                    Button::new(("reader-toc-item", t_ix))
-                        .with_variant(if is_active {
-                            ButtonVariant::Secondary
+                    UiButton::new(("reader-toc-item", t_ix))
+                        .tone(if is_active {
+                            ActionTone::SoftAccent
                         } else {
-                            ButtonVariant::Ghost
+                            ActionTone::Ghost
                         })
-                        .xsmall()
+                        .compact()
+                        .pill()
                         .label(format!("{prefix}{}", item.clean_title))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.reader_anchor_idx = target_idx;
@@ -4645,15 +4805,15 @@ impl DaemonWorkbenchView {
                         )
                         .selectable(true);
                         let bid_dbl = block_id.clone();
-                        let bid_btn = block_id.clone();
                         article = article.child(
                             div()
                                 .id(("reader-seg-md", *block_idx))
                                 .w_full()
-                                .rounded(px(8.0))
+                                .rounded(px(10.0))
                                 .px_3()
                                 .py_2()
                                 .line_height(relative(1.75))
+                                .cursor_pointer()
                                 .hover(|h| h.bg(pal.bg_card))
                                 .on_mouse_down(
                                     MouseButton::Left,
@@ -4662,25 +4822,6 @@ impl DaemonWorkbenchView {
                                             this.exit_reader_and_edit_block(&bid_dbl, window, cx);
                                         }
                                     }),
-                                )
-                                .child(
-                                    div()
-                                        .w_full()
-                                        .flex()
-                                        .justify_end()
-                                        .pb_1()
-                                        .child(
-                                            Button::new(("reader-edit-md", *block_idx))
-                                                .ghost()
-                                                .xsmall()
-                                                .icon(IconName::SquarePen)
-                                                .label(s.reader_edit_block)
-                                                .on_click(cx.listener(move |this, _, window, cx| {
-                                                    this.exit_reader_and_edit_block(
-                                                        &bid_btn, window, cx,
-                                                    );
-                                                })),
-                                        ),
                                 )
                                 .child(md_view),
                         );
@@ -4701,14 +4842,14 @@ impl DaemonWorkbenchView {
                         )
                         .selectable(true);
                         let bid_dbl = block_id.clone();
-                        let bid_btn = block_id.clone();
                         article = article.child(
                             div()
                                 .id(("reader-seg-code", *block_idx))
                                 .w_full()
-                                .rounded(px(8.0))
+                                .rounded(px(10.0))
                                 .px_3()
                                 .py_2()
+                                .cursor_pointer()
                                 .hover(|h| h.bg(pal.bg_card))
                                 .on_mouse_down(
                                     MouseButton::Left,
@@ -4723,25 +4864,12 @@ impl DaemonWorkbenchView {
                                         .w_full()
                                         .flex()
                                         .items_center()
-                                        .justify_between()
                                         .pb_1()
                                         .child(
                                             div()
                                                 .text_xs()
                                                 .text_color(pal.text_muted)
                                                 .child(lang.clone()),
-                                        )
-                                        .child(
-                                            Button::new(("reader-edit-code", *block_idx))
-                                                .ghost()
-                                                .xsmall()
-                                                .icon(IconName::SquarePen)
-                                                .label(s.reader_edit_block)
-                                                .on_click(cx.listener(move |this, _, window, cx| {
-                                                    this.exit_reader_and_edit_block(
-                                                        &bid_btn, window, cx,
-                                                    );
-                                                })),
                                         ),
                                 )
                                 .child(md_view),
@@ -4880,9 +5008,7 @@ impl DaemonWorkbenchView {
         self.quick_capture_input
             .update(cx, |st, cx| st.set_value("", window, cx));
         self.active_modal = ActiveModal::None;
-        self.reader_mode_open = false;
-        self.reader_anchor_idx = 0;
-        self.reader_plugin_output = None;
+        self.close_reader_mode();
         if self.view_modes.get(block_id) == Some(&BlockViewMode::Preview) {
             self.view_modes.remove(block_id);
         }
@@ -5144,9 +5270,10 @@ impl DaemonWorkbenchView {
             cx.notify();
             return;
         }
-        // 2b) Inline block overflow menu & sidebar buffer menu
+        // 2b) Inline block overflow menu, sidebar buffer menu & new-block type menu
         if self.clear_overflow_menu_state()
             || self.sidebar_menu_buffer_id.take().is_some()
+            || std::mem::take(&mut self.new_block_menu_open)
         {
             self.restore_editor_focus(window, cx);
             cx.notify();
@@ -5208,10 +5335,11 @@ impl DaemonWorkbenchView {
             cx.notify();
             return;
         }
-        // 8b) Focus Reader Mode -> return to editing stream
-        if self.reader_mode_open {
-            self.reader_mode_open = false;
+        // 8b) Focus Reader Mode -> return to editing that block
+        if let Some(prev_bid) = self.reader_block_id.take() {
             self.reader_anchor_idx = 0;
+            self.reader_plugin_output = None;
+            self.focused_block_id = Some(prev_bid);
             self.restore_editor_focus(window, cx);
             cx.notify();
             return;
@@ -6394,6 +6522,7 @@ impl DaemonWorkbenchView {
             on_refresh: Some(Rc::new(move |_win, cx| {
                 e13.update(cx, |this, cx| {
                     this.devices_panel.loading = true;
+                    this.devices_panel.load_error = None;
                     this.bridge.send(BgCommand::LoadDevices);
                     cx.notify();
                 });
@@ -6609,20 +6738,17 @@ impl DaemonWorkbenchView {
                                 .flex()
                                 .items_center()
                                 .child(
-                                    div()
-                                        .id("stream-add-below")
-                                        .flex()
-                                        .items_center()
-                                        .gap_2()
-                                        .py(px(4.0))
-                                        .pr(px(8.0))
-                                        .rounded(px(6.0))
-                                        .cursor_pointer()
-                                        .text_color(pal.text_secondary)
-                                        .hover(|h| h.text_color(pal.text))
-                                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                            cx.stop_propagation();
-                                        })
+                                    UiButton::new("stream-add-below")
+                                        .secondary()
+                                        .medium()
+                                        .icon(IconName::Plus)
+                                        .label(s.block_add_below_stream)
+                                        .child_el(
+                                            div()
+                                                .ml_1()
+                                                .child(ui_keycap(format_shortcut("Mod+Enter"), &pal)),
+                                        )
+                                        .stop_propagation()
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             let after_last = this
                                                 .sync
@@ -6630,17 +6756,7 @@ impl DaemonWorkbenchView {
                                                 .last()
                                                 .map(|e| e.confirmed.id.clone());
                                             this.create_new_block_after(after_last, cx);
-                                        }))
-                                        .child(
-                                            div()
-                                                .flex()
-                                                .items_center()
-                                                .gap(px(5.0))
-                                                .text_xs()
-                                                .child(IconName::Plus)
-                                                .child(s.block_add_below_stream),
-                                        )
-                                        .child(render_keycap(format_shortcut("Mod+Enter"), &pal)),
+                                        })),
                                 ),
                         )
                         .into_any_element(),
@@ -6729,6 +6845,11 @@ impl DaemonWorkbenchView {
                         .items_center()
                         .justify_between()
                         .gap_2()
+                        .bg(if pal.is_dark {
+                            pal.bg_elev
+                        } else {
+                            pal.bg_elev.alpha(0.75)
+                        })
                         .border_b_1()
                         .border_color(pal.border_subtle)
                         .on_mouse_down(MouseButton::Left, |_, _, cx| {
@@ -6740,11 +6861,13 @@ impl DaemonWorkbenchView {
                                 .items_center()
                                 .gap(px(6.0))
                                 .child(
-                                    Button::new(("blk-lang", lid.0))
+                                    UiButton::new(("blk-lang", lid.0))
                                         .ghost()
-                                        .xsmall()
+                                        .compact()
+                                        .trailing_icon(IconName::ChevronDown)
                                         .tooltip(s.block_lang_label)
                                         .label(lang_display_name(&entry.confirmed.lang))
+                                        .stop_propagation()
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             cx.stop_propagation();
                                             this.clear_overflow_menu_state();
@@ -6760,24 +6883,7 @@ impl DaemonWorkbenchView {
                                                active: bool,
                                                target: BlockViewMode,
                                                b_target: String| {
-                                        div()
-                                            .id((id_prefix, lid.0))
-                                            .px(px(7.0))
-                                            .py(px(2.0))
-                                            .rounded(px(4.0))
-                                            .text_xs()
-                                            .cursor_pointer()
-                                            .when(active, |el| {
-                                                el.bg(pal.bg_card)
-                                                    .border_1()
-                                                    .border_color(pal.border)
-                                                    .font_weight(FontWeight::MEDIUM)
-                                                    .text_color(pal.text)
-                                            })
-                                            .when(!active, |el| {
-                                                el.text_color(pal.text_muted)
-                                                    .hover(|h| h.text_color(pal.text))
-                                            })
+                                        ui_segmented_item((id_prefix, lid.0), label, active, true, &pal)
                                             .on_click(cx.listener(move |this, _, window, cx| {
                                                 this.clear_overflow_menu_state();
                                                 this.focused_block_id = Some(b_target.clone());
@@ -6788,16 +6894,9 @@ impl DaemonWorkbenchView {
                                                     cx,
                                                 );
                                             }))
-                                            .child(label)
                                     };
                                     el.child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .gap(px(2.0))
-                                            .rounded(px(5.0))
-                                            .bg(pal.bg_inset)
-                                            .p(px(2.0))
+                                        ui_segmented_track(true, &pal)
                                             .child(seg(
                                                 "blk-src",
                                                 s.block_mode_source,
@@ -6844,11 +6943,12 @@ impl DaemonWorkbenchView {
                                     )
                                 })
                                 .child(
-                                    Button::new(("blk-fmt", lid.0))
+                                    UiButton::new(("blk-fmt", lid.0))
                                         .ghost()
-                                        .xsmall()
+                                        .compact()
                                         .icon(IconName::Code)
                                         .tooltip(s.block_format)
+                                        .stop_propagation()
                                         .on_click(cx.listener(move |this, _, window, cx| {
                                             cx.stop_propagation();
                                             this.clear_overflow_menu_state();
@@ -6856,11 +6956,12 @@ impl DaemonWorkbenchView {
                                         })),
                                 )
                                 .child(
-                                    Button::new(("blk-copy", lid.0))
+                                    UiButton::new(("blk-copy", lid.0))
                                         .ghost()
-                                        .xsmall()
+                                        .compact()
                                         .icon(IconName::Copy)
                                         .tooltip(s.block_copy)
+                                        .stop_propagation()
                                         .on_click(cx.listener(move |this, _, window, cx| {
                                             cx.stop_propagation();
                                             this.clear_overflow_menu_state();
@@ -6876,6 +6977,22 @@ impl DaemonWorkbenchView {
                                             }
                                         })),
                                 )
+                                .when(!entry.is_locked(), |el| {
+                                    let b_reader = block_id.clone();
+                                    el.child(
+                                        UiButton::new(("blk-reader", lid.0))
+                                            .ghost()
+                                            .compact()
+                                            .icon(IconName::BookOpen)
+                                            .tooltip(s.topbar_reader)
+                                            .stop_propagation()
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                cx.stop_propagation();
+                                                this.clear_overflow_menu_state();
+                                                this.open_reader_for_block(&b_reader, window, cx);
+                                            })),
+                                    )
+                                })
                                 .child(
                                     div()
                                         .relative()
@@ -6929,11 +7046,13 @@ impl DaemonWorkbenchView {
                                             .left_0(),
                                         )
                                         .child(
-                                            Button::new(("blk-more", lid.0))
+                                            UiButton::new(("blk-more", lid.0))
                                                 .ghost()
-                                                .xsmall()
+                                                .compact()
+                                                .selected(is_overflow_open)
                                                 .icon(IconName::Ellipsis)
                                                 .tooltip(s.block_more)
+                                                .stop_propagation()
                                                 .on_click(cx.listener(move |this, _, window, cx| {
                                                     cx.stop_propagation();
                                                     this.sidebar_menu_buffer_id = None;
@@ -6997,31 +7116,63 @@ impl DaemonWorkbenchView {
                                 })
                                 .child(
                                     div()
+                                        .relative()
                                         .w_full()
                                         .px(px(BLOCK_BODY_PX))
                                         .py_3()
-                                        .rounded(px(8.0))
-                                        .bg(pal.vault_tint)
+                                        .rounded(px(R_CARD))
+                                        .bg(pal.vault_card_bg)
                                         .border_1()
                                         .border_color(pal.vault_border)
-                                        .border_l_4()
+                                        .shadow(shadow_vault_card(&pal))
+                                        .overflow_hidden()
                                         .flex()
                                         .items_center()
                                         .justify_between()
                                         .gap_3()
+                                        // Vertical reeded-glass privacy stripes matching HTML/Web locked cards
+                                        .child(
+                                            div()
+                                                .absolute()
+                                                .top(px(2.0))
+                                                .bottom(px(2.0))
+                                                .left(px(5.0))
+                                                .right(px(5.0))
+                                                .flex()
+                                                .overflow_hidden()
+                                                .children((0..66).map(|_| {
+                                                    div()
+                                                        .w(px(6.0))
+                                                        .h_full()
+                                                        .mr(px(6.0))
+                                                        .flex_shrink_0()
+                                                        .bg(pal.vault_glass_stripe)
+                                                })),
+                                        )
                                         .child(
                                             div()
                                                 .flex_1()
                                                 .flex()
                                                 .items_center()
-                                                .gap_2()
+                                                .gap_2p5()
                                                 .min_w_0()
                                                 .child(
                                                     div()
-                                                        .text_sm()
-                                                        .text_color(pal.amber)
+                                                        .flex()
+                                                        .items_center()
+                                                        .justify_center()
+                                                        .w(px(28.0))
+                                                        .h(px(28.0))
+                                                        .rounded(px(999.0))
+                                                        .bg(pal.amber_soft)
+                                                        .border_1()
+                                                        .border_color(pal.vault_border)
                                                         .flex_shrink_0()
-                                                        .child(IconName::Lock),
+                                                        .child(
+                                                            Icon::new(IconName::Lock)
+                                                                .with_size(px(14.0))
+                                                                .text_color(pal.amber),
+                                                        ),
                                                 )
                                                 .child(
                                                     div()
@@ -7030,7 +7181,7 @@ impl DaemonWorkbenchView {
                                                         .text_ellipsis()
                                                         .whitespace_nowrap()
                                                         .text_sm()
-                                                        .font_weight(FontWeight::MEDIUM)
+                                                        .font_weight(FontWeight::SEMIBOLD)
                                                         .text_color(pal.text)
                                                         .child(hint_title),
                                                 )
@@ -7039,7 +7190,7 @@ impl DaemonWorkbenchView {
                                                         .flex_shrink_0()
                                                         .whitespace_nowrap()
                                                         .text_xs()
-                                                        .text_color(pal.text_secondary)
+                                                        .text_color(pal.text_muted)
                                                         .child(format!("· {}", s.block_locked_card)),
                                                 ),
                                         )
@@ -7047,15 +7198,15 @@ impl DaemonWorkbenchView {
                                             div()
                                                 .flex()
                                                 .items_center()
-                                                .gap_1p5()
+                                                .gap_2()
                                                 .flex_shrink_0()
                                                 .when(bio_ready, |el| {
                                                     el.child(
-                                                        Button::new(("blk-bio-unlock", lid.0))
-                                                            .outline()
-                                                            .xsmall()
-                                                            .bg(pal.bg_card)
-                                                            .border_color(pal.border)
+                                                        UiButton::new(("blk-bio-unlock", lid.0))
+                                                            .soft_amber()
+                                                            .medium()
+                                                            .pill()
+                                                            .icon(IconName::ShieldCheck)
                                                             .label(bio_label)
                                                             .loading(bio_loading)
                                                             .on_click(cx.listener(|this, _, _, cx| {
@@ -7064,18 +7215,19 @@ impl DaemonWorkbenchView {
                                                     )
                                                 })
                                                 .child(
-                                                    Button::new(("blk-pass-unlock", lid.0))
-                                                        .with_variant(if bio_ready {
-                                                            ButtonVariant::Ghost
+                                                    UiButton::new(("blk-pass-unlock", lid.0))
+                                                        .tone(if bio_ready {
+                                                            ActionTone::Secondary
                                                         } else {
-                                                            ButtonVariant::Default
+                                                            ActionTone::SoftAmber
                                                         })
-                                                        .when(!bio_ready, |b| {
-                                                            b.outline()
-                                                                .bg(pal.bg_card)
-                                                                .border_color(pal.border)
+                                                        .medium()
+                                                        .pill()
+                                                        .icon(if bio_ready {
+                                                            IconName::Key
+                                                        } else {
+                                                            IconName::LockOpen
                                                         })
-                                                        .xsmall()
                                                         .label(s.vault_unlock_action)
                                                         .on_click(cx.listener(|this, _, window, cx| {
                                                             this.open_vault_panel(window, cx);
@@ -7127,7 +7279,7 @@ impl DaemonWorkbenchView {
                 && !entry.draft_text.trim().is_empty()
                 && is_code_language(&entry.confirmed.lang)
                 && !entry.confirmed.lang.trim().eq_ignore_ascii_case("mermaid");
-            let code_surface_bg = if pal.is_dark { pal.bg_card } else { pal.bg_inset };
+            let code_surface_bg = if pal.is_dark { pal.bg_elev } else { pal.bg_inset };
 
             let live_editor = self
                 .editor_pool
@@ -7230,6 +7382,24 @@ impl DaemonWorkbenchView {
                 pal.amber.opacity(0.45)
             };
 
+            let card_rest_border = if is_find_current {
+                pal.amber
+            } else if is_focused {
+                pal.border_focus
+            } else if entry.is_locked() {
+                pal.vault_border
+            } else {
+                pal.border_subtle
+            };
+            let card_hover_border = if is_find_current {
+                pal.amber
+            } else if entry.is_locked() {
+                pal.amber.alpha(0.50)
+            } else {
+                pal.border_control
+            };
+            let card_hover_shadow = shadow_card_hover(&pal);
+
             let mut row_inner = div()
                 .id(("row-hov", lid.0))
                 .relative()
@@ -7238,25 +7408,23 @@ impl DaemonWorkbenchView {
                 .h_full()
                 .when(has_live_editor, |el| el.flex().flex_col())
                 .overflow_hidden()
-                .rounded(px(8.0))
+                .rounded(px(R_CARD))
                 .bg(if entry.is_locked() {
-                    pal.vault_tint
+                    pal.vault_card_bg
                 } else if is_unfocused_code_card {
                     code_surface_bg
                 } else {
                     pal.bg_card
                 })
                 .border_1()
-                .border_color(if is_find_current {
-                    pal.amber
-                } else if is_focused {
-                    pal.border_focus
-                } else if entry.is_locked() {
-                    pal.vault_border
-                } else {
-                    pal.border
+                .border_color(card_rest_border)
+                .when(is_focused, |el| el.shadow(shadow_card_focus(&pal)))
+                .when(!is_focused, |el| {
+                    el.shadow(shadow_card_rest(&pal)).hover(move |h| {
+                        h.border_color(card_hover_border)
+                            .shadow(card_hover_shadow.clone())
+                    })
                 })
-                .when(is_focused, |el| el.shadow_sm())
                 .on_mouse_down(MouseButton::Left, |_, _, cx| {
                     cx.stop_propagation();
                 })
@@ -7709,7 +7877,7 @@ impl DaemonWorkbenchView {
             } else if is_code {
                 let display_code = excerpt(&entry.draft_text, 65_536);
                 let fenced = wrap_fenced_code(&lang_lower, &display_code);
-                let code_bg = if pal.is_dark { pal.bg_card } else { pal.bg_inset };
+                let code_bg = if pal.is_dark { pal.bg_elev } else { pal.bg_inset };
                 let inner_code_style = gpui_kit::StyleRefinement::default()
                     .border_0()
                     .rounded_none()
@@ -8059,11 +8227,12 @@ impl DaemonWorkbenchView {
                                     div()
                                         .flex()
                                         .items_center()
-                                        .gap_1()
+                                        .gap_1p5()
                                         .child(
-                                            Button::new(("cf-mine", seed))
-                                                .xsmall()
-                                                .ghost()
+                                            UiButton::new(("cf-mine", seed))
+                                                .secondary()
+                                                .compact()
+                                                .pill()
                                                 .label(s.mismatch_save_over)
                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                     if this
@@ -8085,22 +8254,10 @@ impl DaemonWorkbenchView {
                                                 })),
                                         )
                                         .child(
-                                            Button::new(("cf-merge", seed))
-                                                .xsmall()
-                                                .primary()
-                                                .label(s.conflict_commit_merged)
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    this.resolve_conflict_merge(
-                                                        &b_merge,
-                                                        merged_payload.clone(),
-                                                        cx,
-                                                    );
-                                                })),
-                                        )
-                                        .child(
-                                            Button::new(("cf-remote", seed))
-                                                .xsmall()
-                                                .ghost()
+                                            UiButton::new(("cf-remote", seed))
+                                                .secondary()
+                                                .compact()
+                                                .pill()
                                                 .label(s.mismatch_discard_reload)
                                                 .on_click(cx.listener(move |this, _, window, cx| {
                                                     let rk = remote_keep.clone();
@@ -8118,6 +8275,20 @@ impl DaemonWorkbenchView {
                                                         this.dispatch_save_for_block(&b_remote);
                                                     }
                                                     cx.notify();
+                                                })),
+                                        )
+                                        .child(
+                                            UiButton::new(("cf-merge", seed))
+                                                .soft_accent()
+                                                .compact()
+                                                .pill()
+                                                .label(s.conflict_commit_merged)
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.resolve_conflict_merge(
+                                                        &b_merge,
+                                                        merged_payload.clone(),
+                                                        cx,
+                                                    );
                                                 })),
                                         ),
                                 ),
@@ -8185,9 +8356,10 @@ impl DaemonWorkbenchView {
                                         )),
                                 )
                                 .child(
-                                    Button::new(("fork-resolve", seed))
-                                        .xsmall()
+                                    UiButton::new(("fork-resolve", seed))
                                         .primary()
+                                        .compact()
+                                        .pill()
                                         .label(s.conflict_commit_merged)
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.resolve_conflict_merge(
@@ -8331,18 +8503,14 @@ impl DaemonWorkbenchView {
                             .child(s.sidebar_title),
                     )
                     .child(
-                        div()
-                            .id("sb-new-buf")
-                            .p(px(4.0))
-                            .rounded(px(5.0))
-                            .cursor_pointer()
-                            .text_xs()
-                            .text_color(pal.text_secondary)
-                            .hover(|h| h.bg(pal.bg_hover).text_color(pal.text))
+                        UiButton::new("sb-new-buf")
+                            .ghost()
+                            .compact()
+                            .icon(IconName::Plus)
+                            .tooltip(s.sidebar_create)
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.open_new_buffer_modal(window, cx);
-                            }))
-                            .child(IconName::Plus),
+                            })),
                     ),
             )
             .child(
@@ -8378,10 +8546,27 @@ impl DaemonWorkbenchView {
                             .gap_1()
                             .px(px(10.0))
                             .py(px(6.0))
-                            .rounded(px(6.0))
+                            .rounded(px(8.0))
+                            .border_1()
                             .cursor_pointer()
-                            .bg(if is_active { pal.bg_active } else { pal.bg_elev })
-                            .hover(|h| h.bg(pal.bg_hover))
+                            .when(is_active, |el| {
+                                el.bg(if pal.is_dark {
+                                    pal.bg_control
+                                } else {
+                                    pal.bg_card
+                                })
+                                .border_color(if pal.is_dark {
+                                    pal.glass_rim
+                                } else {
+                                    pal.border_subtle
+                                })
+                                .shadow(shadow_control(pal))
+                            })
+                            .when(!is_active, |el| {
+                                el.border_color(transparent_black())
+                                    .hover(|h| h.bg(pal.bg_hover))
+                                    .active(|a| a.bg(pal.bg_active))
+                            })
                             .on_mouse_down(
                                 MouseButton::Right,
                                 cx.listener(move |this, _, _, cx| {
@@ -8469,19 +8654,21 @@ impl DaemonWorkbenchView {
                                             .child(
                                                 div()
                                                     .id(("sb-buf-more", ix))
-                                                    .p(px(2.0))
-                                                    .rounded(px(4.0))
-                                                    .text_xs()
-                                                    .text_color(pal.text_muted)
+                                                    .w(px(22.0))
+                                                    .h(px(22.0))
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .rounded(px(6.0))
+                                                    .cursor_pointer()
                                                     .when(!is_menu_open && !is_active, |el| {
                                                         el.opacity(0.0).group_hover(
                                                             group_name.clone(),
                                                             |s| s.opacity(1.0),
                                                         )
                                                     })
-                                                    .hover(|h| {
-                                                        h.bg(pal.bg_active).text_color(pal.text)
-                                                    })
+                                                    .hover(|h| h.bg(pal.bg_hover))
+                                                    .active(|a| a.bg(pal.bg_active))
                                                     .on_mouse_down(
                                                         MouseButton::Left,
                                                         |_, _, cx| {
@@ -8504,7 +8691,11 @@ impl DaemonWorkbenchView {
                                                             cx.notify();
                                                         },
                                                     ))
-                                                    .child(IconName::Ellipsis),
+                                                    .child(
+                                                        Icon::new(IconName::Ellipsis)
+                                                            .with_size(px(13.0))
+                                                            .text_color(pal.text_secondary),
+                                                    ),
                                             ),
                                     )
                                     .child(
@@ -8544,10 +8735,27 @@ impl DaemonWorkbenchView {
                         .gap_2()
                         .px(px(10.0))
                         .py(px(6.0))
-                        .rounded(px(6.0))
+                        .rounded(px(8.0))
+                        .border_1()
                         .cursor_pointer()
-                        .bg(if active { pal.bg_active } else { pal.bg_elev })
-                        .hover(|h| h.bg(pal.bg_hover))
+                        .when(active, |el| {
+                            el.bg(if pal.is_dark {
+                                pal.bg_control
+                            } else {
+                                pal.bg_card
+                            })
+                            .border_color(if pal.is_dark {
+                                pal.glass_rim
+                            } else {
+                                pal.border_subtle
+                            })
+                            .shadow(shadow_control(pal))
+                        })
+                        .when(!active, |el| {
+                            el.border_color(transparent_black())
+                                .hover(|h| h.bg(pal.bg_hover))
+                                .active(|a| a.bg(pal.bg_active))
+                        })
                         .child(
                             div()
                                 .flex()
@@ -8754,22 +8962,12 @@ impl DaemonWorkbenchView {
             })
         };
 
-        let mut menu_panel = div()
-            .id(("ov-popover", lid.0))
-            .w(px(214.0))
-            .relative()
+        let mut menu_panel = ui_popover_surface(("ov-popover", lid.0), R_POPOVER, pal)
+            .w(px(218.0))
             .flex()
             .flex_col()
             .gap(px(2.0))
-            .p_1p5()
-            .rounded(px(8.0))
-            .bg(pal.bg_card)
-            .border_1()
-            .border_color(pal.border)
-            .shadow_md()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                cx.stop_propagation();
-            })
+            .p(px(6.0))
             .on_mouse_down_out(cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                 let inside_sub = sub_bounds_for_primary
                     .borrow()
@@ -8792,6 +8990,25 @@ impl DaemonWorkbenchView {
                 .absolute()
                 .inset_0(),
             )
+            .when(!is_blk_locked, |el| {
+                let b_reader_ov = block_id.clone();
+                el.child(
+                    render_menu_item(
+                        ("ov-reader", lid.0),
+                        IconName::BookOpen,
+                        s.topbar_reader,
+                        false,
+                        false,
+                        pal,
+                    )
+                    .on_hover(hover_close_sub())
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.clear_overflow_menu_state();
+                        this.open_reader_for_block(&b_reader_ov, window, cx);
+                    })),
+                )
+            })
             .child(
                 render_menu_item(
                     ("ov-hist", lid.0),
@@ -9050,21 +9267,10 @@ impl DaemonWorkbenchView {
             let show_filter = menu_data.total_actions >= 6
                 || !self.overflow_plugin_filter_query.trim().is_empty();
 
-            let mut submenu_panel = div()
-                .id(("ov-plugins-sub", lid.0))
+            let mut submenu_panel = ui_popover_surface(("ov-plugins-sub", lid.0), R_POPOVER, pal)
                 .w(px(308.0))
-                .relative()
                 .flex()
                 .flex_col()
-                .rounded(px(8.0))
-                .bg(pal.bg_card)
-                .border_1()
-                .border_color(pal.border)
-                .shadow_md()
-                .overflow_hidden()
-                .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                    cx.stop_propagation();
-                })
                 .on_scroll(|_, _, cx| {
                     cx.stop_propagation();
                 })
@@ -9475,21 +9681,12 @@ impl DaemonWorkbenchView {
             None
         };
 
-        let menu_panel = div()
-            .id(("sb-buf-popover", ix))
-            .w(px(184.0))
+        let menu_panel = ui_popover_surface(("sb-buf-popover", ix), R_POPOVER, pal)
+            .w(px(188.0))
             .flex()
             .flex_col()
             .gap(px(2.0))
-            .p_1p5()
-            .rounded(px(8.0))
-            .bg(pal.bg_card)
-            .border_1()
-            .border_color(pal.border)
-            .shadow_md()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                cx.stop_propagation();
-            })
+            .p(px(6.0))
             .on_mouse_down_out(cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                 if !trigger_bounds.contains(&ev.position)
                     && this.sidebar_menu_buffer_id.as_deref() == Some(bid_out.as_str())
@@ -9818,7 +10015,7 @@ impl Render for DaemonWorkbenchView {
         let active_buf = self.sync.active_buffer_id().map(ToOwned::to_owned);
         let buffers = self.sync.buffers().to_vec();
         let ordered = self.sync.ordered_blocks();
-        let sidebar_visible = self.sidebar_open && !self.reader_mode_open && viewport_w >= 860.0;
+        let sidebar_visible = self.sidebar_open && !self.is_reader_open() && viewport_w >= 860.0;
         let pane_w = self.compute_center_pane_width(viewport_w);
 
         let mut sizes: Vec<Size<Pixels>> = ordered
@@ -9865,17 +10062,21 @@ impl Render for DaemonWorkbenchView {
             && self
                 .pending_offline_since
                 .is_some_and(|since| since.elapsed() < Duration::from_secs(6));
-        let sync_dot_color = if self.sync.upgrade_required() || self.sync.device_revoked() {
-            pal.red
-        } else if !self.sync.daemon_connected() {
-            pal.amber
-        } else if is_local_only || sync_state.contains("syncing") || transient_pending_push {
-            pal.text_muted
-        } else if sync_state.contains("offline") {
-            pal.amber
-        } else {
-            pal.green
-        };
+        let (sync_dot_color, sync_dot_halo) =
+            if self.sync.upgrade_required() || self.sync.device_revoked() {
+                (pal.red, pal.red_soft)
+            } else if !self.sync.daemon_connected()
+                || sync_state.contains("offline")
+                || sync_state.contains("conflict")
+            {
+                (pal.amber, pal.amber_soft)
+            } else if is_local_only {
+                (pal.text_muted, pal.glass_track)
+            } else if sync_state.contains("syncing") || transient_pending_push {
+                (pal.accent, pal.accent_soft)
+            } else {
+                (pal.green, pal.green_soft)
+            };
         let sync_label: SharedString = if self.sync.upgrade_gate().update_available {
             let latest = self
                 .sync
@@ -9928,14 +10129,18 @@ impl Render for DaemonWorkbenchView {
             .id("tb-active-buf")
             .max_w_full()
             .min_w_0()
+            .h(px(28.0))
             .flex()
             .items_center()
-            .gap_1()
-            .px_2()
-            .py(px(3.0))
-            .rounded(px(5.0))
+            .gap(px(5.0))
+            .px(px(10.0))
+            .rounded(px(999.0))
             .cursor_pointer()
             .hover(|h| h.bg(pal.bg_hover))
+            .active(|a| a.bg(pal.bg_active).shadow(shadow_control_active(&pal)))
+            .on_mouse_down(MouseButton::Left, |_, window, _| {
+                window.prevent_default();
+            })
             .on_click(cx.listener(|this, _, window, cx| {
                 this.open_buffer_switcher(window, cx);
             }))
@@ -9944,33 +10149,31 @@ impl Render for DaemonWorkbenchView {
                     .min_w_0()
                     .overflow_hidden()
                     .text_ellipsis()
-                    .text_xs()
-                    .font_weight(FontWeight::MEDIUM)
+                    .text_size(px(12.5))
+                    .font_weight(FontWeight::SEMIBOLD)
                     .text_color(pal.text)
                     .whitespace_nowrap()
                     .child(active_buf_name.clone()),
             )
             .when(!sidebar_visible, |el| {
                 el.child(
-                    div()
-                        .flex_shrink_0()
-                        .text_xs()
-                        .text_color(pal.text_muted)
-                        .child(IconName::ChevronDown),
+                    Icon::new(IconName::ChevronDown)
+                        .with_size(px(13.0))
+                        .text_color(pal.text_muted),
                 )
             });
 
-        let trailing_divider_color = if pal.is_dark {
-            gpui_kit::Hsla::from(gpui_kit::rgb(0x383530))
-        } else {
-            pal.border
-        };
+        let trailing_divider_color = pal.border_subtle;
         let compact_topbar = viewport_w < 920.0;
 
-        // Integrated 40px TitleBar (continuous sidebar under traffic lights + canvas-centered pill)
+        // Integrated 42px Optical Instrument TitleBar (continuous sidebar under traffic lights + floating glass controls)
         let title_bar = TitleBar::new()
-            .h(px(40.0))
-            .bg(pal.bg_elev)
+            .h(px(42.0))
+            .bg(linear_gradient(
+                180.0,
+                linear_color_stop(pal.glass_surface_top, 0.0),
+                linear_color_stop(pal.bg_elev, 1.0),
+            ))
             .border_b_0()
             .child(
                 div()
@@ -9997,14 +10200,12 @@ impl Render for DaemonWorkbenchView {
                             .items_center()
                             .gap_1()
                             .child(
-                                div()
-                                    .id("tb-sidebar-toggle")
-                                    .p(px(5.0))
-                                    .rounded(px(5.0))
-                                    .cursor_pointer()
-                                    .text_sm()
-                                    .text_color(pal.text_secondary)
-                                    .hover(|h| h.bg(pal.bg_hover).text_color(pal.text))
+                                UiButton::new("tb-sidebar-toggle")
+                                    .ghost()
+                                    .medium()
+                                    .icon(IconName::PanelLeft)
+                                    .tooltip(s.sidebar_title)
+                                    .in_titlebar()
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.clear_overflow_menu_state();
                                         this.sidebar_menu_buffer_id = None;
@@ -10012,8 +10213,7 @@ impl Render for DaemonWorkbenchView {
                                         this.prefs.sidebar_collapsed = !this.sidebar_open;
                                         this.prefs.save();
                                         cx.notify();
-                                    }))
-                                    .child(IconName::PanelLeft),
+                                    })),
                             ),
                     )
                     .child(
@@ -10043,19 +10243,34 @@ impl Render for DaemonWorkbenchView {
                                     .id("tb-cmd-pill")
                                     .flex_1()
                                     .min_w(px(120.0))
-                                    .max_w(px(280.0))
+                                    .max_w(px(284.0))
                                     .flex()
                                     .items_center()
                                     .justify_between()
                                     .gap_2()
-                                    .px_2p5()
-                                    .py(px(4.0))
-                                    .rounded(px(6.0))
-                                    .bg(if pal.is_dark { pal.bg } else { pal.bg_card })
+                                    .h(px(28.0))
+                                    .pl(px(10.0))
+                                    .pr(px(6.0))
+                                    .rounded(px(999.0))
+                                    .bg(pal.bg_control)
                                     .border_1()
-                                    .border_color(pal.border)
+                                    .border_color(pal.border_control)
+                                    .shadow(shadow_control(&pal))
                                     .cursor_pointer()
-                                    .hover(|h| h.bg(pal.bg_hover))
+                                    .hover({
+                                        let hbg = pal.bg_control_hover;
+                                        let hbd = pal.border_control_hover;
+                                        let hsh = shadow_control_hover(&pal);
+                                        move |h| h.bg(hbg).border_color(hbd).shadow(hsh.clone())
+                                    })
+                                    .active({
+                                        let abg = pal.bg_control_active;
+                                        let ash = shadow_control_active(&pal);
+                                        move |a| a.bg(abg).shadow(ash.clone())
+                                    })
+                                    .on_mouse_down(MouseButton::Left, |_, window, _| {
+                                        window.prevent_default();
+                                    })
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.open_command_palette(window, cx);
                                     }))
@@ -10067,11 +10282,9 @@ impl Render for DaemonWorkbenchView {
                                             .items_center()
                                             .gap_1p5()
                                             .child(
-                                                div()
-                                                    .flex_shrink_0()
-                                                    .text_xs()
-                                                    .text_color(pal.text_muted)
-                                                    .child(IconName::Command),
+                                                Icon::new(IconName::Search)
+                                                    .with_size(px(13.5))
+                                                    .text_color(pal.text_muted),
                                             )
                                             .child(
                                                 div()
@@ -10079,15 +10292,15 @@ impl Render for DaemonWorkbenchView {
                                                     .overflow_hidden()
                                                     .text_ellipsis()
                                                     .whitespace_nowrap()
-                                                    .text_xs()
-                                                    .text_color(pal.text_secondary)
+                                                    .text_size(px(12.0))
+                                                    .text_color(pal.text_muted)
                                                     .child(s.cmd_filter_placeholder),
                                             ),
                                     )
                                     .child(
                                         div()
                                             .flex_shrink_0()
-                                            .child(render_keycap(format_shortcut("Mod+K"), &pal)),
+                                            .child(ui_keycap(format_shortcut("Mod+K"), &pal)),
                                     ),
                                 "tb-cmd-pill",
                             ))
@@ -10097,36 +10310,57 @@ impl Render for DaemonWorkbenchView {
                                     .flex()
                                     .items_center()
                                     .justify_end()
-                                    .gap_1()
+                                    .gap(px(4.0))
                                     .child(
+                                        // Single fixed-width status cluster keeps `tb-cmd-pill` and
+                                        // `tb-new-block` strictly stationary across sync text changes,
+                                        // while keeping symmetric spacing around both vertical dividers.
                                         div()
-                                            .w(px(if compact_topbar { 26.0 } else { 120.0 }))
+                                            .w(px(if compact_topbar { 76.0 } else { 256.0 }))
                                             .flex_shrink_0()
                                             .flex()
                                             .items_center()
                                             .justify_end()
+                                            .gap(px(2.0))
                                             .child(
                                                 div()
                                                     .id("tb-sync-pill")
-                                                    .max_w_full()
+                                                    .max_w(px(if compact_topbar { 28.0 } else { 120.0 }))
                                                     .min_w_0()
                                                     .flex()
                                                     .items_center()
-                                                    .gap(px(5.0))
-                                                    .px_2()
-                                                    .py(px(3.0))
-                                                    .rounded(px(5.0))
+                                                    .gap(px(6.0))
+                                                    .h(px(28.0))
+                                                    .px(px(9.5))
+                                                    .rounded(px(999.0))
+                                                    .bg(pal.bg_hover.alpha(if pal.is_dark { 0.42 } else { 0.40 }))
+                                                    .border_1()
+                                                    .border_color(pal.border_subtle)
                                                     .cursor_pointer()
-                                                    .hover(|h| h.bg(pal.bg_hover))
-                                                    .tooltip({
-                                                        let tip = sync_label.clone();
-                                                        move |window, cx| {
-                                                            gpui_kit::component::tooltip::Tooltip::new(
-                                                                tip.clone(),
-                                                            )
-                                                            .build(window, cx)
-                                                        }
+                                                    .hover(|h| {
+                                                        h.bg(pal.bg_hover)
+                                                            .border_color(pal.border_control)
                                                     })
+                                                    .active(|a| {
+                                                        a.bg(pal.bg_active)
+                                                            .border_color(pal.border_control_hover)
+                                                            .shadow(shadow_control_active(&pal))
+                                                    })
+                                                    .on_mouse_down(MouseButton::Left, |_, window, _| {
+                                                        window.prevent_default();
+                                                    })
+                                                    .when(
+                                                        self.active_modal != ActiveModal::DevicesAndSpace,
+                                                        |el| {
+                                                            let tip = sync_label.clone();
+                                                            el.tooltip(move |window, cx| {
+                                                                gpui_kit::component::tooltip::Tooltip::new(
+                                                                    tip.clone(),
+                                                                )
+                                                                .build(window, cx)
+                                                            })
+                                                        },
+                                                    )
                                                     .on_click(cx.listener(|this, _, _, cx| {
                                                         if this.sync.daemon_connected() {
                                                             this.bridge.send(BgCommand::SyncNow);
@@ -10135,22 +10369,16 @@ impl Render for DaemonWorkbenchView {
                                                     }))
                                                     .when(is_local_only, |el| {
                                                         el.child(
-                                                            div()
-                                                                .flex_shrink_0()
-                                                                .text_xs()
-                                                                .text_color(pal.text_secondary)
-                                                                .child(IconName::Laptop),
+                                                            Icon::new(IconName::Laptop)
+                                                                .with_size(px(13.5))
+                                                                .text_color(pal.text_secondary),
                                                         )
                                                     })
                                                     .when(!is_local_only, |el| {
-                                                        el.child(
-                                                            div()
-                                                                .flex_shrink_0()
-                                                                .w(px(6.0))
-                                                                .h(px(6.0))
-                                                                .rounded(px(3.0))
-                                                                .bg(sync_dot_color),
-                                                        )
+                                                        el.child(ui_status_dot(
+                                                            sync_dot_color,
+                                                            sync_dot_halo,
+                                                        ))
                                                     })
                                                     .when(!compact_topbar, |el| {
                                                         el.child(
@@ -10158,41 +10386,112 @@ impl Render for DaemonWorkbenchView {
                                                                 .min_w_0()
                                                                 .overflow_hidden()
                                                                 .text_ellipsis()
-                                                                .text_xs()
+                                                                .text_size(px(12.0))
+                                                                .font_weight(FontWeight::MEDIUM)
                                                                 .whitespace_nowrap()
                                                                 .text_color(pal.text_secondary)
                                                                 .child(sync_label),
                                                         )
                                                     }),
-                                            ),
-                                    )
-                                    .child(
-                                        div()
-                                            .w(px(1.0))
-                                            .h(px(12.0))
-                                            .mx(px(2.0))
-                                            .bg(pal.border_subtle),
-                                    )
-                                    .child(
-                                        div()
-                                            .w(px(if compact_topbar { 26.0 } else { 124.0 }))
-                                            .flex_shrink_0()
-                                            .flex()
-                                            .items_center()
-                                            .justify_end()
+                                            )
                                             .child(
                                                 div()
+                                                    .w(px(1.0))
+                                                    .h(px(14.0))
+                                                    .mx(px(6.0))
+                                                    .flex_shrink_0()
+                                                    .bg(pal.border_subtle),
+                                            )
+                                            .child({
+                                                let (v_bg, v_hover_bg, v_active_bg, v_border, v_hover_border, v_fg) =
+                                                    if vault_locked_callout {
+                                                        (
+                                                            pal.amber_soft,
+                                                            pal.amber_soft_hover,
+                                                            pal.amber_soft_active,
+                                                            pal.vault_border,
+                                                            pal.amber.alpha(0.55),
+                                                            pal.amber,
+                                                        )
+                                                    } else if !self.vault.is_locked() {
+                                                        (
+                                                            pal.green_soft,
+                                                            pal.green_soft_hover,
+                                                            pal.green_soft_active,
+                                                            pal.green.alpha(0.32),
+                                                            pal.green.alpha(0.52),
+                                                            pal.green,
+                                                        )
+                                                    } else {
+                                                        (
+                                                            pal.bg_hover.alpha(if pal.is_dark { 0.42 } else { 0.40 }),
+                                                            pal.bg_hover,
+                                                            pal.bg_active,
+                                                            pal.border_subtle,
+                                                            pal.border_control,
+                                                            pal.text_secondary,
+                                                        )
+                                                    };
+                                                let vault_label_text: &'static str = if !self.vault.is_locked() {
+                                                    s.vault_badge_unlocked
+                                                } else if bio_enrolled_ready {
+                                                    self.bridge
+                                                        .vault_panel
+                                                        .availability
+                                                        .unlock_label_for(self.prefs.locale)
+                                                } else if vault_locked_callout {
+                                                    s.vault_badge_vault_locked
+                                                } else {
+                                                    s.vault_badge_locked
+                                                };
+                                                let vault_icon = if self.vault.is_locked() {
+                                                    if bio_enrolled_ready {
+                                                        IconName::ShieldCheck
+                                                    } else {
+                                                        IconName::Lock
+                                                    }
+                                                } else {
+                                                    IconName::LockOpen
+                                                };
+                                                let v_tip = SharedString::from(vault_label_text);
+                                                let v_press = shadow_control_active(&pal);
+                                                div()
                                                     .id("tb-vault-smart")
-                                                    .max_w_full()
+                                                    .max_w(px(if compact_topbar { 28.0 } else { 126.0 }))
                                                     .min_w_0()
                                                     .flex()
                                                     .items_center()
                                                     .gap(px(5.0))
-                                                    .px_2()
-                                                    .py(px(3.0))
-                                                    .rounded(px(5.0))
+                                                    .h(px(28.0))
+                                                    .px(px(9.5))
+                                                    .rounded(px(999.0))
+                                                    .bg(v_bg)
+                                                    .border_1()
+                                                    .border_color(v_border)
                                                     .cursor_pointer()
-                                                    .hover(|h| h.bg(pal.bg_hover))
+                                                    .hover(move |h| {
+                                                        h.bg(v_hover_bg)
+                                                            .border_color(v_hover_border)
+                                                    })
+                                                    .active(move |a| {
+                                                        a.bg(v_active_bg)
+                                                            .border_color(v_hover_border)
+                                                            .shadow(v_press.clone())
+                                                    })
+                                                    .on_mouse_down(MouseButton::Left, |_, window, _| {
+                                                        window.prevent_default();
+                                                    })
+                                                    .when(
+                                                        self.active_modal != ActiveModal::VaultDialog,
+                                                        |el| {
+                                                            el.tooltip(move |window, cx| {
+                                                                gpui_kit::component::tooltip::Tooltip::new(
+                                                                    v_tip.clone(),
+                                                                )
+                                                                .build(window, cx)
+                                                            })
+                                                        },
+                                                    )
                                                     .on_click(cx.listener(move |this, _, window, cx| {
                                                         if !this.vault.is_locked() {
                                                             this.open_vault_panel(window, cx);
@@ -10203,25 +10502,9 @@ impl Render for DaemonWorkbenchView {
                                                         }
                                                     }))
                                                     .child(
-                                                        div()
-                                                            .flex_shrink_0()
-                                                            .text_xs()
-                                                            .text_color(if vault_locked_callout {
-                                                                pal.amber
-                                                            } else if !self.vault.is_locked() {
-                                                                pal.green
-                                                            } else {
-                                                                pal.text_secondary
-                                                            })
-                                                            .child(if self.vault.is_locked() {
-                                                                if bio_enrolled_ready {
-                                                                    IconName::ShieldCheck
-                                                                } else {
-                                                                    IconName::Lock
-                                                                }
-                                                            } else {
-                                                                IconName::LockOpen
-                                                            }),
+                                                        Icon::new(vault_icon)
+                                                            .with_size(px(13.5))
+                                                            .text_color(v_fg),
                                                     )
                                                     .when(!compact_topbar, |el| {
                                                         el.child(
@@ -10229,32 +10512,23 @@ impl Render for DaemonWorkbenchView {
                                                                 .min_w_0()
                                                                 .overflow_hidden()
                                                                 .text_ellipsis()
-                                                                .text_xs()
+                                                                .text_size(px(12.0))
+                                                                .font_weight(FontWeight::MEDIUM)
                                                                 .whitespace_nowrap()
-                                                                .text_color(pal.text_secondary)
-                                                                .child(if !self.vault.is_locked() {
-                                                                    s.vault_badge_unlocked
-                                                                } else if bio_enrolled_ready {
-                                                                    self.bridge
-                                                                        .vault_panel
-                                                                        .availability
-                                                                        .unlock_label_for(self.prefs.locale)
-                                                                } else if vault_locked_callout {
-                                                                    s.vault_badge_vault_locked
-                                                                } else {
-                                                                    s.vault_badge_locked
-                                                                }),
+                                                                .text_color(v_fg)
+                                                                .child(vault_label_text),
                                                         )
-                                                    }),
-                                            ),
+                                                    })
+                                            }),
                                     )
                                     .when(bio_enrolled_ready, |el| {
                                         el.child(
-                                            Button::new("tb-vault-pass-btn")
+                                            UiButton::new("tb-vault-pass-btn")
                                                 .ghost()
-                                                .xsmall()
+                                                .medium()
                                                 .icon(IconName::Key)
                                                 .tooltip(s.vault_unlock_action)
+                                                .in_titlebar()
                                                 .on_click(cx.listener(|this, _, window, cx| {
                                                     this.open_vault_panel(window, cx);
                                                 })),
@@ -10264,32 +10538,158 @@ impl Render for DaemonWorkbenchView {
                                         div()
                                             .w(px(1.0))
                                             .h(px(14.0))
-                                            .mx(px(4.0))
+                                            .mx(px(5.0))
+                                            .flex_shrink_0()
                                             .bg(trailing_divider_color),
                                     )
                                     .child(attach_test_card_probe(
-                                        div()
+                                        {
+                                            let nb_bounds_cell = self.new_block_anchor_bounds.clone();
+                                            let cta_rest_bg = linear_gradient(
+                                                180.0,
+                                                linear_color_stop(pal.accent_top, 0.0),
+                                                linear_color_stop(pal.accent_solid, 1.0),
+                                            );
+                                            let cta_hover_bg = linear_gradient(
+                                                180.0,
+                                                linear_color_stop(pal.accent_hover_top, 0.0),
+                                                linear_color_stop(pal.accent_hover, 1.0),
+                                            );
+                                            let cta_active_bg = pal.accent_active;
+                                            let cta_shadow_rest =
+                                                shadow_primary_cta(&pal, pal.accent_solid);
+                                            let cta_shadow_hover =
+                                                shadow_primary_cta_hover(&pal, pal.accent_hover);
+                                            let cta_shadow_active =
+                                                shadow_primary_cta_active(&pal);
+                                            div()
                                             .id("tb-new-block-wrap")
                                             .relative()
                                             .flex_shrink_0()
+                                            .h(px(28.0))
+                                            .flex()
+                                            .items_center()
+                                            .rounded(px(999.0))
+                                            .bg(cta_rest_bg)
+                                            .border_1()
+                                            .border_color(pal.accent_active.alpha(if pal.is_dark {
+                                                0.45
+                                            } else {
+                                                0.36
+                                            }))
+                                            .shadow(cta_shadow_rest)
+                                            .hover(move |h| h.shadow(cta_shadow_hover.clone()))
                                             .child(
-                                                Button::new("tb-new-block")
-                                                    .ghost()
-                                                    .xsmall()
-                                                    .icon(IconName::Plus)
-                                                    .tooltip(s.topbar_new_block)
+                                                canvas(
+                                                    move |bounds, _, _| {
+                                                        *nb_bounds_cell.borrow_mut() = Some(bounds);
+                                                    },
+                                                    |_, _, _, _| {},
+                                                )
+                                                .absolute()
+                                                .inset_0(),
+                                            )
+                                            .child(
+                                                div()
+                                                    .id("tb-new-block")
+                                                    .h_full()
+                                                    .pl(px(10.5))
+                                                    .pr(px(8.5))
+                                                    .rounded_l(px(999.0))
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .cursor_pointer()
+                                                    .hover(move |h| h.bg(cta_hover_bg))
+                                                    .active({
+                                                        let sh = cta_shadow_active.clone();
+                                                        move |a| {
+                                                            a.bg(cta_active_bg).shadow(sh.clone())
+                                                        }
+                                                    })
+                                                    .on_mouse_down(MouseButton::Left, |_, window, _| {
+                                                        window.prevent_default();
+                                                    })
+                                                    .tooltip({
+                                                        let tip = SharedString::from(s.topbar_new_block);
+                                                        move |window, cx| {
+                                                            gpui_kit::component::tooltip::Tooltip::new(
+                                                                tip.clone(),
+                                                            )
+                                                            .build(window, cx)
+                                                        }
+                                                    })
                                                     .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.new_block_menu_open = false;
                                                         this.create_new_block(cx);
-                                                    })),
-                                            ),
+                                                    }))
+                                                    .child(
+                                                        Icon::new(IconName::Plus)
+                                                            .with_size(px(14.5))
+                                                            .text_color(pal.accent_fg),
+                                                    ),
+                                            )
+                                            .child(
+                                                div()
+                                                    .w(px(1.0))
+                                                    .h(px(14.0))
+                                                    .flex_shrink_0()
+                                                    .bg(pal.accent_fg.opacity(0.28)),
+                                            )
+                                            .child(
+                                                div()
+                                                    .id("tb-new-block-caret")
+                                                    .h_full()
+                                                    .pl(px(6.5))
+                                                    .pr(px(8.5))
+                                                    .rounded_r(px(999.0))
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .cursor_pointer()
+                                                    .when(self.new_block_menu_open, |el| {
+                                                        el.bg(pal.accent_hover)
+                                                    })
+                                                    .hover(move |h| h.bg(cta_hover_bg))
+                                                    .active(move |a| {
+                                                        a.bg(cta_active_bg)
+                                                            .shadow(cta_shadow_active.clone())
+                                                    })
+                                                    .on_mouse_down(MouseButton::Left, |_, window, _| {
+                                                        window.prevent_default();
+                                                    })
+                                                    .when(!self.new_block_menu_open, |el| {
+                                                        let tip = SharedString::from(s.topbar_new_block_menu);
+                                                        el.tooltip(move |window, cx| {
+                                                            gpui_kit::component::tooltip::Tooltip::new(
+                                                                tip.clone(),
+                                                            )
+                                                            .build(window, cx)
+                                                        })
+                                                    })
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        let next_open = !this.new_block_menu_open;
+                                                        this.clear_overflow_menu_state();
+                                                        this.sidebar_menu_buffer_id = None;
+                                                        this.new_block_menu_open = next_open;
+                                                        cx.notify();
+                                                    }))
+                                                    .child(
+                                                        Icon::new(IconName::ChevronDown)
+                                                            .with_size(px(12.5))
+                                                            .text_color(pal.accent_fg),
+                                                    ),
+                                            )
+                                        },
                                         "tb-new-block",
                                     ))
                                     .child(
-                                        Button::new("tb-quick-capture")
+                                        UiButton::new("tb-quick-capture")
                                             .ghost()
-                                            .xsmall()
+                                            .medium()
                                             .icon(IconName::SquarePen)
                                             .tooltip(s.topbar_quick_capture)
+                                            .in_titlebar()
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 if let Some(ref tx) = this.shell_cmd_tx {
                                                     let _ = tx.send(ShellCommand::ToggleQuickCapture);
@@ -10301,56 +10701,54 @@ impl Render for DaemonWorkbenchView {
                                             })),
                                     )
                                     .child(
-                                        Button::new("tb-reader-toggle")
-                                            .with_variant(if self.reader_mode_open {
-                                                ButtonVariant::Secondary
-                                            } else {
-                                                ButtonVariant::Ghost
-                                            })
-                                            .xsmall()
-                                            .icon(IconName::BookOpen)
-                                            .tooltip(if self.reader_mode_open {
-                                                s.topbar_reader_exit
-                                            } else {
-                                                s.topbar_reader
-                                            })
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                this.toggle_reader_mode(window, cx);
-                                            })),
-                                    )
-                                    .child(
-                                        Button::new("tb-find-toggle")
+                                        UiButton::new("tb-find-toggle")
                                             .ghost()
-                                            .xsmall()
+                                            .medium()
+                                            .selected(self.find_bar.open)
                                             .icon(IconName::Search)
                                             .tooltip(s.topbar_find)
+                                            .in_titlebar()
                                             .on_click(cx.listener(|this, _, window, cx| {
                                                 this.toggle_find_bar_action(window, cx);
                                             })),
                                     )
-                                    .child(
-                                        Button::new("tb-clip-toggle")
+                                    .child({
+                                        let mut btn = UiButton::new("tb-clip-toggle")
                                             .ghost()
-                                            .xsmall()
+                                            .medium()
+                                            .selected(self.active_drawer == ActiveDrawer::Clipboard)
                                             .icon(IconName::Clipboard)
                                             .tooltip(s.topbar_clipboard)
-                                            .when(self.clipboard_drawer.total_count > 0, |b| {
-                                                b.label(format!(
-                                                    "{}",
-                                                    self.clipboard_drawer.total_count
-                                                ))
-                                            })
+                                            .in_titlebar()
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.open_drawer(ActiveDrawer::Clipboard, cx);
-                                            })),
-                                    )
+                                            }));
+                                        if self.clipboard_drawer.total_count > 0 {
+                                            btn = btn.child_el(
+                                                div()
+                                                    .text_size(px(11.5))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .font_features(tnum_features())
+                                                    .child(format!(
+                                                        "{}",
+                                                        self.clipboard_drawer.total_count
+                                                    )),
+                                            );
+                                        }
+                                        btn
+                                    })
                                     .child(
-                                        Button::new("tb-appearance")
+                                        UiButton::new("tb-appearance")
                                             .debug_selector(|| "toggle-appearance-popover".to_string())
                                             .ghost()
-                                            .xsmall()
+                                            .medium()
+                                            .selected(self.active_modal == ActiveModal::AppearancePopover)
                                             .icon(IconName::SlidersHorizontal)
-                                            .tooltip(s.prefs_title)
+                                            .tooltip_opt(
+                                                (self.active_modal != ActiveModal::AppearancePopover)
+                                                    .then(|| SharedString::from(s.prefs_title)),
+                                            )
+                                            .in_titlebar()
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.clear_overflow_menu_state();
                                                 this.sidebar_menu_buffer_id = None;
@@ -10391,14 +10789,14 @@ impl Render for DaemonWorkbenchView {
                 AlertBannerSeverity::Warn => (pal.amber_soft, pal.amber.opacity(0.45), pal.amber),
                 AlertBannerSeverity::Error => (pal.red_soft, pal.red.opacity(0.45), pal.red),
             };
-            let dismiss_btn = Button::new("alert-banner-dismiss")
-                .xsmall()
-                .ghost()
-                .icon(IconName::X)
-                .on_click(cx.listener(|this, _, _, cx| {
+            let dismiss_btn = ui_close_button(
+                "alert-banner-dismiss",
+                s.common_close,
+                cx.listener(|this, _, _, cx| {
                     this.alert_banner = None;
                     cx.notify();
-                }));
+                }),
+            );
             center_col = center_col.child(
                 div()
                     .id(SharedString::from(format!("alert-banner-{}", alert.code)))
@@ -10453,9 +10851,9 @@ impl Render for DaemonWorkbenchView {
                             .child(s.alert_shred_pending_confirm),
                     )
                     .child(
-                        Button::new("cta-review-trash")
-                            .xsmall()
+                        UiButton::new("cta-review-trash")
                             .primary()
+                            .compact()
                             .label(s.alert_review_trash)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.open_drawer(ActiveDrawer::Trash, cx);
@@ -10482,20 +10880,21 @@ impl Render for DaemonWorkbenchView {
                     .child(
                         div()
                             .flex()
-                            .gap_2()
+                            .items_center()
+                            .gap_1p5()
                             .child(
-                                Button::new("sec-nudge-lock")
-                                    .xsmall()
+                                UiButton::new("sec-nudge-lock")
                                     .primary()
+                                    .compact()
                                     .label(s.alert_lock_block)
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.lock_block_by_id(&bid_lock, window, cx);
                                     })),
                             )
                             .child(
-                                Button::new("sec-nudge-dismiss")
-                                    .xsmall()
+                                UiButton::new("sec-nudge-dismiss")
                                     .ghost()
+                                    .compact()
                                     .label(s.alert_dismiss)
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.dismissed_secret_blocks.insert(bid_dis.clone());
@@ -10609,9 +11008,9 @@ impl Render for DaemonWorkbenchView {
                         .text_color(pal.amber)
                         .child(format!("{} · {guidance}", self.data_dir.display()))
                         .child(
-                            Button::new("offline-retry")
-                                .xsmall()
+                            UiButton::new("offline-retry")
                                 .primary()
+                                .compact()
                                 .label(t(self.prefs.locale).topbar_reconnect)
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.retry_connect(cx);
@@ -10620,10 +11019,16 @@ impl Render for DaemonWorkbenchView {
                 );
             }
 
-            if self.reader_mode_open {
+            let active_reader_entry = self.reader_block_id.as_deref().and_then(|bid| {
+                ordered
+                    .iter()
+                    .copied()
+                    .find(|e| e.confirmed.id == bid && !e.is_locked())
+            });
+            if let Some(reader_entry) = active_reader_entry {
                 center_col = center_col.child(self.render_focus_reader_surface(
                     &active_buf_name,
-                    &ordered,
+                    reader_entry,
                     &pal,
                     cx,
                 ));
@@ -10644,8 +11049,10 @@ impl Render for DaemonWorkbenchView {
                                 .child(s.block_empty_stream),
                         )
                         .child(
-                            Button::new("empty-new-block")
+                            UiButton::new("empty-new-block")
                                 .primary()
+                                .large()
+                                .pill()
                                 .icon(IconName::Plus)
                                 .label(s.topbar_new_block)
                                 .on_click(cx.listener(|this, _, _, cx| {
@@ -10940,7 +11347,7 @@ impl Render for DaemonWorkbenchView {
                             .items_center()
                             .justify_center()
                             .p_6()
-                            .bg(cx.theme().overlay)
+                            .bg(pal.scrim)
                             .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                                 e_close.update(cx, |this, cx| {
                                     this.clipboard_drawer.lightbox_clip_id = None;
@@ -10950,19 +11357,11 @@ impl Render for DaemonWorkbenchView {
                                 });
                             })
                             .child(
-                                div()
+                                ui_modal_surface(920.0, &pal)
                                     .flex()
                                     .flex_col()
                                     .gap_2p5()
                                     .p_3()
-                                    .rounded(px(10.0))
-                                    .bg(pal.bg_card)
-                                    .border_1()
-                                    .border_color(pal.border)
-                                    .shadow_lg()
-                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                        cx.stop_propagation();
-                                    })
                                     .child(
                                         div()
                                             .w_full()
@@ -10983,9 +11382,10 @@ impl Render for DaemonWorkbenchView {
                                                     .items_center()
                                                     .gap_1p5()
                                                     .child(
-                                                        Button::new("clip-lb-copy")
-                                                            .xsmall()
-                                                            .ghost()
+                                                        UiButton::new("clip-lb-copy")
+                                                            .secondary()
+                                                            .compact()
+                                                            .icon(IconName::Copy)
                                                             .label(s.clip_lightbox_copy)
                                                             .on_click(move |_, _, cx| {
                                                                 let cid = copy_clip_id.clone();
@@ -10998,28 +11398,21 @@ impl Render for DaemonWorkbenchView {
                                                                 });
                                                             }),
                                                     )
-                                                    .child(
-                                                        Button::new("clip-lb-close")
-                                                            .xsmall()
-                                                            .ghost()
-                                                            .icon(IconName::Close)
-                                                            .on_click(move |_, _, cx| {
-                                                                e_close_btn.update(
-                                                                    cx,
-                                                                    |this, cx| {
-                                                                        this.clipboard_drawer
-                                                                            .lightbox_clip_id =
-                                                                            None;
-                                                                        this.clipboard_drawer
-                                                                            .lightbox_loading =
-                                                                            false;
-                                                                        this.clipboard_drawer
-                                                                            .lightbox_error = None;
-                                                                        cx.notify();
-                                                                    },
-                                                                );
-                                                            }),
-                                                    ),
+                                                    .child(ui_close_button(
+                                                        "clip-lb-close",
+                                                        s.common_close,
+                                                        move |_, _, cx| {
+                                                            e_close_btn.update(cx, |this, cx| {
+                                                                this.clipboard_drawer
+                                                                    .lightbox_clip_id = None;
+                                                                this.clipboard_drawer
+                                                                    .lightbox_loading = false;
+                                                                this.clipboard_drawer
+                                                                    .lightbox_error = None;
+                                                                cx.notify();
+                                                            });
+                                                        },
+                                                    )),
                                             ),
                                     )
                                     .when_some(display_img, |el, (render_img, w, h)| {
@@ -11278,6 +11671,7 @@ impl Render for DaemonWorkbenchView {
             }
             ActiveModal::AppearancePopover => {
                 let e1 = cx.entity().clone();
+                let e_pal = cx.entity().clone();
                 let e2 = cx.entity().clone();
                 let e3 = cx.entity().clone();
                 let e4 = cx.entity().clone();
@@ -11302,6 +11696,9 @@ impl Render for DaemonWorkbenchView {
                         })),
                         on_set_theme: Some(Rc::new(move |pref, win, cx| {
                             e1.update(cx, |this, cx| this.apply_theme_pref(pref, win, cx));
+                        })),
+                        on_set_palette: Some(Rc::new(move |palette, win, cx| {
+                            e_pal.update(cx, |this, cx| this.apply_palette_pref(palette, win, cx));
                         })),
                         on_set_locale: Some(Rc::new(move |loc, win, cx| {
                             e2.update(cx, |this, cx| this.apply_locale_pref(loc, win, cx));
@@ -11762,7 +12159,7 @@ impl Render for DaemonWorkbenchView {
                     this.submit_quick_capture(true, window, cx);
                     return;
                 }
-                if this.active_modal != ActiveModal::None || this.reader_mode_open {
+                if this.active_modal != ActiveModal::None || this.is_reader_open() {
                     return;
                 }
                 this.create_new_block(cx);
@@ -11803,19 +12200,19 @@ impl Render for DaemonWorkbenchView {
                 }
             }))
             .on_action(cx.listener(|this, _: &CycleViewMode, window, cx| {
-                if this.active_modal != ActiveModal::None || this.reader_mode_open {
+                if this.active_modal != ActiveModal::None || this.is_reader_open() {
                     return;
                 }
                 this.set_or_cycle_focused_block_view_mode(None, false, window, cx);
             }))
             .on_action(cx.listener(|this, _: &ToggleBlockSplitMode, window, cx| {
-                if this.active_modal != ActiveModal::None || this.reader_mode_open {
+                if this.active_modal != ActiveModal::None || this.is_reader_open() {
                     return;
                 }
                 this.set_or_cycle_focused_block_view_mode(None, true, window, cx);
             }))
             .on_action(cx.listener(|this, _: &SetBlockModeSource, window, cx| {
-                if this.active_modal != ActiveModal::None || this.reader_mode_open {
+                if this.active_modal != ActiveModal::None || this.is_reader_open() {
                     return;
                 }
                 this.set_or_cycle_focused_block_view_mode(
@@ -11826,7 +12223,7 @@ impl Render for DaemonWorkbenchView {
                 );
             }))
             .on_action(cx.listener(|this, _: &SetBlockModeSplit, window, cx| {
-                if this.active_modal != ActiveModal::None || this.reader_mode_open {
+                if this.active_modal != ActiveModal::None || this.is_reader_open() {
                     return;
                 }
                 this.set_or_cycle_focused_block_view_mode(
@@ -11837,7 +12234,7 @@ impl Render for DaemonWorkbenchView {
                 );
             }))
             .on_action(cx.listener(|this, _: &SetBlockModePreview, window, cx| {
-                if this.active_modal != ActiveModal::None || this.reader_mode_open {
+                if this.active_modal != ActiveModal::None || this.is_reader_open() {
                     return;
                 }
                 this.set_or_cycle_focused_block_view_mode(
@@ -11941,6 +12338,12 @@ impl Render for DaemonWorkbenchView {
             .on_action(cx.listener(|this, _: &SwitchThemeDark, window, cx| {
                 this.apply_theme_pref(ThemePreference::Dark, window, cx);
             }))
+            .on_action(cx.listener(|this, _: &SwitchPaletteWarm, window, cx| {
+                this.apply_palette_pref(ThemePalette::EditorialWarm, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SwitchPaletteQuartz, window, cx| {
+                this.apply_palette_pref(ThemePalette::QuartzCool, window, cx);
+            }))
             .on_action(cx.listener(|this, _: &ToggleLocale, window, cx| {
                 let next = match this.prefs.locale {
                     Locale::ZhCn => Locale::En,
@@ -11995,6 +12398,169 @@ impl Render for DaemonWorkbenchView {
         }
         if let Some(modal) = active_modal_layer {
             root_shell = root_shell.child(modal);
+        }
+        if self.new_block_menu_open && self.active_modal == ActiveModal::None {
+            let opt_row = |id: &'static str,
+                           icon: IconName,
+                           icon_bg: gpui_kit::Hsla,
+                           icon_fg: gpui_kit::Hsla,
+                           title: &'static str,
+                           desc: &'static str| {
+                div()
+                    .id(id)
+                    .w_full()
+                    .flex()
+                    .items_start()
+                    .gap_2p5()
+                    .px_2p5()
+                    .py_2()
+                    .rounded(px(8.0))
+                    .cursor_pointer()
+                    .hover(|h| h.bg(pal.bg_hover))
+                    .active(|a| a.bg(pal.bg_active))
+                    .child(
+                        div()
+                            .w(px(26.0))
+                            .h(px(26.0))
+                            .flex_shrink_0()
+                            .rounded(px(7.0))
+                            .bg(icon_bg)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(Icon::new(icon).with_size(px(14.0)).text_color(icon_fg)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(1.0))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(pal.text)
+                                    .child(title),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(pal.text_muted)
+                                    .child(desc),
+                            ),
+                    )
+            };
+            let popover_card = ui_popover_surface("tb-new-block-popover", R_POPOVER, &pal)
+                .w(px(256.0))
+                .p(px(6.0))
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .child(
+                    opt_row(
+                        "new-blk-opt-markdown",
+                        IconName::FileText,
+                        pal.accent.opacity(0.11),
+                        pal.accent,
+                        s.new_block_kind_markdown,
+                        s.new_block_kind_markdown_desc,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.create_new_block_with_lang("markdown", cx);
+                    })),
+                )
+                .child(
+                    opt_row(
+                        "new-blk-opt-code",
+                        IconName::Code,
+                        pal.accent.opacity(0.11),
+                        pal.accent,
+                        s.new_block_kind_code,
+                        s.new_block_kind_code_desc,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.create_new_block_with_lang("rust", cx);
+                    })),
+                )
+                .child(
+                    opt_row(
+                        "new-blk-opt-vault",
+                        IconName::Lock,
+                        pal.amber_soft,
+                        pal.amber,
+                        s.new_block_kind_vault,
+                        s.new_block_kind_vault_desc,
+                    )
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        let after_id = this.focused_block_id.clone();
+                        this.new_block_menu_open = false;
+                        if this.vault.is_locked() {
+                            this.pending_new_tier2_after_unlock = Some(after_id);
+                            this.open_vault_panel(window, cx);
+                        } else {
+                            match this.create_tier2_block_after("", "markdown", None, after_id, cx) {
+                                Ok(_) => {
+                                    this.push_toast(
+                                        t(this.prefs.locale).new_block_kind_vault,
+                                        window,
+                                        cx,
+                                    );
+                                }
+                                Err(err) => {
+                                    this.push_toast(err.message().to_string(), window, cx);
+                                }
+                            }
+                        }
+                        cx.notify();
+                    })),
+                );
+
+            let anchor_bounds = (*self.new_block_anchor_bounds.borrow())
+                .filter(|b| b.size.width > px(0.0) && b.size.height > px(0.0));
+            if let Some(bounds) = anchor_bounds {
+                root_shell = root_shell
+                    .child(
+                        div()
+                            .id("tb-new-block-popover-backdrop")
+                            .absolute()
+                            .inset_0()
+                            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
+                                this.new_block_menu_open = false;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        deferred(
+                            Positioner::side(bounds)
+                                .placement(Placement::Bottom)
+                                .align(Align::End)
+                                .offset(px(6.0))
+                                .margin(px(8.0))
+                                .occlude()
+                                .child(popover_card),
+                        )
+                        .with_priority(POPUP_PRIORITY),
+                    );
+            } else {
+                root_shell = root_shell.child(
+                    div()
+                        .id("tb-new-block-popover-backdrop")
+                        .absolute()
+                        .inset_0()
+                        .flex()
+                        .items_start()
+                        .justify_end()
+                        .pt(px(44.0))
+                        .pr(px(108.0))
+                        .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
+                            this.new_block_menu_open = false;
+                            cx.notify();
+                        }))
+                        .child(popover_card),
+                );
+            }
         }
 
         window_border().child(root_shell)
@@ -12106,59 +12672,7 @@ fn render_menu_item(
     disabled: bool,
     pal: &EditorialPalette,
 ) -> gpui_kit::Stateful<gpui_kit::Div> {
-    let fg = if disabled {
-        pal.text_muted.opacity(0.45)
-    } else if danger {
-        pal.red
-    } else {
-        pal.text
-    };
-    let icon_fg = if disabled {
-        pal.text_muted.opacity(0.45)
-    } else if danger {
-        pal.red
-    } else {
-        pal.text_muted
-    };
-    let hover_bg = if danger { pal.red_soft } else { pal.bg_hover };
-
-    div()
-        .id(id)
-        .w_full()
-        .flex()
-        .items_center()
-        .justify_start()
-        .gap_2()
-        .px_2()
-        .py(px(5.0))
-        .rounded(px(5.0))
-        .text_xs()
-        .text_color(fg)
-        .when(disabled, |el| el.cursor_default())
-        .when(!disabled, |el| {
-            el.cursor_pointer().hover(move |h| h.bg(hover_bg))
-        })
-        .child(
-            div()
-                .w(px(16.0))
-                .h(px(16.0))
-                .flex()
-                .items_center()
-                .justify_center()
-                .flex_shrink_0()
-                .text_color(icon_fg)
-                .child(icon),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .text_left()
-                .overflow_hidden()
-                .text_ellipsis()
-                .whitespace_nowrap()
-                .child(label),
-        )
+    ui_menu_item(id, icon, label, danger, disabled, pal)
 }
 
 fn strip_ordered_list_prefix(s: &str) -> Option<&str> {
@@ -12489,21 +13003,6 @@ fn estimate_daemon_block_height(
 
     let min_h = if show_header_bar { 82.0 } else { 48.0 };
     (28.0 + body_content_h + chrome_extra).clamp(min_h, 60_000.0)
-}
-
-fn render_keycap(label: impl Into<SharedString>, pal: &EditorialPalette) -> gpui_kit::Div {
-    div()
-        .px(px(5.0))
-        .py(px(1.0))
-        .rounded(px(4.0))
-        .bg(pal.bg_inset)
-        .border_1()
-        .border_color(pal.border)
-        .text_xs()
-        .text_color(pal.text_secondary)
-        .font_features(tnum_features())
-        .whitespace_nowrap()
-        .child(label.into())
 }
 
 fn highlight_json_tokens(
@@ -14020,7 +14519,7 @@ mod tests {
 
         cx.update(|cx| {
             gpui_kit::init(cx);
-            apply_editorial_theme(ThemePreference::Light, None, cx);
+            crate::theme::apply_editorial_theme(ThemePreference::Light, None, cx);
         });
 
         let boxes = std::rc::Rc::new(std::cell::RefCell::new(HashMap::new()));
@@ -16561,6 +17060,141 @@ mod tests {
             }
             other => panic!("unexpected shell command: {other:?}"),
         }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[gpui_kit::test]
+    fn new_block_menu_resets_across_modals_and_continues_tier2_after_unlock(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use std::cell::RefCell;
+        use crate::protocol::{BlockDto, BufferDto, LocalWsFrame, VaultHeaderDto};
+
+        let dir = std::env::temp_dir().join(format!(
+            "mynote-gpui-nb-menu-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create tmp dir");
+
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+        });
+
+        let view_slot: Rc<RefCell<Option<Entity<DaemonWorkbenchView>>>> =
+            Rc::new(RefCell::new(None));
+        let slot_init = view_slot.clone();
+        let data_dir = dir.clone();
+        let (_root, vcx) = cx.add_window_view(|window, cx| {
+            crate::theme::apply_editorial_theme(
+                crate::prefs::ThemePreference::Light,
+                Some(window),
+                cx,
+            );
+            let view = cx.new(|cx| DaemonWorkbenchView::new(data_dir, window, cx));
+            *slot_init.borrow_mut() = Some(view.clone());
+            gpui_kit::component::Root::new(view, window, cx)
+        });
+        let view = view_slot.borrow().clone().expect("view");
+
+        vcx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                // Cross-modal reset: drawer, vault panel, command palette, blur all clear new_block_menu_open
+                this.new_block_menu_open = true;
+                this.open_drawer(ActiveDrawer::Clipboard, cx);
+                assert!(!this.new_block_menu_open, "open_drawer must close new_block_menu");
+
+                this.new_block_menu_open = true;
+                this.open_vault_panel(window, cx);
+                assert!(!this.new_block_menu_open, "open_vault_panel must close new_block_menu");
+                this.close_vault_panel(window, cx);
+
+                this.new_block_menu_open = true;
+                this.open_command_palette(window, cx);
+                assert!(
+                    !this.new_block_menu_open,
+                    "open_command_palette must close new_block_menu"
+                );
+                this.active_modal = ActiveModal::None;
+
+                this.new_block_menu_open = true;
+                this.blur_focused_block(window, cx);
+                assert!(
+                    !this.new_block_menu_open,
+                    "blur_focused_block must close new_block_menu"
+                );
+
+                // Cancelling locked Vault dialog clears pending_new_tier2_after_unlock
+                this.pending_new_tier2_after_unlock = Some(Some("blk-1".to_string()));
+                this.open_vault_panel(window, cx);
+                this.close_vault_panel(window, cx);
+                assert!(
+                    this.pending_new_tier2_after_unlock.is_none(),
+                    "closing locked vault dialog must clear pending Tier 2 creation"
+                );
+
+                // Unlocking with a pending Tier 2 intent clears it and queues creation with after_id
+                let sync = this.sync_engine_mut();
+                let (cg, _) = sync.on_daemon_reconnected();
+                let _ = sync.on_ws_frame(
+                    cg,
+                    LocalWsFrame::BuffersChanged {
+                        upserted: vec![BufferDto {
+                            id: "buf-1".to_string(),
+                            name: "notes".to_string(),
+                            position: "a0".to_string(),
+                            block_count: Some(1),
+                            updated_at_ms: 1,
+                        }],
+                        deleted_ids: vec![],
+                    },
+                );
+                let (cg, req_seq) = sync.begin_buffer_load("buf-1".to_string());
+                let _ = sync.apply_buffer_blocks(
+                    cg,
+                    "buf-1",
+                    req_seq,
+                    vec![BlockDto {
+                        id: "blk-1".to_string(),
+                        buffer_id: "buf-1".to_string(),
+                        buffer_name: Some("notes".to_string()),
+                        position: "a0".to_string(),
+                        lang: "markdown".to_string(),
+                        is_locked: false,
+                        has_unlocked_concurrent_version: false,
+                        public_hint: None,
+                        head_op_ids: vec!["op-1".to_string()],
+                        display_op_id: Some("op-1".to_string()),
+                        has_conflict: false,
+                        content: Some("hello".to_string()),
+                        versions: vec![],
+                        updated_at_ms: 1,
+                    }],
+                );
+                let recovery_pk = [7u8; 32];
+                let req = this
+                    .vault
+                    .build_init_vault_header("test-passphrase-123", &recovery_pk)
+                    .expect("build header");
+                this.vault.update_vault_header(VaultHeaderDto {
+                    header_gen: req.header_gen,
+                    blob_b64: req.blob_b64,
+                    updated_at_ms: 1,
+                });
+                this.pending_new_tier2_after_unlock = Some(Some("blk-1".to_string()));
+                this.unlock_vault_with_passphrase("test-passphrase-123", window, cx)
+                    .expect("unlock vault");
+                assert!(
+                    this.pending_new_tier2_after_unlock.is_none(),
+                    "pending Tier 2 creation must be consumed on unlock"
+                );
+                assert!(
+                    this.pending_focus_block_id.is_some(),
+                    "new Tier 2 block should be queued for focus after unlock"
+                );
+            });
+        });
 
         let _ = std::fs::remove_dir_all(&dir);
     }

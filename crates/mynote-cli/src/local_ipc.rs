@@ -1,4 +1,4 @@
-//! Cross-platform `LocalIpc` single-writer NDJSON protocol (`docs/interface-contracts.md`,
+//! Cross-platform `LocalIpc` single-writer NDJSON protocol (`.ael/system.k`,
 //! `docs/threat-model.md`, `SEC-WIN-PIPE`, D9).
 //!
 //! - Unix (`macOS` / `Omarchy Linux`): `0600` Unix Domain Socket (`daemon.sock`) inside `0700`

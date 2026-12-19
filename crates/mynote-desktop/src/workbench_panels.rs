@@ -13,20 +13,20 @@ use std::sync::{Arc, Mutex};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
-use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
+use gpui_kit::assets::IconName;
+use gpui_kit::component::button::ButtonVariant;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::dialog::AlertDialog;
 use gpui_kit::component::empty::{Empty, EmptyDescription, EmptyHeader, EmptyTitle};
 use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, ClipboardItem, Entity, FontFeatures, FontWeight, Hsla, InteractiveElement,
-    IntoElement, ParentElement, RenderImage, RenderOnce, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, img, px,
+    AnyElement, App, ClipboardItem, Entity, FontWeight, InteractiveElement, IntoElement,
+    ParentElement, RenderImage, RenderOnce, SharedString, StatefulInteractiveElement, Styled,
+    Window, div, img, px, transparent_black,
 };
 use image::{Frame, RgbaImage};
 use mynote_core::plugin::{PluginResult, PluginSlot};
@@ -42,6 +42,11 @@ use crate::protocol::{
     PluginDiagnosticDto, PluginDiscoveryReportDto, PluginSummaryDto, ReactorPluginStatsDto,
     SpaceQuotaDto, TrashActionPrepareResponse, TrashItemDto,
 };
+use crate::theme::{EditorialPalette, tnum_features};
+use crate::ui::{
+    ActionTone, R_INSET, UiButton, shadow_card_focus, shadow_card_rest, ui_close_button, ui_keycap,
+    ui_segmented_item, ui_segmented_track, ui_status_dot,
+};
 use crate::vault_biometric::{BiometricAvailability, BiometricPassKeyRecord};
 use crate::word_diff::{InlineWordDiff, compute_inline_word_diff};
 
@@ -52,62 +57,6 @@ pub enum ActiveDrawer {
     History,
     Trash,
     DevicesAndSpace,
-}
-
-#[derive(Clone)]
-struct PanelPalette {
-    bg_elev: Hsla,
-    bg_card: Hsla,
-    bg_inset: Hsla,
-    bg_hover: Hsla,
-    bg_active: Hsla,
-    border: Hsla,
-    border_subtle: Hsla,
-    border_focus: Hsla,
-    text: Hsla,
-    text_secondary: Hsla,
-    text_muted: Hsla,
-    accent: Hsla,
-    accent_solid: Hsla,
-    accent_fg: Hsla,
-    green: Hsla,
-    green_soft: Hsla,
-    amber: Hsla,
-    amber_soft: Hsla,
-    red: Hsla,
-    red_soft: Hsla,
-    image_outline: Hsla,
-    mono_font: SharedString,
-}
-
-impl PanelPalette {
-    fn from_cx(cx: &App) -> Self {
-        let ep = crate::theme::EditorialPalette::from_cx(cx);
-        Self {
-            bg_elev: ep.bg_elev,
-            bg_card: ep.bg_card,
-            bg_inset: ep.bg_inset,
-            bg_hover: ep.bg_hover,
-            bg_active: ep.bg_active,
-            border: ep.border,
-            border_subtle: ep.border_subtle,
-            border_focus: ep.border_focus,
-            text: ep.text,
-            text_secondary: ep.text_secondary,
-            text_muted: ep.text_muted,
-            accent: ep.accent,
-            accent_solid: ep.accent_solid,
-            accent_fg: ep.accent_fg,
-            green: ep.green,
-            green_soft: ep.green_soft,
-            amber: ep.amber,
-            amber_soft: ep.amber_soft,
-            red: ep.red,
-            red_soft: ep.red_soft,
-            image_outline: ep.text.opacity(0.10),
-            mono_font: cx.theme().mono_font_family.clone(),
-        }
-    }
 }
 
 fn format_relative_time_ms(ts_ms: i64, is_zh: bool) -> String {
@@ -191,10 +140,6 @@ fn localize_clip_source(source_mode: &str, is_zh: bool) -> &'static str {
         "ephemeral" | "handoff" => if is_zh { "瞬时直推" } else { "Ephemeral" },
         _ => if is_zh { "同步" } else { "Synced" },
     }
-}
-
-fn tnum_features() -> FontFeatures {
-    FontFeatures(Arc::new(vec![("tnum".to_string(), 1)]))
 }
 
 fn is_svg_bytes_prefix(raw_bytes: &[u8]) -> bool {
@@ -608,6 +553,7 @@ pub struct PendingDeviceConfirmation {
 pub struct SpaceDevicePanelState {
     pub locale: crate::prefs::Locale,
     pub loading: bool,
+    pub(crate) load_error: Option<String>,
     pub show_revoked: bool,
     pub devices_json: Option<serde_json::Value>,
     pub unclaimed_fresh: bool,
@@ -3156,7 +3102,7 @@ struct ClipboardPanelElement {
 
 impl RenderOnce for ClipboardPanelElement {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let pal = PanelPalette::from_cx(cx);
+        let pal = EditorialPalette::from_cx(cx);
         let id_seed = self.id_seed;
         let state = self.state;
         let actions = self.actions;
@@ -3168,9 +3114,9 @@ impl RenderOnce for ClipboardPanelElement {
             let undo_cb = actions.on_undo.clone();
             header_actions = header_actions
                 .child(
-                    Button::new(("clip-undo", id_seed))
+                    UiButton::new(("clip-undo", id_seed))
                         .secondary()
-                        .xsmall()
+                        .compact()
                         .label(if is_zh { "撤销复制" } else { "Undo" })
                         .on_click(move |_, window, cx| {
                             if let Some(ref cb) = undo_cb {
@@ -3178,19 +3124,19 @@ impl RenderOnce for ClipboardPanelElement {
                             }
                         }),
                 )
-                .child(Kbd::label("⌘Z"));
+                .child(ui_keycap("⌘Z", &pal));
         }
         {
             let toggle_cleanup_cb = actions.on_toggle_cleanup.clone();
             header_actions = header_actions.child(
-                Button::new(("clip-cleanup-toggle", id_seed))
-                    .xsmall()
+                UiButton::new(("clip-cleanup-toggle", id_seed))
+                    .tone(if state.cleanup_open {
+                        ActionTone::SoftAccent
+                    } else {
+                        ActionTone::Ghost
+                    })
+                    .compact()
                     .label(s.clip_cleanup)
-                    .when_else(
-                        state.cleanup_open,
-                        |b| b.primary(),
-                        |b| b.ghost(),
-                    )
                     .on_click(move |_, window, cx| {
                         if let Some(ref cb) = toggle_cleanup_cb {
                             cb(window, cx);
@@ -3200,21 +3146,20 @@ impl RenderOnce for ClipboardPanelElement {
         }
         if let Some(refresh_cb) = actions.on_refresh.clone() {
             header_actions = header_actions.child(
-                Button::new(("clip-refresh", id_seed))
+                UiButton::new(("clip-refresh", id_seed))
                     .ghost()
-                    .xsmall()
-                    .label(s.common_refresh)
+                    .compact()
+                    .icon(IconName::RefreshCw)
+                    .tooltip(s.common_refresh)
                     .on_click(move |_, window, cx| refresh_cb(window, cx)),
             );
         }
         if let Some(close_cb) = actions.on_close.clone() {
-            header_actions = header_actions.child(
-                Button::new(("clip-close", id_seed))
-                    .ghost()
-                    .xsmall()
-                    .label(s.common_close)
-                    .on_click(move |_, window, cx| close_cb(window, cx)),
-            );
+            header_actions = header_actions.child(ui_close_button(
+                ("clip-close", id_seed),
+                s.common_close,
+                move |_, window, cx| close_cb(window, cx),
+            ));
         }
 
         let header = div()
@@ -3239,7 +3184,7 @@ impl RenderOnce for ClipboardPanelElement {
                         div()
                             .px_1p5()
                             .py_0p5()
-                            .rounded(px(4.0))
+                            .rounded(px(5.0))
                             .bg(pal.bg_inset)
                             .text_xs()
                             .text_color(pal.text_muted)
@@ -3263,7 +3208,7 @@ impl RenderOnce for ClipboardPanelElement {
             .justify_between()
             .gap_2()
             .p_2()
-            .rounded(px(6.0))
+            .rounded(px(8.0))
             .bg(pal.bg_inset)
             .border_1()
             .border_color(pal.border_subtle)
@@ -3311,31 +3256,35 @@ impl RenderOnce for ClipboardPanelElement {
                 |d| d,
             );
 
-        // Search & filter bar
-        let mut filter_row = div().w_full().flex().items_center().gap_1p5();
+        // Search & filter bar (unified segmented lens control)
+        let mut filter_track = ui_segmented_track(true, &pal);
         let filters: [(&str, Option<&str>); 3] = [
             (s.clip_filter_all, None),
             (s.clip_filter_text, Some("text")),
             (s.clip_filter_image, Some("image")),
         ];
-        for (label, kind_opt) in filters
-        {
+        for (label, kind_opt) in filters {
             let active = state.filter_kind.as_deref() == kind_opt;
             let cb = actions.on_filter_kind.clone();
             let next_kind = kind_opt.map(ToString::to_string);
-            let btn = Button::new(SharedString::from(format!("clip-filter-{id_seed}-{label}")))
-                .xsmall()
-                .label(label)
-                .when_else(active, |b| b.primary(), |b| b.ghost())
+            filter_track = filter_track.child(
+                ui_segmented_item(
+                    SharedString::from(format!("clip-filter-{id_seed}-{label}")),
+                    label,
+                    active,
+                    true,
+                    &pal,
+                )
                 .on_click(move |_, window, cx| {
                     if let Some(ref f) = cb {
                         f(next_kind.clone(), window, cx);
                     }
-                });
-            filter_row = filter_row.child(btn);
+                }),
+            );
         }
+        let filter_row = div().w_full().flex().items_center().child(filter_track);
 
-        let mut search_bar = div().w_full().flex().flex_col().gap_1p5();
+        let mut search_bar = div().w_full().flex().flex_col().gap_2();
         if let Some(ref search_input) = actions.search_input {
             search_bar = search_bar.child(
                 Input::new(search_input)
@@ -3348,7 +3297,7 @@ impl RenderOnce for ClipboardPanelElement {
                 div()
                     .px_2()
                     .py_1()
-                    .rounded(px(4.0))
+                    .rounded(px(6.0))
                     .bg(pal.bg_inset)
                     .text_xs()
                     .text_color(pal.text_muted)
@@ -3430,10 +3379,11 @@ impl RenderOnce for ClipboardPanelElement {
                                 .items_center()
                                 .justify_center()
                                 .cursor_pointer()
-                                .rounded(px(5.0))
+                                .rounded(px(7.0))
                                 .bg(pal.bg_inset)
                                 .border_1()
                                 .border_color(pal.image_outline)
+                                .hover(|h| h.border_color(pal.border_focus))
                                 .overflow_hidden()
                                 .on_click(move |_, window, cx| {
                                     if let Some(ref cb) = open_lb {
@@ -3458,12 +3408,13 @@ impl RenderOnce for ClipboardPanelElement {
                     .w_full()
                     .flex()
                     .flex_col()
-                    .gap_1p5()
-                    .p_2()
-                    .rounded(px(6.0))
+                    .gap_2()
+                    .p_2p5()
+                    .rounded(px(R_INSET))
                     .bg(pal.bg_card)
                     .border_1()
                     .border_color(pal.border)
+                    .shadow(shadow_card_rest(&pal))
                     .child(
                         div()
                             .w_full()
@@ -3482,7 +3433,7 @@ impl RenderOnce for ClipboardPanelElement {
                                         div()
                                             .px_1p5()
                                             .py_0p5()
-                                            .rounded(px(3.0))
+                                            .rounded(px(4.0))
                                             .bg(pal.bg_inset)
                                             .text_color(pal.text_secondary)
                                             .child(if item.kind == "image" {
@@ -3500,7 +3451,7 @@ impl RenderOnce for ClipboardPanelElement {
                                                 div()
                                                     .px_1p5()
                                                     .py_0p5()
-                                                    .rounded(px(3.0))
+                                                    .rounded(px(4.0))
                                                     .bg(pal.bg_inset)
                                                     .text_color(pal.text_muted)
                                                     .child(localize_clip_source(
@@ -3541,13 +3492,13 @@ impl RenderOnce for ClipboardPanelElement {
                             .flex()
                             .items_center()
                             .justify_end()
-                            .gap_1()
+                            .gap_1p5()
                             .child(
-                                Button::new(SharedString::from(format!(
+                                UiButton::new(SharedString::from(format!(
                                     "clip-copy-{id_seed}-{idx}"
                                 )))
-                                .ghost()
-                                .xsmall()
+                                .secondary()
+                                .compact()
                                 .label(s.clip_lightbox_copy)
                                 .on_click(move |_, window, cx| {
                                     if let Some(ref cb) = apply_cb {
@@ -3560,11 +3511,11 @@ impl RenderOnce for ClipboardPanelElement {
                                 }),
                             )
                             .child(
-                                Button::new(SharedString::from(format!(
+                                UiButton::new(SharedString::from(format!(
                                     "clip-promote-{id_seed}-{idx}"
                                 )))
-                                .secondary()
-                                .xsmall()
+                                .ghost()
+                                .compact()
                                 .label(s.clip_promote)
                                 .on_click(move |_, window, cx| {
                                     if let Some(ref cb) = promote_cb {
@@ -3573,11 +3524,11 @@ impl RenderOnce for ClipboardPanelElement {
                                 }),
                             )
                             .child(
-                                Button::new(SharedString::from(format!(
+                                UiButton::new(SharedString::from(format!(
                                     "clip-del-{id_seed}-{idx}"
                                 )))
-                                .ghost()
-                                .xsmall()
+                                .danger_ghost()
+                                .compact()
                                 .label(s.clip_delete)
                                 .on_click(move |_, window, cx| {
                                     if let Some(ref cb) = delete_cb {
@@ -3593,9 +3544,10 @@ impl RenderOnce for ClipboardPanelElement {
             if let Some(cursor) = state.next_cursor().map(ToString::to_string) {
                 let load_more = actions.on_load_more.clone();
                 list_body = list_body.child(
-                    Button::new(("clip-load-more", id_seed))
+                    UiButton::new(("clip-load-more", id_seed))
                         .secondary()
-                        .small()
+                        .medium()
+                        .w_full()
                         .label(s.clip_load_more)
                         .on_click(move |_, window, cx| {
                             if let Some(ref cb) = load_more {
@@ -3612,8 +3564,6 @@ impl RenderOnce for ClipboardPanelElement {
             .flex()
             .flex_col()
             .bg(pal.bg_elev)
-            .border_l_1()
-            .border_color(pal.border)
             .p_3()
             .gap_2p5()
             .child(header)
@@ -3626,63 +3576,11 @@ impl RenderOnce for ClipboardPanelElement {
     }
 }
 
-fn render_cleanup_pill(
-    id: SharedString,
-    label: &'static str,
-    active: bool,
-    busy: bool,
-    pal: &PanelPalette,
-    on_click: impl Fn(&mut Window, &mut App) + 'static,
-) -> AnyElement {
-    div()
-        .id(id)
-        .px_2()
-        .py_1()
-        .rounded(px(5.0))
-        .text_xs()
-        .border_1()
-        .when_else(
-            active,
-            |d| {
-                d.bg(pal.accent_solid)
-                    .border_color(pal.accent_solid)
-                    .text_color(pal.accent_fg)
-                    .font_weight(FontWeight::MEDIUM)
-            },
-            |d| {
-                d.bg(pal.bg_elev)
-                    .border_color(pal.border)
-                    .text_color(pal.text_secondary)
-            },
-        )
-        .when_else(
-            busy,
-            |d| d.opacity(0.5),
-            |d| {
-                d.cursor_pointer()
-                    .when_else(
-                        active,
-                        |d| d.hover(|h| h.opacity(0.9)),
-                        |d| {
-                            d.hover(|h| {
-                                h.bg(pal.bg_active)
-                                    .border_color(pal.border_focus)
-                                    .text_color(pal.text)
-                            })
-                        },
-                    )
-                    .on_click(move |_, window, cx| on_click(window, cx))
-            },
-        )
-        .child(label)
-        .into_any_element()
-}
-
 fn render_clip_cleanup_panel(
     id_seed: u64,
     state: &ClipboardDrawerState,
     actions: &ClipboardPanelActions,
-    pal: &PanelPalette,
+    pal: &EditorialPalette,
 ) -> AnyElement {
     let s = t(state.locale);
     let scopes = [
@@ -3694,18 +3592,22 @@ fn render_clip_cleanup_panel(
     for (idx, (scope, label)) in scopes.into_iter().enumerate() {
         let active = state.cleanup_scope == scope;
         let cb = actions.on_select_cleanup_scope.clone();
-        scope_row = scope_row.child(render_cleanup_pill(
-            SharedString::from(format!("clip-cleanup-scope-{id_seed}-{idx}")),
-            label,
-            active,
-            state.cleanup_busy,
-            pal,
-            move |window, cx| {
-                if let Some(ref f) = cb {
-                    f(scope, window, cx);
-                }
-            },
-        ));
+        scope_row = scope_row.child(
+            UiButton::new(SharedString::from(format!("clip-cleanup-scope-{id_seed}-{idx}")))
+                .tone(if active {
+                    ActionTone::SoftAccent
+                } else {
+                    ActionTone::Secondary
+                })
+                .compact()
+                .disabled(state.cleanup_busy)
+                .label(label)
+                .on_click(move |_, window, cx| {
+                    if let Some(ref f) = cb {
+                        f(scope, window, cx);
+                    }
+                }),
+        );
     }
 
     let rules = [
@@ -3726,18 +3628,22 @@ fn render_clip_cleanup_panel(
     for (idx, (rule, label)) in rules.into_iter().enumerate() {
         let active = state.cleanup_rule == rule;
         let cb = actions.on_select_cleanup_rule.clone();
-        rule_row = rule_row.child(render_cleanup_pill(
-            SharedString::from(format!("clip-cleanup-rule-{id_seed}-{idx}")),
-            label,
-            active,
-            state.cleanup_busy,
-            pal,
-            move |window, cx| {
-                if let Some(ref f) = cb {
-                    f(rule, window, cx);
-                }
-            },
-        ));
+        rule_row = rule_row.child(
+            UiButton::new(SharedString::from(format!("clip-cleanup-rule-{id_seed}-{idx}")))
+                .tone(if active {
+                    ActionTone::SoftAccent
+                } else {
+                    ActionTone::Secondary
+                })
+                .compact()
+                .disabled(state.cleanup_busy)
+                .label(label)
+                .on_click(move |_, window, cx| {
+                    if let Some(ref f) = cb {
+                        f(rule, window, cx);
+                    }
+                }),
+        );
     }
 
     let preview_cb = actions.on_cleanup_preview.clone();
@@ -3752,9 +3658,9 @@ fn render_clip_cleanup_panel(
         .border_t_1()
         .border_color(pal.border_subtle)
         .child(
-            Button::new(("clip-cleanup-preview", id_seed))
-                .outline()
-                .xsmall()
+            UiButton::new(("clip-cleanup-preview", id_seed))
+                .secondary()
+                .compact()
                 .disabled(state.cleanup_busy || state.cleanup_rule == ClipCleanupRule::All)
                 .label(s.clip_cleanup_preview)
                 .on_click(move |_, window, cx| {
@@ -3764,9 +3670,9 @@ fn render_clip_cleanup_panel(
                 }),
         )
         .child(
-            Button::new(("clip-cleanup-run", id_seed))
-                .danger()
-                .xsmall()
+            UiButton::new(("clip-cleanup-run", id_seed))
+                .danger_solid()
+                .compact()
                 .disabled(state.cleanup_busy)
                 .label(s.clip_cleanup_execute)
                 .on_click(move |_, window, cx| {
@@ -3782,10 +3688,11 @@ fn render_clip_cleanup_panel(
         .flex_col()
         .gap_2()
         .p_2p5()
-        .rounded(px(6.0))
+        .rounded(px(R_INSET))
         .bg(pal.bg_card)
         .border_1()
         .border_color(pal.border)
+        .shadow(shadow_card_rest(pal))
         .child(scope_row)
         .child(rule_row)
         .when_some(state.cleanup_preview_text.clone(), |d, txt| {
@@ -3804,7 +3711,7 @@ fn render_clip_cleanup_panel(
         .into_any_element()
 }
 
-fn render_clip_quota_bar(state: &ClipboardDrawerState, pal: &PanelPalette) -> AnyElement {
+fn render_clip_quota_bar(state: &ClipboardDrawerState, pal: &EditorialPalette) -> AnyElement {
     let s = t(state.locale);
     let mut bar = div()
         .w_full()
@@ -3922,7 +3829,8 @@ struct HistoryPanelElement {
 
 impl RenderOnce for HistoryPanelElement {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let pal = PanelPalette::from_cx(cx);
+        let pal = EditorialPalette::from_cx(cx);
+        let mono_font = cx.theme().mono_font_family.clone();
         let id_seed = self.id_seed;
         let state = self.state;
         let actions = self.actions;
@@ -3932,21 +3840,20 @@ impl RenderOnce for HistoryPanelElement {
         let mut header_actions = div().flex().items_center().gap_1p5();
         if let Some(refresh_cb) = actions.on_refresh.clone() {
             header_actions = header_actions.child(
-                Button::new(("hist-refresh", id_seed))
+                UiButton::new(("hist-refresh", id_seed))
                     .ghost()
-                    .xsmall()
-                    .label(s.common_refresh)
+                    .compact()
+                    .icon(IconName::RefreshCw)
+                    .tooltip(s.common_refresh)
                     .on_click(move |_, window, cx| refresh_cb(window, cx)),
             );
         }
         if let Some(close_cb) = actions.on_close.clone() {
-            header_actions = header_actions.child(
-                Button::new(("hist-close", id_seed))
-                    .ghost()
-                    .xsmall()
-                    .label(s.common_close)
-                    .on_click(move |_, window, cx| close_cb(window, cx)),
-            );
+            header_actions = header_actions.child(ui_close_button(
+                ("hist-close", id_seed),
+                s.common_close,
+                move |_, window, cx| close_cb(window, cx),
+            ));
         }
 
         let header = div()
@@ -3971,7 +3878,7 @@ impl RenderOnce for HistoryPanelElement {
                         div()
                             .px_1p5()
                             .py_0p5()
-                            .rounded(px(4.0))
+                            .rounded(px(5.0))
                             .bg(pal.bg_inset)
                             .text_xs()
                             .text_color(pal.text_muted)
@@ -3985,7 +3892,7 @@ impl RenderOnce for HistoryPanelElement {
                                 div()
                                     .px_1p5()
                                     .py_0p5()
-                                    .rounded(px(4.0))
+                                    .rounded(px(5.0))
                                     .bg(pal.amber_soft)
                                     .text_xs()
                                     .text_color(pal.amber)
@@ -4008,9 +3915,9 @@ impl RenderOnce for HistoryPanelElement {
                     return None;
                 }
                 actions.on_revert_to_op.clone().map(|revert_cb| {
-                    Button::new(("hist-revert", id_seed))
+                    UiButton::new(("hist-revert", id_seed))
                         .primary()
-                        .xsmall()
+                        .compact()
                         .label(s.history_revert_btn)
                         .on_click(move |_, window, cx| revert_cb(op_id.clone(), window, cx))
                 })
@@ -4066,8 +3973,8 @@ impl RenderOnce for HistoryPanelElement {
                         .flex()
                         .flex_col()
                         .gap_1()
-                        .p_2()
-                        .rounded(px(6.0))
+                        .p_2p5()
+                        .rounded(px(R_INSET))
                         .bg(if selected { pal.bg_active } else { pal.bg_card })
                         .border_1()
                         .border_color(if selected {
@@ -4075,7 +3982,22 @@ impl RenderOnce for HistoryPanelElement {
                         } else {
                             pal.border
                         })
-                        .when_else(!disabled, |d| d.cursor_pointer().hover(|s| s.bg(pal.bg_hover)), |d| d)
+                        .shadow(shadow_card_rest(&pal))
+                        .when_else(
+                            !disabled,
+                            |d| {
+                                d.cursor_pointer()
+                                    .hover(move |s| {
+                                        s.bg(if selected {
+                                            pal.bg_active
+                                        } else {
+                                            pal.bg_hover
+                                        })
+                                    })
+                                    .active(|a| a.bg(pal.bg_active))
+                            },
+                            |d| d.cursor_not_allowed().opacity(0.60),
+                        )
                         .on_click(move |_, window, cx| {
                             if !disabled {
                                 if let Some(ref cb) = select_cb {
@@ -4125,7 +4047,7 @@ impl RenderOnce for HistoryPanelElement {
                         )
                         .child(
                             div()
-                                .font_family(pal.mono_font.clone())
+                                .font_family(mono_font.clone())
                                 .text_xs()
                                 .text_color(pal.text_muted)
                                 .font_features(tnum_features())
@@ -4146,8 +4068,6 @@ impl RenderOnce for HistoryPanelElement {
             .flex()
             .flex_col()
             .bg(pal.bg_elev)
-            .border_l_1()
-            .border_color(pal.border)
             .p_3()
             .gap_2p5()
             .child(header)
@@ -4166,7 +4086,7 @@ struct TrashPanelElement {
 
 impl RenderOnce for TrashPanelElement {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let pal = PanelPalette::from_cx(cx);
+        let pal = EditorialPalette::from_cx(cx);
         let id_seed = self.id_seed;
         let state = self.state;
         let actions = self.actions;
@@ -4177,9 +4097,9 @@ impl RenderOnce for TrashPanelElement {
             if let Some(expedite_all_cb) = actions.on_prepare_shred.clone() {
                 let all_ids: Vec<String> = state.items.iter().map(|i| i.id.clone()).collect();
                 header_actions = header_actions.child(
-                    Button::new(("trash-expedite-all", id_seed))
+                    UiButton::new(("trash-expedite-all", id_seed))
                         .danger()
-                        .xsmall()
+                        .compact()
                         .label(s.trash_expedite_all)
                         .on_click(move |_, window, cx| {
                             expedite_all_cb(
@@ -4194,21 +4114,20 @@ impl RenderOnce for TrashPanelElement {
         }
         if let Some(refresh_cb) = actions.on_refresh.clone() {
             header_actions = header_actions.child(
-                Button::new(("trash-refresh", id_seed))
+                UiButton::new(("trash-refresh", id_seed))
                     .ghost()
-                    .xsmall()
-                    .label(s.common_refresh)
+                    .compact()
+                    .icon(IconName::RefreshCw)
+                    .tooltip(s.common_refresh)
                     .on_click(move |_, window, cx| refresh_cb(window, cx)),
             );
         }
         if let Some(close_cb) = actions.on_close.clone() {
-            header_actions = header_actions.child(
-                Button::new(("trash-close", id_seed))
-                    .ghost()
-                    .xsmall()
-                    .label(s.common_close)
-                    .on_click(move |_, window, cx| close_cb(window, cx)),
-            );
+            header_actions = header_actions.child(ui_close_button(
+                ("trash-close", id_seed),
+                s.common_close,
+                move |_, window, cx| close_cb(window, cx),
+            ));
         }
 
         let header = div()
@@ -4233,7 +4152,7 @@ impl RenderOnce for TrashPanelElement {
                         div()
                             .px_1p5()
                             .py_0p5()
-                            .rounded(px(4.0))
+                            .rounded(px(5.0))
                             .bg(pal.bg_inset)
                             .text_xs()
                             .text_color(pal.text_muted)
@@ -4261,11 +4180,11 @@ impl RenderOnce for TrashPanelElement {
                     .items_center()
                     .justify_between()
                     .gap_2()
-                    .p_2()
-                    .rounded(px(6.0))
+                    .p_2p5()
+                    .rounded(px(R_INSET))
                     .bg(pal.amber_soft)
                     .border_1()
-                    .border_color(pal.amber.opacity(0.45))
+                    .border_color(pal.vault_border)
                     .child(
                         div()
                             .flex_1()
@@ -4275,9 +4194,9 @@ impl RenderOnce for TrashPanelElement {
                             .child(format_count(s.trash_pending_alert, pending_count)),
                     )
                     .child(
-                        Button::new(("trash-confirm-pending-all", id_seed))
+                        UiButton::new(("trash-confirm-pending-all", id_seed))
                             .danger()
-                            .xsmall()
+                            .compact()
                             .label(format_count(s.trash_confirm_pending, pending_count))
                             .on_click(move |_, window, cx| {
                                 if let Some(ref cb) = prep_cb {
@@ -4299,12 +4218,12 @@ impl RenderOnce for TrashPanelElement {
                 .w_full()
                 .flex()
                 .flex_col()
-                .gap_1p5()
-                .p_2p5()
-                .rounded(px(6.0))
+                .gap_2()
+                .p_3()
+                .rounded(px(R_INSET))
                 .bg(pal.red_soft)
                 .border_1()
-                .border_color(pal.red.opacity(0.45))
+                .border_color(pal.red.opacity(0.40))
                 .child(
                     div()
                         .text_xs()
@@ -4327,9 +4246,9 @@ impl RenderOnce for TrashPanelElement {
                         .justify_end()
                         .gap_1p5()
                         .child(
-                            Button::new(("trash-commit-cancel", id_seed))
-                                .ghost()
-                                .xsmall()
+                            UiButton::new(("trash-commit-cancel", id_seed))
+                                .secondary()
+                                .compact()
                                 .label(s.common_cancel)
                                 .on_click(move |_, window, cx| {
                                     if let Some(ref cb) = cancel_cb {
@@ -4338,9 +4257,9 @@ impl RenderOnce for TrashPanelElement {
                                 }),
                         )
                         .child(
-                            Button::new(("trash-commit-ok", id_seed))
-                                .danger()
-                                .xsmall()
+                            UiButton::new(("trash-commit-ok", id_seed))
+                                .danger_solid()
+                                .compact()
                                 .label(s.shred_confirm_btn)
                                 .on_click(move |_, window, cx| {
                                     if let Some(ref cb) = commit_cb {
@@ -4392,12 +4311,13 @@ impl RenderOnce for TrashPanelElement {
                         .w_full()
                         .flex()
                         .flex_col()
-                        .gap_1p5()
-                        .p_2()
-                        .rounded(px(6.0))
+                        .gap_2()
+                        .p_2p5()
+                        .rounded(px(R_INSET))
                         .bg(pal.bg_card)
                         .border_1()
                         .border_color(pal.border)
+                        .shadow(shadow_card_rest(&pal))
                         .child(
                             div()
                                 .w_full()
@@ -4424,7 +4344,7 @@ impl RenderOnce for TrashPanelElement {
                                     div()
                                         .px_1p5()
                                         .py_0p5()
-                                        .rounded(px(3.0))
+                                        .rounded(px(4.0))
                                         .bg(if item.shred_state == "pending_confirm" {
                                             pal.amber_soft
                                         } else {
@@ -4459,13 +4379,13 @@ impl RenderOnce for TrashPanelElement {
                                 .flex()
                                 .items_center()
                                 .justify_end()
-                                .gap_1()
+                                .gap_1p5()
                                 .child(
-                                    Button::new(SharedString::from(format!(
+                                    UiButton::new(SharedString::from(format!(
                                         "trash-restore-{id_seed}-{idx}"
                                     )))
                                     .secondary()
-                                    .xsmall()
+                                    .compact()
                                     .label(s.trash_restore)
                                     .on_click(move |_, window, cx| {
                                         if let Some(ref cb) = restore_cb {
@@ -4474,11 +4394,11 @@ impl RenderOnce for TrashPanelElement {
                                     }),
                                 )
                                 .child(
-                                    Button::new(SharedString::from(format!(
+                                    UiButton::new(SharedString::from(format!(
                                         "trash-expedite-{id_seed}-{idx}"
                                     )))
                                     .danger()
-                                    .xsmall()
+                                    .compact()
                                     .label(s.trash_expedite)
                                     .on_click(move |_, window, cx| {
                                         if let Some(ref cb) = expedite_cb {
@@ -4502,8 +4422,6 @@ impl RenderOnce for TrashPanelElement {
             .flex()
             .flex_col()
             .bg(pal.bg_elev)
-            .border_l_1()
-            .border_color(pal.border)
             .p_3()
             .gap_2p5()
             .child(header)
@@ -4523,7 +4441,8 @@ struct DevicesPanelElement {
 
 impl RenderOnce for DevicesPanelElement {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let pal = PanelPalette::from_cx(cx);
+        let pal = EditorialPalette::from_cx(cx);
+        let mono_font = cx.theme().mono_font_family.clone();
         let id_seed = self.id_seed;
         let state = self.state;
         let actions = self.actions;
@@ -4533,30 +4452,29 @@ impl RenderOnce for DevicesPanelElement {
         let mut header_actions = div().flex().items_center().gap_1p5();
         if let Some(sync_cb) = actions.on_sync_now.clone() {
             header_actions = header_actions.child(
-                Button::new(("dev-sync", id_seed))
+                UiButton::new(("dev-sync", id_seed))
                     .secondary()
-                    .xsmall()
+                    .compact()
                     .label(s.devices_sync_now)
                     .on_click(move |_, window, cx| sync_cb(window, cx)),
             );
         }
         if let Some(refresh_cb) = actions.on_refresh.clone() {
             header_actions = header_actions.child(
-                Button::new(("dev-refresh", id_seed))
+                UiButton::new(("dev-refresh", id_seed))
                     .ghost()
-                    .xsmall()
-                    .label(s.common_refresh)
+                    .compact()
+                    .icon(IconName::RefreshCw)
+                    .tooltip(s.common_refresh)
                     .on_click(move |_, window, cx| refresh_cb(window, cx)),
             );
         }
         if let Some(close_cb) = actions.on_close.clone() {
-            header_actions = header_actions.child(
-                Button::new(("dev-close", id_seed))
-                    .ghost()
-                    .xsmall()
-                    .label(s.common_close)
-                    .on_click(move |_, window, cx| close_cb(window, cx)),
-            );
+            header_actions = header_actions.child(ui_close_button(
+                ("dev-close", id_seed),
+                s.common_close,
+                move |_, window, cx| close_cb(window, cx),
+            ));
         }
 
         let header = div()
@@ -4567,7 +4485,7 @@ impl RenderOnce for DevicesPanelElement {
             .gap_2()
             .child(
                 div()
-                    .text_sm()
+                    .text_base()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(pal.text)
                     .child(s.devices_panel_title),
@@ -4578,22 +4496,32 @@ impl RenderOnce for DevicesPanelElement {
             let commit_cb = actions.on_commit_pending.clone();
             let cancel_cb = actions.on_cancel_pending.clone();
             let confirm_payload = confirm.clone();
+            let is_destructive =
+                confirm.action.contains("revoke") || confirm.action.contains("recover");
 
             div()
                 .w_full()
                 .flex()
                 .flex_col()
-                .gap_1p5()
-                .p_2p5()
-                .rounded(px(6.0))
-                .bg(pal.amber_soft)
+                .gap_2()
+                .p_3()
+                .rounded(px(R_INSET))
+                .bg(if is_destructive {
+                    pal.red_soft
+                } else {
+                    pal.amber_soft
+                })
                 .border_1()
-                .border_color(pal.amber.opacity(0.45))
+                .border_color(if is_destructive {
+                    pal.red.opacity(0.40)
+                } else {
+                    pal.vault_border
+                })
                 .child(
                     div()
                         .text_xs()
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(pal.amber)
+                        .text_color(if is_destructive { pal.red } else { pal.amber })
                         .child(format_placeholders(
                             s.devices_pending_confirm,
                             &[("action", confirm.action.as_str())],
@@ -4601,7 +4529,7 @@ impl RenderOnce for DevicesPanelElement {
                 )
                 .child(
                     div()
-                        .font_family(pal.mono_font.clone())
+                        .font_family(mono_font.clone())
                         .text_xs()
                         .text_color(pal.text_secondary)
                         .child(confirm.summary.to_string()),
@@ -4614,9 +4542,9 @@ impl RenderOnce for DevicesPanelElement {
                         .justify_end()
                         .gap_1p5()
                         .child(
-                            Button::new(("dev-confirm-cancel", id_seed))
-                                .ghost()
-                                .xsmall()
+                            UiButton::new(("dev-confirm-cancel", id_seed))
+                                .secondary()
+                                .compact()
                                 .label(s.common_cancel)
                                 .on_click(move |_, window, cx| {
                                     if let Some(ref cb) = cancel_cb {
@@ -4625,9 +4553,13 @@ impl RenderOnce for DevicesPanelElement {
                                 }),
                         )
                         .child(
-                            Button::new(("dev-confirm-ok", id_seed))
-                                .primary()
-                                .xsmall()
+                            UiButton::new(("dev-confirm-ok", id_seed))
+                                .tone(if is_destructive {
+                                    ActionTone::DangerSolid
+                                } else {
+                                    ActionTone::Primary
+                                })
+                                .compact()
                                 .label(s.devices_confirm_submit)
                                 .on_click(move |_, window, cx| {
                                     if let Some(ref cb) = commit_cb {
@@ -4638,7 +4570,7 @@ impl RenderOnce for DevicesPanelElement {
                 )
         });
 
-        let mut pinned_top = div().w_full().flex().flex_col().gap_2();
+        let mut pinned_top = div().w_full().flex().flex_col().gap_2p5();
         let mut body = div()
             .id(("dev-scroll", id_seed))
             .flex_1()
@@ -4658,9 +4590,51 @@ impl RenderOnce for DevicesPanelElement {
                         .description(EmptyDescription::new().child(s.devices_loading_desc)),
                 ),
             );
+        } else if let Some(ref err_msg) = state.load_error && state.devices_json.is_none() && !state.unclaimed_fresh {
+            let retry_cb = actions.on_refresh.clone();
+            body = body.child(
+                div()
+                    .w_full()
+                    .flex_1()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap_3()
+                    .py_8()
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(pal.text)
+                            .child(if is_zh {
+                                "当前处于本机模式或尚未连接同步服务"
+                            } else {
+                                "Local mode or sync relay not configured"
+                            }),
+                    )
+                    .child(
+                        div()
+                            .max_w(px(460.0))
+                            .text_center()
+                            .text_xs()
+                            .text_color(pal.text_muted)
+                            .child(err_msg.clone()),
+                    )
+                    .when_some(retry_cb, |el, cb| {
+                        el.child(
+                            UiButton::new(("dev-retry-load", id_seed))
+                                .secondary()
+                                .medium()
+                                .icon(IconName::RefreshCw)
+                                .label(s.common_refresh)
+                                .on_click(move |_, window, cx| cb(window, cx)),
+                        )
+                    }),
+            );
         } else if state.unclaimed_fresh {
-            // 3-tab onboarding switcher
-            let mut tabs_row = div().w_full().flex().items_center().gap_1();
+            // 3-tab onboarding switcher (unified segmented track)
+            let mut tabs_track = ui_segmented_track(false, &pal);
             for (tab, label) in [
                 (SpaceOnboardTab::Create, s.onboard_tab_create),
                 (SpaceOnboardTab::Claim, s.onboard_tab_join),
@@ -4668,18 +4642,22 @@ impl RenderOnce for DevicesPanelElement {
             ] {
                 let active = state.active_onboard_tab == tab;
                 let cb = actions.on_select_onboard_tab.clone();
-                tabs_row = tabs_row.child(
-                    Button::new(SharedString::from(format!("dev-tab-{id_seed}-{label}")))
-                        .xsmall()
-                        .label(label)
-                        .when_else(active, |b| b.primary(), |b| b.ghost())
-                        .on_click(move |_, window, cx| {
-                            if let Some(ref f) = cb {
-                                f(tab, window, cx);
-                            }
-                        }),
+                tabs_track = tabs_track.child(
+                    ui_segmented_item(
+                        SharedString::from(format!("dev-tab-{id_seed}-{label}")),
+                        label,
+                        active,
+                        false,
+                        &pal,
+                    )
+                    .on_click(move |_, window, cx| {
+                        if let Some(ref f) = cb {
+                            f(tab, window, cx);
+                        }
+                    }),
                 );
             }
+            let tabs_row = div().w_full().flex().items_center().child(tabs_track);
 
             let tab_content = match state.active_onboard_tab {
                 SpaceOnboardTab::Create => {
@@ -4690,12 +4668,13 @@ impl RenderOnce for DevicesPanelElement {
                         .w_full()
                         .flex()
                         .flex_col()
-                        .gap_2()
-                        .p_2p5()
-                        .rounded(px(6.0))
+                        .gap_2p5()
+                        .p_3()
+                        .rounded(px(R_INSET))
                         .bg(pal.bg_card)
                         .border_1()
                         .border_color(pal.border)
+                        .shadow(shadow_card_rest(&pal))
                         .child(
                             div()
                                 .text_xs()
@@ -4709,23 +4688,25 @@ impl RenderOnce for DevicesPanelElement {
                             d.child(Input::new(inp).small().cleanable(true))
                         })
                         .child(
-                            Button::new(("dev-onboard-create", id_seed))
-                                .primary()
-                                .small()
-                                .label(s.onboard_tab_create)
-                                .on_click(move |_, window, cx| {
-                                    let invite = invite_ent
-                                        .as_ref()
-                                        .map(|e| e.read(cx).value().to_string())
-                                        .unwrap_or_default();
-                                    let name = name_ent
-                                        .as_ref()
-                                        .map(|e| e.read(cx).value().trim().to_string())
-                                        .filter(|s| !s.is_empty());
-                                    if let Some(ref cb) = create_cb {
-                                        cb(invite, name, window, cx);
-                                    }
-                                }),
+                            div().flex().justify_end().child(
+                                UiButton::new(("dev-onboard-create", id_seed))
+                                    .primary()
+                                    .medium()
+                                    .label(s.onboard_tab_create)
+                                    .on_click(move |_, window, cx| {
+                                        let invite = invite_ent
+                                            .as_ref()
+                                            .map(|e| e.read(cx).value().to_string())
+                                            .unwrap_or_default();
+                                        let name = name_ent
+                                            .as_ref()
+                                            .map(|e| e.read(cx).value().trim().to_string())
+                                            .filter(|s| !s.is_empty());
+                                        if let Some(ref cb) = create_cb {
+                                            cb(invite, name, window, cx);
+                                        }
+                                    }),
+                            ),
                         )
                 }
                 SpaceOnboardTab::Claim => {
@@ -4735,12 +4716,13 @@ impl RenderOnce for DevicesPanelElement {
                         .w_full()
                         .flex()
                         .flex_col()
-                        .gap_2()
-                        .p_2p5()
-                        .rounded(px(6.0))
+                        .gap_2p5()
+                        .p_3()
+                        .rounded(px(R_INSET))
                         .bg(pal.bg_card)
                         .border_1()
                         .border_color(pal.border)
+                        .shadow(shadow_card_rest(&pal))
                         .child(
                             div()
                                 .text_xs()
@@ -4751,19 +4733,21 @@ impl RenderOnce for DevicesPanelElement {
                             d.child(Input::new(inp).small().cleanable(true))
                         })
                         .child(
-                            Button::new(("dev-onboard-claim", id_seed))
-                                .primary()
-                                .small()
-                                .label(s.devices_join_btn)
-                                .on_click(move |_, window, cx| {
-                                    let code = pair_ent
-                                        .as_ref()
-                                        .map(|e| e.read(cx).value().to_string())
-                                        .unwrap_or_default();
-                                    if let Some(ref cb) = claim_cb {
-                                        cb(code, window, cx);
-                                    }
-                                }),
+                            div().flex().justify_end().child(
+                                UiButton::new(("dev-onboard-claim", id_seed))
+                                    .primary()
+                                    .medium()
+                                    .label(s.devices_join_btn)
+                                    .on_click(move |_, window, cx| {
+                                        let code = pair_ent
+                                            .as_ref()
+                                            .map(|e| e.read(cx).value().to_string())
+                                            .unwrap_or_default();
+                                        if let Some(ref cb) = claim_cb {
+                                            cb(code, window, cx);
+                                        }
+                                    }),
+                            ),
                         )
                 }
                 SpaceOnboardTab::Recover => {
@@ -4777,12 +4761,13 @@ impl RenderOnce for DevicesPanelElement {
                         .w_full()
                         .flex()
                         .flex_col()
-                        .gap_2()
-                        .p_2p5()
-                        .rounded(px(6.0))
+                        .gap_2p5()
+                        .p_3()
+                        .rounded(px(R_INSET))
                         .bg(pal.bg_card)
                         .border_1()
                         .border_color(pal.border)
+                        .shadow(shadow_card_rest(&pal))
                         .child(
                             div()
                                 .text_xs()
@@ -4806,27 +4791,29 @@ impl RenderOnce for DevicesPanelElement {
                                 }),
                         )
                         .child(
-                            Button::new(("dev-onboard-recover", id_seed))
-                                .primary()
-                                .small()
-                                .label(s.devices_recover_btn)
-                                .on_click(move |_, window, cx| {
-                                    let loc = loc_ent
-                                        .as_ref()
-                                        .map(|e| e.read(cx).value().to_string())
-                                        .unwrap_or_default();
-                                    let words = words_ent
-                                        .as_ref()
-                                        .map(|e| e.read(cx).value().to_string())
-                                        .unwrap_or_default();
-                                    let name = name_ent
-                                        .as_ref()
-                                        .map(|e| e.read(cx).value().trim().to_string())
-                                        .filter(|s| !s.is_empty());
-                                    if let Some(ref cb) = recover_cb {
-                                        cb(loc, words, name, revoke_existing, window, cx);
-                                    }
-                                }),
+                            div().flex().justify_end().child(
+                                UiButton::new(("dev-onboard-recover", id_seed))
+                                    .primary()
+                                    .medium()
+                                    .label(s.devices_recover_btn)
+                                    .on_click(move |_, window, cx| {
+                                        let loc = loc_ent
+                                            .as_ref()
+                                            .map(|e| e.read(cx).value().to_string())
+                                            .unwrap_or_default();
+                                        let words = words_ent
+                                            .as_ref()
+                                            .map(|e| e.read(cx).value().to_string())
+                                            .unwrap_or_default();
+                                        let name = name_ent
+                                            .as_ref()
+                                            .map(|e| e.read(cx).value().trim().to_string())
+                                            .filter(|s| !s.is_empty());
+                                        if let Some(ref cb) = recover_cb {
+                                            cb(loc, words, name, revoke_existing, window, cx);
+                                        }
+                                    }),
+                            ),
                         )
                 }
             };
@@ -4840,11 +4827,12 @@ impl RenderOnce for DevicesPanelElement {
                     .flex()
                     .flex_col()
                     .gap_1()
-                    .p_2p5()
-                    .rounded(px(6.0))
+                    .p_3()
+                    .rounded(px(R_INSET))
                     .bg(pal.bg_card)
                     .border_1()
                     .border_color(pal.border)
+                    .shadow(shadow_card_rest(&pal))
                     .text_xs()
                     .font_features(tnum_features())
                     .child(
@@ -4864,7 +4852,7 @@ impl RenderOnce for DevicesPanelElement {
                     .when_some(state.space_locator.as_ref(), |d, loc| {
                         d.child(
                             div()
-                                .font_family(pal.mono_font.clone())
+                                .font_family(mono_font.clone())
                                 .text_color(pal.text_muted)
                                 .child(loc.clone()),
                         )
@@ -4904,15 +4892,16 @@ impl RenderOnce for DevicesPanelElement {
                         .w_full()
                         .flex()
                         .items_center()
-                        .gap_1p5()
+                        .gap_2()
                         .when_some(name_ent.as_ref(), |d, inp| {
                             d.child(div().flex_1().child(Input::new(inp).small()))
                         })
                         .child(
-                            Button::new(("dev-add-device", id_seed))
+                            UiButton::new(("dev-add-device", id_seed))
                                 .primary()
-                                .small()
-                                .label(if is_zh { "+ 添加设备" } else { "+ Add device" })
+                                .medium()
+                                .icon(IconName::Plus)
+                                .label(s.devices_add_btn)
                                 .on_click(move |_, window, cx| {
                                     let dev_name = name_ent
                                         .as_ref()
@@ -4935,12 +4924,12 @@ impl RenderOnce for DevicesPanelElement {
                     .w_full()
                     .flex()
                     .flex_col()
-                    .gap_1p5()
-                    .p_2p5()
-                    .rounded(px(6.0))
+                    .gap_2()
+                    .p_3()
+                    .rounded(px(R_INSET))
                     .bg(pal.amber_soft)
                     .border_1()
-                    .border_color(pal.amber.opacity(0.45))
+                    .border_color(pal.vault_border)
                     .child(
                         div()
                             .w_full()
@@ -4955,9 +4944,9 @@ impl RenderOnce for DevicesPanelElement {
                                     .child(s.devices_ephemeral_notice),
                             )
                             .child(
-                                Button::new(("dev-wipe-sec", id_seed))
-                                    .ghost()
-                                    .xsmall()
+                                UiButton::new(("dev-wipe-sec", id_seed))
+                                    .danger_ghost()
+                                    .compact()
                                     .label(s.devices_wipe_now)
                                     .on_click(move |_, window, cx| {
                                         if let Some(ref cb) = clear_cb {
@@ -4975,7 +4964,7 @@ impl RenderOnce for DevicesPanelElement {
                                 .flex()
                                 .justify_center()
                                 .p_2()
-                                .rounded(px(4.0))
+                                .rounded(px(8.0))
                                 .border_1()
                                 .border_color(pal.image_outline)
                                 .bg(pal.bg_card)
@@ -4996,20 +4985,23 @@ impl RenderOnce for DevicesPanelElement {
                             .items_center()
                             .justify_between()
                             .gap_2()
-                            .p_1p5()
-                            .rounded(px(4.0))
+                            .p_2()
+                            .rounded(px(7.0))
                             .bg(pal.bg_card)
+                            .border_1()
+                            .border_color(pal.border_subtle)
                             .child(
                                 div()
-                                    .font_family(pal.mono_font.clone())
+                                    .font_family(mono_font.clone())
                                     .text_xs()
                                     .text_color(pal.text)
                                     .child(code.as_str().to_string()),
                             )
                             .child(
-                                Button::new(("dev-copy-pair", id_seed))
-                                    .ghost()
-                                    .xsmall()
+                                UiButton::new(("dev-copy-pair", id_seed))
+                                    .secondary()
+                                    .compact()
+                                    .icon(IconName::Copy)
                                     .label(s.common_copy)
                                     .on_click(move |_, _, cx| {
                                         cx.write_to_clipboard(ClipboardItem::new_string(
@@ -5026,22 +5018,25 @@ impl RenderOnce for DevicesPanelElement {
                             .w_full()
                             .flex()
                             .flex_col()
-                            .gap_1()
-                            .p_2()
-                            .rounded(px(4.0))
+                            .gap_1p5()
+                            .p_2p5()
+                            .rounded(px(7.0))
                             .bg(pal.bg_card)
+                            .border_1()
+                            .border_color(pal.border_subtle)
                             .child(
                                 div()
-                                    .font_family(pal.mono_font.clone())
+                                    .font_family(mono_font.clone())
                                     .text_xs()
                                     .text_color(pal.text)
                                     .child(words.as_str().to_string()),
                             )
                             .child(
                                 div().w_full().flex().justify_end().child(
-                                    Button::new(("dev-copy-words", id_seed))
-                                        .ghost()
-                                        .xsmall()
+                                    UiButton::new(("dev-copy-words", id_seed))
+                                        .secondary()
+                                        .compact()
+                                        .icon(IconName::Copy)
                                         .label(s.devices_copy_recovery_words)
                                         .on_click(move |_, _, cx| {
                                             cx.write_to_clipboard(ClipboardItem::new_string(
@@ -5103,20 +5098,32 @@ impl RenderOnce for DevicesPanelElement {
                     } else {
                         "Offline".to_string()
                     };
+                    let (dot_color, dot_halo) = if is_revoked {
+                        (pal.red, pal.red.alpha(0.22))
+                    } else if dev.online {
+                        (pal.green, pal.green.alpha(0.24))
+                    } else {
+                        (pal.text_muted, transparent_black())
+                    };
 
                     div()
                         .w_full()
                         .flex()
                         .flex_col()
-                        .gap_1()
-                        .p_2p5()
-                        .rounded(px(6.0))
+                        .gap_1p5()
+                        .p_3()
+                        .rounded(px(R_INSET))
                         .bg(pal.bg_card)
                         .border_1()
                         .border_color(if dev.is_current {
                             pal.border_focus
                         } else {
                             pal.border
+                        })
+                        .shadow(if dev.is_current {
+                            shadow_card_focus(&pal)
+                        } else {
+                            shadow_card_rest(&pal)
                         })
                         .child(
                             div()
@@ -5130,22 +5137,11 @@ impl RenderOnce for DevicesPanelElement {
                                     div()
                                         .flex()
                                         .items_center()
-                                        .gap_1p5()
+                                        .gap_2()
+                                        .child(ui_status_dot(dot_color, dot_halo))
                                         .child(
                                             div()
-                                                .w(px(6.0))
-                                                .h(px(6.0))
-                                                .rounded(px(3.0))
-                                                .bg(if is_revoked {
-                                                    pal.red
-                                                } else if dev.online {
-                                                    pal.green
-                                                } else {
-                                                    pal.text_muted
-                                                }),
-                                        )
-                                        .child(
-                                            div()
+                                                .text_size(px(13.0))
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .text_color(pal.text)
                                                 .child(dev.device_name.clone()),
@@ -5155,8 +5151,9 @@ impl RenderOnce for DevicesPanelElement {
                                                 div()
                                                     .px_1p5()
                                                     .py_0p5()
-                                                    .rounded(px(4.0))
-                                                    .bg(pal.bg_inset)
+                                                    .rounded(px(5.0))
+                                                    .bg(pal.accent_soft)
+                                                    .font_weight(FontWeight::MEDIUM)
                                                     .text_color(pal.accent)
                                                     .child(if is_zh { "当前设备" } else { "This device" }),
                                             )
@@ -5165,9 +5162,9 @@ impl RenderOnce for DevicesPanelElement {
                                             div()
                                                 .px_1p5()
                                                 .py_0p5()
-                                                .rounded(px(4.0))
+                                                .rounded(px(5.0))
                                                 .bg(pal.bg_inset)
-                                                .font_family(pal.mono_font.clone())
+                                                .font_family(mono_font.clone())
                                                 .text_color(pal.text_muted)
                                                 .child(dev.scope.clone()),
                                         ),
@@ -5176,11 +5173,11 @@ impl RenderOnce for DevicesPanelElement {
                                     !is_revoked,
                                     |d| {
                                         d.child(
-                                            Button::new(SharedString::from(format!(
+                                            UiButton::new(SharedString::from(format!(
                                                 "dev-revoke-{id_seed}-{idx}"
                                             )))
                                             .danger()
-                                            .xsmall()
+                                            .compact()
                                             .label(if is_zh { "移除" } else { "Remove" })
                                             .on_click(move |_, window, cx| {
                                                 if let Some(ref cb) = revoke_cb {
@@ -5208,7 +5205,7 @@ impl RenderOnce for DevicesPanelElement {
                                 .font_features(tnum_features())
                                 .child(
                                     div()
-                                        .font_family(pal.mono_font.clone())
+                                        .font_family(mono_font.clone())
                                         .text_color(pal.text_muted)
                                         .child(short_id(&dev.device_id).to_string()),
                                 )
@@ -5238,9 +5235,9 @@ impl RenderOnce for DevicesPanelElement {
                             .w_full()
                             .pt_1()
                             .child(
-                                Button::new(("dev-toggle-revoked", id_seed))
+                                UiButton::new(("dev-toggle-revoked", id_seed))
                                     .ghost()
-                                    .xsmall()
+                                    .compact()
                                     .label(if is_zh {
                                         format!(
                                             "{} 已移除设备 ({rev_count})",
@@ -5274,11 +5271,9 @@ impl RenderOnce for DevicesPanelElement {
             .h_full()
             .flex()
             .flex_col()
-            .bg(pal.bg_elev)
-            .rounded(px(11.0))
             .overflow_hidden()
-            .p_4()
-            .gap_2p5()
+            .p_5()
+            .gap_3()
             .child(header)
             .when_some(pending_confirm_card, |d, c| d.child(c))
             .child(pinned_top)
@@ -5298,7 +5293,8 @@ struct PluginManagerPanelElement {
 
 impl RenderOnce for PluginManagerPanelElement {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let pal = PanelPalette::from_cx(cx);
+        let pal = EditorialPalette::from_cx(cx);
+        let mono_font = cx.theme().mono_font_family.clone();
         let id_seed = self.id_seed;
         let state = self.state;
         let actions = self.actions;
@@ -5339,21 +5335,20 @@ impl RenderOnce for PluginManagerPanelElement {
         let mut header_actions = div().flex().items_center().gap_1p5();
         if let Some(refresh_cb) = actions.on_refresh_catalog.clone() {
             header_actions = header_actions.child(
-                Button::new(("pm-refresh", id_seed))
+                UiButton::new(("pm-refresh", id_seed))
                     .ghost()
-                    .xsmall()
-                    .label(s.plugins_refresh)
+                    .compact()
+                    .icon(IconName::RefreshCw)
+                    .tooltip(s.plugins_refresh)
                     .on_click(move |_, window, cx| refresh_cb(window, cx)),
             );
         }
         if let Some(close_cb) = actions.on_close.clone() {
-            header_actions = header_actions.child(
-                Button::new(("pm-close", id_seed))
-                    .ghost()
-                    .xsmall()
-                    .label(s.common_close)
-                    .on_click(move |_, window, cx| close_cb(window, cx)),
-            );
+            header_actions = header_actions.child(ui_close_button(
+                ("pm-close", id_seed),
+                s.common_close,
+                move |_, window, cx| close_cb(window, cx),
+            ));
         }
 
         let header = div()
@@ -5369,7 +5364,7 @@ impl RenderOnce for PluginManagerPanelElement {
                     .gap_2()
                     .child(
                         div()
-                            .text_sm()
+                            .text_base()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(pal.text)
                             .child(s.plugins_panel_title),
@@ -5378,7 +5373,7 @@ impl RenderOnce for PluginManagerPanelElement {
                         div()
                             .px_1p5()
                             .py_0p5()
-                            .rounded(px(4.0))
+                            .rounded(px(5.0))
                             .bg(pal.bg_inset)
                             .text_xs()
                             .text_color(pal.text_muted)
@@ -5399,7 +5394,7 @@ impl RenderOnce for PluginManagerPanelElement {
                 .gap_2()
                 .px_2p5()
                 .py_1()
-                .rounded(px(6.0))
+                .rounded(px(8.0))
                 .bg(pal.bg_inset)
                 .border_1()
                 .border_color(pal.border_subtle)
@@ -5410,15 +5405,16 @@ impl RenderOnce for PluginManagerPanelElement {
                         .overflow_hidden()
                         .text_ellipsis()
                         .whitespace_nowrap()
-                        .font_family(pal.mono_font.clone())
+                        .font_family(mono_font.clone())
                         .text_xs()
                         .text_color(pal.text_secondary)
                         .child(dir),
                 )
                 .child(
-                    Button::new(("pm-copy-dir", id_seed))
-                        .ghost()
-                        .xsmall()
+                    UiButton::new(("pm-copy-dir", id_seed))
+                        .secondary()
+                        .compact()
+                        .icon(IconName::Copy)
                         .label(s.plugins_copy_dir)
                         .on_click(move |_, window, cx| {
                             cx.write_to_clipboard(ClipboardItem::new_string(dir_copy.clone()));
@@ -5437,11 +5433,11 @@ impl RenderOnce for PluginManagerPanelElement {
                 .flex()
                 .flex_col()
                 .gap_1()
-                .p_2()
-                .rounded(px(6.0))
+                .p_2p5()
+                .rounded(px(8.0))
                 .bg(pal.amber_soft)
                 .border_1()
-                .border_color(pal.amber.opacity(0.4))
+                .border_color(pal.vault_border)
                 .child(
                     div()
                         .text_xs()
@@ -5473,7 +5469,7 @@ impl RenderOnce for PluginManagerPanelElement {
             div()
                 .w_full()
                 .p_2()
-                .rounded(px(6.0))
+                .rounded(px(8.0))
                 .bg(pal.red_soft)
                 .border_1()
                 .border_color(pal.red.opacity(0.4))
@@ -5485,7 +5481,7 @@ impl RenderOnce for PluginManagerPanelElement {
                 div()
                     .w_full()
                     .p_2()
-                    .rounded(px(6.0))
+                    .rounded(px(8.0))
                     .bg(pal.green_soft)
                     .border_1()
                     .border_color(pal.green.opacity(0.4))
@@ -5504,6 +5500,7 @@ impl RenderOnce for PluginManagerPanelElement {
             .flex_col()
             .gap_1p5()
             .pr_3()
+            .pb_3()
             .border_r_1()
             .border_color(pal.border_subtle)
             .overflow_y_scrollbar();
@@ -5548,8 +5545,8 @@ impl RenderOnce for PluginManagerPanelElement {
                         .flex()
                         .flex_col()
                         .gap_1()
-                        .p_2()
-                        .rounded(px(6.0))
+                        .p_2p5()
+                        .rounded(px(R_INSET))
                         .bg(if selected { pal.bg_active } else { pal.bg_card })
                         .border_1()
                         .border_color(if selected {
@@ -5557,8 +5554,16 @@ impl RenderOnce for PluginManagerPanelElement {
                         } else {
                             pal.border
                         })
+                        .shadow(shadow_card_rest(&pal))
                         .cursor_pointer()
-                        .hover(|s| s.bg(pal.bg_hover))
+                        .hover(move |s| {
+                            s.bg(if selected {
+                                pal.bg_active
+                            } else {
+                                pal.bg_hover
+                            })
+                        })
+                        .active(|a| a.bg(pal.bg_active))
                         .on_click(move |_, window, cx| {
                             if let Some(ref cb) = select_cb {
                                 cb(pid.clone(), window, cx);
@@ -5607,7 +5612,7 @@ impl RenderOnce for PluginManagerPanelElement {
                                         .overflow_hidden()
                                         .text_ellipsis()
                                         .whitespace_nowrap()
-                                        .font_family(pal.mono_font.clone())
+                                        .font_family(mono_font.clone())
                                         .text_color(pal.text_muted)
                                         .child(item.summary.id.clone()),
                                 )
@@ -5616,7 +5621,7 @@ impl RenderOnce for PluginManagerPanelElement {
                                         .flex_shrink_0()
                                         .px_1p5()
                                         .py_0p5()
-                                        .rounded(px(3.0))
+                                        .rounded(px(4.0))
                                         .bg(if is_vault_safe {
                                             pal.amber_soft
                                         } else {
@@ -5651,6 +5656,7 @@ impl RenderOnce for PluginManagerPanelElement {
             .gap_3()
             .pl_2()
             .pr_4()
+            .pb_3()
             .overflow_y_scrollbar();
 
         if let Some(item) = state.selected_plugin() {
@@ -5721,11 +5727,12 @@ impl RenderOnce for PluginManagerPanelElement {
                     .flex()
                     .flex_col()
                     .gap_1p5()
-                    .p_2p5()
-                    .rounded(px(6.0))
+                    .p_3()
+                    .rounded(px(R_INSET))
                     .bg(pal.bg_card)
                     .border_1()
                     .border_color(pal.border)
+                    .shadow(shadow_card_rest(&pal))
                     .child(
                         div()
                             .w_full()
@@ -5744,9 +5751,9 @@ impl RenderOnce for PluginManagerPanelElement {
                                 div()
                                     .px_1p5()
                                     .py_0p5()
-                                    .rounded(px(4.0))
+                                    .rounded(px(5.0))
                                     .bg(pal.bg_inset)
-                                    .font_family(pal.mono_font.clone())
+                                    .font_family(mono_font.clone())
                                     .text_xs()
                                     .text_color(pal.text_muted)
                                     .child(item.summary.id.clone()),
@@ -5762,7 +5769,7 @@ impl RenderOnce for PluginManagerPanelElement {
                                 div()
                                     .px_1p5()
                                     .py_0p5()
-                                    .rounded(px(4.0))
+                                    .rounded(px(5.0))
                                     .bg(if is_vault_safe {
                                         pal.amber_soft
                                     } else {
@@ -5842,9 +5849,9 @@ impl RenderOnce for PluginManagerPanelElement {
                         is_zh,
                     );
                     act_row = act_row.child(
-                        Button::new(SharedString::from(format!("pm-act-{id_seed}-{a_idx}")))
+                        UiButton::new(SharedString::from(format!("pm-act-{id_seed}-{a_idx}")))
                             .secondary()
-                            .xsmall()
+                            .compact()
                             .label(format!("[{}] {}", meta.slot_label, meta.title))
                             .tooltip(meta.description)
                             .on_click(move |_, window, cx| {
@@ -5877,11 +5884,12 @@ impl RenderOnce for PluginManagerPanelElement {
                     .flex()
                     .flex_col()
                     .gap_1p5()
-                    .p_2p5()
-                    .rounded(px(6.0))
+                    .p_3()
+                    .rounded(px(R_INSET))
                     .bg(pal.bg_card)
                     .border_1()
                     .border_color(pal.border)
+                    .shadow(shadow_card_rest(&pal))
                     .child(
                         div()
                             .text_xs()
@@ -5920,11 +5928,12 @@ impl RenderOnce for PluginManagerPanelElement {
                 .flex()
                 .flex_col()
                 .gap_2()
-                .p_2p5()
-                .rounded(px(6.0))
+                .p_3()
+                .rounded(px(R_INSET))
                 .bg(pal.bg_card)
                 .border_1()
                 .border_color(pal.border)
+                .shadow(shadow_card_rest(&pal))
                 .child(
                     div()
                         .text_xs()
@@ -6059,13 +6068,13 @@ impl RenderOnce for PluginManagerPanelElement {
                                                     is_configured,
                                                     |d| {
                                                         d.child(
-                                                            Button::new(SharedString::from(
+                                                            UiButton::new(SharedString::from(
                                                                 format!(
                                                                     "pm-unset-{id_seed}-{o_idx}"
                                                                 ),
                                                             ))
-                                                            .ghost()
-                                                            .xsmall()
+                                                            .danger_ghost()
+                                                            .compact()
                                                             .label(s.plugins_clear_secret)
                                                             .on_click(move |_, window, cx| {
                                                                 if let Some(ref cb) = unset_cb {
@@ -6128,7 +6137,7 @@ impl RenderOnce for PluginManagerPanelElement {
                                         .when(has_val, |d| {
                                             d.child(
                                                 div()
-                                                    .font_family(pal.mono_font.clone())
+                                                    .font_family(mono_font.clone())
                                                     .text_xs()
                                                     .text_color(pal.text_muted)
                                                     .font_features(tnum_features())
@@ -6168,10 +6177,10 @@ impl RenderOnce for PluginManagerPanelElement {
 
                     opts_section = opts_section.child(
                         div().w_full().flex().justify_end().child(
-                            Button::new(("pm-save-opts", id_seed))
+                            UiButton::new(("pm-save-opts", id_seed))
                                 .primary()
-                                .small()
-                                .disabled(saving)
+                                .medium()
+                                .loading(saving)
                                 .label(if saving {
                                     if is_zh { "保存中..." } else { "Saving..." }
                                 } else {
@@ -6254,11 +6263,12 @@ impl RenderOnce for PluginManagerPanelElement {
                     .flex()
                     .flex_col()
                     .gap_2()
-                    .p_2p5()
-                    .rounded(px(6.0))
+                    .p_3()
+                    .rounded(px(R_INSET))
                     .bg(pal.bg_card)
                     .border_1()
                     .border_color(pal.border)
+                    .shadow(shadow_card_rest(&pal))
                     .child(
                         div()
                             .w_full()
@@ -6302,8 +6312,8 @@ impl RenderOnce for PluginManagerPanelElement {
                             .flex()
                             .flex_col()
                             .gap_1p5()
-                            .p_2()
-                            .rounded(px(6.0))
+                            .p_2p5()
+                            .rounded(px(8.0))
                             .bg(if is_current { pal.bg_inset } else { pal.bg_elev })
                             .border_1()
                             .border_color(if is_current {
@@ -6326,11 +6336,15 @@ impl RenderOnce for PluginManagerPanelElement {
                                             .child(step.title.clone()),
                                     )
                                     .child(
-                                        Button::new(SharedString::from(format!(
+                                        UiButton::new(SharedString::from(format!(
                                             "pm-scen-{id_seed}-{s_idx}"
                                         )))
-                                        .xsmall()
-                                        .when_else(is_current, |b| b.primary(), |b| b.secondary())
+                                        .tone(if is_current {
+                                            ActionTone::Primary
+                                        } else {
+                                            ActionTone::Secondary
+                                        })
+                                        .compact()
                                         .label(match s_idx {
                                             0 => s.plugins_demo_step_load,
                                             1 => s.plugins_demo_step_run,
@@ -6362,11 +6376,11 @@ impl RenderOnce for PluginManagerPanelElement {
                                         div()
                                             .w_full()
                                             .p_2()
-                                            .rounded(px(4.0))
+                                            .rounded(px(6.0))
                                             .bg(pal.bg_card)
                                             .border_1()
                                             .border_color(pal.border_subtle)
-                                            .font_family(pal.mono_font.clone())
+                                            .font_family(mono_font.clone())
                                             .text_xs()
                                             .text_color(pal.text_secondary)
                                             .child(step.sample_content.clone()),
@@ -6408,11 +6422,9 @@ impl RenderOnce for PluginManagerPanelElement {
             .h_full()
             .flex()
             .flex_col()
-            .bg(pal.bg_elev)
-            .rounded(px(11.0))
             .overflow_hidden()
-            .p_3()
-            .gap_2p5()
+            .p_4()
+            .gap_3()
             .child(header)
             .when_some(dir_row, |d, r| d.child(r))
             .when_some(errors_banner, |d, e| d.child(e))

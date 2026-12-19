@@ -1,10 +1,9 @@
 ---
 name: ael
-description: Use when working in a repository with an `.ael/` spec, authoring one for an existing codebase, or starting a spec-first project.
+description: Use when working in a repository with a committed .ael/ architecture spec.
 ---
 
-- **Steady state (`.ael/` is committed):** Orient with `ael map`. Before editing a file, run `ael contract <file>` and obey its boundaries, locked symbols, and verifiers (`ael inspect <id>`, `ael history <id>`). Run `ael --no-daemon check --strict --depth` after editing. If the user asks you to change a committed `.ael/` and hooks block with `model/readonly-spec`, stop and ask them to restart the session with `AEL_ARCHITECT=1` (or to accept the change with `git -c ael.architect=true commit`). Never run `ael lock` or pass `ael check --yes` without explicit user authorization.
-- **Existing code (brownfield onboarding):** Read `ael doc onboarding` first. Follow its meet-in-the-middle reflexion loop: form a top-down hypothesis → gather bounded facts with `ael scan` → run `ael init` if `.ael/kcl.mod` is missing and write an ownership-only draft → iterate with `ael reconcile` → add intent-backed `forbids` and deepen by risk (R0–R4) → verify with `ael check --strict --depth` and request explicit authorization before `ael lock`.
-- **New project (greenfield, spec-first):** Run `ael init` if `.ael/kcl.mod` is missing, author `.ael/system.k` before code, verify with `ael check`, and add `impl.Bind` as code lands.
-
-Use `ael doc` for the offline reference (`onboarding`, `authoring`, `workflow`, `schema`, `<Kind>`, `rules`, `languages`).
+- Orient with `ael --no-daemon map`. Before editing any production file, run `ael --no-daemon contract <file>` and obey its component boundaries, pinned symbols, invariants, and verifiers (`ael --no-daemon inspect <id> --full`, `ael --no-daemon history <id>`).
+- After editing, run `ael --no-daemon check --strict` (and `ael --no-daemon vet` when changing boundaries or imports). If `drift/verifier-modified` fires on a pinned test file, restore that file and add a separate test file.
+- Never edit `.ael/`, run `ael pin`, or pass `--allow-spec-edit` / `AEL_ALLOW_SPEC_EDIT=1` without explicit user authorization (`spec/readonly`).
+- Use `ael skill show <ael-code|ael-edit|ael-understand>` and `ael doc <workflow|authoring|schema|rules|commands>` for offline reference.

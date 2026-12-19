@@ -1,6 +1,6 @@
 //! Device sync credential, OS Keychain / Secret Service / Windows Credential Manager + DPAPI,
 //! and cross-platform private file / NTFS user-only DACL primitives
-//! (`docs/threat-model.md`, `docs/data-structures.md`, D5′ / D9).
+//! (`docs/threat-model.md`, `.ael/system.k`, D5′ / D9).
 //!
 //! - macOS: Keychain via `/usr/bin/security -i` (`0600` atomic fallback for isolated/CI dirs).
 //! - Omarchy Linux: Secret Service via `secret-tool` (`0600` atomic fallback for isolated/CI dirs).

@@ -9,18 +9,16 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputContentType, InputState};
-use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, AnyView, App, AppContext, Context, Entity, FontWeight, InteractiveElement,
     IntoElement, MouseButton, ParentElement, Render, SharedString, StatefulInteractiveElement,
-    Styled, Window, div, px,
+    Styled, Window, div, linear_color_stop, linear_gradient, px, transparent_black,
 };
 use mynote_core::plugin::PluginSlot;
 
@@ -28,10 +26,15 @@ use crate::actions::format_shortcut;
 use crate::buffer_match::{match_buffer_name, split_highlight_segments};
 use crate::i18n::{format_count, format_placeholders, t};
 use crate::platform_shell::{DesktopOs, GlobalHotkeyBinding, GlobalHotkeySlot, HotkeyPreset};
-use crate::prefs::{DesktopPrefs, Locale, ThemePreference};
+use crate::prefs::{DesktopPrefs, Locale, ThemePalette, ThemePreference};
 use crate::protocol::{BlockedTier2OpDto, BufferDto};
 use crate::sync_engine::UpgradeGateState;
 use crate::theme::{EditorialPalette, tnum_features};
+use crate::ui::{
+    ActionTone, R_MODAL, UiButton, shadow_card_focus, shadow_popover, shadow_status_dot,
+    ui_close_button, ui_keycap, ui_modal_surface, ui_popover_surface, ui_segmented_item,
+    ui_segmented_item_with_dot, ui_segmented_track,
+};
 use crate::vault_biometric::BiometricAvailability;
 use crate::workbench_panels::{PluginCatalogItem, VaultPanelState};
 
@@ -117,6 +120,7 @@ pub enum CommandPaletteAction {
     OpenLanguagePicker,
     TriggerSyncNow,
     SwitchTheme(ThemePreference),
+    SwitchPalette(ThemePalette),
     ToggleLocale,
     ToggleVimMode,
     InvokePlugin {
@@ -261,11 +265,9 @@ impl Render for CommandDescriptionTooltip {
                 .flex_col()
                 .px_2p5()
                 .py_2()
-                .rounded(px(7.0))
-                .bg(pal.bg_elev)
-                .border_1()
-                .border_color(pal.border)
-                .shadow_md()
+                .rounded(px(9.0))
+                .bg(pal.glass_surface)
+                .shadow(shadow_popover(&pal))
                 .font_family(cx.theme().font_family.clone())
                 .text_xs()
                 .child(
@@ -500,6 +502,18 @@ pub fn build_command_palette_entries(
             format!("{} · {}", s.theme_label, s.theme_dark),
             None,
             CommandPaletteAction::SwitchTheme(ThemePreference::Dark),
+        ),
+        builtin(
+            "cmd-palette-warm",
+            s.cmd_palette_warm.into(),
+            None,
+            CommandPaletteAction::SwitchPalette(ThemePalette::EditorialWarm),
+        ),
+        builtin(
+            "cmd-palette-quartz",
+            s.cmd_palette_quartz.into(),
+            None,
+            CommandPaletteAction::SwitchPalette(ThemePalette::QuartzCool),
         ),
         builtin(
             "cmd-locale",
@@ -917,6 +931,7 @@ pub struct AppearancePopoverActions {
     pub default_buffer_input: Option<Entity<InputState>>,
     pub on_save_default_buffer: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
     pub on_set_theme: Option<Rc<dyn Fn(ThemePreference, &mut Window, &mut App)>>,
+    pub on_set_palette: Option<Rc<dyn Fn(ThemePalette, &mut Window, &mut App)>>,
     pub on_set_locale: Option<Rc<dyn Fn(Locale, &mut Window, &mut App)>>,
     pub on_toggle_vim: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
     pub on_set_hotkey: Option<Rc<dyn Fn(HotkeyPreset, &mut Window, &mut App)>>,
@@ -959,28 +974,13 @@ pub fn render_modal_backdrop(
         .justify_center()
         .pt(px(64.0))
         .px_6()
-        .bg(cx.theme().overlay)
+        .bg(pal.scrim)
         .on_mouse_down(MouseButton::Left, move |_, window, cx| {
             if let Some(ref cb) = close_bg {
                 cb(window, cx);
             }
         })
-        .child(
-            div()
-                .w_full()
-                .max_w(px(width_px))
-                .rounded(px(12.0))
-                .p(px(1.0))
-                .bg(pal.bg_card)
-                .border_1()
-                .border_color(pal.border)
-                .shadow_lg()
-                .overflow_hidden()
-                .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                    cx.stop_propagation();
-                })
-                .child(content),
-        )
+        .child(ui_modal_surface(width_px, &pal).child(content))
         .into_any_element()
 }
 
@@ -1036,25 +1036,27 @@ pub fn render_command_palette_modal(
                 format!("Plugins ({plugin_count})")
             };
             el.child(
-                Button::new("cmd-open-plugins")
-                    .ghost()
-                    .xsmall()
+                UiButton::new("cmd-open-plugins")
+                    .secondary()
+                    .compact()
                     .label(label)
                     .on_click(move |_, window, cx| {
                         cb(window, cx);
                     }),
             )
         })
-        .child(Kbd::label("Esc"));
+        .child(ui_keycap("Esc", &pal));
     body = body.child(search_row);
 
     let mut list = div()
         .id("command-palette-scroll")
         .flex()
         .flex_col()
-        .max_h(px(400.0))
+        .max_h(px(364.0))
         .overflow_y_scrollbar()
-        .p_2()
+        .px_2()
+        .pt_2()
+        .pb_3()
         .pr_3()
         .gap(px(2.0));
 
@@ -1144,12 +1146,8 @@ pub fn render_command_palette_modal(
                 .gap_3()
                 .px_3()
                 .py(px(7.0))
-                .rounded(px(6.0))
-                .bg(if selected {
-                    pal.bg_active
-                } else {
-                    pal.bg_card
-                })
+                .rounded(px(8.0))
+                .when(selected, |el| el.bg(pal.bg_active))
                 .when(
                     entry.subtitle.is_some() || entry.disabled_reason.is_some(),
                     |el| {
@@ -1171,13 +1169,14 @@ pub fn render_command_palette_modal(
                     },
                 )
                 .when(!disabled, |el| {
-                    el.cursor_pointer().hover(|h| h.bg(pal.bg_hover)).on_click(
-                        move |_, window, cx| {
+                    el.cursor_pointer()
+                        .when(!selected, |r| r.hover(|h| h.bg(pal.bg_hover)))
+                        .active(|a| a.bg(pal.bg_active))
+                        .on_click(move |_, window, cx| {
                             if let Some(ref cb) = on_exec {
                                 cb(act_clone.clone(), window, cx);
                             }
-                        },
-                    )
+                        })
                 })
                 .child(
                     div()
@@ -1228,29 +1227,44 @@ pub fn render_command_palette_modal(
                                             })
                                             .child(badge),
                                     )
-                                })
-                                .when_some(entry.disabled_reason.clone(), |el, reason| {
-                                    el.child(
-                                        div()
-                                            .flex_shrink_0()
-                                            .text_xs()
-                                            .text_color(pal.amber)
-                                            .child(format!("· {reason}")),
-                                    )
                                 }),
                         )
-                        .when_some(entry.subtitle.clone(), |el, sub| {
-                            el.child(
-                                div()
-                                    .w_full()
-                                    .overflow_hidden()
-                                    .text_ellipsis()
-                                    .whitespace_nowrap()
-                                    .text_xs()
-                                    .text_color(pal.text_muted)
-                                    .child(sub),
-                            )
-                        }),
+                        .when(
+                            entry.subtitle.is_some() || entry.disabled_reason.is_some(),
+                            |el| {
+                                el.child(
+                                    div()
+                                        .w_full()
+                                        .flex()
+                                        .items_center()
+                                        .gap_1p5()
+                                        .min_w_0()
+                                        .when_some(entry.subtitle.clone(), |row, sub| {
+                                            row.child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .overflow_hidden()
+                                                    .text_ellipsis()
+                                                    .whitespace_nowrap()
+                                                    .text_xs()
+                                                    .text_color(pal.text_muted)
+                                                    .child(sub),
+                                            )
+                                        })
+                                        .when_some(entry.disabled_reason.clone(), |row, reason| {
+                                            row.child(
+                                                div()
+                                                    .flex_shrink_0()
+                                                    .text_xs()
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(pal.amber)
+                                                    .child(reason),
+                                            )
+                                        }),
+                                )
+                            },
+                        ),
                 )
                 .child(
                     div()
@@ -1259,7 +1273,7 @@ pub fn render_command_palette_modal(
                         .items_center()
                         .gap_2()
                         .when_some(entry.shortcut.clone(), |el, sc| {
-                            el.child(Kbd::label(sc))
+                            el.child(ui_keycap(sc, &pal))
                         }),
                 );
             list = list.child(row);
@@ -1274,7 +1288,7 @@ pub fn render_command_palette_modal(
             .justify_between()
             .px_3()
             .py_1p5()
-            .rounded_b(px(11.0))
+            .rounded_b(px(R_MODAL))
             .border_t_1()
             .border_color(pal.border_subtle)
             .bg(pal.bg_elev)
@@ -1341,7 +1355,7 @@ pub fn render_buffer_switcher_modal(
                         )
                     }),
             )
-            .child(Kbd::label("Esc")),
+            .child(ui_keycap("Esc", &pal)),
     );
 
     let mut list = div()
@@ -1431,14 +1445,11 @@ pub fn render_buffer_switcher_modal(
                 .gap_2()
                 .px_3()
                 .py(px(7.0))
-                .rounded(px(6.0))
+                .rounded(px(8.0))
                 .cursor_pointer()
-                .bg(if selected {
-                    pal.bg_active
-                } else {
-                    pal.bg_card
-                })
-                .hover(|h| h.bg(pal.bg_hover))
+                .when(selected, |el| el.bg(pal.bg_active))
+                .when(!selected, |el| el.hover(|h| h.bg(pal.bg_hover)))
+                .active(|a| a.bg(pal.bg_active))
                 .on_click(move |_, window, cx| {
                     if let Some(ref cb) = on_select {
                         cb(bid_select.clone(), window, cx);
@@ -1478,11 +1489,12 @@ pub fn render_buffer_switcher_modal(
                         )
                         .when(can_reorder, |el| {
                             el.child(
-                                Button::new(("buf-sw-up", pos))
+                                UiButton::new(("buf-sw-up", pos))
                                     .ghost()
-                                    .xsmall()
+                                    .compact()
                                     .disabled(is_first)
                                     .icon(IconName::ArrowUp)
+                                    .stop_propagation()
                                     .on_click(move |_, window, cx| {
                                         cx.stop_propagation();
                                         if let Some(ref cb) = on_move_up {
@@ -1491,11 +1503,12 @@ pub fn render_buffer_switcher_modal(
                                     }),
                             )
                             .child(
-                                Button::new(("buf-sw-dn", pos))
+                                UiButton::new(("buf-sw-dn", pos))
                                     .ghost()
-                                    .xsmall()
+                                    .compact()
                                     .disabled(is_last)
                                     .icon(IconName::ArrowDown)
+                                    .stop_propagation()
                                     .on_click(move |_, window, cx| {
                                         cx.stop_propagation();
                                         if let Some(ref cb) = on_move_dn {
@@ -1505,10 +1518,11 @@ pub fn render_buffer_switcher_modal(
                             )
                         })
                         .child(
-                            Button::new(("buf-sw-rename", pos))
+                            UiButton::new(("buf-sw-rename", pos))
                                 .ghost()
-                                .xsmall()
+                                .compact()
                                 .icon(IconName::SquarePen)
+                                .stop_propagation()
                                 .on_click(move |_, window, cx| {
                                     cx.stop_propagation();
                                     if let Some(ref cb) = on_rename {
@@ -1523,10 +1537,11 @@ pub fn render_buffer_switcher_modal(
                         )
                         .when(total_buffers > 1, |el| {
                             el.child(
-                                Button::new(("buf-sw-del", pos))
-                                    .ghost()
-                                    .xsmall()
+                                UiButton::new(("buf-sw-del", pos))
+                                    .danger_ghost()
+                                    .compact()
                                     .icon(IconName::Trash)
+                                    .stop_propagation()
                                     .on_click(move |_, window, cx| {
                                         cx.stop_propagation();
                                         if let Some(ref cb) = on_del {
@@ -1559,20 +1574,18 @@ pub fn render_buffer_switcher_modal(
                 .mt_1()
                 .px_3()
                 .py(px(7.0))
-                .rounded(px(6.0))
-                .bg(if create_selected {
-                    pal.bg_active
-                } else {
-                    pal.bg_card
-                })
+                .rounded(px(8.0))
+                .when(create_selected, |el| el.bg(pal.bg_active))
+                .when(!create_selected, |el| el.bg(pal.accent_soft))
                 .border_1()
                 .border_color(if create_selected {
                     pal.border_focus
                 } else {
-                    pal.border_subtle
+                    pal.accent.alpha(0.24)
                 })
                 .cursor_pointer()
-                .hover(|h| h.bg(pal.bg_hover))
+                .when(!create_selected, |el| el.hover(|h| h.bg(pal.accent_soft_hover)))
+                .active(|a| a.bg(pal.accent_soft_active))
                 .on_click(move |_, window, cx| {
                     if let Some(ref cb) = on_create {
                         cb(create_name.clone(), window, cx);
@@ -1599,7 +1612,7 @@ pub fn render_buffer_switcher_modal(
             .justify_between()
             .px_3()
             .py_1p5()
-            .rounded_b(px(11.0))
+            .rounded_b(px(R_MODAL))
             .border_t_1()
             .border_color(pal.border_subtle)
             .bg(pal.bg_elev)
@@ -1696,13 +1709,10 @@ pub fn render_find_bar(
             )
         })
         .child(
-            Button::new("find-case-toggle")
-                .with_variant(if state.case_sensitive {
-                    ButtonVariant::Secondary
-                } else {
-                    ButtonVariant::Ghost
-                })
-                .xsmall()
+            UiButton::new("find-case-toggle")
+                .ghost()
+                .medium()
+                .selected(state.case_sensitive)
                 .label("Aa")
                 .on_click(move |_, window, cx| {
                     if let Some(ref cb) = on_case {
@@ -1711,9 +1721,9 @@ pub fn render_find_bar(
                 }),
         )
         .child(
-            Button::new("find-prev-btn")
+            UiButton::new("find-prev-btn")
                 .ghost()
-                .xsmall()
+                .medium()
                 .icon(IconName::ArrowUp)
                 .on_click(move |_, window, cx| {
                     if let Some(ref cb) = on_prev {
@@ -1722,9 +1732,9 @@ pub fn render_find_bar(
                 }),
         )
         .child(
-            Button::new("find-next-btn")
+            UiButton::new("find-next-btn")
                 .ghost()
-                .xsmall()
+                .medium()
                 .icon(IconName::ArrowDown)
                 .on_click(move |_, window, cx| {
                     if let Some(ref cb) = on_next {
@@ -1733,13 +1743,10 @@ pub fn render_find_bar(
                 }),
         )
         .child(
-            Button::new("find-toggle-replace")
-                .with_variant(if state.replace_open {
-                    ButtonVariant::Secondary
-                } else {
-                    ButtonVariant::Ghost
-                })
-                .xsmall()
+            UiButton::new("find-toggle-replace")
+                .ghost()
+                .medium()
+                .selected(state.replace_open)
                 .label(if locale == Locale::ZhCn {
                     "替换"
                 } else {
@@ -1751,17 +1758,15 @@ pub fn render_find_bar(
                     }
                 }),
         )
-        .child(
-            Button::new("find-close-btn")
-                .ghost()
-                .xsmall()
-                .icon(IconName::X)
-                .on_click(move |_, window, cx| {
-                    if let Some(ref cb) = on_close {
-                        cb(window, cx);
-                    }
-                }),
-        );
+        .child(ui_close_button(
+            "find-close-btn",
+            s.common_close,
+            move |_, window, cx| {
+                if let Some(ref cb) = on_close {
+                    cb(window, cx);
+                }
+            },
+        ));
     bar = bar.child(find_row);
 
     if state.replace_open {
@@ -1781,9 +1786,9 @@ pub fn render_find_bar(
                     }),
             )
             .child(
-                Button::new("find-replace-all-btn")
-                    .small()
+                UiButton::new("find-replace-all-btn")
                     .primary()
+                    .medium()
                     .label(s.find_replace_all)
                     .disabled(state.matches.is_empty())
                     .on_click(move |_, window, cx| {
@@ -1824,7 +1829,7 @@ pub fn render_shortcuts_modal(
             .gap_4()
             .py(px(5.0))
             .child(div().text_sm().text_color(pal.text_secondary).child(label))
-            .child(Kbd::label(format_shortcut(chord)))
+            .child(ui_keycap(format_shortcut(chord), &pal))
     };
 
     let row_dyn = |label: &'static str, chord: String| {
@@ -1835,7 +1840,7 @@ pub fn render_shortcuts_modal(
             .gap_4()
             .py(px(5.0))
             .child(div().text_sm().text_color(pal.text_secondary).child(label))
-            .child(Kbd::label(chord))
+            .child(ui_keycap(chord, &pal))
     };
 
     let section = |title: &'static str, rows: Vec<(&'static str, &'static str)>| {
@@ -1874,10 +1879,11 @@ pub fn render_shortcuts_modal(
                 )
                 .when_some(on_open_prefs, |el, cb| {
                     el.child(
-                        Button::new("shortcuts-open-prefs")
+                        UiButton::new("shortcuts-open-prefs")
                             .debug_selector(|| "shortcuts-open-prefs-hotkeys".to_string())
-                            .ghost()
-                            .xsmall()
+                            .soft_accent()
+                            .compact()
+                            .trailing_icon(IconName::ChevronRight)
                             .label(s.shortcuts_customize_in_prefs)
                             .on_click(move |_, window, cx| {
                                 cb(window, cx);
@@ -1911,17 +1917,11 @@ pub fn render_shortcuts_modal(
                         .child(IconName::Keyboard)
                         .child(s.shortcuts_modal_title),
                 )
-                .child(
-                    Button::new("shortcuts-close")
-                        .ghost()
-                        .xsmall()
-                        .icon(IconName::X)
-                        .on_click(move |_, window, cx| {
-                            if let Some(ref cb) = close_btn {
-                                cb(window, cx);
-                            }
-                        }),
-                ),
+                .child(ui_close_button("shortcuts-close", s.common_close, move |_, window, cx| {
+                    if let Some(ref cb) = close_btn {
+                        cb(window, cx);
+                    }
+                })),
         )
         .child(
             div()
@@ -1994,7 +1994,7 @@ pub fn render_shortcuts_modal(
                 .gap_1p5()
                 .text_xs()
                 .text_color(pal.text_muted)
-                .child(Kbd::label("Esc"))
+                .child(ui_keycap("Esc", &pal))
                 .child(s.shortcuts_item_close),
         );
 
@@ -2053,17 +2053,11 @@ pub fn render_vault_dialog(
                         s.vault_unlocked_title
                     }),
             )
-            .child(
-                Button::new("vault-dlg-close")
-                    .ghost()
-                    .xsmall()
-                    .icon(IconName::X)
-                    .on_click(move |_, window, cx| {
-                        if let Some(ref cb) = close_top {
-                            cb(window, cx);
-                        }
-                    }),
-            ),
+            .child(ui_close_button("vault-dlg-close", s.common_close, move |_, window, cx| {
+                if let Some(ref cb) = close_top {
+                    cb(window, cx);
+                }
+            })),
     );
 
     if has_header {
@@ -2074,57 +2068,56 @@ pub fn render_vault_dialog(
             div()
                 .flex()
                 .items_center()
-                .gap_1()
-                .pb_2()
+                .pb_2p5()
                 .border_b_1()
                 .border_color(pal.border_subtle)
                 .child(
-                    Button::new("vault-tab-main")
-                        .with_variant(if active_tab == VaultDialogTab::UnlockOrStatus {
-                            ButtonVariant::Secondary
-                        } else {
-                            ButtonVariant::Ghost
-                        })
-                        .xsmall()
-                        .label(s.vault_tab_unlock)
-                        .on_click(move |_, window, cx| {
-                            if let Some(ref cb) = on_tab_1 {
-                                cb(VaultDialogTab::UnlockOrStatus, window, cx);
-                            }
-                        }),
-                )
-                .child(
-                    Button::new("vault-tab-recover")
-                        .with_variant(if active_tab == VaultDialogTab::Recovery {
-                            ButtonVariant::Secondary
-                        } else {
-                            ButtonVariant::Ghost
-                        })
-                        .xsmall()
-                        .label(s.vault_forgot_btn)
-                        .on_click(move |_, window, cx| {
-                            if let Some(ref cb) = on_tab_2 {
-                                cb(VaultDialogTab::Recovery, window, cx);
-                            }
-                        }),
-                )
-                .when(!is_locked, |el| {
-                    el.child(
-                        Button::new("vault-tab-pass")
-                            .with_variant(if active_tab == VaultDialogTab::Passphrase {
-                                ButtonVariant::Secondary
-                            } else {
-                                ButtonVariant::Ghost
-                            })
-                            .xsmall()
-                            .label(s.vault_tab_change_pass)
+                    ui_segmented_track(false, &pal)
+                        .child(
+                            ui_segmented_item(
+                                "vault-tab-main",
+                                s.vault_tab_unlock,
+                                active_tab == VaultDialogTab::UnlockOrStatus,
+                                false,
+                                &pal,
+                            )
                             .on_click(move |_, window, cx| {
-                                if let Some(ref cb) = on_tab_3 {
-                                    cb(VaultDialogTab::Passphrase, window, cx);
+                                if let Some(ref cb) = on_tab_1 {
+                                    cb(VaultDialogTab::UnlockOrStatus, window, cx);
                                 }
                             }),
-                    )
-                }),
+                        )
+                        .child(
+                            ui_segmented_item(
+                                "vault-tab-recover",
+                                s.vault_forgot_btn,
+                                active_tab == VaultDialogTab::Recovery,
+                                false,
+                                &pal,
+                            )
+                            .on_click(move |_, window, cx| {
+                                if let Some(ref cb) = on_tab_2 {
+                                    cb(VaultDialogTab::Recovery, window, cx);
+                                }
+                            }),
+                        )
+                        .when(!is_locked, |el| {
+                            el.child(
+                                ui_segmented_item(
+                                    "vault-tab-pass",
+                                    s.vault_tab_change_pass,
+                                    active_tab == VaultDialogTab::Passphrase,
+                                    false,
+                                    &pal,
+                                )
+                                .on_click(move |_, window, cx| {
+                                    if let Some(ref cb) = on_tab_3 {
+                                        cb(VaultDialogTab::Passphrase, window, cx);
+                                    }
+                                }),
+                            )
+                        }),
+                ),
         );
     }
 
@@ -2133,10 +2126,10 @@ pub fn render_vault_dialog(
         box_col = box_col.child(
             div()
                 .p_3()
-                .rounded(px(6.0))
+                .rounded(px(10.0))
                 .bg(pal.amber_soft)
                 .border_1()
-                .border_color(pal.amber.opacity(0.4))
+                .border_color(pal.vault_border)
                 .flex()
                 .items_center()
                 .justify_between()
@@ -2149,9 +2142,9 @@ pub fn render_vault_dialog(
                 )
                 .when(!is_locked, |el| {
                     el.child(
-                        Button::new("vault-rekey-rescue")
-                            .xsmall()
+                        UiButton::new("vault-rekey-rescue")
                             .primary()
+                            .compact()
                             .label(s.alert_unlock_rekey)
                             .on_click(move |_, window, cx| {
                                 if let Some(ref cb) = on_rekey {
@@ -2188,8 +2181,9 @@ pub fn render_vault_dialog(
             })
             .child(
                 div().flex().justify_end().child(
-                    Button::new("vault-init-submit")
+                    UiButton::new("vault-init-submit")
                         .primary()
+                        .medium()
                         .label(s.vault_init_submit)
                         .on_click(move |_, window, cx| {
                             if let Some(ref cb) = on_init {
@@ -2206,6 +2200,7 @@ pub fn render_vault_dialog(
                     let on_pass = actions.on_passphrase_unlock.clone();
                     let on_toggle_enroll = actions.on_toggle_enroll_checkbox.clone();
                     let enroll_after = vault_panel.enroll_on_passphrase_unlock;
+                    let bio_primary = avail.available && enrolled;
 
                     box_col = box_col.child(
                         div()
@@ -2214,10 +2209,12 @@ pub fn render_vault_dialog(
                             .child(s.vault_unlock_note),
                     );
 
-                    if avail.available && enrolled {
+                    if bio_primary {
                         box_col = box_col.child(
-                            Button::new("vault-dlg-bio-unlock")
+                            UiButton::new("vault-dlg-bio-unlock")
                                 .primary()
+                                .large()
+                                .w_full()
                                 .icon(IconName::ShieldCheck)
                                 .label(avail.unlock_label_for(locale))
                                 .loading(auth_loading)
@@ -2252,8 +2249,13 @@ pub fn render_vault_dialog(
 
                     box_col = box_col.child(
                         div().flex().justify_end().gap_2().child(
-                            Button::new("vault-dlg-pass-unlock")
-                                .primary()
+                            UiButton::new("vault-dlg-pass-unlock")
+                                .tone(if bio_primary {
+                                    ActionTone::Secondary
+                                } else {
+                                    ActionTone::Primary
+                                })
+                                .medium()
                                 .label(s.vault_unlock_submit)
                                 .on_click(move |_, window, cx| {
                                     if let Some(ref cb) = on_pass {
@@ -2281,23 +2283,27 @@ pub fn render_vault_dialog(
                                     .flex()
                                     .items_center()
                                     .justify_between()
-                                    .p_2()
-                                    .rounded(px(6.0))
+                                    .px_3()
+                                    .py_2()
+                                    .rounded(px(10.0))
                                     .bg(pal.bg_inset)
+                                    .border_1()
+                                    .border_color(pal.border_subtle)
                                     .child(
                                         div()
                                             .flex()
                                             .items_center()
                                             .gap_2()
                                             .text_xs()
+                                            .font_weight(FontWeight::MEDIUM)
                                             .text_color(pal.green)
                                             .child(IconName::ShieldCheck)
                                             .child(s.vault_touch_id_enabled),
                                     )
                                     .child(
-                                        Button::new("vault-dlg-bio-disable")
-                                            .ghost()
-                                            .xsmall()
+                                        UiButton::new("vault-dlg-bio-disable")
+                                            .danger_ghost()
+                                            .compact()
                                             .label(s.vault_touch_id_disable)
                                             .on_click(move |_, window, cx| {
                                                 if let Some(ref cb) = on_disable_bio {
@@ -2316,8 +2322,9 @@ pub fn render_vault_dialog(
                                     )
                                 })
                                 .child(
-                                    Button::new("vault-dlg-bio-enable")
-                                        .small()
+                                    UiButton::new("vault-dlg-bio-enable")
+                                        .secondary()
+                                        .medium()
                                         .label(s.vault_touch_id_enable)
                                         .on_click(move |_, window, cx| {
                                             if let Some(ref cb) = on_enroll_bio {
@@ -2330,8 +2337,9 @@ pub fn render_vault_dialog(
 
                     box_col = box_col.child(
                         div().flex().justify_end().child(
-                            Button::new("vault-dlg-lock-now")
+                            UiButton::new("vault-dlg-lock-now")
                                 .danger()
+                                .medium()
                                 .label(s.vault_lock_now_btn)
                                 .on_click(move |_, window, cx| {
                                     if let Some(ref cb) = on_lock {
@@ -2356,8 +2364,9 @@ pub fn render_vault_dialog(
                     })
                     .child(
                         div().flex().justify_end().child(
-                            Button::new("vault-dlg-recover-submit")
+                            UiButton::new("vault-dlg-recover-submit")
                                 .primary()
+                                .medium()
                                 .label(s.vault_recover_submit)
                                 .on_click(move |_, window, cx| {
                                     if let Some(ref cb) = on_recover {
@@ -2392,8 +2401,9 @@ pub fn render_vault_dialog(
                     })
                     .child(
                         div().flex().justify_end().child(
-                            Button::new("vault-dlg-change-pass")
+                            UiButton::new("vault-dlg-change-pass")
                                 .primary()
+                                .medium()
                                 .label(s.vault_update_pass_btn)
                                 .on_click(move |_, window, cx| {
                                     if let Some(ref cb) = on_change {
@@ -2449,10 +2459,11 @@ pub fn render_fresh_onboarding_view(
                 .flex_col()
                 .gap_4()
                 .p_6()
-                .rounded(px(12.0))
+                .rounded(px(R_MODAL))
                 .bg(pal.bg_card)
                 .border_1()
                 .border_color(pal.border)
+                .shadow(shadow_card_focus(&pal))
                 .child(
                     div()
                         .flex()
@@ -2481,13 +2492,13 @@ pub fn render_fresh_onboarding_view(
                 .child(
                     div()
                         .p_4()
-                        .rounded(px(8.0))
+                        .rounded(px(10.0))
                         .bg(pal.bg_elev)
                         .border_1()
                         .border_color(pal.border_subtle)
                         .flex()
                         .flex_col()
-                        .gap_2()
+                        .gap_2p5()
                         .child(
                             div()
                                 .text_sm()
@@ -2503,8 +2514,9 @@ pub fn render_fresh_onboarding_view(
                         )
                         .child(
                             div().flex().items_center().gap_2().child(
-                                Button::new("onboard-start-local")
+                                UiButton::new("onboard-start-local")
                                     .primary()
+                                    .large()
                                     .label(s.onboard_local_only_btn)
                                     .on_click(move |_, window, cx| {
                                         if let Some(ref cb) = on_local {
@@ -2527,8 +2539,9 @@ pub fn render_fresh_onboarding_view(
                                 .items_center()
                                 .gap_2()
                                 .child(
-                                    Button::new("onboard-open-pair")
-                                        .ghost()
+                                    UiButton::new("onboard-open-pair")
+                                        .secondary()
+                                        .medium()
                                         .label(s.onboard_tab_join)
                                         .on_click(move |_, window, cx| {
                                             if let Some(ref cb) = on_pair {
@@ -2537,8 +2550,9 @@ pub fn render_fresh_onboarding_view(
                                         }),
                                 )
                                 .child(
-                                    Button::new("onboard-open-recover")
-                                        .ghost()
+                                    UiButton::new("onboard-open-recover")
+                                        .secondary()
+                                        .medium()
                                         .label(s.onboard_tab_recover)
                                         .on_click(move |_, window, cx| {
                                             if let Some(ref cb) = on_recover {
@@ -2548,9 +2562,9 @@ pub fn render_fresh_onboarding_view(
                                 ),
                         )
                         .child(
-                            Button::new("onboard-retry")
+                            UiButton::new("onboard-retry")
                                 .ghost()
-                                .xsmall()
+                                .compact()
                                 .icon(IconName::RefreshCw)
                                 .on_click(move |_, window, cx| {
                                     if let Some(ref cb) = on_retry {
@@ -2604,8 +2618,10 @@ pub fn render_upgrade_gate_banner(
                 .child(msg),
         )
         .child(
-            Button::new("upgrade-copy-cmd")
-                .xsmall()
+            UiButton::new("upgrade-copy-cmd")
+                .danger_solid()
+                .compact()
+                .icon(IconName::Copy)
                 .label(s.sync_copy_upgrade_cmd)
                 .on_click(move |_, window, cx| {
                     if let Some(ref cb) = on_copy_cmd {
@@ -2627,6 +2643,8 @@ pub fn render_appearance_popover(
     let on_sys = actions.on_set_theme.clone();
     let on_light = actions.on_set_theme.clone();
     let on_dark = actions.on_set_theme.clone();
+    let on_warm = actions.on_set_palette.clone();
+    let on_quartz = actions.on_set_palette.clone();
     let on_zh = actions.on_set_locale.clone();
     let on_en = actions.on_set_locale.clone();
     let on_vim = actions.on_toggle_vim.clone();
@@ -2658,17 +2676,11 @@ pub fn render_appearance_popover(
                         .text_color(pal.text)
                         .child(s.prefs_title),
                 )
-                .child(
-                    Button::new("pop-close")
-                        .ghost()
-                        .xsmall()
-                        .icon(IconName::X)
-                        .on_click(move |_, window, cx| {
-                            if let Some(ref cb) = on_close {
-                                cb(window, cx);
-                            }
-                        }),
-                ),
+                .child(ui_close_button("pop-close", s.common_close, move |_, window, cx| {
+                    if let Some(ref cb) = on_close {
+                        cb(window, cx);
+                    }
+                })),
         )
         // Theme segmented row (inset pill track, right-aligned)
         .child(
@@ -2690,40 +2702,15 @@ pub fn render_appearance_popover(
                                active: bool,
                                target: ThemePreference,
                                cb: Option<Rc<dyn Fn(ThemePreference, &mut Window, &mut App)>>| {
-                        div()
-                            .id(id)
-                            .px(px(9.0))
-                            .py(px(3.0))
-                            .rounded(px(5.0))
-                            .text_xs()
-                            .cursor_pointer()
-                            .when(active, |el| {
-                                el.bg(pal.bg_card)
-                                    .border_1()
-                                    .border_color(pal.border)
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(pal.text)
-                            })
-                            .when(!active, |el| {
-                                el.border_1()
-                                    .border_color(gpui_kit::transparent_black())
-                                    .text_color(pal.text_secondary)
-                                    .hover(|h| h.text_color(pal.text))
-                            })
-                            .on_click(move |_, window, cx| {
+                        ui_segmented_item(id, label, active, true, &pal).on_click(
+                            move |_, window, cx| {
                                 if let Some(ref f) = cb {
                                     f(target, window, cx);
                                 }
-                            })
-                            .child(label)
+                            },
+                        )
                     };
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(2.0))
-                        .p(px(2.0))
-                        .rounded(px(7.0))
-                        .bg(pal.bg_inset)
+                    ui_segmented_track(true, &pal)
                         .child(seg(
                             "theme-sys",
                             s.theme_system,
@@ -2747,6 +2734,55 @@ pub fn render_appearance_popover(
                         ))
                 }),
         )
+        // Color tone palette segmented row (Warm Alabaster vs Cool Quartz)
+        .child(
+            div()
+                .min_h(px(28.0))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_3()
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(pal.text_secondary)
+                        .child(s.palette_label),
+                )
+                .child({
+                    let p_seg = |id: &'static str,
+                                 label: &'static str,
+                                 dot_color: gpui_kit::Hsla,
+                                 active: bool,
+                                 target: ThemePalette,
+                                 cb: Option<Rc<dyn Fn(ThemePalette, &mut Window, &mut App)>>| {
+                        ui_segmented_item_with_dot(id, dot_color, label, active, true, &pal)
+                            .on_click(move |_, window, cx| {
+                                if let Some(ref f) = cb {
+                                    f(target, window, cx);
+                                }
+                            })
+                    };
+                    let warm_dot = gpui_kit::Hsla::from(gpui_kit::rgb(0x8F5100));
+                    let quartz_dot = gpui_kit::Hsla::from(gpui_kit::rgb(0x2563EB));
+                    ui_segmented_track(true, &pal)
+                        .child(p_seg(
+                            "palette-warm",
+                            s.palette_warm,
+                            warm_dot,
+                            prefs.palette == ThemePalette::EditorialWarm,
+                            ThemePalette::EditorialWarm,
+                            on_warm,
+                        ))
+                        .child(p_seg(
+                            "palette-quartz",
+                            s.palette_quartz,
+                            quartz_dot,
+                            prefs.palette == ThemePalette::QuartzCool,
+                            ThemePalette::QuartzCool,
+                            on_quartz,
+                        ))
+                }),
+        )
         // Language row (matching inset pill track)
         .child(
             div()
@@ -2762,40 +2798,15 @@ pub fn render_appearance_popover(
                                active: bool,
                                target: Locale,
                                cb: Option<Rc<dyn Fn(Locale, &mut Window, &mut App)>>| {
-                        div()
-                            .id(id)
-                            .px(px(10.0))
-                            .py(px(3.0))
-                            .rounded(px(5.0))
-                            .text_xs()
-                            .cursor_pointer()
-                            .when(active, |el| {
-                                el.bg(pal.bg_card)
-                                    .border_1()
-                                    .border_color(pal.border)
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(pal.text)
-                            })
-                            .when(!active, |el| {
-                                el.border_1()
-                                    .border_color(gpui_kit::transparent_black())
-                                    .text_color(pal.text_secondary)
-                                    .hover(|h| h.text_color(pal.text))
-                            })
-                            .on_click(move |_, window, cx| {
+                        ui_segmented_item(id, label, active, true, &pal).on_click(
+                            move |_, window, cx| {
                                 if let Some(ref f) = cb {
                                     f(target, window, cx);
                                 }
-                            })
-                            .child(label)
+                            },
+                        )
                     };
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(2.0))
-                        .p(px(2.0))
-                        .rounded(px(7.0))
-                        .bg(pal.bg_inset)
+                    ui_segmented_track(true, &pal)
                         .child(seg(
                             "locale-zh",
                             "中文",
@@ -2863,7 +2874,7 @@ pub fn render_appearance_popover(
                                 .debug_selector(|| "prefs-default-buffer-input".to_string())
                                 .w(px(124.0))
                                 .when_some(actions.default_buffer_input.clone(), |el, inp| {
-                                    el.child(Input::new(&inp).xsmall().cleanable(false))
+                                    el.child(Input::new(&inp).small().cleanable(false))
                                 })
                                 .when(actions.default_buffer_input.is_none(), |el| {
                                     el.child(
@@ -2875,10 +2886,10 @@ pub fn render_appearance_popover(
                                 }),
                         )
                         .child(
-                            Button::new("prefs-save-default-buf")
+                            UiButton::new("prefs-save-default-buf")
                                 .debug_selector(|| "prefs-default-buffer-save".to_string())
-                                .xsmall()
                                 .secondary()
+                                .compact()
                                 .label(s.common_save)
                                 .on_click(move |_, window, cx| {
                                     if let Some(ref cb) = on_save_buf {
@@ -2927,9 +2938,9 @@ pub fn render_appearance_popover(
                             .gap_1()
                             .when(binding != default_binding, |row| {
                                 row.child(
-                                    Button::new(reset_id)
+                                    UiButton::new(reset_id)
                                         .ghost()
-                                        .xsmall()
+                                        .compact()
                                         .label(s.prefs_hotkey_reset)
                                         .on_click(move |_, window, cx| {
                                             if let Some(ref cb) = on_reset {
@@ -2939,14 +2950,14 @@ pub fn render_appearance_popover(
                                 )
                             })
                             .child(
-                                Button::new(rec_id)
+                                UiButton::new(rec_id)
                                     .debug_selector(move || format!("prefs-{rec_id}"))
-                                    .with_variant(if is_recording {
-                                        ButtonVariant::Primary
+                                    .tone(if is_recording {
+                                        ActionTone::Primary
                                     } else {
-                                        ButtonVariant::Secondary
+                                        ActionTone::Secondary
                                     })
-                                    .xsmall()
+                                    .compact()
                                     .label(rec_label)
                                     .tooltip(s.prefs_hotkey_click_hint)
                                     .on_click(move |_, window, cx| {
@@ -2957,16 +2968,18 @@ pub fn render_appearance_popover(
                             )
                             .when(!binding.is_disabled(), |row| {
                                 row.child(
-                                    Button::new(clear_id)
-                                        .ghost()
-                                        .xsmall()
-                                        .icon(IconName::X)
-                                        .tooltip(s.prefs_hotkey_disable)
-                                        .on_click(move |_, window, cx| {
-                                            if let Some(ref cb) = on_clear {
-                                                cb(slot, GlobalHotkeyBinding::Disabled, window, cx);
-                                            }
-                                        }),
+                                    div().mr(px(-5.0)).child(
+                                        UiButton::new(clear_id)
+                                            .ghost()
+                                            .compact()
+                                            .icon(IconName::X)
+                                            .tooltip(s.prefs_hotkey_disable)
+                                            .on_click(move |_, window, cx| {
+                                                if let Some(ref cb) = on_clear {
+                                                    cb(slot, GlobalHotkeyBinding::Disabled, window, cx);
+                                                }
+                                            }),
+                                    ),
                                 )
                             }),
                     )
@@ -3011,9 +3024,10 @@ pub fn render_appearance_popover(
                             .child(s.prefs_global_hotkey),
                     )
                     .child(
-                        Button::new("hk-copy-activate-cmd")
+                        UiButton::new("hk-copy-activate-cmd")
+                            .debug_selector(|| "prefs-hk-copy-window".to_string())
                             .secondary()
-                            .xsmall()
+                            .compact()
                             .icon(IconName::Copy)
                             .label("--activate")
                             .tooltip(s.prefs_hotkey_linux_copy_hint)
@@ -3037,9 +3051,10 @@ pub fn render_appearance_popover(
                             .child(s.prefs_quick_capture_hotkey),
                     )
                     .child(
-                        Button::new("hk-copy-qc-cmd")
+                        UiButton::new("hk-copy-qc-cmd")
+                            .debug_selector(|| "prefs-hk-copy-qc".to_string())
                             .secondary()
-                            .xsmall()
+                            .compact()
                             .icon(IconName::Copy)
                             .label("--quick-capture")
                             .tooltip(s.prefs_hotkey_linux_copy_hint)
@@ -3063,9 +3078,10 @@ pub fn render_appearance_popover(
                             .child(s.prefs_quick_excerpt_hotkey),
                     )
                     .child(
-                        Button::new("hk-copy-qe-cmd")
+                        UiButton::new("hk-copy-qe-cmd")
+                            .debug_selector(|| "prefs-hk-copy-qe".to_string())
                             .secondary()
-                            .xsmall()
+                            .compact()
                             .icon(IconName::Copy)
                             .label("--quick-excerpt")
                             .tooltip(s.prefs_hotkey_linux_copy_hint)
@@ -3112,7 +3128,7 @@ pub fn render_appearance_popover(
         .flex()
         .items_start()
         .justify_end()
-        .pt(px(44.0))
+        .pt(px(46.0))
         .pr_3()
         .on_mouse_down(MouseButton::Left, move |_, window, cx| {
             if let Some(ref cb) = close_bg {
@@ -3120,19 +3136,9 @@ pub fn render_appearance_popover(
             }
         })
         .child(
-            div()
+            ui_popover_surface("appearance-popover-surface", 14.0, &pal)
                 .debug_selector(|| "appearance-popover".to_string())
                 .w(px(368.0))
-                .rounded(px(12.0))
-                .p(px(1.0))
-                .bg(pal.bg_card)
-                .border_1()
-                .border_color(pal.border)
-                .shadow_lg()
-                .overflow_hidden()
-                .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                    cx.stop_propagation();
-                })
                 .child(body),
         )
         .into_any_element()
@@ -3178,17 +3184,11 @@ pub fn render_buffer_name_modal(
                         .text_color(pal.text)
                         .child(title),
                 )
-                .child(
-                    Button::new("buf-name-close")
-                        .ghost()
-                        .xsmall()
-                        .icon(IconName::X)
-                        .on_click(move |_, window, cx| {
-                            if let Some(ref cb) = close_top {
-                                cb(window, cx);
-                            }
-                        }),
-                ),
+                .child(ui_close_button("buf-name-close", s.common_close, move |_, window, cx| {
+                    if let Some(ref cb) = close_top {
+                        cb(window, cx);
+                    }
+                })),
         )
         .child(div().text_xs().text_color(pal.text_secondary).child(prompt))
         .child(Input::new(input).cleanable(true))
@@ -3198,8 +3198,9 @@ pub fn render_buffer_name_modal(
                 .justify_end()
                 .gap_2()
                 .child(
-                    Button::new("buf-name-cancel")
-                        .ghost()
+                    UiButton::new("buf-name-cancel")
+                        .secondary()
+                        .medium()
                         .label(s.common_cancel)
                         .on_click(move |_, window, cx| {
                             if let Some(ref cb) = close_cancel {
@@ -3208,8 +3209,9 @@ pub fn render_buffer_name_modal(
                         }),
                 )
                 .child(
-                    Button::new("buf-name-submit")
+                    UiButton::new("buf-name-submit")
                         .primary()
+                        .medium()
                         .label(s.common_save)
                         .on_click(move |_, window, cx| {
                             if let Some(ref cb) = on_submit {
@@ -3248,6 +3250,7 @@ pub fn render_confirm_delete_buffer_modal(
     } else {
         format_placeholders(s.sidebar_delete_dialog_body_empty, &[("name", name)])
     };
+    let close_top = on_close.clone();
     let close_cancel = on_close.clone();
 
     let body = div()
@@ -3259,12 +3262,30 @@ pub fn render_confirm_delete_buffer_modal(
             div()
                 .flex()
                 .items_center()
+                .justify_between()
                 .gap_2()
-                .text_base()
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(pal.text)
-                .child(IconName::TriangleAlert)
-                .child(title),
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .text_base()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(pal.text)
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .text_color(pal.red)
+                                .child(IconName::TriangleAlert),
+                        )
+                        .child(title),
+                )
+                .child(ui_close_button("del-buf-close", s.common_close, move |_, window, cx| {
+                    if let Some(ref cb) = close_top {
+                        cb(window, cx);
+                    }
+                })),
         )
         .child(div().text_sm().text_color(pal.text_secondary).child(desc))
         .child(
@@ -3273,8 +3294,9 @@ pub fn render_confirm_delete_buffer_modal(
                 .justify_end()
                 .gap_2()
                 .child(
-                    Button::new("del-buf-cancel")
-                        .ghost()
+                    UiButton::new("del-buf-cancel")
+                        .secondary()
+                        .medium()
                         .label(s.common_cancel)
                         .on_click(move |_, window, cx| {
                             if let Some(ref cb) = close_cancel {
@@ -3283,8 +3305,9 @@ pub fn render_confirm_delete_buffer_modal(
                         }),
                 )
                 .child(
-                    Button::new("del-buf-confirm")
-                        .danger()
+                    UiButton::new("del-buf-confirm")
+                        .danger_solid()
+                        .medium()
                         .label(s.sidebar_delete_dialog_confirm)
                         .on_click(move |_, window, cx| {
                             if let Some(ref cb) = on_confirm {
@@ -3335,17 +3358,11 @@ pub fn render_language_picker_modal(
                         .child(IconName::Code)
                         .child(s.block_lang_label),
                 )
-                .child(
-                    Button::new("lang-pick-close")
-                        .ghost()
-                        .xsmall()
-                        .icon(IconName::X)
-                        .on_click(move |_, window, cx| {
-                            if let Some(ref cb) = close_top {
-                                cb(window, cx);
-                            }
-                        }),
-                ),
+                .child(ui_close_button("lang-pick-close", s.common_close, move |_, window, cx| {
+                    if let Some(ref cb) = close_top {
+                        cb(window, cx);
+                    }
+                })),
         )
         .child(
             div().grid().grid_cols(3).gap_2().children(
@@ -3353,13 +3370,14 @@ pub fn render_language_picker_modal(
                     let active = current_lang.eq_ignore_ascii_case(id);
                     let on_sel = on_select.clone();
                     let lang_id = *id;
-                    Button::new(("lang-opt", ix))
-                        .with_variant(if active {
-                            ButtonVariant::Primary
+                    UiButton::new(("lang-opt", ix))
+                        .tone(if active {
+                            ActionTone::SoftAccent
                         } else {
-                            ButtonVariant::Secondary
+                            ActionTone::Secondary
                         })
-                        .small()
+                        .medium()
+                        .w_full()
                         .label(*label)
                         .on_click(move |_, window, cx| {
                             if let Some(ref cb) = on_sel {
@@ -3444,7 +3462,7 @@ pub fn render_quick_capture_modal(
                     .text_color(pal.text_secondary)
                     .child(target_chip),
             )
-            .child(Kbd::label("Esc")),
+            .child(ui_keycap("Esc", &pal)),
     );
 
     let mut list = div()
@@ -3481,10 +3499,15 @@ pub fn render_quick_capture_modal(
                     .gap_3()
                     .px_3()
                     .py(px(7.0))
-                    .rounded(px(6.0))
+                    .rounded(px(8.0))
                     .cursor_pointer()
-                    .bg(if selected { pal.bg_active } else { pal.bg_card })
-                    .hover(|h| h.bg(pal.bg_hover))
+                    .bg(if selected {
+                        pal.bg_active
+                    } else {
+                        transparent_black()
+                    })
+                    .hover(move |h| h.bg(if selected { pal.bg_active } else { pal.bg_hover }))
+                    .active(|a| a.bg(pal.bg_active))
                     .on_click(move |_, window, cx| {
                         if let Some(ref cb) = on_sel {
                             cb(buf_id.clone(), bid.clone(), window, cx);
@@ -3510,10 +3533,11 @@ pub fn render_quick_capture_modal(
                             .child(
                                 div()
                                     .px(px(6.0))
-                                    .py(px(1.0))
-                                    .rounded(px(4.0))
+                                    .py(px(1.5))
+                                    .rounded(px(5.0))
                                     .bg(pal.bg_inset)
                                     .text_xs()
+                                    .font_weight(FontWeight::MEDIUM)
                                     .text_color(pal.accent)
                                     .child(hit.buffer_name.clone()),
                             )
@@ -3548,10 +3572,10 @@ pub fn render_quick_capture_modal(
                     .gap_2()
                     .px_3()
                     .py(px(8.0))
-                    .rounded(px(6.0))
+                    .rounded(px(8.0))
                     .cursor_pointer()
                     .bg(if create_selected {
-                        pal.bg_active
+                        pal.accent_soft
                     } else {
                         pal.bg_elev
                     })
@@ -3561,7 +3585,14 @@ pub fn render_quick_capture_modal(
                     } else {
                         pal.border_subtle
                     })
-                    .hover(|h| h.bg(pal.bg_hover))
+                    .hover(move |h| {
+                        h.bg(if create_selected {
+                            pal.accent_soft_hover
+                        } else {
+                            pal.bg_hover
+                        })
+                    })
+                    .active(|a| a.bg(pal.accent_soft_active))
                     .on_click(move |_, window, cx| {
                         if let Some(ref cb) = on_cap {
                             cb(window, cx);
@@ -3579,7 +3610,7 @@ pub fn render_quick_capture_modal(
                             .child(IconName::Plus)
                             .child(create_label),
                     )
-                    .child(Kbd::label(format_shortcut("Mod+Enter"))),
+                    .child(ui_keycap(format_shortcut("Mod+Enter"), &pal)),
             );
         }
     }
@@ -3592,7 +3623,7 @@ pub fn render_quick_capture_modal(
             .justify_between()
             .px_3()
             .py_1p5()
-            .rounded_b(px(11.0))
+            .rounded_b(px(R_MODAL))
             .border_t_1()
             .border_color(pal.border_subtle)
             .bg(pal.bg_elev)
@@ -3684,7 +3715,7 @@ pub fn render_quick_capture_floating_card(
                     .text_color(pal.text_secondary)
                     .child(target_chip),
             )
-            .child(Kbd::label("Esc")),
+            .child(ui_keycap("Esc", &pal)),
     );
 
     if show_dropdown {
@@ -3712,10 +3743,15 @@ pub fn render_quick_capture_floating_card(
                     .gap_3()
                     .px_3()
                     .py(px(7.0))
-                    .rounded(px(7.0))
+                    .rounded(px(8.0))
                     .cursor_pointer()
-                    .bg(if selected { pal.bg_active } else { pal.bg_card })
-                    .hover(|h| h.bg(pal.bg_hover))
+                    .bg(if selected {
+                        pal.bg_active
+                    } else {
+                        transparent_black()
+                    })
+                    .hover(move |h| h.bg(if selected { pal.bg_active } else { pal.bg_hover }))
+                    .active(|a| a.bg(pal.bg_active))
                     .on_click(move |_, window, cx| {
                         if let Some(ref cb) = on_sel {
                             cb(buf_id.clone(), bid.clone(), window, cx);
@@ -3741,10 +3777,11 @@ pub fn render_quick_capture_floating_card(
                             .child(
                                 div()
                                     .px(px(6.0))
-                                    .py(px(1.0))
-                                    .rounded(px(4.0))
+                                    .py(px(1.5))
+                                    .rounded(px(5.0))
                                     .bg(pal.bg_inset)
                                     .text_xs()
+                                    .font_weight(FontWeight::MEDIUM)
                                     .text_color(pal.accent)
                                     .child(hit.buffer_name.clone()),
                             )
@@ -3779,10 +3816,10 @@ pub fn render_quick_capture_floating_card(
                     .gap_2()
                     .px_3()
                     .py(px(8.0))
-                    .rounded(px(7.0))
+                    .rounded(px(8.0))
                     .cursor_pointer()
                     .bg(if create_selected {
-                        pal.bg_active
+                        pal.accent_soft
                     } else {
                         pal.bg_elev
                     })
@@ -3792,7 +3829,14 @@ pub fn render_quick_capture_floating_card(
                     } else {
                         pal.border_subtle
                     })
-                    .hover(|h| h.bg(pal.bg_hover))
+                    .hover(move |h| {
+                        h.bg(if create_selected {
+                            pal.accent_soft_hover
+                        } else {
+                            pal.bg_hover
+                        })
+                    })
+                    .active(|a| a.bg(pal.accent_soft_active))
                     .on_click(move |_, window, cx| {
                         if let Some(ref cb) = on_cap {
                             cb(window, cx);
@@ -3810,7 +3854,7 @@ pub fn render_quick_capture_floating_card(
                             .child(IconName::Plus)
                             .child(create_label),
                     )
-                    .child(Kbd::label(format_shortcut("Mod+Enter"))),
+                    .child(ui_keycap(format_shortcut("Mod+Enter"), &pal)),
             );
         }
 
@@ -3822,7 +3866,7 @@ pub fn render_quick_capture_floating_card(
                 .justify_between()
                 .px_4()
                 .py_1p5()
-                .rounded_b(px(13.0))
+                .rounded_b(px(R_MODAL))
                 .border_t_1()
                 .border_color(pal.border_subtle)
                 .bg(pal.bg_elev)
@@ -3845,19 +3889,8 @@ pub fn render_quick_capture_floating_card(
             }
         })
         .child(
-            div()
+            ui_modal_surface(9999.0, &pal)
                 .debug_selector(|| "qc-floating-card".to_string())
-                .w_full()
-                .rounded(px(14.0))
-                .p(px(1.0))
-                .bg(pal.bg_card)
-                .border_1()
-                .border_color(pal.border)
-                .shadow_lg()
-                .overflow_hidden()
-                .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                    cx.stop_propagation();
-                })
                 .child(card_body),
         )
         .into_any_element()
@@ -3886,14 +3919,20 @@ pub fn render_floating_hud_pill(
         .child(
             div()
                 .debug_selector(|| "qe-hud-pill".to_string())
+                .relative()
                 .max_w(px(440.0))
                 .px_3p5()
                 .py(px(9.0))
-                .rounded(px(10.0))
-                .bg(pal.bg_card)
+                .rounded(px(999.0))
+                .bg(linear_gradient(
+                    180.0,
+                    linear_color_stop(pal.glass_surface_top, 0.0),
+                    linear_color_stop(pal.glass_surface, 1.0),
+                ))
                 .border_1()
-                .border_color(border_color)
-                .shadow_md()
+                .border_color(border_color.alpha(0.45))
+                .shadow(shadow_popover(&pal))
+                .overflow_hidden()
                 .flex()
                 .items_center()
                 .gap(px(9.0))
@@ -3911,7 +3950,8 @@ pub fn render_floating_hud_pill(
                         .h(px(8.0))
                         .rounded(px(999.0))
                         .flex_shrink_0()
-                        .bg(dot_color),
+                        .bg(dot_color)
+                        .shadow(shadow_status_dot(dot_color.alpha(0.28))),
                 )
                 .child(
                     div()

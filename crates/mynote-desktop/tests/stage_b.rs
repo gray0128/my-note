@@ -438,7 +438,12 @@ impl TempDaemon {
                 .unwrap()
                 .as_nanos()
         );
-        Self::start_at(bin, PathBuf::from("/tmp").join(unique))
+        let tmp_root = if cfg!(windows) {
+            std::env::temp_dir()
+        } else {
+            PathBuf::from("/tmp")
+        };
+        Self::start_at(bin, tmp_root.join(unique))
     }
 
     fn stop_keeping_data(mut self) -> PathBuf {
@@ -462,10 +467,17 @@ impl Drop for TempDaemon {
 }
 
 fn find_mynote_binary() -> Option<PathBuf> {
+    if let Ok(explicit) = std::env::var("MYNOTE_BIN") {
+        let p = PathBuf::from(explicit);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let repo_root = manifest_dir.parent()?.parent()?;
-    for rel in ["target/debug/mynote", "target/release/mynote"] {
-        let candidate = repo_root.join(rel);
+    let exe = format!("mynote{}", std::env::consts::EXE_SUFFIX);
+    for profile in ["debug", "release"] {
+        let candidate = repo_root.join("target").join(profile).join(&exe);
         if candidate.is_file() {
             return Some(candidate);
         }
@@ -475,7 +487,12 @@ fn find_mynote_binary() -> Option<PathBuf> {
 
 #[test]
 fn offline_daemon_returns_startup_guidance_and_never_creates_database() {
-    let empty_dir = PathBuf::from("/tmp").join(format!(
+    let tmp_root = if cfg!(windows) {
+        std::env::temp_dir()
+    } else {
+        PathBuf::from("/tmp")
+    };
+    let empty_dir = tmp_root.join(format!(
         "mn-gpui-no-daemon-{}",
         std::process::id()
     ));

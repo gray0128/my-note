@@ -126,6 +126,127 @@ pub mod reader_mode_helpers {
         }
     }
 
+    /// Projects a single block into Reader Mode segments and an intra-block TOC.
+    ///
+    /// Prose blocks are split at ATX headings `#`..`###` (outside leading YAML
+    /// front matter and fenced code blocks) so TOC items jump to sections
+    /// inside this single block.
+    ///
+    /// Security invariant: when `block.is_tier2 == true`, `block.content` is
+    /// NEVER read, scanned, or copied into any output field.
+    pub fn project_single_block(block: ReaderBlockInput<'_>) -> ReaderProjection {
+        if block.is_tier2 {
+            return ReaderProjection {
+                segments: vec![ReaderSegment::Tier2Placeholder {
+                    block_id: block.block_id.to_string(),
+                    block_idx: 0,
+                }],
+                toc: Vec::new(),
+                has_tier2_blocks: true,
+            };
+        }
+
+        if !is_prose_lang(block.lang) {
+            if block.content.trim().is_empty() {
+                return ReaderProjection {
+                    segments: Vec::new(),
+                    toc: Vec::new(),
+                    has_tier2_blocks: false,
+                };
+            }
+            let normalized_lang = block.lang.trim().to_ascii_lowercase();
+            let fenced_markdown = wrap_code_block_safely(&normalized_lang, block.content);
+            return ReaderProjection {
+                segments: vec![ReaderSegment::CodeBlock {
+                    block_id: block.block_id.to_string(),
+                    block_idx: 0,
+                    lang: normalized_lang,
+                    fenced_markdown,
+                }],
+                toc: Vec::new(),
+                has_tier2_blocks: false,
+            };
+        }
+
+        if block.content.trim().is_empty() {
+            return ReaderProjection {
+                segments: Vec::new(),
+                toc: Vec::new(),
+                has_tier2_blocks: false,
+            };
+        }
+
+        let lines: Vec<&str> = block.content.lines().collect();
+        let fm_end = skip_leading_yaml_front_matter(&lines);
+        let mut active_fence: Option<(char, usize)> = None;
+        let mut segments: Vec<ReaderSegment> = Vec::new();
+        let mut toc: Vec<TocEntry> = Vec::new();
+        let mut current_lines: Vec<&str> = Vec::new();
+
+        if fm_end > 0 {
+            current_lines.extend_from_slice(&lines[..fm_end]);
+        }
+
+        let flush_section = |lines_buf: &mut Vec<&str>, segs: &mut Vec<ReaderSegment>| {
+            if lines_buf.is_empty() {
+                return;
+            }
+            let markdown = lines_buf.join("\n");
+            lines_buf.clear();
+            if markdown.trim().is_empty() {
+                return;
+            }
+            let section_idx = segs.len();
+            segs.push(ReaderSegment::Markdown {
+                block_id: block.block_id.to_string(),
+                block_idx: section_idx,
+                markdown,
+            });
+        };
+
+        for &line in &lines[fm_end..] {
+            if let Some((fence_char, open_len)) = active_fence {
+                if is_fence_close(line, fence_char, open_len) {
+                    active_fence = None;
+                }
+                current_lines.push(line);
+                continue;
+            }
+
+            if let Some(fence) = parse_fence_open(line) {
+                active_fence = Some(fence);
+                current_lines.push(line);
+                continue;
+            }
+
+            if let Some((level, raw_title)) = parse_atx_heading(line) {
+                let clean_title = clean_heading_inline_markdown(raw_title);
+                if !clean_title.is_empty() {
+                    flush_section(&mut current_lines, &mut segments);
+                    let section_idx = segments.len();
+                    toc.push(TocEntry {
+                        block_id: block.block_id.to_string(),
+                        block_idx: section_idx,
+                        level,
+                        clean_title,
+                    });
+                    current_lines.push(line);
+                    continue;
+                }
+            }
+
+            current_lines.push(line);
+        }
+
+        flush_section(&mut current_lines, &mut segments);
+
+        ReaderProjection {
+            segments,
+            toc,
+            has_tier2_blocks: false,
+        }
+    }
+
     /// Returns the length of the longest contiguous run of `needle` chars in `s`.
     pub fn max_char_run(s: &str, needle: char) -> usize {
         let mut max_run = 0usize;
@@ -875,6 +996,83 @@ mod tests {
                 fenced_markdown: "```sql\n```".to_string(),
             }
         );
+    }
+
+    #[test]
+    fn project_single_block_splits_sections_and_protects_tier2() {
+        let md = "Preamble line\n\n# Intro\nBody A\n\n```bash\n# not a heading\n```\n\n## Details\nBody B";
+        let proj = project_single_block(ReaderBlockInput {
+            block_id: "blk-1",
+            lang: "markdown",
+            is_tier2: false,
+            content: md,
+        });
+        assert!(!proj.has_tier2_blocks);
+        assert_eq!(proj.segments.len(), 3);
+        assert_eq!(
+            proj.toc,
+            vec![
+                TocEntry {
+                    block_id: "blk-1".to_string(),
+                    block_idx: 1,
+                    level: 1,
+                    clean_title: "Intro".to_string(),
+                },
+                TocEntry {
+                    block_id: "blk-1".to_string(),
+                    block_idx: 2,
+                    level: 2,
+                    clean_title: "Details".to_string(),
+                },
+            ]
+        );
+        match &proj.segments[0] {
+            ReaderSegment::Markdown { block_idx, markdown, .. } => {
+                assert_eq!(*block_idx, 0);
+                assert!(markdown.contains("Preamble line"));
+            }
+            other => panic!("expected preamble markdown segment, got {other:?}"),
+        }
+        match &proj.segments[1] {
+            ReaderSegment::Markdown { block_idx, markdown, .. } => {
+                assert_eq!(*block_idx, 1);
+                assert!(markdown.contains("# Intro"));
+                assert!(markdown.contains("# not a heading"));
+            }
+            other => panic!("expected intro markdown segment, got {other:?}"),
+        }
+
+        // Security invariant: Tier 2 content must never be read or leaked.
+        let secret = project_single_block(ReaderBlockInput {
+            block_id: "blk-vault",
+            lang: "markdown",
+            is_tier2: true,
+            content: "# TOP_SECRET_CANARY",
+        });
+        assert!(secret.has_tier2_blocks);
+        assert!(secret.toc.is_empty());
+        assert_eq!(
+            secret.segments,
+            vec![ReaderSegment::Tier2Placeholder {
+                block_id: "blk-vault".to_string(),
+                block_idx: 0,
+            }]
+        );
+
+        // Code block wrapping.
+        let code = project_single_block(ReaderBlockInput {
+            block_id: "blk-rs",
+            lang: "rust",
+            is_tier2: false,
+            content: "fn main() {}",
+        });
+        assert!(!code.has_tier2_blocks);
+        assert!(code.toc.is_empty());
+        assert_eq!(code.segments.len(), 1);
+        assert!(matches!(
+            &code.segments[0],
+            ReaderSegment::CodeBlock { lang, .. } if lang == "rust"
+        ));
     }
 
     #[test]

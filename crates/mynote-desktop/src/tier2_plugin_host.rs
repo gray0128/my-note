@@ -1,6 +1,6 @@
 //! Dedicated-thread zero-import `wasmi` sandbox for Tier 2 Vault WASM plugins.
 //!
-//! Hard security invariants (`docs/gpui-desktop.md` & `invariant.zero_import_wasm_and_tier2_exec_ban`):
+//! Hard security invariants (`.ael/system.k` & `invariant.zero_import_wasm_and_tier2_exec_ban`):
 //! - Executes strictly on a dedicated worker thread isolated from the UI thread and Daemon process.
 //! - Rejects ANY WASM module with imports (`module.imports().next().is_some()`).
 //! - Supplies zero host functions (`&[]` on instantiation).
@@ -25,7 +25,7 @@ use wasmi::{
 };
 use zeroize::Zeroizing;
 
-/// Hard Tier 2 client-side linear memory ceiling: 16 MiB (`docs/gpui-desktop.md`).
+/// Hard Tier 2 client-side linear memory ceiling: 16 MiB (`.ael/system.k`).
 pub const TIER2_MAX_MEMORY_BYTES: u32 = DEFAULT_WASM_MEMORY_LIMIT_BYTES;
 const ZERO_LEN_SENTINEL_PTR: u32 = 1;
 

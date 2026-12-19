@@ -13,9 +13,9 @@ use gpui_kit::{
     WindowDecorations, WindowKind, WindowOptions, point, px, size,
 };
 use mynote_desktop::actions::{
-    HideWindow, NewBlockBelow, NewBuffer, RequestQuit, ToggleClipboardDrawer,
-    ToggleCommandPalette, ToggleQuickCapture, ToggleReaderMode, ToggleSidebar,
-    register_default_keybindings,
+    HideWindow, NewBlockBelow, NewBuffer, RequestQuit, SwitchPaletteQuartz, SwitchPaletteWarm,
+    ToggleClipboardDrawer, ToggleCommandPalette, ToggleQuickCapture, ToggleReaderMode,
+    ToggleSidebar, register_default_keybindings,
 };
 use mynote_desktop::bench::{print_report, run_headless_bench};
 use mynote_desktop::corpus::CorpusKind;
@@ -30,7 +30,7 @@ use mynote_desktop::platform_shell::{
     ActivationCommand, DesktopPlatformPolicy, GlobalHotkeyBinding, GlobalHotkeySlot, HudTone,
     LifecycleDecision, ShellCommand, bind_single_instance_command, try_send_activation_command_any,
 };
-use mynote_desktop::prefs::{DesktopPrefs, ThemePreference};
+use mynote_desktop::prefs::{DesktopPrefs, ThemePalette, ThemePreference};
 use mynote_desktop::transport::LocalDaemonClient;
 use mynote_desktop::workbench::WorkbenchView;
 
@@ -131,6 +131,23 @@ fn build_app_menus(locale: mynote_desktop::prefs::Locale) -> Vec<Menu> {
             MenuItem::action(
                 if is_zh { "剪贴板抽屉" } else { "Clipboard Drawer" },
                 ToggleClipboardDrawer,
+            ),
+            MenuItem::separator(),
+            MenuItem::action(
+                if is_zh {
+                    "色温：纸墨暖调"
+                } else {
+                    "Color Tone: Editorial Warm"
+                },
+                SwitchPaletteWarm,
+            ),
+            MenuItem::action(
+                if is_zh {
+                    "色温：石英冷调"
+                } else {
+                    "Color Tone: Quartz Cool"
+                },
+                SwitchPaletteQuartz,
             ),
         ]),
     ]
@@ -309,8 +326,13 @@ fn run_self_test(data_dir: &Path) -> i32 {
     0
 }
 
-fn apply_theme_preference(pref: ThemePreference, window: &mut Window, cx: &mut App) {
-    mynote_desktop::theme::apply_editorial_theme(pref, Some(window), cx);
+fn apply_theme_preference(
+    pref: ThemePreference,
+    palette: ThemePalette,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    mynote_desktop::theme::apply_desktop_theme(pref, palette, Some(window), cx);
 }
 
 fn main() {
@@ -509,7 +531,7 @@ fn main() {
 
         if use_synthetic_corpus {
             gpui_kit::open_window(options, cx, move |window, cx| {
-                apply_theme_preference(prefs.theme, window, cx);
+                apply_theme_preference(prefs.theme, prefs.palette, window, cx);
                 cx.new(|cx| WorkbenchView::with_default_pool(initial_corpus, window, cx))
             })
             .detach_and_log_err(cx);
@@ -545,18 +567,20 @@ fn main() {
         let view_slot_open = main_view_slot.clone();
         let data_dir_open = resolved_data_dir.clone();
         let initial_theme = prefs.theme;
+        let initial_palette = prefs.palette;
         let shell_tx_view = shell_tx.clone();
         let open_quick_capture_on_boot = quick_capture_launch;
         let run_quick_excerpt_on_boot = quick_excerpt_launch;
 
         let open_task = gpui_kit::open_window(options, cx, move |window, cx| {
-            apply_theme_preference(initial_theme, window, cx);
+            apply_theme_preference(initial_theme, initial_palette, window, cx);
             window
                 .observe_window_appearance(move |window, cx| {
                     let cur_prefs = DesktopPrefs::load();
                     if cur_prefs.theme == ThemePreference::System {
-                        mynote_desktop::theme::apply_editorial_theme(
+                        mynote_desktop::theme::apply_desktop_theme(
                             ThemePreference::System,
+                            cur_prefs.palette,
                             Some(window),
                             cx,
                         );
@@ -747,9 +771,9 @@ fn main() {
                             (st.handle, st.view.clone())
                         });
                         if let Some((qh, qv)) = existing {
-                            let qc_theme = DesktopPrefs::load().theme;
+                            let qc_prefs = DesktopPrefs::load();
                             let _ = qh.update(app, |_, qc_win, app| {
-                                apply_theme_preference(qc_theme, qc_win, app);
+                                apply_theme_preference(qc_prefs.theme, qc_prefs.palette, qc_win, app);
                                 qv.update(app, |v, cx| {
                                     v.prepare_for_open(summoned_hidden, qc_win, cx);
                                 });
@@ -851,12 +875,12 @@ fn main() {
                         qc_opening_pump.set(true);
                         qc_cancel_pump.set(false);
                         let wb_for_qc = view.clone();
-                        let qc_theme = DesktopPrefs::load().theme;
+                        let qc_prefs = DesktopPrefs::load();
                         let qv_built: Rc<RefCell<Option<Entity<QuickCaptureFloatingView>>>> =
                             Rc::new(RefCell::new(None));
                         let qv_built_in = qv_built.clone();
                         let qc_open_task = app.open_window(qc_opts, move |qc_win, cx| {
-                            apply_theme_preference(qc_theme, qc_win, cx);
+                            apply_theme_preference(qc_prefs.theme, qc_prefs.palette, qc_win, cx);
                             #[cfg(target_os = "macos")]
                             macos_shell::configure_quick_capture_panel(qc_win);
                             let qv = cx.new(|cx| {
@@ -924,10 +948,10 @@ fn main() {
                         });
                         let hud_slot_hide = hud_slot_pump.clone();
                         if let Some((hh, hv, my_seq)) = existing {
-                            let hud_theme = DesktopPrefs::load().theme;
+                            let hud_prefs = DesktopPrefs::load();
                             let hold_ms = hold_ms_for(tone);
                             let _ = hh.update(app, |_, w, app| {
-                                apply_theme_preference(hud_theme, w, app);
+                                apply_theme_preference(hud_prefs.theme, hud_prefs.palette, w, app);
                                 hv.update(app, |v, cx| v.set_feedback(tone, msg, cx));
                                 #[cfg(target_os = "macos")]
                                 macos_shell::show_hud_panel_nonactivating(w);
@@ -988,12 +1012,12 @@ fn main() {
                             app_id: Some("dev.mynote.desktop.hud".to_string()),
                             ..Default::default()
                         };
-                        let hud_theme = DesktopPrefs::load().theme;
+                        let hud_prefs = DesktopPrefs::load();
                         let hv_built: Rc<RefCell<Option<Entity<QuickExcerptHudView>>>> =
                             Rc::new(RefCell::new(None));
                         let hv_built_in = hv_built.clone();
                         let hud_open_task = app.open_window(hud_opts, move |hud_win, cx| {
-                            apply_theme_preference(hud_theme, hud_win, cx);
+                            apply_theme_preference(hud_prefs.theme, hud_prefs.palette, hud_win, cx);
                             #[cfg(target_os = "macos")]
                             macos_shell::configure_hud_panel(hud_win);
                             let hv = cx.new(|_| QuickExcerptHudView::new(tone, msg));

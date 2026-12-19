@@ -21,7 +21,7 @@ use wasmi::{
 
 const ZERO_LEN_SENTINEL_PTR: u32 = 1;
 const MANIFEST_HINT: &str =
-    "Inspect plugin.toml and module exports (docs/data-structures.md §2.3: zero imports, ABI v1)";
+    "Inspect plugin.toml and module exports (plugins/README.md: zero imports, ABI v1)";
 const RESOURCE_HINT: &str =
     "Original block was left unmodified; reduce input size or check plugin fuel_limit / memory_limit_bytes";
 const EXEC_HINT: &str = "Original block was left unmodified; inspect plugin output and error details";
@@ -1458,7 +1458,7 @@ impl WasmPluginHost {
     }
 
     /// Auto-discover an installed `transform` plugin matching `(lang, action)`
-    /// (`docs/interface-contracts.md`: lower priority than built-in Layer 1,
+    /// (`.ael/system.k`: lower priority than built-in Layer 1,
     /// `wasm` preferred over `exec`, higher priority than legacy `formatters.toml`).
     pub fn try_run_matching_transform(
         &self,

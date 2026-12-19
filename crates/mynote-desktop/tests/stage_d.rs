@@ -60,8 +60,9 @@ fn find_mynote_binary() -> Option<PathBuf> {
         }
     }
     let root = repo_root();
-    for rel in ["target/debug/mynote", "target/release/mynote"] {
-        let candidate = root.join(rel);
+    let exe = format!("mynote{}", std::env::consts::EXE_SUFFIX);
+    for profile in ["debug", "release"] {
+        let candidate = root.join("target").join(profile).join(&exe);
         if candidate.is_file() {
             return Some(candidate);
         }
@@ -98,7 +99,12 @@ impl TempDaemon {
                 .as_nanos()
                 % 1_000_000_000
         );
-        let base = PathBuf::from("/tmp").join(unique);
+        let tmp_root = if cfg!(windows) {
+            std::env::temp_dir()
+        } else {
+            PathBuf::from("/tmp")
+        };
+        let base = tmp_root.join(unique);
         let data_dir = base.join("d");
         let plugins_dir = base.join("p");
         let home = data_dir.join("h");

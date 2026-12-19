@@ -23,8 +23,7 @@ pub const MAX_EXEC_TIMEOUT_MS: u64 = 30_000;
 pub const DEFAULT_EXEC_WORKER_IDLE_TTL_MS: u64 = 60_000;
 pub const MAX_EXEC_WORKER_IDLE_TTL_MS: u64 = 600_000;
 
-const MANIFEST_HINT: &str =
-    "Fix plugin.toml to conform to schema_version = 1 (see docs/data-structures.md §2.3)";
+const MANIFEST_HINT: &str = "Fix plugin.toml to conform to schema_version = 1 (see plugins/README.md)";
 
 fn invalid_manifest(msg: impl Into<String>) -> CoreError {
     CoreError::new(ErrorCode::PluginInvalidManifest, msg, MANIFEST_HINT)

@@ -31,7 +31,6 @@ __pycache__/
 *.sqlite
 *.sock
 *.lock
-!.ael/ael.lock
 !Cargo.lock
 !pnpm-lock.yaml
 !package-lock.json

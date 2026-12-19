@@ -341,7 +341,7 @@ export type LocalWsFrame =
     }
   | AlertFrame;
 
-// ---------- M5 Plugin Domain Contracts (`docs/data-structures.md` & `interface-contracts.md`) ----------
+// ---------- M5 Plugin Domain Contracts (`.ael/system.k` & `.ael/system.k`) ----------
 
 export type PluginSlot = "transform" | "command" | "inspector" | "reactor";
 export type PluginRuntimeKind = "wasm" | "exec";

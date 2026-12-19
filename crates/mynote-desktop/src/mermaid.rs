@@ -537,7 +537,7 @@ impl MermaidTextureCache {
 
     /// Evict all cached Mermaid textures and release them from GPUI's GPU image atlas.
     ///
-    /// Mirrors the vault-lock contract in `docs/gpui-desktop.md`: locking the vault
+    /// Mirrors the vault-lock contract in `.ael/system.k`: locking the vault
     /// must immediately drop every rendered diagram texture.
     pub fn evict_all(&self, window: Option<&mut Window>, cx: &mut App) -> usize {
         let drained: Vec<Arc<RenderImage>> = {

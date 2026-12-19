@@ -19,6 +19,14 @@ pub enum ThemePreference {
     Dark,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ThemePalette {
+    #[default]
+    EditorialWarm,
+    QuartzCool,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Locale {
@@ -62,6 +70,8 @@ impl Locale {
 #[serde(default)]
 pub struct DesktopPrefs {
     pub theme: ThemePreference,
+    #[serde(default)]
+    pub palette: ThemePalette,
     pub locale: Locale,
     pub sidebar_collapsed: bool,
     pub sidebar_width: f32,
@@ -83,6 +93,7 @@ impl Default for DesktopPrefs {
     fn default() -> Self {
         Self {
             theme: ThemePreference::System,
+            palette: ThemePalette::EditorialWarm,
             locale: Locale::detect_system(),
             sidebar_collapsed: false,
             sidebar_width: 224.0,
@@ -325,5 +336,19 @@ mod tests {
             collide.effective_quick_excerpt_hotkey(),
             GlobalHotkeyBinding::Disabled
         );
+    }
+
+    #[test]
+    fn palette_defaults_for_legacy_json_and_roundtrips() {
+        let legacy: DesktopPrefs =
+            serde_json::from_str(r#"{"theme":"light"}"#).expect("parse legacy prefs");
+        assert_eq!(legacy.palette, ThemePalette::EditorialWarm);
+
+        let mut cool = DesktopPrefs::default();
+        cool.palette = ThemePalette::QuartzCool;
+        let json = serde_json::to_string(&cool).expect("serialize prefs");
+        assert!(json.contains("\"quartz_cool\""));
+        let decoded: DesktopPrefs = serde_json::from_str(&json).expect("re-parse prefs");
+        assert_eq!(decoded.palette, ThemePalette::QuartzCool);
     }
 }

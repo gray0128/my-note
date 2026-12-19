@@ -1,15 +1,20 @@
 export type ThemePreference = "system" | "light" | "dark";
 export type ResolvedTheme = "light" | "dark";
+export type ThemePalette = "editorial_warm" | "quartz_cool";
 
 export interface ThemeSnapshot {
   readonly preference: ThemePreference;
+  readonly palette: ThemePalette;
   readonly systemTheme: ResolvedTheme;
   readonly resolved: ResolvedTheme;
 }
 
 export const THEME_STORAGE_KEY = "color-scheme";
+export const PALETTE_STORAGE_KEY = "mynote.palette";
 export const THEME_COLOR_LIGHT = "#FAF8F4";
 export const THEME_COLOR_DARK = "#171614";
+export const THEME_COLOR_QUARTZ_LIGHT = "#FAFBFD";
+export const THEME_COLOR_QUARTZ_DARK = "#15181E";
 
 type ThemeListener = (snapshot: ThemeSnapshot) => void;
 
@@ -17,12 +22,17 @@ const DARK_MEDIA_QUERY = "(prefers-color-scheme: dark)";
 
 const listeners = new Set<ThemeListener>();
 let memoryPreference: ThemePreference = "system";
+let memoryPalette: ThemePalette = "editorial_warm";
 let storageListenerBound = false;
 let boundMql: MediaQueryList | null = null;
 
 function parseStoredTheme(raw: unknown): ThemePreference {
   if (raw === "light" || raw === "dark") return raw;
   return "system";
+}
+
+function parseStoredPalette(raw: unknown): ThemePalette {
+  return raw === "quartz_cool" ? "quartz_cool" : "editorial_warm";
 }
 
 function getSafeLocalStorage(): Storage | null {
@@ -53,6 +63,16 @@ function readStoredPreference(): ThemePreference {
   }
 }
 
+function readStoredPalette(): ThemePalette {
+  const store = getSafeLocalStorage();
+  if (!store) return memoryPalette;
+  try {
+    return parseStoredPalette(store.getItem(PALETTE_STORAGE_KEY));
+  } catch {
+    return memoryPalette;
+  }
+}
+
 export function getSystemTheme(): ResolvedTheme {
   if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
     return "light";
@@ -65,6 +85,11 @@ export function getThemePreference(): ThemePreference {
   return readStoredPreference();
 }
 
+export function getThemePalette(): ThemePalette {
+  if (typeof window === "undefined") return "editorial_warm";
+  return readStoredPalette();
+}
+
 export function getResolvedTheme(): ResolvedTheme {
   const pref = getThemePreference();
   return pref === "system" ? getSystemTheme() : pref;
@@ -72,9 +97,10 @@ export function getResolvedTheme(): ResolvedTheme {
 
 export function getThemeSnapshot(): ThemeSnapshot {
   const preference = getThemePreference();
+  const palette = getThemePalette();
   const systemTheme = getSystemTheme();
   const resolved: ResolvedTheme = preference === "system" ? systemTheme : preference;
-  return { preference, systemTheme, resolved };
+  return { preference, palette, systemTheme, resolved };
 }
 
 function upsertHeadMeta(name: string, content: string): void {
@@ -90,14 +116,23 @@ function upsertHeadMeta(name: string, content: string): void {
   }
 }
 
+function resolveThemeColor(snapshot: ThemeSnapshot): string {
+  if (snapshot.palette === "quartz_cool") {
+    return snapshot.resolved === "dark" ? THEME_COLOR_QUARTZ_DARK : THEME_COLOR_QUARTZ_LIGHT;
+  }
+  return snapshot.resolved === "dark" ? THEME_COLOR_DARK : THEME_COLOR_LIGHT;
+}
+
 function applyThemeToDocument(snapshot: ThemeSnapshot): void {
   if (typeof document === "undefined") return;
   const schemeContent = snapshot.preference === "system" ? "light dark" : snapshot.preference;
   const themeAttr = snapshot.preference === "system" ? "auto" : snapshot.preference;
+  const paletteAttr = snapshot.palette === "quartz_cool" ? "quartz" : "warm";
 
   upsertHeadMeta("color-scheme", schemeContent);
   document.documentElement.dataset.theme = themeAttr;
-  upsertHeadMeta("theme-color", snapshot.resolved === "dark" ? THEME_COLOR_DARK : THEME_COLOR_LIGHT);
+  document.documentElement.dataset.palette = paletteAttr;
+  upsertHeadMeta("theme-color", resolveThemeColor(snapshot));
 }
 
 function notifyListeners(snapshot: ThemeSnapshot): void {
@@ -114,9 +149,10 @@ const onMediaChange = (): void => {
 };
 
 const onWindowStorage = (ev: StorageEvent): void => {
-  if (ev.key !== null && ev.key !== THEME_STORAGE_KEY) return;
+  if (ev.key !== null && ev.key !== THEME_STORAGE_KEY && ev.key !== PALETTE_STORAGE_KEY) return;
   const snapshot = getThemeSnapshot();
   memoryPreference = snapshot.preference;
+  memoryPalette = snapshot.palette;
   applyThemeToDocument(snapshot);
   notifyListeners(snapshot);
 };
@@ -172,9 +208,35 @@ export function setThemePreference(preference: ThemePreference): ThemeSnapshot {
     }
   }
 
+  const palette = getThemePalette();
   const systemTheme = getSystemTheme();
   const resolved: ResolvedTheme = preference === "system" ? systemTheme : preference;
-  const snapshot: ThemeSnapshot = { preference, systemTheme, resolved };
+  const snapshot: ThemeSnapshot = { preference, palette, systemTheme, resolved };
+  applyThemeToDocument(snapshot);
+  notifyListeners(snapshot);
+  return snapshot;
+}
+
+export function setThemePalette(palette: ThemePalette): ThemeSnapshot {
+  ensureGlobalListeners();
+  memoryPalette = palette;
+  const store = getSafeLocalStorage();
+  if (store) {
+    try {
+      if (palette === "editorial_warm") {
+        store.removeItem(PALETTE_STORAGE_KEY);
+      } else {
+        store.setItem(PALETTE_STORAGE_KEY, palette);
+      }
+    } catch {
+      // Storage blocked: keep in-memory palette and still update document
+    }
+  }
+
+  const preference = getThemePreference();
+  const systemTheme = getSystemTheme();
+  const resolved: ResolvedTheme = preference === "system" ? systemTheme : preference;
+  const snapshot: ThemeSnapshot = { preference, palette, systemTheme, resolved };
   applyThemeToDocument(snapshot);
   notifyListeners(snapshot);
   return snapshot;

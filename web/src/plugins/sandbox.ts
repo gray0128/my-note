@@ -106,7 +106,7 @@ export function resolveWorkerMaxPages(memoryLimitBytes?: number): number {
 }
 
 /**
- * Parse WASM binary sections before `WebAssembly.compile` (`docs/spikes/s-plugin-1-wasmi.md`):
+ * Parse WASM binary sections before `WebAssembly.compile` (`.ael/system.k`):
  * 1. Verifies `\0asm` version-1 header and well-formed section framing;
  * 2. Rejects any Import section (`secId === 2`) with `importCount > 0` (`INV-PLUGIN-ZERO-IMPORT`);
  * 3. Validates & clamps Memory section (`secId === 5`) so `maximum <= maxPages` (`<= 256` pages / `16 MiB`),

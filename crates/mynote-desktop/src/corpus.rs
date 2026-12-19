@@ -36,7 +36,7 @@ impl BlockViewMode {
     }
 }
 
-/// The four benchmark corpora required by docs/gpui-desktop.md.
+/// The four benchmark corpora for GPUI desktop evaluation (`.ael/system.k`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CorpusKind {
     Empty,
@@ -232,7 +232,7 @@ pub fn generate_corpus(kind: CorpusKind) -> Vec<BlockRecord> {
                     "![外部追踪像素](https://evil.example.invalid/pixel.png) ",
                     "以及 `http://` 协议外链 ![未加密图片](http://tracker.example.invalid/a.jpg) ",
                     "与危险 SVG 数据 URI ![矢量脚本](data:image/svg+xml,<svg/>)。\n\n",
-                    "同时检查普通文本排版、**加粗**、*斜体*、`行内代码` 以及本地链接 [架构文档](docs/gpui-desktop.md)。"
+                    "同时检查普通文本排版、**加粗**、*斜体*、`行内代码` 以及本地链接 [信任边界](docs/threat-model.md)。"
                 )
                 .to_string(),
                 BlockViewMode::Split,

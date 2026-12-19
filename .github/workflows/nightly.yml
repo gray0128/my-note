@@ -24,6 +24,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Run Tier 0 static architecture & budget guard
         run: |
+          python3 scripts/check-context.py --selftest
+          python3 scripts/check-context.py
           python3 scripts/check-architecture.py --selftest
           python3 scripts/check-architecture.py
       - name: Run nightly M1 + M2 DST soak

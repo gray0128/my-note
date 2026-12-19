@@ -3,8 +3,10 @@ import { createIcon, type IconName } from "../icons";
 import {
   getThemeSnapshot,
   initTheme,
+  setThemePalette,
   setThemePreference,
   subscribeTheme,
+  type ThemePalette,
   type ThemePreference,
   type ThemeSnapshot,
 } from "../theme";
@@ -26,6 +28,24 @@ const THEME_OPTIONS: readonly { readonly value: ThemePreference; readonly icon: 
   { value: "light", icon: "sun" },
   { value: "dark", icon: "moon" },
 ];
+
+const PALETTE_OPTIONS: readonly { readonly value: ThemePalette; readonly swatchClass: string }[] = [
+  { value: "editorial_warm", swatchClass: "is-warm" },
+  { value: "quartz_cool", swatchClass: "is-quartz" },
+];
+
+function labelForPalette(palette: ThemePalette): string {
+  switch (palette) {
+    case "editorial_warm":
+      return t("theme.paletteWarm");
+    case "quartz_cool":
+      return t("theme.paletteQuartz");
+    default: {
+      const _exhaustive: never = palette;
+      return _exhaustive;
+    }
+  }
+}
 
 function iconForPreference(pref: ThemePreference): IconName {
   switch (pref) {
@@ -122,6 +142,44 @@ export function createThemeMenu(opts: { idPrefix?: string } = {}): ThemeMenuHand
   }
 
   menuList.appendChild(group);
+
+  const sep = document.createElement("div");
+  sep.className = "menu-sep";
+  sep.setAttribute("role", "separator");
+
+  const paletteGroup = document.createElement("div");
+  paletteGroup.setAttribute("role", "group");
+
+  const paletteHeading = document.createElement("div");
+  paletteHeading.className = "menu-group-heading";
+  paletteGroup.appendChild(paletteHeading);
+
+  const paletteButtons = new Map<
+    ThemePalette,
+    { button: HTMLButtonElement; labelSpan: HTMLSpanElement }
+  >();
+
+  for (const opt of PALETTE_OPTIONS) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "menu-item";
+    btn.setAttribute("role", "menuitemradio");
+    btn.setAttribute("aria-checked", "false");
+    btn.dataset.paletteOption = opt.value;
+    btn.dataset.testid = `${prefix}palette-opt-${opt.value}`;
+
+    const swatch = document.createElement("span");
+    swatch.className = `palette-swatch ${opt.swatchClass}`;
+    swatch.setAttribute("aria-hidden", "true");
+    const labelSpan = document.createElement("span");
+    labelSpan.className = "menu-item-label";
+    btn.append(swatch, labelSpan);
+
+    paletteButtons.set(opt.value, { button: btn, labelSpan });
+    paletteGroup.appendChild(btn);
+  }
+
+  menuList.append(sep, paletteGroup);
   menuEl.appendChild(menuList);
   // Keep popover directly after its trigger so browsers emit no implicit aria-details.
   anchor.append(trigger, menuEl);
@@ -160,7 +218,7 @@ export function createThemeMenu(opts: { idPrefix?: string } = {}): ThemeMenuHand
   };
 
   const focusCheckedOrFirst = (): void => {
-    const items = [...itemButtons.values()].map((x) => x.button);
+    const items = [...itemButtons.values(), ...paletteButtons.values()].map((x) => x.button);
     const checked = items.find((b) => b.getAttribute("aria-checked") === "true");
     (checked ?? items[0])?.focus({ preventScroll: true });
   };
@@ -222,12 +280,19 @@ export function createThemeMenu(opts: { idPrefix?: string } = {}): ThemeMenuHand
     triggerIconSlot.replaceChildren(createIcon(iconForPreference(snapshot.preference), "sm"));
     const label = t("theme.triggerLabel");
     triggerSrLabel.textContent = label;
-    trigger.title = `${label}: ${labelForOption(snapshot.preference, snapshot)}`;
+    trigger.title = `${label}: ${labelForOption(snapshot.preference, snapshot)} · ${labelForPalette(snapshot.palette)}`;
     group.setAttribute("aria-label", t("theme.groupLabel"));
+    paletteGroup.setAttribute("aria-label", t("theme.paletteGroupLabel"));
+    paletteHeading.textContent = t("theme.paletteGroupLabel");
 
     for (const [pref, entry] of itemButtons.entries()) {
       entry.button.setAttribute("aria-checked", String(snapshot.preference === pref));
       entry.labelSpan.textContent = labelForOption(pref, snapshot);
+    }
+
+    for (const [pal, entry] of paletteButtons.entries()) {
+      entry.button.setAttribute("aria-checked", String(snapshot.palette === pal));
+      entry.labelSpan.textContent = labelForPalette(pal);
     }
   };
 
@@ -284,7 +349,7 @@ export function createThemeMenu(opts: { idPrefix?: string } = {}): ThemeMenuHand
       return;
     }
     if (!supportsFocusGroup && ["ArrowDown", "ArrowUp", "Home", "End"].includes(ev.key)) {
-      const items = [...itemButtons.values()].map((x) => x.button);
+      const items = [...itemButtons.values(), ...paletteButtons.values()].map((x) => x.button);
       const current = items.indexOf(document.activeElement as HTMLButtonElement);
       const nextIdx =
         ev.key === "Home"
@@ -332,6 +397,19 @@ export function createThemeMenu(opts: { idPrefix?: string } = {}): ThemeMenuHand
       const fromKeyboard = !itemPointerTriggered;
       itemPointerTriggered = false;
       snapshot = setThemePreference(pref);
+      syncVisuals();
+      closeMenu(fromKeyboard);
+    });
+  }
+
+  for (const [pal, entry] of paletteButtons.entries()) {
+    entry.button.addEventListener("pointerdown", () => {
+      itemPointerTriggered = true;
+    });
+    entry.button.addEventListener("click", () => {
+      const fromKeyboard = !itemPointerTriggered;
+      itemPointerTriggered = false;
+      snapshot = setThemePalette(pal);
       syncVisuals();
       closeMenu(fromKeyboard);
     });

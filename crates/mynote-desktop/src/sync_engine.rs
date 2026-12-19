@@ -103,7 +103,7 @@ fn next_draft_rev() -> u64 {
     NEXT_DRAFT_REV.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
-/// Per-block concurrency & save state aligned with `docs/gpui-desktop.md` and `web/src/app.ts`.
+/// Per-block concurrency & save state aligned with `.ael/system.k` and `web/src/app.ts`.
 #[derive(Debug, Clone)]
 pub struct BlockSyncEntry {
     pub confirmed: BlockDto,

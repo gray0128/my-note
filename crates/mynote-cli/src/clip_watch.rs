@@ -1,7 +1,7 @@
 //! M4b-1 / M5-W2 Desktop <-> Desktop background auto-mirror watch engine
-//! (`docs/sync-protocol.md`, `docs/threat-model.md`,
-//! `docs/spikes/s-clip-3-macos-pasteboard.md`, `docs/spikes/s-clip-4-hyprland-wayland.md`,
-//! `docs/spikes/s-win-1-platform.md`).
+//! (`.ael/system.k`, `docs/threat-model.md`,
+//! `.ael/system.k`, `.ael/system.k`,
+//! `.ael/system.k`).
 //!
 //! Strictly DEFAULT OFF (`watch_enabled = false`, opt-in only):
 //! - Zero background polling/threads while disabled or paused.
