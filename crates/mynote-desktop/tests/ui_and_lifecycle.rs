@@ -1274,6 +1274,8 @@ async fn e2e_ux_walkthrough_popover_modals_floating_qc_reader_and_zh_plugins(
     let repo_root = manifest_dir.parent().unwrap().parent().unwrap();
     let py_bin = if cfg!(windows) { "python" } else { "python3" };
     let py_out = Command::new(py_bin)
+        .env("PYTHONUTF8", "1")
+        .env("PYTHONIOENCODING", "utf-8")
         .arg("-c")
         .arg(
             r#"
@@ -1313,7 +1315,7 @@ plugins.append({
     },
     "options": [],
 })
-print(json.dumps({"plugins_dir": str(root), "plugins": plugins, "errors": []}, ensure_ascii=False))
+print(json.dumps({"plugins_dir": str(root), "plugins": plugins, "errors": []}, ensure_ascii=True))
 "#,
         )
         .arg(repo_root)
