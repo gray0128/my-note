@@ -828,12 +828,12 @@ async fn d13_edge_426_gate_header_piggyback_circuit_breaker_token_preservation_a
     assert_eq!(ver_val["data"]["update_available"], true);
     assert_eq!(ver_val["data"]["upgrade_required"], false);
 
-    // 3. Operator raises MIN_CLIENT_VERSION = "0.7.0", LATEST_CLIENT_VERSION = "0.7.2" -> Edge returns 426 (0 DO wakeups!)
+    // 3. Operator raises MIN_CLIENT_VERSION = "98.0.0", LATEST_CLIENT_VERSION = "99.0.0" -> Edge returns 426 (0 DO wakeups!)
     let mut local_ws_rx = daemon.state.ws_tx.subscribe();
     {
         let mut g = relay.inner.lock().unwrap();
-        g.min_client_version = Some("0.7.0".into());
-        g.latest_client_version = Some("0.7.2".into());
+        g.min_client_version = Some("98.0.0".into());
+        g.latest_client_version = Some("99.0.0".into());
     }
     let dispatches_before_426 = relay.do_dispatches.load(Ordering::SeqCst);
 
@@ -850,8 +850,8 @@ async fn d13_edge_426_gate_header_piggyback_circuit_breaker_token_preservation_a
     assert_eq!(sync_426_json["ok"], false);
     assert_eq!(sync_426_json["error"]["code"], "CLIENT_UPGRADE_REQUIRED");
     assert_eq!(sync_426_json["error"]["retryable"], false);
-    assert_eq!(sync_426_json["error"]["details"]["min_version"], "0.7.0");
-    assert_eq!(sync_426_json["error"]["details"]["latest_version"], "0.7.2");
+    assert_eq!(sync_426_json["error"]["details"]["min_version"], "98.0.0");
+    assert_eq!(sync_426_json["error"]["details"]["latest_version"], "99.0.0");
     assert_eq!(
         relay.do_dispatches.load(Ordering::SeqCst),
         dispatches_before_426,
@@ -867,15 +867,15 @@ async fn d13_edge_426_gate_header_piggyback_circuit_breaker_token_preservation_a
         if let Ok(Ok(raw)) = tokio::time::timeout(Duration::from_millis(100), local_ws_rx.recv()).await {
             if let Ok(v) = serde_json::from_str::<Value>(&raw) {
                 if v["type"] == "sync_status" && v["state"] == "upgrade_required" {
-                    assert_eq!(v["min_client_version"], "0.7.0");
-                    assert_eq!(v["latest_client_version"], "0.7.2");
+                    assert_eq!(v["min_client_version"], "98.0.0");
+                    assert_eq!(v["latest_client_version"], "99.0.0");
                     assert_eq!(v["upgrade_required"], true);
                     assert_eq!(v["update_available"], true);
                     saw_upgrade_status = true;
                 }
                 if v["type"] == "alert" && v["code"] == "CLIENT_UPGRADE_REQUIRED" {
-                    assert_eq!(v["details"]["min_version"], "0.7.0");
-                    assert_eq!(v["details"]["latest_version"], "0.7.2");
+                    assert_eq!(v["details"]["min_version"], "98.0.0");
+                    assert_eq!(v["details"]["latest_version"], "99.0.0");
                     saw_upgrade_alert = true;
                 }
             }
@@ -939,17 +939,17 @@ async fn d13_edge_426_gate_header_piggyback_circuit_breaker_token_preservation_a
         "upgrade_required circuit-breaker must halt Cloud WS reconnects"
     );
 
-    // 5a. Simulate binary upgrade (`clear_satisfied_upgrade_gate("0.7.0")`): clears gate immediately while keeping `device_token`.
+    // 5a. Simulate binary upgrade (`clear_satisfied_upgrade_gate("98.0.0")`): clears gate immediately while keeping `device_token`.
     {
         let store = daemon.state.store.lock().unwrap();
-        assert!(store.clear_satisfied_upgrade_gate("0.7.0").unwrap());
+        assert!(store.clear_satisfied_upgrade_gate("98.0.0").unwrap());
         assert!(store.is_upgrade_required().is_none());
         assert_eq!(
             store.load_credentials().unwrap().unwrap().device_token,
             original_token
         );
         // Re-arm gate once more so we also prove live relay rollback healing end-to-end!
-        store.mark_upgrade_required(Some("0.7.0")).unwrap();
+        store.mark_upgrade_required(Some("98.0.0")).unwrap();
         assert_eq!(store.sync_state_label(), "upgrade_required");
     }
 
@@ -998,11 +998,11 @@ async fn d13_edge_426_gate_header_piggyback_circuit_breaker_token_preservation_a
 
     // 6. Also verify standalone offline CLI `mynote sync pull --json` (when daemon is NOT running)
     //    persists `mark_upgrade_required` on 426 without erasing `device_token`, and reopening after
-    //    `clear_satisfied_upgrade_gate("0.7.0")` heals automatically!
+    //    `clear_satisfied_upgrade_gate("98.0.0")` heals automatically!
     {
         let mut g = relay.inner.lock().unwrap();
-        g.min_client_version = Some("0.7.0".into());
-        g.latest_client_version = Some("0.7.0".into());
+        g.min_client_version = Some("98.0.0".into());
+        g.latest_client_version = Some("98.0.0".into());
     }
     let dir_cli_426 = dir.clone();
     let (cli_426_code, cli_426_out, _) =
@@ -1020,13 +1020,13 @@ async fn d13_edge_426_gate_header_piggyback_circuit_breaker_token_preservation_a
 
     {
         let reopened = LocalStore::open(&dir).unwrap();
-        assert_eq!(reopened.is_upgrade_required().as_deref(), Some("0.7.0"));
+        assert_eq!(reopened.is_upgrade_required().as_deref(), Some("98.0.0"));
         assert_eq!(
             reopened.load_credentials().unwrap().unwrap().device_token,
             original_token,
             "CLI 426 must NEVER erase device_token"
         );
-        assert!(reopened.clear_satisfied_upgrade_gate("0.7.0").unwrap());
+        assert!(reopened.clear_satisfied_upgrade_gate("98.0.0").unwrap());
         assert_eq!(reopened.sync_state_label(), "synced");
     }
 

@@ -1707,7 +1707,7 @@ impl WindowsSingleInstanceActivator {
         let stop_bg = stop.clone();
         let cb = Arc::new(on_cmd);
 
-        let create_pipe = |first: bool| -> std::io::Result<windows_sys::Win32::Foundation::HANDLE> {
+        let create_pipe = move |first: bool| -> std::io::Result<windows_sys::Win32::Foundation::HANDLE> {
             let sddl_w: Vec<u16> = "D:P(A;;GA;;;OW)"
                 .encode_utf16()
                 .chain(core::iter::once(0))

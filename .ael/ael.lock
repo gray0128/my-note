@@ -143,7 +143,7 @@
     "invariant.non_destructive_revocation_and_upgrade_gate": {
       "verifier_files": {
         "crates/mynote-cli/tests/d13_version_negotiation.rs": {
-          "content_hash": "b5244f8900aa940579e772a92547393a19f344ff3cabe39c253d110d0d547510"
+          "content_hash": "7ff0a6092b714c99ed042b5b947196394e27d38b84f11ffa8529d82fe641a618"
         },
         "crates/mynote-cli/tests/m6_device_lifecycle.rs": {
           "content_hash": "fde992aa5257e3fdc90e13f63e50e7c15a9f7855c3b131eb76e3962f5f05d05d"
@@ -575,7 +575,7 @@
           "content_hash": "2839a10287c964f924e585ea41b4ff16e608f4ceb05e35b578ba6ecb37e55432"
         },
         "crates/mynote-cli/tests/d13_version_negotiation.rs": {
-          "content_hash": "b5244f8900aa940579e772a92547393a19f344ff3cabe39c253d110d0d547510"
+          "content_hash": "7ff0a6092b714c99ed042b5b947196394e27d38b84f11ffa8529d82fe641a618"
         }
       }
     },
@@ -841,7 +841,7 @@
       },
       "verifier_files": {
         "crates/mynote-cli/tests/d13_version_negotiation.rs": {
-          "content_hash": "b5244f8900aa940579e772a92547393a19f344ff3cabe39c253d110d0d547510"
+          "content_hash": "7ff0a6092b714c99ed042b5b947196394e27d38b84f11ffa8529d82fe641a618"
         }
       },
       "verifier_symbols": {
