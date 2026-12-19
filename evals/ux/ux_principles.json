@@ -1,0 +1,176 @@
+{
+  "schema_version": 1,
+  "decision_ref": "decision.d15_editorial_paper_and_optical_chrome_ux",
+  "invariant_ref": "invariant.ux_design_system_and_accessibility_parity",
+  "archetype": "C:interactive-ui-workbench",
+  "ci_deterministic_only": true,
+  "pillars": [
+    {
+      "id": "P1",
+      "name": "Paper for Content, Optical Chrome for Controls",
+      "zh": "纸面归纸面，透镜归浮层",
+      "summary": "Long-session reading and writing blocks remain calm, 100% opaque paper/obsidian cards; only floating chrome (topbar, popovers, command palette, modals, segmented lens) applies optical depth, curved native `.inset()` top specular rims, concentric radii, and airy scrims.",
+      "enforced_by": ["UX-01", "UX-03"],
+      "rejected_alternatives": [
+        "Translucent frosted content cards that reduce reading contrast or leak GPUI drop shadows through interiors",
+        "Raw Tailwind shadow_sm/md/lg/xl/2xl in GPUI (blur_radius is Gaussian sigma = CSS/2, causing 2x light grey haze)",
+        "Heavy >=38% light-mode modal scrims that turn warm alabaster paper dingy"
+      ]
+    },
+    {
+      "id": "P2",
+      "name": "Closed Semantic Action Hierarchy & Tactile Affordance",
+      "zh": "封闭语义控件层级与一致交互物理",
+      "summary": "Every desktop interactive action routes through `UiButton` / `ui_close_button` / `ui_segmented_*` / `ui_menu_item` / `ui_keycap` with 8 closed `ActionTone`s and 3 rem-independent `ControlSize`s, enforcing pointer/not-allowed cursors, distinct Rest/Hover/Active press states, constant segmented border thickness, titlebar `window.prevent_default()`, tooltip suppression on open popovers, and zero UI emoji chrome.",
+      "enforced_by": ["UX-04", "UX-05"],
+      "rejected_alternatives": [
+        "Mixing legacy gpui-component `Button::new` (arrow cursor), bare clickable text labels, and ad-hoc pill helpers",
+        "Divergent local `*Palette` structs (`PanelPalette`, `PluginPalette`) outside `EditorialPalette`",
+        "Platform-inconsistent UI emojis (`🔒`, `🔓`, `⚡`, `⚠`, `🖼`) or competing dual-Primary CTAs in one modal"
+      ]
+    },
+    {
+      "id": "P3",
+      "name": "WCAG 2.1 AA/AAA Legibility & Offline-First Typography",
+      "zh": "WCAG 2.1 可读性底线与离线零外联排版",
+      "summary": "All 4 first-class themes (EditorialWarm Light/Dark, QuartzCool Light/Dark) maintain byte-exact 64-token parity across GPUI Desktop and Web/PWA, WCAG AAA (>=7.0:1) primary body text, WCAG AA (>=4.5:1) secondary/muted/solid-CTA/soft-pill ink, zero external font CDNs, and tabular numerals (`tnum`) for jitter-free counters.",
+      "enforced_by": ["UX-01", "UX-02", "UX-04"],
+      "rejected_alternatives": [
+        "Hover or top-gradient CTA stops that dip below 4.5:1 AA contrast",
+        "External web-font CDNs that violate offline-first startup and strict CSP"
+      ]
+    },
+    {
+      "id": "P4",
+      "name": "Keyboard-First, Calm Focus, IME-Safe & Zero-Loss Live Switching",
+      "zh": "键盘优先、聚焦无噪、IME 零干扰与原地无损切换",
+      "summary": "Fast keyboard workflows (global hotkeys, Cmd+K plugins-first palette, Cmd+P 5-tier CJK fuzzy switcher, Cmd+E mode cycle, Esc layered dismiss) pair with a centered reading spine, LRU-bounded editors pinning dirty/focused drafts, strict CJK IME yield in Vim mode, and in-place theme/locale switching without remounting editors or locking RAM Vault.",
+      "enforced_by": ["UX-06"],
+      "rejected_alternatives": [
+        "Modal Vim/navigation hotkeys intercepting CJK IME composition",
+        "Remounting editors or dropping Vault RAM when toggling theme or language"
+      ]
+    },
+    {
+      "id": "P5",
+      "name": "Legible Security Boundaries & Frictioned Destructive UX",
+      "zh": "安全边界可感知与破坏性操作物理防误触",
+      "summary": "Locked Tier 2 Vault cards carry dedicated warm amber visual encoding; hide/lock executes a 4-step synchronous zero-residue scrub; network/local errors surface explicit retry states instead of infinite spinners; irreversible deletions and space/device mutations require recoverable Trash first or session-bound two-phase `confirm_nonce` confirmation.",
+      "enforced_by": ["UX-06"],
+      "rejected_alternatives": [
+        "Single-click permanent deletion or CLI destructive bypasses without UI confirmation",
+        "Silent loading spinners trapping local-only or offline users"
+      ]
+    }
+  ],
+  "contracts": {
+    "palettes": [
+      ["EditorialWarm", false],
+      ["EditorialWarm", true],
+      ["QuartzCool", false],
+      ["QuartzCool", true]
+    ],
+    "parity_tokens": [
+      ["bg", "bg"],
+      ["bg_elev", "bg-elev"],
+      ["bg_card", "bg-card"],
+      ["bg_inset", "bg-inset"],
+      ["bg_hover", "bg-hover"],
+      ["bg_active", "bg-active"],
+      ["border", "border"],
+      ["border_focus", "border-focus"],
+      ["text", "text"],
+      ["text_secondary", "text-sec"],
+      ["text_muted", "text-muted"],
+      ["accent", "accent"],
+      ["accent_solid", "accent-solid"],
+      ["green", "green"],
+      ["amber", "amber"],
+      ["red", "red"]
+    ],
+    "wcag_contrast_floors": {
+      "body_aaa": 7.0,
+      "ui_text_aa": 4.5
+    },
+    "gpui_optical_bounds": {
+      "light_scrim_max_alpha": 0.25,
+      "dark_scrim_min_alpha": 0.50,
+      "dark_scrim_max_alpha": 0.72,
+      "max_card_blur_sigma_px": 12.0,
+      "max_control_blur_sigma_px": 8.0,
+      "max_popover_blur_sigma_px": 16.0,
+      "max_modal_blur_sigma_px": 24.0
+    },
+    "control_geometry_bounds": {
+      "min_compact_height_px": 26.0,
+      "min_medium_height_px": 28.0,
+      "min_large_height_px": 34.0,
+      "radius_order": ["R_PILL", "R_MODAL", "R_CARD", "R_POPOVER", "R_INSET", "R_CTRL_LG", "R_CTRL_MD", "R_CTRL_SM"]
+    },
+    "forbidden_ui_emojis": ["🔒", "🔓", "⚡", "⚠", "🖼"],
+    "forbidden_font_cdn_hosts": [
+      "fonts.googleapis.com",
+      "fonts.gstatic.com",
+      "cdn.jsdelivr.net",
+      "unpkg.com"
+    ]
+  },
+  "layer3_visual_review_rubric": {
+    "execution_mode": "on_demand_fresh_context_screenshot_audit",
+    "max_rounds": 2,
+    "capture_matrix": [
+      "EditorialWarm Light",
+      "EditorialWarm Dark",
+      "QuartzCool Light",
+      "QuartzCool Dark",
+      "AppearancePopover",
+      "NewBlockMenu",
+      "CommandPalette",
+      "DevicesAndSpaceModal",
+      "PluginManagerModal",
+      "VaultDialog"
+    ],
+    "checks": [
+      {
+        "id": "VR-01",
+        "title": "Zero tooltip occlusion on open popovers or modals",
+        "criterion": "When any popover, dropdown, or modal is open, underlying topbar/toolbar tooltips never render on top of the active overlay."
+      },
+      {
+        "id": "VR-02",
+        "title": "Single primary CTA discipline & zero bare-text modal actions",
+        "criterion": "Each modal/popover exposes at most one Primary solid button; header actions use Secondary buttons or crisp icon buttons (`[↻]`, `[×]`), never unstyled bare text links."
+      },
+      {
+        "id": "VR-03",
+        "title": "Topbar optical symmetry & fixed status-slot rhythm",
+        "criterion": "Right-side status cluster, vertical dividers, and split `+ | v` CTA maintain balanced horizontal margins with no asymmetric dead gaps or crowded seams."
+      },
+      {
+        "id": "VR-04",
+        "title": "Control height & baseline alignment in dense rows",
+        "criterion": "Paired inputs, buttons, and clear icons (e.g., Appearance Popover default buffer row and hotkey rows) share aligned heights and optical edge alignment."
+      },
+      {
+        "id": "VR-05",
+        "title": "Consistent physical keycap styling",
+        "criterion": "Shortcut badges across topbar, footer, Command Palette, and Shortcuts modal use one unified physical keycap treatment (`ui_keycap`), never mixed styles."
+      },
+      {
+        "id": "VR-06",
+        "title": "Command Palette column alignment & scroll bottom breathing room",
+        "criterion": "Disabled reasons wrap under the subtitle rather than pushing right-side category tags out of alignment; scrollable lists end with bottom padding and no clipped last row."
+      },
+      {
+        "id": "VR-07",
+        "title": "Dark-mode depth separation (canvas vs card vs recessed code vs modal scrim)",
+        "criterion": "Dark obsidian cards show a legible top specular edge against the desk canvas, embedded code blocks sit visually distinct (`bg_elev`) from prose cards (`bg_card`), and modal scrims cleanly dim background content."
+      },
+      {
+        "id": "VR-08",
+        "title": "Honest local/offline error states without infinite spinners",
+        "criterion": "Unconfigured or offline panels (e.g., Devices & Space without relay) exit loading cleanly and display an actionable message and Retry button."
+      }
+    ]
+  }
+}

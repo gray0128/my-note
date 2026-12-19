@@ -14,6 +14,7 @@
 - [`seeds/regression_seeds.txt`](./seeds/regression_seeds.txt) — Shrunk deterministic `SimCluster` `u64` seeds replayed on every commit (Tier 0/1)。同步核心 DST 与针对 workerd / miniflare 真实 Worker 的契约测试共用场景语料（F-12）；依赖已移除机制的种子以 `# RETIRED` 注释保留、不再回放。
 - `fixtures/` — Dirty Heynote `∞∞∞` migration samples and XSS / `<foreignObject>` payload vectors（供导入差分、格式化幂等与渲染安全测试使用）。
 - [`golden/`](./golden/) — 11 个 CLI 黄金测试场景（`G01`–`G11`）、植错自检门禁（`--selftest`，`MG-01`–`MG-07`）及冻结规范化快照（[`snapshots/`](./golden/snapshots/)）与统一运行脚本 [`run_golden.sh`](./golden/run_golden.sh)：在隔离 `HOME`/`XDG_*`/`MYNOTE_DATA_DIR` 环境中断言 `--json` 输出结构、退出码、错误码、数据库终态、L1–L3 `--help` 非空与 `skill/SKILL.md < 250 tokens` 预算；取代 Plane B「Agent 能否正确使用 CLI」的目标。运行方式：`./evals/golden/run_golden.sh --selftest`（毫秒级判分器自检）或 `cargo build --bin mynote && ./evals/golden/run_golden.sh`。
+- [`ux/`](./ux/) — 冻结的 UX 设计理念与无障碍门禁（[`ux_principles.json`](./ux/ux_principles.json) 定义 5 项核心 UX 支柱 `P1`–`P5` 与按需 Layer 3 视觉盲审清单 `VR-01`–`VR-08`，[`run_ux_eval.sh`](./ux/run_ux_eval.sh) 校验 `UX-01`–`UX-06` 跨端 64 项色值一致、100 组 WCAG 2.1 AA/AAA 对比度、GPUI 光学物理、封闭控件层级与 IME/离线安全锚点，并附 8 项植错变异 `--selftest` `MUX-01`–`MUX-08`）。运行方式：`./evals/ux/run_ux_eval.sh --selftest && ./evals/ux/run_ux_eval.sh`。
 - `reports/` — Archived milestone gate results.
 
 门禁的完整清单（属性测试、DST、真实 Worker 契约测试、INV-RECOVERY、INV-KEY-LIVENESS / INV-SHRED-BOUND / INV-GRACE、SEC 取证、格式化幂等、CLI 黄金测试、可选信封 fuzz、macOS + Linux CI）以 [`docs/eval-framework.md`](../docs/eval-framework.md) 为单一事实来源，此处不重复定义。
