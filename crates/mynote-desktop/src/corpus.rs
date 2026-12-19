@@ -29,9 +29,9 @@ impl BlockViewMode {
 
     pub fn next(self) -> Self {
         match self {
-            Self::Source => Self::Preview,
-            Self::Preview => Self::Split,
-            Self::Split => Self::Source,
+            Self::Source => Self::Split,
+            Self::Split => Self::Preview,
+            Self::Preview => Self::Source,
         }
     }
 }

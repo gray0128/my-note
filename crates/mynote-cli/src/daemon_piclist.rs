@@ -1119,9 +1119,7 @@ async fn verify_redirect_target_allowed(
     if let Err(blocked_ip) = check_redirect_ips_allowed(&host_only, &ips) {
         return Err(CoreError::new(
             ErrorCode::InvalidArgument,
-            format!(
-                "SSRF guard blocked untrusted redirect to private/loopback address '{blocked_ip}'"
-            ),
+            format!("SSRF guard blocked untrusted redirect to private/loopback address '{blocked_ip}'"),
             "Add trusted LAN object-storage host:port explicitly to piclist 'trusted_image_hosts'",
         ));
     }

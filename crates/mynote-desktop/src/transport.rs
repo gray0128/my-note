@@ -14,6 +14,7 @@ use tokio_tungstenite::tungstenite::Message;
 use crate::local_ipc_client::{self, IpcError};
 use crate::protocol::{
     ApiEnvelope, ApiErrorBody, ApplyClipResponse, BlockDto, BlockHistoryContentDto,
+    BlockSearchHitDto,
     BlockedTier2OpDto, BootstrapResponse, BufferDto, ClipClearResponse, ClipListResponse,
     ClipPruneRequest, ClipPruneResponse, ClipWatchConfigDto, CreateBlockRequest,
     CreateBufferRequest, DeleteBlockRequest, DeleteBufferResponse, DeviceActionCommitRequest,
@@ -330,6 +331,26 @@ impl LocalDaemonClient {
         let encoded = url::form_urlencoded::byte_serialize(buffer_id.as_bytes()).collect::<String>();
         self.get_json(&format!("/v1/local/blocks?buffer_id={encoded}"))
             .await
+    }
+
+    /// Search strictly Tier-1 (`is_locked == false`) blocks via Daemon FTS5 index.
+    pub async fn search_blocks(
+        &self,
+        query: &str,
+        buffer_id: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<BlockSearchHitDto>, TransportError> {
+        let path = {
+            let mut qs = url::form_urlencoded::Serializer::new(String::new());
+            qs.append_pair("q", query);
+            qs.append_pair("limit", &limit.clamp(1, 100).to_string());
+            if let Some(bid) = buffer_id.filter(|s| !s.trim().is_empty()) {
+                qs.append_pair("buffer_id", bid);
+            }
+            format!("/v1/local/search?{}", qs.finish())
+        };
+        let hits: Vec<BlockSearchHitDto> = self.get_json(&path).await?;
+        Ok(hits.into_iter().filter(|h| !h.is_locked).collect())
     }
 
     pub async fn create_block(&self, req: &CreateBlockRequest) -> Result<BlockDto, TransportError> {

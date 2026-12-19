@@ -476,6 +476,15 @@ fn run_on_block(
     let (resolved_slot, resolved_action) =
         resolve_invocation_target(&manifest, explicit_slot, chosen_action)?;
 
+    let mut enriched_args = kv_args.clone();
+    if manifest.id.as_str() == "quick-excerpt" && !enriched_args.contains_key("_source_buffer") {
+        if let Ok(bufs) = store.list_buffers() {
+            if let Some(buf) = bufs.into_iter().find(|b| b.id == detail.buffer_id) {
+                enriched_args.insert("_source_buffer".to_string(), serde_json::Value::String(buf.name));
+            }
+        }
+    }
+
     let outcome = host.invoke_installed_plugin(
         &manifest,
         &plugin_dir,
@@ -490,7 +499,7 @@ fn run_on_block(
             requires_clip_read: false,
             requires_clip_write: false,
             event: None,
-            caller_args: kv_args,
+            caller_args: &enriched_args,
         },
     )?;
 
@@ -911,10 +920,25 @@ fn official_plugin_zh_brief(plugin_id: &str) -> Option<(&'static str, &'static s
             "只读扫描本地版本历史，按 5 分钟会话窗口折叠高频保存，生成跨设备近期改动摘要或复盘草稿。",
             "换电脑接续现场：运行 context-handoff 汇总最近 2 小时其他设备修改过的笔记本与块。",
         )),
+        "piclist" => Some((
+            "PicList 图床自动上传与文章转存",
+            "专为 Markdown 块打造的 PicList HTTP 图床插件，支持零本地备份截图直传、外链图片转存与白名单代理预览。",
+            "剪藏文章转存：运行 localize-images 将外链图片与 HTML <img> 自动转存至已配置的 PicList 图床。",
+        )),
         "query-runner" => Some((
             "安全 HTTP 与只读 SQL 执行器",
             "在普通块内调试外部 HTTP 请求（默认开启内网 SSRF 与重定向拦截）或在隔离 :memory: 库验证只读 SQL。",
             "即时验证 SQL 与接口：在 sql 块建表灌数据后执行 inspect-sql 预览结果表，或用 run-http 复现请求。",
+        )),
+        "quick-excerpt" => Some((
+            "选中内容一键加入默认笔记本",
+            "将选区或当前普通块智能识别语言与去缩进后，追加至 default_buffer（默认 inbox），仅限 Tier-1。",
+            "跨应用与编辑流摘录：触发 add-to-default-buffer 自动识别代码语言或格式化引用块并写入默认笔记本。",
+        )),
+        "bi-translate" => Some((
+            "大模型双向翻译与词典",
+            "基于通用 OpenAI 兼容端点（/chat/completions），提供双向自动语种切换、按段交错插译、单词词典模式、SSE 流式与语法精讲。",
+            "双语笔记与查词：运行 interleave-translate 原地交错译文或词典释义，用 dict-lookup 查词，或用 explain-english 输出六维精讲。",
         )),
         _ => None,
     }

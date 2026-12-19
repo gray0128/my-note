@@ -1,0 +1,166 @@
+schema_version = 1
+id = "bi-translate"
+name = "LLM Bidirectional Translator & Dictionary"
+version = "0.2.0"
+description = "Tier-1-only OpenAI-compatible LLM bidirectional paragraph-interleaved Markdown translator and Bob-style word/phrase dictionary."
+slots = ["transform", "inspector"]
+runtime = "exec"
+mode = "worker"
+idle_ttl_ms = 120000
+timeout_ms = 30000
+tier2_capable = false
+scopes = ["block:read", "block:write"]
+entry = { launcher = "python", script = "main.py" }
+
+[[options]]
+key = "api_key"
+kind = "secret"
+required = false
+label = "API Key"
+description = "Required for public HTTPS endpoints. Leave empty for unauthenticated localhost, LAN (RFC 1918), or Tailscale endpoints."
+
+[[options]]
+key = "base_url"
+kind = "string"
+default = "https://api.openai.com/v1"
+label = "API Base URL"
+description = "OpenAI-compatible /chat/completions base URL. Public hosts require HTTPS; localhost, LAN (RFC 1918), and Tailscale allow HTTP."
+
+[[options]]
+key = "model"
+kind = "string"
+default = "gpt-4o-mini"
+label = "Model"
+description = "OpenAI-compatible model identifier (e.g. gpt-4o-mini, deepseek-chat, qwen-plus, gemini-2.5-flash, qwen2.5:14b)."
+
+[[options]]
+key = "source_language"
+kind = "string"
+default = "auto"
+label = "Source Language"
+description = "Bob language code (e.g. zh-Hans, zh-Hant, en, ja, ko) or 'auto' for automatic detection."
+
+[[options]]
+key = "target_language"
+kind = "string"
+default = "auto"
+label = "Target Language"
+description = "Bob language code or 'auto' for bidirectional switching between first_language and second_language."
+
+[[options]]
+key = "first_language"
+kind = "string"
+default = "zh-Hans"
+label = "Primary Language (Auto)"
+description = "Target language when target_language='auto' and source text is not already in first_language."
+
+[[options]]
+key = "second_language"
+kind = "string"
+default = "en"
+label = "Secondary Language (Auto)"
+description = "Fallback target language when target_language='auto' and source text matches first_language."
+
+[[options]]
+key = "dictionary_mode"
+kind = "boolean"
+default = true
+label = "Word & Phrase Dictionary Mode"
+description = "When true, single words or short phrases output pronunciation, POS definitions, inflections, and bilingual examples."
+
+[[options]]
+key = "stream"
+kind = "boolean"
+default = false
+label = "SSE Streaming Request"
+description = "Send stream=true over /chat/completions and reassemble SSE delta chunks (ignores reasoning_content)."
+
+[[options]]
+key = "insert_style"
+kind = "string"
+default = "paragraph"
+label = "Insert Style"
+description = "How translations are interleaved: 'paragraph' or 'blockquote'."
+
+[[options]]
+key = "context"
+kind = "string"
+default = ""
+label = "Context"
+description = "Optional background context for disambiguation."
+
+[[options]]
+key = "glossary"
+kind = "string"
+default = ""
+label = "Inline Glossary"
+description = "Optional glossary entries, one per line (supports =>, ->, →, =, or tab; lines starting with # are ignored)."
+
+[[options]]
+key = "style"
+kind = "string"
+default = ""
+label = "Translation Style"
+description = "Optional translation style instruction (e.g. '书面语，简洁准确')."
+
+[[options]]
+key = "custom_prompt"
+kind = "string"
+default = ""
+label = "Custom Prompt Template"
+description = "Optional prompt template supporting {target_lang}, {source_lang}, {source_text}, {context}, {glossary}, and {style}."
+
+[[options]]
+key = "temperature"
+kind = "string"
+default = ""
+label = "Temperature"
+description = "Optional sampling temperature (>= 0). Leave empty to omit from request body."
+
+[[options]]
+key = "top_p"
+kind = "string"
+default = ""
+label = "Top-p"
+description = "Optional nucleus sampling parameter (0..=1). Leave empty to omit from request body."
+
+[[options]]
+key = "max_tokens"
+kind = "string"
+default = ""
+label = "Max Tokens"
+description = "Optional maximum output tokens (integer >= 1). Leave empty to omit from request body."
+
+[[options]]
+key = "extra_json"
+kind = "string"
+default = ""
+label = "Extra JSON Payload"
+description = "Optional JSON object merged last into the request body."
+
+[[options]]
+key = "http_timeout_sec"
+kind = "number"
+default = 25
+label = "HTTP Timeout (sec)"
+description = "Per-request HTTP timeout in seconds (1..=28)."
+
+[[contributes.transforms]]
+id = "interleave-translate"
+title = "Bidirectional Translate & Interleave"
+languages = ["markdown", "text"]
+
+[[contributes.inspectors]]
+id = "preview-bi-diff"
+title = "Preview Bilingual Translation Diff"
+languages = ["markdown", "text"]
+
+[[contributes.inspectors]]
+id = "dict-lookup"
+title = "Dictionary Lookup (Word / Phrase)"
+languages = ["markdown", "text"]
+
+[[contributes.inspectors]]
+id = "explain-english"
+title = "Explain Grammar & Expressions"
+languages = ["markdown", "text"]

@@ -1906,7 +1906,10 @@ mod tests {
             Some("fallback msg")
         );
         assert_eq!(parse_worker_error_envelope(r#"{"kind":"noop"}"#), None);
-        assert_eq!(parse_worker_error_envelope(r#"{"kind":"error","error":"  "}"#), None);
+        assert_eq!(
+            parse_worker_error_envelope(r#"{"kind":"error","error":"  "}"#),
+            None
+        );
         assert_eq!(parse_worker_error_envelope("not json"), None);
     }
 

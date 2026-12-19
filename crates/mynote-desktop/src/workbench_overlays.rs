@@ -27,7 +27,7 @@ use mynote_core::plugin::PluginSlot;
 use crate::actions::format_shortcut;
 use crate::buffer_match::{match_buffer_name, split_highlight_segments};
 use crate::i18n::{format_count, format_placeholders, t};
-use crate::platform_shell::HotkeyPreset;
+use crate::platform_shell::{DesktopOs, GlobalHotkeyBinding, GlobalHotkeySlot, HotkeyPreset};
 use crate::prefs::{DesktopPrefs, Locale, ThemePreference};
 use crate::protocol::{BlockedTier2OpDto, BufferDto};
 use crate::sync_engine::UpgradeGateState;
@@ -68,6 +68,7 @@ pub enum ActiveModal {
     #[default]
     None,
     CommandPalette,
+    QuickCapture,
     BufferSwitcher,
     Shortcuts,
     PluginsManager,
@@ -106,6 +107,13 @@ pub enum CommandPaletteAction {
     FormatFocusedBlock,
     CopyFocusedBlock,
     CycleViewMode,
+    ToggleBlockSplitMode,
+    SetBlockModeSource,
+    SetBlockModeSplit,
+    SetBlockModePreview,
+    ToggleReaderMode,
+    ToggleQuickCapture,
+    AddSelectionToDefaultBuffer,
     OpenLanguagePicker,
     TriggerSyncNow,
     SwitchTheme(ThemePreference),
@@ -422,10 +430,46 @@ pub fn build_command_palette_entries(
             CommandPaletteAction::CopyFocusedBlock,
         ),
         builtin(
+            "cmd-quick-capture",
+            s.shortcuts_item_quick_capture.into(),
+            Some("Mod+Shift+N"),
+            CommandPaletteAction::ToggleQuickCapture,
+        ),
+        builtin(
+            "cmd-reader-mode",
+            s.shortcuts_item_reader_mode.into(),
+            Some("Mod+Shift+R"),
+            CommandPaletteAction::ToggleReaderMode,
+        ),
+        builtin(
             "cmd-cycle-view",
             s.shortcuts_item_toggle_markdown.into(),
             Some("Mod+E"),
             CommandPaletteAction::CycleViewMode,
+        ),
+        builtin(
+            "cmd-toggle-split-view",
+            s.shortcuts_item_toggle_split.into(),
+            Some("Mod+Shift+E"),
+            CommandPaletteAction::ToggleBlockSplitMode,
+        ),
+        builtin(
+            "cmd-mode-source",
+            format!("{} · {}", s.shortcuts_item_toggle_markdown, s.block_mode_source),
+            Some("Mod+Alt+1"),
+            CommandPaletteAction::SetBlockModeSource,
+        ),
+        builtin(
+            "cmd-mode-split",
+            format!("{} · {}", s.shortcuts_item_toggle_markdown, s.block_mode_split),
+            Some("Mod+Alt+2"),
+            CommandPaletteAction::SetBlockModeSplit,
+        ),
+        builtin(
+            "cmd-mode-preview",
+            format!("{} · {}", s.shortcuts_item_toggle_markdown, s.block_mode_preview),
+            Some("Mod+Alt+3"),
+            CommandPaletteAction::SetBlockModePreview,
         ),
         builtin(
             "cmd-lang-picker",
@@ -482,6 +526,9 @@ pub fn build_command_palette_entries(
     // (matching Web's Command Palette where plugin actions appear immediately above the fold).
     let mut plugin_entries: Vec<(bool, bool, CommandPaletteEntry)> = Vec::new();
     for item in catalog {
+        if item.summary.id == "quick-excerpt" {
+            continue;
+        }
         let is_exec = item.summary.runtime.eq_ignore_ascii_case("exec");
         let is_tier2 = item.summary.tier2_capable && !is_exec;
         let badge = if is_tier2 {
@@ -813,12 +860,71 @@ pub struct VaultDialogActions {
     pub on_close: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QuickCaptureHit {
+    pub block_id: String,
+    pub buffer_id: String,
+    pub buffer_name: String,
+    pub lang: String,
+    pub preview: String,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct QuickCaptureState {
+    pub query: String,
+    pub selected_index: usize,
+    pub local_hits: Vec<QuickCaptureHit>,
+    pub remote_hits: Vec<QuickCaptureHit>,
+    pub search_req_seq: u64,
+    pub summoned_from_hidden: bool,
+}
+
+impl QuickCaptureState {
+    pub fn merged_hits(&self) -> Vec<QuickCaptureHit> {
+        let mut seen = std::collections::HashSet::new();
+        let mut out = Vec::new();
+        for hit in self.local_hits.iter().chain(self.remote_hits.iter()) {
+            if seen.insert(hit.block_id.clone()) {
+                out.push(hit.clone());
+            }
+            if out.len() >= 12 {
+                break;
+            }
+        }
+        out
+    }
+
+    pub fn scrub(&mut self) {
+        self.query.clear();
+        self.selected_index = 0;
+        self.local_hits.clear();
+        self.remote_hits.clear();
+        self.summoned_from_hidden = false;
+    }
+}
+
+#[derive(Clone, Default)]
+pub struct QuickCaptureActions {
+    pub input: Option<Entity<InputState>>,
+    pub default_buffer: String,
+    pub on_select_hit: Option<Rc<dyn Fn(String, String, &mut Window, &mut App)>>,
+    pub on_capture_new: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
+    pub on_close: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
+}
+
 #[derive(Clone, Default)]
 pub struct AppearancePopoverActions {
+    pub default_buffer_input: Option<Entity<InputState>>,
+    pub on_save_default_buffer: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
     pub on_set_theme: Option<Rc<dyn Fn(ThemePreference, &mut Window, &mut App)>>,
     pub on_set_locale: Option<Rc<dyn Fn(Locale, &mut Window, &mut App)>>,
     pub on_toggle_vim: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
     pub on_set_hotkey: Option<Rc<dyn Fn(HotkeyPreset, &mut Window, &mut App)>>,
+    pub recording_hotkey_slot: Option<GlobalHotkeySlot>,
+    pub on_toggle_record_hotkey: Option<Rc<dyn Fn(GlobalHotkeySlot, &mut Window, &mut App)>>,
+    pub on_set_global_hotkey:
+        Option<Rc<dyn Fn(GlobalHotkeySlot, GlobalHotkeyBinding, &mut Window, &mut App)>>,
+    pub on_copy_cli_command: Option<Rc<dyn Fn(String, &mut Window, &mut App)>>,
     pub on_toggle_hide_dock: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
     pub on_toggle_diagnostics: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
     pub on_open_shortcuts: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
@@ -863,11 +969,12 @@ pub fn render_modal_backdrop(
             div()
                 .w_full()
                 .max_w(px(width_px))
-                .rounded(px(10.0))
+                .rounded(px(12.0))
+                .p(px(1.0))
                 .bg(pal.bg_card)
                 .border_1()
                 .border_color(pal.border)
-                .shadow_md()
+                .shadow_lg()
                 .overflow_hidden()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| {
                     cx.stop_propagation();
@@ -1167,6 +1274,7 @@ pub fn render_command_palette_modal(
             .justify_between()
             .px_3()
             .py_1p5()
+            .rounded_b(px(11.0))
             .border_t_1()
             .border_color(pal.border_subtle)
             .bg(pal.bg_elev)
@@ -1491,6 +1599,7 @@ pub fn render_buffer_switcher_modal(
             .justify_between()
             .px_3()
             .py_1p5()
+            .rounded_b(px(11.0))
             .border_t_1()
             .border_color(pal.border_subtle)
             .bg(pal.bg_elev)
@@ -1690,12 +1799,22 @@ pub fn render_find_bar(
 }
 
 pub fn render_shortcuts_modal(
-    locale: Locale,
+    prefs: &DesktopPrefs,
+    on_open_prefs: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
     on_close: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
     cx: &App,
 ) -> AnyElement {
+    let locale = prefs.locale;
     let pal = EditorialPalette::from_cx(cx);
     let s = t(locale);
+    let os = DesktopOs::current();
+    let win_hk_label = prefs.effective_window_hotkey().display_label(os, locale);
+    let qc_hk_label = prefs
+        .effective_quick_capture_hotkey()
+        .display_label(os, locale);
+    let qe_hk_label = prefs
+        .effective_quick_excerpt_hotkey()
+        .display_label(os, locale);
 
     let row = |label: &'static str, chord: &'static str| {
         div()
@@ -1706,6 +1825,17 @@ pub fn render_shortcuts_modal(
             .py(px(5.0))
             .child(div().text_sm().text_color(pal.text_secondary).child(label))
             .child(Kbd::label(format_shortcut(chord)))
+    };
+
+    let row_dyn = |label: &'static str, chord: String| {
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_4()
+            .py(px(5.0))
+            .child(div().text_sm().text_color(pal.text_secondary).child(label))
+            .child(Kbd::label(chord))
     };
 
     let section = |title: &'static str, rows: Vec<(&'static str, &'static str)>| {
@@ -1723,6 +1853,41 @@ pub fn render_shortcuts_modal(
             )
             .children(rows.into_iter().map(|(l, c)| row(l, c)))
     };
+
+    let global_section = div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .child(
+            div()
+                .pb_1()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(pal.text_muted)
+                        .child(s.shortcuts_group_global),
+                )
+                .when_some(on_open_prefs, |el, cb| {
+                    el.child(
+                        Button::new("shortcuts-open-prefs")
+                            .debug_selector(|| "shortcuts-open-prefs-hotkeys".to_string())
+                            .ghost()
+                            .xsmall()
+                            .label(s.shortcuts_customize_in_prefs)
+                            .on_click(move |_, window, cx| {
+                                cb(window, cx);
+                            }),
+                    )
+                }),
+        )
+        .child(row_dyn(s.prefs_global_hotkey, win_hk_label))
+        .child(row_dyn(s.prefs_quick_capture_hotkey, qc_hk_label))
+        .child(row_dyn(s.prefs_quick_excerpt_hotkey, qe_hk_label));
 
     let close_btn = on_close.clone();
     let content = div()
@@ -1771,6 +1936,8 @@ pub fn render_shortcuts_modal(
                         (s.shortcuts_item_move_block, "Mod+Alt+Shift+Up/Down"),
                         (s.shortcuts_item_focus_lang, "Mod+L"),
                         (s.shortcuts_item_toggle_markdown, "Mod+E"),
+                        (s.shortcuts_item_toggle_split, "Mod+Shift+E"),
+                        (s.shortcuts_item_direct_modes, "Mod+Alt+1/2/3"),
                         (s.shortcuts_item_format_block, "Mod+Shift+F"),
                         (s.shortcuts_item_copy_block, "Mod+Shift+C"),
                     ],
@@ -1783,6 +1950,8 @@ pub fn render_shortcuts_modal(
                         .child(section(
                             s.shortcuts_group_navigation,
                             vec![
+                                (s.shortcuts_item_quick_capture, "Mod+Shift+N"),
+                                (s.shortcuts_item_reader_mode, "Mod+Shift+R"),
                                 (s.shortcuts_item_command_palette, "Mod+K"),
                                 (s.shortcuts_item_switch_buffer, "Mod+P"),
                                 (
@@ -1807,6 +1976,7 @@ pub fn render_shortcuts_modal(
                                 (s.shortcuts_item_close, "Esc"),
                             ],
                         ))
+                        .child(global_section)
                         .child(section(
                             s.shortcuts_group_vault,
                             vec![(s.shortcuts_item_lock_vault, "Mod+Shift+L")],
@@ -1830,7 +2000,7 @@ pub fn render_shortcuts_modal(
 
     render_modal_backdrop(
         "modal-shortcuts",
-        680.0,
+        700.0,
         on_close,
         content.into_any_element(),
         cx,
@@ -2462,6 +2632,7 @@ pub fn render_appearance_popover(
     let on_vim = actions.on_toggle_vim.clone();
     let on_dock = actions.on_toggle_hide_dock.clone();
     let _ = (
+        &actions.on_set_hotkey,
         &actions.on_toggle_diagnostics,
         &actions.on_open_shortcuts,
         &actions.on_open_plugins,
@@ -2485,11 +2656,7 @@ pub fn render_appearance_popover(
                         .text_sm()
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(pal.text)
-                        .child(if prefs.locale == Locale::ZhCn {
-                            "偏好设置"
-                        } else {
-                            "Preferences"
-                        }),
+                        .child(s.prefs_title),
                 )
                 .child(
                     Button::new("pop-close")
@@ -2503,107 +2670,152 @@ pub fn render_appearance_popover(
                         }),
                 ),
         )
-        // Theme segmented row
+        // Theme segmented row (inset pill track, right-aligned)
         .child(
             div()
-                .flex()
-                .items_center()
-                .gap_1()
-                .child(
-                    Button::new("theme-sys")
-                        .with_variant(if prefs.theme == ThemePreference::System {
-                            ButtonVariant::Primary
-                        } else {
-                            ButtonVariant::Secondary
-                        })
-                        .xsmall()
-                        .icon(IconName::Monitor)
-                        .label(s.theme_system)
-                        .on_click(move |_, window, cx| {
-                            if let Some(ref cb) = on_sys {
-                                cb(ThemePreference::System, window, cx);
-                            }
-                        }),
-                )
-                .child(
-                    Button::new("theme-light")
-                        .with_variant(if prefs.theme == ThemePreference::Light {
-                            ButtonVariant::Primary
-                        } else {
-                            ButtonVariant::Secondary
-                        })
-                        .xsmall()
-                        .icon(IconName::Sun)
-                        .label(s.theme_light)
-                        .on_click(move |_, window, cx| {
-                            if let Some(ref cb) = on_light {
-                                cb(ThemePreference::Light, window, cx);
-                            }
-                        }),
-                )
-                .child(
-                    Button::new("theme-dark")
-                        .with_variant(if prefs.theme == ThemePreference::Dark {
-                            ButtonVariant::Primary
-                        } else {
-                            ButtonVariant::Secondary
-                        })
-                        .xsmall()
-                        .icon(IconName::Moon)
-                        .label(s.theme_dark)
-                        .on_click(move |_, window, cx| {
-                            if let Some(ref cb) = on_dark {
-                                cb(ThemePreference::Dark, window, cx);
-                            }
-                        }),
-                ),
-        )
-        // Language row
-        .child(
-            div()
+                .min_h(px(28.0))
                 .flex()
                 .items_center()
                 .justify_between()
-                .child(div().text_xs().text_color(pal.text_secondary).child(s.lang_label))
+                .gap_3()
                 .child(
                     div()
+                        .text_xs()
+                        .text_color(pal.text_secondary)
+                        .child(s.theme_label),
+                )
+                .child({
+                    let seg = |id: &'static str,
+                               label: &'static str,
+                               active: bool,
+                               target: ThemePreference,
+                               cb: Option<Rc<dyn Fn(ThemePreference, &mut Window, &mut App)>>| {
+                        div()
+                            .id(id)
+                            .px(px(9.0))
+                            .py(px(3.0))
+                            .rounded(px(5.0))
+                            .text_xs()
+                            .cursor_pointer()
+                            .when(active, |el| {
+                                el.bg(pal.bg_card)
+                                    .border_1()
+                                    .border_color(pal.border)
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(pal.text)
+                            })
+                            .when(!active, |el| {
+                                el.border_1()
+                                    .border_color(gpui_kit::transparent_black())
+                                    .text_color(pal.text_secondary)
+                                    .hover(|h| h.text_color(pal.text))
+                            })
+                            .on_click(move |_, window, cx| {
+                                if let Some(ref f) = cb {
+                                    f(target, window, cx);
+                                }
+                            })
+                            .child(label)
+                    };
+                    div()
                         .flex()
-                        .gap_1()
-                        .child(
-                            Button::new("locale-zh")
-                                .with_variant(if prefs.locale == Locale::ZhCn {
-                                    ButtonVariant::Primary
-                                } else {
-                                    ButtonVariant::Secondary
-                                })
-                                .xsmall()
-                                .label("中文")
-                                .on_click(move |_, window, cx| {
-                                    if let Some(ref cb) = on_zh {
-                                        cb(Locale::ZhCn, window, cx);
-                                    }
-                                }),
-                        )
-                        .child(
-                            Button::new("locale-en")
-                                .with_variant(if prefs.locale == Locale::En {
-                                    ButtonVariant::Primary
-                                } else {
-                                    ButtonVariant::Secondary
-                                })
-                                .xsmall()
-                                .label("English")
-                                .on_click(move |_, window, cx| {
-                                    if let Some(ref cb) = on_en {
-                                        cb(Locale::En, window, cx);
-                                    }
-                                }),
-                        ),
-                ),
+                        .items_center()
+                        .gap(px(2.0))
+                        .p(px(2.0))
+                        .rounded(px(7.0))
+                        .bg(pal.bg_inset)
+                        .child(seg(
+                            "theme-sys",
+                            s.theme_system,
+                            prefs.theme == ThemePreference::System,
+                            ThemePreference::System,
+                            on_sys,
+                        ))
+                        .child(seg(
+                            "theme-light",
+                            s.theme_light,
+                            prefs.theme == ThemePreference::Light,
+                            ThemePreference::Light,
+                            on_light,
+                        ))
+                        .child(seg(
+                            "theme-dark",
+                            s.theme_dark,
+                            prefs.theme == ThemePreference::Dark,
+                            ThemePreference::Dark,
+                            on_dark,
+                        ))
+                }),
+        )
+        // Language row (matching inset pill track)
+        .child(
+            div()
+                .min_h(px(28.0))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_3()
+                .child(div().text_xs().text_color(pal.text_secondary).child(s.lang_label))
+                .child({
+                    let seg = |id: &'static str,
+                               label: &'static str,
+                               active: bool,
+                               target: Locale,
+                               cb: Option<Rc<dyn Fn(Locale, &mut Window, &mut App)>>| {
+                        div()
+                            .id(id)
+                            .px(px(10.0))
+                            .py(px(3.0))
+                            .rounded(px(5.0))
+                            .text_xs()
+                            .cursor_pointer()
+                            .when(active, |el| {
+                                el.bg(pal.bg_card)
+                                    .border_1()
+                                    .border_color(pal.border)
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(pal.text)
+                            })
+                            .when(!active, |el| {
+                                el.border_1()
+                                    .border_color(gpui_kit::transparent_black())
+                                    .text_color(pal.text_secondary)
+                                    .hover(|h| h.text_color(pal.text))
+                            })
+                            .on_click(move |_, window, cx| {
+                                if let Some(ref f) = cb {
+                                    f(target, window, cx);
+                                }
+                            })
+                            .child(label)
+                    };
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(2.0))
+                        .p(px(2.0))
+                        .rounded(px(7.0))
+                        .bg(pal.bg_inset)
+                        .child(seg(
+                            "locale-zh",
+                            "中文",
+                            prefs.locale == Locale::ZhCn,
+                            Locale::ZhCn,
+                            on_zh,
+                        ))
+                        .child(seg(
+                            "locale-en",
+                            "English",
+                            prefs.locale == Locale::En,
+                            Locale::En,
+                            on_en,
+                        ))
+                }),
         )
         // Vim mode
         .child(
             div()
+                .min_h(px(26.0))
                 .flex()
                 .items_center()
                 .justify_between()
@@ -2623,8 +2835,169 @@ pub fn render_appearance_popover(
                         }),
                 ),
         )
-        // macOS-only Global hotkey preset & Dock visibility (hidden on Linux/Windows so zero dead controls)
-        .when(cfg!(target_os = "macos"), |el| {
+        // Subtle divider before Quick Capture & Global Hotkeys group
+        .child(div().w_full().h(px(1.0)).bg(pal.border_subtle))
+        // Default Quick-Capture / Excerpt Notebook (compact inline row)
+        .child({
+            let on_save_buf = actions.on_save_default_buffer.clone();
+            div()
+                .min_h(px(28.0))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_3()
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .text_xs()
+                        .text_color(pal.text_secondary)
+                        .child(s.prefs_default_buffer_label),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1p5()
+                        .child(
+                            div()
+                                .debug_selector(|| "prefs-default-buffer-input".to_string())
+                                .w(px(124.0))
+                                .when_some(actions.default_buffer_input.clone(), |el, inp| {
+                                    el.child(Input::new(&inp).xsmall().cleanable(false))
+                                })
+                                .when(actions.default_buffer_input.is_none(), |el| {
+                                    el.child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(pal.text)
+                                            .child(prefs.effective_default_buffer()),
+                                    )
+                                }),
+                        )
+                        .child(
+                            Button::new("prefs-save-default-buf")
+                                .debug_selector(|| "prefs-default-buffer-save".to_string())
+                                .xsmall()
+                                .secondary()
+                                .label(s.common_save)
+                                .on_click(move |_, window, cx| {
+                                    if let Some(ref cb) = on_save_buf {
+                                        cb(window, cx);
+                                    }
+                                }),
+                        ),
+                )
+        })
+        // Global hotkeys: interactive click-to-record on macOS/Windows; copyable CLI commands on Linux/Wayland.
+        .when(cfg!(any(target_os = "macos", target_os = "windows")), |el| {
+            let render_hotkey_row = |slot: GlobalHotkeySlot,
+                                     label: &'static str,
+                                     rec_id: &'static str,
+                                     clear_id: &'static str,
+                                     reset_id: &'static str| {
+                let binding = prefs.effective_hotkey(slot);
+                let default_binding = GlobalHotkeyBinding::default_for_slot(slot);
+                let is_recording = actions.recording_hotkey_slot == Some(slot);
+                let on_toggle = actions.on_toggle_record_hotkey.clone();
+                let on_clear = actions.on_set_global_hotkey.clone();
+                let on_reset = actions.on_set_global_hotkey.clone();
+                let rec_label = if is_recording {
+                    s.prefs_hotkey_recording.to_string()
+                } else {
+                    binding.display_label(DesktopOs::current(), prefs.locale)
+                };
+
+                div()
+                    .min_h(px(28.0))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_xs()
+                            .text_color(pal.text_secondary)
+                            .child(label),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .when(binding != default_binding, |row| {
+                                row.child(
+                                    Button::new(reset_id)
+                                        .ghost()
+                                        .xsmall()
+                                        .label(s.prefs_hotkey_reset)
+                                        .on_click(move |_, window, cx| {
+                                            if let Some(ref cb) = on_reset {
+                                                cb(slot, default_binding, window, cx);
+                                            }
+                                        }),
+                                )
+                            })
+                            .child(
+                                Button::new(rec_id)
+                                    .debug_selector(move || format!("prefs-{rec_id}"))
+                                    .with_variant(if is_recording {
+                                        ButtonVariant::Primary
+                                    } else {
+                                        ButtonVariant::Secondary
+                                    })
+                                    .xsmall()
+                                    .label(rec_label)
+                                    .tooltip(s.prefs_hotkey_click_hint)
+                                    .on_click(move |_, window, cx| {
+                                        if let Some(ref cb) = on_toggle {
+                                            cb(slot, window, cx);
+                                        }
+                                    }),
+                            )
+                            .when(!binding.is_disabled(), |row| {
+                                row.child(
+                                    Button::new(clear_id)
+                                        .ghost()
+                                        .xsmall()
+                                        .icon(IconName::X)
+                                        .tooltip(s.prefs_hotkey_disable)
+                                        .on_click(move |_, window, cx| {
+                                            if let Some(ref cb) = on_clear {
+                                                cb(slot, GlobalHotkeyBinding::Disabled, window, cx);
+                                            }
+                                        }),
+                                )
+                            }),
+                    )
+            };
+
+            el.child(render_hotkey_row(
+                GlobalHotkeySlot::ToggleWindow,
+                s.prefs_global_hotkey,
+                "hk-rec-window",
+                "hk-clear-window",
+                "hk-reset-window",
+            ))
+            .child(render_hotkey_row(
+                GlobalHotkeySlot::QuickCapture,
+                s.prefs_quick_capture_hotkey,
+                "hk-rec-qc",
+                "hk-clear-qc",
+                "hk-reset-qc",
+            ))
+            .child(render_hotkey_row(
+                GlobalHotkeySlot::QuickExcerpt,
+                s.prefs_quick_excerpt_hotkey,
+                "hk-rec-qe",
+                "hk-clear-qe",
+                "hk-reset-qe",
+            ))
+        })
+        .when(cfg!(not(any(target_os = "macos", target_os = "windows"))), |el| {
+            let on_copy_win = actions.on_copy_cli_command.clone();
+            let on_copy_qc = actions.on_copy_cli_command.clone();
+            let on_copy_qe = actions.on_copy_cli_command.clone();
             el.child(
                 div()
                     .flex()
@@ -2635,34 +3008,20 @@ pub fn render_appearance_popover(
                         div()
                             .text_xs()
                             .text_color(pal.text_secondary)
-                            .child(if prefs.locale == Locale::ZhCn {
-                                "全局呼出热键"
-                            } else {
-                                "Global Hotkey"
-                            }),
+                            .child(s.prefs_global_hotkey),
                     )
                     .child(
-                        div().flex().flex_wrap().gap_1().children(
-                            HotkeyPreset::all_macos()
-                                .into_iter()
-                                .enumerate()
-                                .map(|(ix, preset)| {
-                                    let on_hk = actions.on_set_hotkey.clone();
-                                    Button::new(("hk-preset", ix))
-                                        .with_variant(if prefs.hotkey_preset == preset {
-                                            ButtonVariant::Primary
-                                        } else {
-                                            ButtonVariant::Secondary
-                                        })
-                                        .xsmall()
-                                        .label(preset.macos_label_for(prefs.locale))
-                                        .on_click(move |_, window, cx| {
-                                            if let Some(ref cb) = on_hk {
-                                                cb(preset, window, cx);
-                                            }
-                                        })
-                                }),
-                        ),
+                        Button::new("hk-copy-activate-cmd")
+                            .secondary()
+                            .xsmall()
+                            .icon(IconName::Copy)
+                            .label("--activate")
+                            .tooltip(s.prefs_hotkey_linux_copy_hint)
+                            .on_click(move |_, window, cx| {
+                                if let Some(ref cb) = on_copy_win {
+                                    cb("mynote-desktop --activate".to_string(), window, cx);
+                                }
+                            }),
                     ),
             )
             .child(
@@ -2670,26 +3029,79 @@ pub fn render_appearance_popover(
                     .flex()
                     .items_center()
                     .justify_between()
+                    .gap_2()
                     .child(
                         div()
                             .text_xs()
                             .text_color(pal.text_secondary)
-                            .child(if prefs.locale == Locale::ZhCn {
-                                "隐藏 Dock 图标（仅保留菜单栏）"
-                            } else {
-                                "Hide Dock icon (Menu bar only)"
-                            }),
+                            .child(s.prefs_quick_capture_hotkey),
                     )
                     .child(
-                        Switch::new("prefs-dock-switch")
-                            .checked(prefs.hide_dock_icon)
+                        Button::new("hk-copy-qc-cmd")
+                            .secondary()
+                            .xsmall()
+                            .icon(IconName::Copy)
+                            .label("--quick-capture")
+                            .tooltip(s.prefs_hotkey_linux_copy_hint)
                             .on_click(move |_, window, cx| {
-                                if let Some(ref cb) = on_dock {
-                                    cb(window, cx);
+                                if let Some(ref cb) = on_copy_qc {
+                                    cb("mynote-desktop --quick-capture".to_string(), window, cx);
                                 }
                             }),
                     ),
             )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(pal.text_secondary)
+                            .child(s.prefs_quick_excerpt_hotkey),
+                    )
+                    .child(
+                        Button::new("hk-copy-qe-cmd")
+                            .secondary()
+                            .xsmall()
+                            .icon(IconName::Copy)
+                            .label("--quick-excerpt")
+                            .tooltip(s.prefs_hotkey_linux_copy_hint)
+                            .on_click(move |_, window, cx| {
+                                if let Some(ref cb) = on_copy_qe {
+                                    cb("mynote-desktop --quick-excerpt".to_string(), window, cx);
+                                }
+                            }),
+                    ),
+            )
+        })
+        // macOS-only Dock visibility
+        .when(cfg!(target_os = "macos"), |el| {
+            el.child(div().w_full().h(px(1.0)).bg(pal.border_subtle))
+                .child(
+                    div()
+                        .min_h(px(26.0))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(pal.text_secondary)
+                                .child(s.prefs_hide_dock),
+                        )
+                        .child(
+                            Switch::new("prefs-dock-switch")
+                                .checked(prefs.hide_dock_icon)
+                                .on_click(move |_, window, cx| {
+                                    if let Some(ref cb) = on_dock {
+                                        cb(window, cx);
+                                    }
+                                }),
+                        ),
+                )
         });
 
     // Top-right anchored popover directly beneath the toolbar button (no heavy backdrop wash)
@@ -2709,12 +3121,14 @@ pub fn render_appearance_popover(
         })
         .child(
             div()
-                .w(px(320.0))
-                .rounded(px(10.0))
+                .debug_selector(|| "appearance-popover".to_string())
+                .w(px(368.0))
+                .rounded(px(12.0))
+                .p(px(1.0))
                 .bg(pal.bg_card)
                 .border_1()
                 .border_color(pal.border)
-                .shadow_md()
+                .shadow_lg()
                 .overflow_hidden()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| {
                     cx.stop_propagation();
@@ -2963,6 +3377,553 @@ pub fn render_language_picker_modal(
         body.into_any_element(),
         cx,
     )
+}
+
+
+pub fn render_quick_capture_modal(
+    state: &QuickCaptureState,
+    locale: Locale,
+    actions: QuickCaptureActions,
+    cx: &App,
+) -> AnyElement {
+    let pal = EditorialPalette::from_cx(cx);
+    let s = t(locale);
+    let parsed = crate::reader_capture::parse_quick_capture_input(&state.query);
+    let force_capture = parsed.as_ref().is_some_and(|p| p.force_capture);
+    let hits = if force_capture {
+        Vec::new()
+    } else {
+        state.merged_hits()
+    };
+    let has_capture_row = parsed.is_some();
+    let target_chip = format_placeholders(
+        s.quick_capture_target_chip,
+        &[("buffer", actions.default_buffer.as_str())],
+    );
+
+    let mut body = div().flex().flex_col().w_full();
+    body = body.child(
+        div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .px_3()
+            .py_2p5()
+            .border_b_1()
+            .border_color(pal.border_subtle)
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(pal.accent)
+                    .child(IconName::Plus),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .when_some(actions.input.clone(), |el, input| {
+                        el.child(Input::new(&input).appearance(false).cleanable(true))
+                    })
+                    .when(actions.input.is_none(), |el| {
+                        el.child(
+                            div()
+                                .text_sm()
+                                .text_color(pal.text_muted)
+                                .child(s.quick_capture_placeholder),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .px_2()
+                    .py(px(2.0))
+                    .rounded(px(4.0))
+                    .bg(pal.bg_inset)
+                    .text_xs()
+                    .text_color(pal.text_secondary)
+                    .child(target_chip),
+            )
+            .child(Kbd::label("Esc")),
+    );
+
+    let mut list = div()
+        .id("quick-capture-results-scroll")
+        .flex()
+        .flex_col()
+        .max_h(px(340.0))
+        .overflow_y_scrollbar()
+        .p_2()
+        .gap(px(2.0));
+
+    if hits.is_empty() && !has_capture_row {
+        list = list.child(
+            div()
+                .px_3()
+                .py_5()
+                .text_xs()
+                .text_color(pal.text_muted)
+                .child(s.quick_capture_empty_hint),
+        );
+    } else {
+        for (pos, hit) in hits.iter().enumerate() {
+            let selected = pos == state.selected_index;
+            let on_sel = actions.on_select_hit.clone();
+            let bid = hit.block_id.clone();
+            let buf_id = hit.buffer_id.clone();
+            list = list.child(
+                div()
+                    .id(("qc-hit-row", pos))
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .px_3()
+                    .py(px(7.0))
+                    .rounded(px(6.0))
+                    .cursor_pointer()
+                    .bg(if selected { pal.bg_active } else { pal.bg_card })
+                    .hover(|h| h.bg(pal.bg_hover))
+                    .on_click(move |_, window, cx| {
+                        if let Some(ref cb) = on_sel {
+                            cb(buf_id.clone(), bid.clone(), window, cx);
+                        }
+                    })
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .whitespace_nowrap()
+                            .text_sm()
+                            .text_color(pal.text)
+                            .child(hit.preview.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .gap_1p5()
+                            .child(
+                                div()
+                                    .px(px(6.0))
+                                    .py(px(1.0))
+                                    .rounded(px(4.0))
+                                    .bg(pal.bg_inset)
+                                    .text_xs()
+                                    .text_color(pal.accent)
+                                    .child(hit.buffer_name.clone()),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(pal.text_muted)
+                                    .child(hit.lang.clone()),
+                            ),
+                    ),
+            );
+        }
+
+        if let Some(payload) = parsed {
+            let create_selected = state.selected_index >= hits.len();
+            let on_cap = actions.on_capture_new.clone();
+            let create_label = format_placeholders(
+                s.quick_capture_create_row,
+                &[
+                    ("lang", payload.lang.as_str()),
+                    ("buffer", actions.default_buffer.as_str()),
+                ],
+            );
+            list = list.child(
+                div()
+                    .id("qc-create-row")
+                    .mt_1()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .px_3()
+                    .py(px(8.0))
+                    .rounded(px(6.0))
+                    .cursor_pointer()
+                    .bg(if create_selected {
+                        pal.bg_active
+                    } else {
+                        pal.bg_elev
+                    })
+                    .border_1()
+                    .border_color(if create_selected {
+                        pal.border_focus
+                    } else {
+                        pal.border_subtle
+                    })
+                    .hover(|h| h.bg(pal.bg_hover))
+                    .on_click(move |_, window, cx| {
+                        if let Some(ref cb) = on_cap {
+                            cb(window, cx);
+                        }
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .min_w_0()
+                            .text_sm()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(pal.accent)
+                            .child(IconName::Plus)
+                            .child(create_label),
+                    )
+                    .child(Kbd::label(format_shortcut("Mod+Enter"))),
+            );
+        }
+    }
+
+    body = body.child(list).child(
+        div()
+            .w_full()
+            .flex()
+            .items_center()
+            .justify_between()
+            .px_3()
+            .py_1p5()
+            .rounded_b(px(11.0))
+            .border_t_1()
+            .border_color(pal.border_subtle)
+            .bg(pal.bg_elev)
+            .text_xs()
+            .text_color(pal.text_muted)
+            .child(s.quick_capture_footer),
+    );
+
+    render_modal_backdrop(
+        "modal-quick-capture",
+        620.0,
+        actions.on_close,
+        body.into_any_element(),
+        cx,
+    )
+}
+
+/// Render a borderless, transparent-backed standalone floating Quick Capture bar (Spotlight-style).
+/// When the input is empty, only the compact input header renders; results expand smoothly downward.
+pub fn render_quick_capture_floating_card(
+    state: &QuickCaptureState,
+    locale: Locale,
+    actions: QuickCaptureActions,
+    cx: &App,
+) -> AnyElement {
+    let pal = EditorialPalette::from_cx(cx);
+    let s = t(locale);
+    let parsed = crate::reader_capture::parse_quick_capture_input(&state.query);
+    let force_capture = parsed.as_ref().is_some_and(|p| p.force_capture);
+    let hits = if force_capture {
+        Vec::new()
+    } else {
+        state.merged_hits()
+    };
+    let show_dropdown = !state.query.trim().is_empty();
+    let target_chip = format_placeholders(
+        s.quick_capture_target_chip,
+        &[("buffer", actions.default_buffer.as_str())],
+    );
+    let close_bg = actions.on_close.clone();
+
+    let mut card_body = div().flex().flex_col().w_full();
+    card_body = card_body.child(
+        div()
+            .w_full()
+            .flex()
+            .items_center()
+            .gap_2p5()
+            .px_4()
+            .py(px(12.0))
+            .when(show_dropdown, |el| {
+                el.border_b_1().border_color(pal.border_subtle)
+            })
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .text_base()
+                    .text_color(pal.accent)
+                    .child(if force_capture {
+                        IconName::Plus
+                    } else {
+                        IconName::Search
+                    }),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .when_some(actions.input.clone(), |el, input| {
+                        el.child(Input::new(&input).appearance(false).cleanable(true))
+                    })
+                    .when(actions.input.is_none(), |el| {
+                        el.child(
+                            div()
+                                .text_sm()
+                                .text_color(pal.text_muted)
+                                .child(s.quick_capture_placeholder),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .px_2()
+                    .py(px(2.0))
+                    .rounded(px(5.0))
+                    .bg(pal.bg_inset)
+                    .text_xs()
+                    .text_color(pal.text_secondary)
+                    .child(target_chip),
+            )
+            .child(Kbd::label("Esc")),
+    );
+
+    if show_dropdown {
+        let mut list = div()
+            .id("qc-floating-results-scroll")
+            .flex()
+            .flex_col()
+            .max_h(px(268.0))
+            .overflow_y_scrollbar()
+            .p_2()
+            .gap(px(2.0));
+
+        for (pos, hit) in hits.iter().enumerate() {
+            let selected = pos == state.selected_index;
+            let on_sel = actions.on_select_hit.clone();
+            let bid = hit.block_id.clone();
+            let buf_id = hit.buffer_id.clone();
+            list = list.child(
+                div()
+                    .id(("qc-flt-hit-row", pos))
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .px_3()
+                    .py(px(7.0))
+                    .rounded(px(7.0))
+                    .cursor_pointer()
+                    .bg(if selected { pal.bg_active } else { pal.bg_card })
+                    .hover(|h| h.bg(pal.bg_hover))
+                    .on_click(move |_, window, cx| {
+                        if let Some(ref cb) = on_sel {
+                            cb(buf_id.clone(), bid.clone(), window, cx);
+                        }
+                    })
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .whitespace_nowrap()
+                            .text_sm()
+                            .text_color(pal.text)
+                            .child(hit.preview.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .gap_1p5()
+                            .child(
+                                div()
+                                    .px(px(6.0))
+                                    .py(px(1.0))
+                                    .rounded(px(4.0))
+                                    .bg(pal.bg_inset)
+                                    .text_xs()
+                                    .text_color(pal.accent)
+                                    .child(hit.buffer_name.clone()),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(pal.text_muted)
+                                    .child(hit.lang.clone()),
+                            ),
+                    ),
+            );
+        }
+
+        if let Some(payload) = parsed {
+            let create_selected = state.selected_index >= hits.len();
+            let on_cap = actions.on_capture_new.clone();
+            let create_label = format_placeholders(
+                s.quick_capture_create_row,
+                &[
+                    ("lang", payload.lang.as_str()),
+                    ("buffer", actions.default_buffer.as_str()),
+                ],
+            );
+            list = list.child(
+                div()
+                    .id("qc-flt-create-row")
+                    .when(!hits.is_empty(), |el| el.mt_1())
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .px_3()
+                    .py(px(8.0))
+                    .rounded(px(7.0))
+                    .cursor_pointer()
+                    .bg(if create_selected {
+                        pal.bg_active
+                    } else {
+                        pal.bg_elev
+                    })
+                    .border_1()
+                    .border_color(if create_selected {
+                        pal.border_focus
+                    } else {
+                        pal.border_subtle
+                    })
+                    .hover(|h| h.bg(pal.bg_hover))
+                    .on_click(move |_, window, cx| {
+                        if let Some(ref cb) = on_cap {
+                            cb(window, cx);
+                        }
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .min_w_0()
+                            .text_sm()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(pal.accent)
+                            .child(IconName::Plus)
+                            .child(create_label),
+                    )
+                    .child(Kbd::label(format_shortcut("Mod+Enter"))),
+            );
+        }
+
+        card_body = card_body.child(list).child(
+            div()
+                .w_full()
+                .flex()
+                .items_center()
+                .justify_between()
+                .px_4()
+                .py_1p5()
+                .rounded_b(px(13.0))
+                .border_t_1()
+                .border_color(pal.border_subtle)
+                .bg(pal.bg_elev)
+                .text_xs()
+                .text_color(pal.text_muted)
+                .child(s.quick_capture_footer),
+        );
+    }
+
+    div()
+        .id("qc-floating-root")
+        .size_full()
+        .p(px(14.0))
+        .flex()
+        .flex_col()
+        .items_center()
+        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+            if let Some(ref cb) = close_bg {
+                cb(window, cx);
+            }
+        })
+        .child(
+            div()
+                .debug_selector(|| "qc-floating-card".to_string())
+                .w_full()
+                .rounded(px(14.0))
+                .p(px(1.0))
+                .bg(pal.bg_card)
+                .border_1()
+                .border_color(pal.border)
+                .shadow_lg()
+                .overflow_hidden()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                    cx.stop_propagation();
+                })
+                .child(card_body),
+        )
+        .into_any_element()
+}
+
+/// Compact non-activating floating HUD pill used to confirm background global quick-excerpt results.
+pub fn render_floating_hud_pill(
+    tone: crate::platform_shell::HudTone,
+    message: &str,
+    cx: &App,
+) -> AnyElement {
+    use crate::platform_shell::HudTone;
+    let pal = EditorialPalette::from_cx(cx);
+    let (dot_color, border_color) = match tone {
+        HudTone::Success => (pal.green, pal.green),
+        HudTone::Warning => (pal.amber, pal.amber),
+        HudTone::Error => (pal.red, pal.red),
+    };
+    div()
+        .size_full()
+        .pt(px(8.0))
+        .px_3()
+        .flex()
+        .items_start()
+        .justify_center()
+        .child(
+            div()
+                .debug_selector(|| "qe-hud-pill".to_string())
+                .max_w(px(440.0))
+                .px_3p5()
+                .py(px(9.0))
+                .rounded(px(10.0))
+                .bg(pal.bg_card)
+                .border_1()
+                .border_color(border_color)
+                .shadow_md()
+                .flex()
+                .items_center()
+                .gap(px(9.0))
+                .child(
+                    div()
+                        .debug_selector(move || {
+                            match tone {
+                                HudTone::Success => "qe-hud-dot-success",
+                                HudTone::Warning => "qe-hud-dot-warning",
+                                HudTone::Error => "qe-hud-dot-error",
+                            }
+                            .to_string()
+                        })
+                        .w(px(8.0))
+                        .h(px(8.0))
+                        .rounded(px(999.0))
+                        .flex_shrink_0()
+                        .bg(dot_color),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_xs()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(pal.text)
+                        .child(message.to_string()),
+                ),
+        )
+        .into_any_element()
 }
 
 #[cfg(test)]

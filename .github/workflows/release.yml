@@ -165,7 +165,7 @@ jobs:
           install -m 755 deploy/ios-shortcuts/build-shortcuts.py "$STAGE/deploy/ios-shortcuts/build-shortcuts.py"
           install -m 644 deploy/ios-shortcuts/README.md "$STAGE/deploy/ios-shortcuts/README.md"
           install -m 644 plugins/README.md "$STAGE/plugins/README.md"
-          for plugin_id in calc json-inspect dev-toolkit agent-board dead-drop oplog-timeline clip-inbox micro-handoff html-capsule piclist query-runner; do
+          for plugin_id in calc json-inspect dev-toolkit agent-board bi-translate dead-drop oplog-timeline clip-inbox micro-handoff html-capsule piclist query-runner quick-excerpt; do
             mkdir -p "$STAGE/plugins/$plugin_id"
             install -m 644 "plugins/$plugin_id/plugin.toml" "$STAGE/plugins/$plugin_id/plugin.toml"
             copied_rt=0
@@ -284,8 +284,8 @@ jobs:
           Copy-Item -Path 'deploy/ios-shortcuts/*' -Destination "$stage/deploy/ios-shortcuts/" -Recurse -Force
           Copy-Item -LiteralPath 'plugins/README.md' -Destination "$stage/plugins/README.md" -Force
           $officialPlugins = @(
-            'calc', 'json-inspect', 'dev-toolkit', 'agent-board', 'dead-drop',
-            'oplog-timeline', 'clip-inbox', 'micro-handoff', 'html-capsule', 'piclist', 'query-runner'
+            'calc', 'json-inspect', 'dev-toolkit', 'agent-board', 'bi-translate', 'dead-drop',
+            'oplog-timeline', 'clip-inbox', 'micro-handoff', 'html-capsule', 'piclist', 'query-runner', 'quick-excerpt'
           )
           foreach ($pluginId in $officialPlugins) {
             $srcPluginDir = Join-Path 'plugins' $pluginId

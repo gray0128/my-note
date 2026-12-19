@@ -201,6 +201,25 @@ cat > "$CONTENTS/Info.plist" <<PLIST
         <key>NSAllowsLocalNetworking</key>
         <true/>
     </dict>
+    <key>NSServices</key>
+    <array>
+        <dict>
+            <key>NSMenuItem</key>
+            <dict>
+                <key>default</key>
+                <string>Send Selection to MyNote Default Buffer</string>
+            </dict>
+            <key>NSMessage</key>
+            <string>handleSendSelectionService</string>
+            <key>NSPortName</key>
+            <string>MyNote</string>
+            <key>NSSendTypes</key>
+            <array>
+                <string>NSStringPboardType</string>
+                <string>public.utf8-plain-text</string>
+            </array>
+        </dict>
+    </array>
 </dict>
 </plist>
 PLIST

@@ -31,13 +31,15 @@ use mynote_core::plugin::{PluginResult, PluginSlot};
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::actions::{
-    CopyFocusedBlock, CycleViewMode, DismissTopOverlay, FindNextMatch, FindPrevMatch,
-    FocusNextBlock, FocusPrevBlock, FormatFocusedBlock, MoveBlockDown, MoveBlockUp, NewBlockBelow,
-    NewBuffer, NextBuffer, OpenDevicesDialog, OpenHistorySheet, OpenLanguagePicker,
-    OpenPluginsDialog, OpenTrashSheet, PrevBuffer, SaveNow, SelectAllOrBuffer, SwitchThemeDark,
-    SwitchThemeLight, SwitchThemeSystem, ToggleBufferSwitcher, ToggleClipboardDrawer,
-    ToggleCommandPalette, ToggleFindBar, ToggleLocale, ToggleShortcutsDialog, ToggleSidebar,
-    ToggleVaultDialog, ToggleVimMode, TriggerSyncNow, format_shortcut,
+    AddSelectionToDefaultBuffer, CopyFocusedBlock, CycleViewMode, DismissTopOverlay,
+    FindNextMatch, FindPrevMatch, FocusNextBlock, FocusPrevBlock, FormatFocusedBlock,
+    MoveBlockDown, MoveBlockUp, NewBlockBelow, NewBuffer, NextBuffer, OpenDevicesDialog,
+    OpenHistorySheet, OpenLanguagePicker, OpenPluginsDialog, OpenTrashSheet, PrevBuffer, SaveNow,
+    SelectAllOrBuffer, SetBlockModePreview, SetBlockModeSource, SetBlockModeSplit, SwitchThemeDark,
+    SwitchThemeLight, SwitchThemeSystem, ToggleBlockSplitMode, ToggleBufferSwitcher,
+    ToggleClipboardDrawer, ToggleCommandPalette, ToggleFindBar, ToggleLocale, ToggleQuickCapture,
+    ToggleReaderMode, ToggleShortcutsDialog, ToggleSidebar, ToggleVaultDialog, ToggleVimMode,
+    TriggerSyncNow, format_shortcut,
 };
 use crate::buffer_match::detect_secret_pattern_fast;
 use crate::corpus::{BlockId, BlockRecord, BlockViewMode};
@@ -49,7 +51,11 @@ use crate::markdown::{
     build_safe_markdown_view_with_piclist,
 };
 use crate::mermaid::MermaidTextureCache;
-use crate::platform_shell::{DesktopPlatformPolicy, LifecycleDecision, ShellCommand};
+use crate::platform_shell::{
+    DesktopPlatformPolicy, GlobalHotkeyBinding, GlobalHotkeyError, GlobalHotkeySlot,
+    LifecycleDecision, RecordKeyOutcome, ShellCommand, apply_os_global_hotkey,
+    record_hotkey_from_keystroke,
+};
 use crate::plugin_view::{
     PluginActionCallbacks, render_declarative_plugin_result_interactive, render_inline_word_diff_lines,
 };
@@ -70,12 +76,14 @@ use crate::word_diff::compute_inline_word_diff;
 use crate::workbench_overlays::{
     ActiveModal, AppearancePopoverActions, BufferSwitcherActions, BufferSwitcherState,
     COMMAND_TOOLTIP_SHOW_DELAY, CommandPaletteAction, CommandPaletteActions, CommandPaletteState,
-    FindBarActions, FindBarState, OnboardingActions, SUPPORTED_LANGUAGES, VaultDialogActions,
-    VaultDialogTab, build_command_description_tooltip, build_command_palette_entries,
-    render_appearance_popover, render_buffer_name_modal, render_buffer_switcher_modal,
-    render_command_palette_modal, render_confirm_delete_buffer_modal, render_find_bar,
-    render_fresh_onboarding_view, render_language_picker_modal, render_shortcuts_modal,
-    render_upgrade_gate_banner, render_vault_dialog,
+    FindBarActions, FindBarState, OnboardingActions, QuickCaptureActions, QuickCaptureHit,
+    QuickCaptureState, SUPPORTED_LANGUAGES, VaultDialogActions, VaultDialogTab,
+    build_command_description_tooltip, build_command_palette_entries, render_appearance_popover,
+    render_buffer_name_modal, render_buffer_switcher_modal, render_command_palette_modal,
+    render_confirm_delete_buffer_modal, render_find_bar, render_fresh_onboarding_view,
+    render_language_picker_modal, render_floating_hud_pill, render_quick_capture_floating_card,
+    render_quick_capture_modal,
+    render_shortcuts_modal, render_upgrade_gate_banner, render_vault_dialog,
 };
 use crate::workbench_panels::{
     ActiveDrawer, ClipboardDrawerState, ClipboardPanelActions, DevicesPanelActions,
@@ -469,6 +477,13 @@ pub struct DaemonWorkbenchView {
     active_modal: ActiveModal,
     vault_dialog_tab: VaultDialogTab,
     command_palette: CommandPaletteState,
+    quick_capture: QuickCaptureState,
+    reader_mode_open: bool,
+    reader_anchor_idx: usize,
+    reader_plugin_output: Option<(String, PluginResult)>,
+    pending_jump_after_buffer_load: Option<String>,
+    recording_hotkey_slot: Option<GlobalHotkeySlot>,
+    shell_cmd_tx: Option<tokio::sync::mpsc::UnboundedSender<ShellCommand>>,
     buffer_switcher: BufferSwitcherState,
     find_bar: FindBarState,
     plugin_manager: PluginManagerState,
@@ -487,6 +502,8 @@ pub struct DaemonWorkbenchView {
 
     // Shared modal/panel InputState entities (all scrubbed on Vault lock):
     cmd_palette_input: Entity<InputState>,
+    quick_capture_input: Entity<InputState>,
+    default_buffer_pref_input: Entity<InputState>,
     buffer_switcher_input: Entity<InputState>,
     buffer_name_input: Entity<InputState>,
     find_input: Entity<InputState>,
@@ -588,6 +605,14 @@ impl DaemonWorkbenchView {
 
         let cmd_palette_input =
             cx.new(|cx| InputState::new(window, cx).placeholder(s.cmd_filter_placeholder));
+        let quick_capture_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(s.quick_capture_placeholder));
+        let initial_default_buf = prefs.effective_default_buffer();
+        let default_buffer_pref_input = cx.new(|cx| {
+            let mut st = InputState::new(window, cx).placeholder(s.prefs_default_buffer_placeholder);
+            st.set_value(initial_default_buf, window, cx);
+            st
+        });
         let buffer_switcher_input =
             cx.new(|cx| InputState::new(window, cx).placeholder(s.sidebar_filter_placeholder));
         let buffer_name_input =
@@ -764,6 +789,52 @@ impl DaemonWorkbenchView {
                 }
             },
         ));
+        aux_subs.push(cx.subscribe_in(
+            &quick_capture_input,
+            window,
+            |this, input, event: &InputEvent, window, cx| {
+                this.note_activity();
+                match event {
+                    InputEvent::Change => {
+                        let q = input.read(cx).value().to_string();
+                        this.on_quick_capture_query_changed(q, cx);
+                    }
+                    InputEvent::PressEnter { shift, .. } => {
+                        this.submit_quick_capture(*shift, window, cx);
+                    }
+                    _ => {}
+                }
+            },
+        ));
+        aux_subs.push(cx.subscribe_in(
+            &default_buffer_pref_input,
+            window,
+            |this, _input, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.save_default_buffer_pref(window, cx);
+                }
+            },
+        ));
+
+        let weak_for_hotkey = cx.entity().downgrade();
+        aux_subs.push(cx.intercept_keystrokes(move |event, window, app| {
+            let ks = event.keystroke.clone();
+            let consumed = weak_for_hotkey
+                .update(app, |this, cx| {
+                    if this.active_modal == ActiveModal::AppearancePopover
+                        && this.recording_hotkey_slot.is_some()
+                    {
+                        this.handle_hotkey_recorder_keystroke(&ks, window, cx);
+                        true
+                    } else {
+                        false
+                    }
+                })
+                .unwrap_or(false);
+            if consumed {
+                app.stop_propagation();
+            }
+        }));
 
         let bridge = BgBridge::spawn_with_biometric(
             data_dir.clone(),
@@ -871,6 +942,13 @@ impl DaemonWorkbenchView {
             active_modal: ActiveModal::None,
             vault_dialog_tab: VaultDialogTab::UnlockOrStatus,
             command_palette: CommandPaletteState::default(),
+            quick_capture: QuickCaptureState::default(),
+            reader_mode_open: false,
+            reader_anchor_idx: 0,
+            reader_plugin_output: None,
+            pending_jump_after_buffer_load: None,
+            recording_hotkey_slot: None,
+            shell_cmd_tx: None,
             buffer_switcher: BufferSwitcherState::default(),
             find_bar: FindBarState::default(),
             plugin_manager,
@@ -887,6 +965,8 @@ impl DaemonWorkbenchView {
             dismissed_secret_blocks: HashSet::new(),
             goal_column: None,
             cmd_palette_input,
+            quick_capture_input,
+            default_buffer_pref_input,
             buffer_switcher_input,
             buffer_name_input,
             find_input,
@@ -921,6 +1001,58 @@ impl DaemonWorkbenchView {
         }
     }
 
+    fn push_typed_toast(
+        &mut self,
+        tone: crate::platform_shell::HudTone,
+        msg: impl Into<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::platform_shell::HudTone;
+        let s = msg.into();
+        self.status_note = SharedString::from(s.clone());
+        if window.root::<gpui_kit::base::Root>().is_some() {
+            let note = match tone {
+                HudTone::Success => Notification::success(s),
+                HudTone::Warning => Notification::warning(s),
+                HudTone::Error => Notification::error(s),
+            };
+            window.push_notification(note, cx);
+        }
+    }
+
+    fn is_main_window_visible_and_active(window: &Window) -> bool {
+        #[cfg(target_os = "macos")]
+        {
+            crate::macos_shell::is_ns_window_visible_and_active(window)
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            window.is_window_active()
+        }
+    }
+
+    fn deliver_excerpt_feedback(
+        &mut self,
+        tone: crate::platform_shell::HudTone,
+        msg: impl Into<String>,
+        from_background: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let message = msg.into();
+        let win_active = Self::is_main_window_visible_and_active(window);
+        if (from_background || !win_active) && self.shell_cmd_tx.is_some() {
+            self.status_note = SharedString::from(message.clone());
+            if let Some(tx) = self.shell_cmd_tx.as_ref() {
+                let _ = tx.send(ShellCommand::ShowFloatingHud { tone, message });
+            }
+        } else {
+            self.push_typed_toast(tone, message, window, cx);
+        }
+        cx.notify();
+    }
+
     pub fn is_fresh_onboarding(&self) -> bool {
         self.fresh_onboarding
     }
@@ -939,6 +1071,12 @@ impl DaemonWorkbenchView {
     ) {
         self.note_activity();
         match cmd {
+            ShellCommand::ToggleQuickCapture => {
+                self.open_quick_capture_from_shell(false, window, cx);
+            }
+            ShellCommand::QuickExcerpt(raw_text) => {
+                self.append_raw_excerpt_to_default_buffer(&raw_text, None, None, window, cx);
+            }
             ShellCommand::NewBlock => self.create_new_block(cx),
             ShellCommand::OpenClipboard => {
                 if self.active_drawer != ActiveDrawer::Clipboard {
@@ -957,6 +1095,17 @@ impl DaemonWorkbenchView {
 
     pub fn sync_engine(&self) -> &SyncEngine {
         &self.sync
+    }
+
+    pub fn sync_engine_mut(&mut self) -> &mut SyncEngine {
+        &mut self.sync
+    }
+
+    pub fn block_view_mode(&self, block_id: &str) -> BlockViewMode {
+        self.view_modes
+            .get(block_id)
+            .copied()
+            .unwrap_or(BlockViewMode::Source)
     }
 
     pub fn vault_runtime(&self) -> &VaultRuntime {
@@ -1007,6 +1156,109 @@ impl DaemonWorkbenchView {
         &self.active_modal
     }
 
+    pub fn open_appearance_popover(&mut self, cx: &mut Context<Self>) {
+        self.note_activity();
+        self.clear_overflow_menu_state();
+        self.sidebar_menu_buffer_id = None;
+        self.recording_hotkey_slot = None;
+        self.active_modal = ActiveModal::AppearancePopover;
+        cx.notify();
+    }
+
+    pub fn prefs(&self) -> &DesktopPrefs {
+        &self.prefs
+    }
+
+    pub fn set_shell_command_sender(
+        &mut self,
+        tx: tokio::sync::mpsc::UnboundedSender<ShellCommand>,
+    ) {
+        self.shell_cmd_tx = Some(tx);
+    }
+
+    pub fn quick_capture_state(&self) -> &QuickCaptureState {
+        &self.quick_capture
+    }
+
+    pub fn reset_quick_capture_state(&mut self, cx: &mut Context<Self>) {
+        self.quick_capture.scrub();
+        cx.notify();
+    }
+
+    pub fn set_quick_capture_query(&mut self, raw: String, cx: &mut Context<Self>) {
+        self.note_activity();
+        self.on_quick_capture_query_changed(raw, cx);
+    }
+
+    pub fn move_quick_capture_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let parsed = crate::reader_capture::parse_quick_capture_input(&self.quick_capture.query);
+        let force_capture = parsed.as_ref().is_some_and(|p| p.force_capture);
+        let hits_len = if force_capture {
+            0
+        } else {
+            self.quick_capture.merged_hits().len()
+        };
+        let total = hits_len + usize::from(parsed.is_some());
+        if total == 0 {
+            return;
+        }
+        let next = (self.quick_capture.selected_index as isize + delta)
+            .clamp(0, total.saturating_sub(1) as isize) as usize;
+        self.quick_capture.selected_index = next;
+        cx.notify();
+    }
+
+    pub fn execute_quick_capture_from_floating(
+        &mut self,
+        force_append: bool,
+        switch_and_focus: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<QuickCaptureFloatingOutcome> {
+        let query = self.quick_capture.query.clone();
+        let payload = crate::reader_capture::parse_quick_capture_input(&query)?;
+        let hits = if payload.force_capture {
+            Vec::new()
+        } else {
+            self.quick_capture.merged_hits()
+        };
+        if !force_append && !payload.force_capture && self.quick_capture.selected_index < hits.len()
+        {
+            let target = hits[self.quick_capture.selected_index].clone();
+            self.quick_capture.scrub();
+            cx.notify();
+            return Some(QuickCaptureFloatingOutcome::JumpToHit {
+                buffer_id: target.buffer_id,
+                block_id: target.block_id,
+            });
+        }
+
+        let target_buf = self.prefs.effective_default_buffer();
+        let notice = format_placeholders(
+            t(self.prefs.locale).quick_capture_saved_toast,
+            &[("buffer", target_buf.as_str())],
+        );
+        self.bridge.send(BgCommand::AppendTier1ToNamedBuffer {
+            buffer_name: target_buf,
+            lang: payload.lang,
+            content: payload.body,
+            switch_and_focus,
+            notice: Some(notice),
+        });
+        self.quick_capture.scrub();
+        cx.notify();
+        Some(QuickCaptureFloatingOutcome::CapturedToDefaultBuffer)
+    }
+
+    pub fn jump_from_quick_capture_public(
+        &mut self,
+        buffer_id: &str,
+        block_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.jump_from_quick_capture(buffer_id, block_id, window, cx);
+    }
+
     pub fn open_drawer(&mut self, drawer: ActiveDrawer, cx: &mut Context<Self>) {
         self.note_activity();
         self.clear_overflow_menu_state();
@@ -1016,6 +1268,7 @@ impl DaemonWorkbenchView {
             if self.active_modal == ActiveModal::DevicesAndSpace {
                 self.active_modal = ActiveModal::None;
             } else {
+                self.recording_hotkey_slot = None;
                 self.active_drawer = ActiveDrawer::None;
                 self.devices_panel.loading = true;
                 self.active_modal = ActiveModal::DevicesAndSpace;
@@ -1430,9 +1683,18 @@ impl DaemonWorkbenchView {
         for (_, mut pt) in self.pending_resolve_plaintexts.drain() {
             pt.zeroize();
         }
+        self.pending_debounces.clear();
+        self.recording_hotkey_slot = None;
         self.search_hits.clear();
         self.measured_card_heights.borrow_mut().clear();
         self.pending_measured_updates.borrow_mut().clear();
+        self.reader_mode_open = false;
+        self.reader_anchor_idx = 0;
+        self.reader_plugin_output = None;
+        self.pending_jump_after_buffer_load = None;
+        self.quick_capture.scrub();
+        self.quick_capture_input
+            .update(cx, |state, cx| state.set_value("", window, cx));
         self.find_bar.scrub_on_vault_lock();
         self.find_input
             .update(cx, |state, cx| state.set_value("", window, cx));
@@ -1976,6 +2238,85 @@ impl DaemonWorkbenchView {
                         self.decrypt_all_loaded_locked_blocks(window, cx);
                     }
                     self.apply_sync_effects(effects, window, cx);
+                    if let Some(jump_bid) = self.pending_jump_after_buffer_load.take() {
+                        self.pending_scroll_reset_buffer_id = None;
+                        self.pending_focus_block_id = Some(jump_bid);
+                    }
+                }
+            }
+            BgEvent::BufferCreatedQuiet { buffer } => {
+                let fx = self.sync.on_ws_frame(
+                    self.sync.generation(),
+                    crate::protocol::LocalWsFrame::BuffersChanged {
+                        upserted: vec![buffer],
+                        deleted_ids: vec![],
+                    },
+                );
+                self.apply_sync_effects(fx, window, cx);
+            }
+            BgEvent::BlockCreatedInBuffer {
+                dto,
+                switch_and_focus,
+            } => {
+                let bid = dto.id.clone();
+                let target_buf_id = dto.buffer_id.clone();
+                let in_active = self.sync.active_buffer_id() == Some(target_buf_id.as_str());
+                if in_active {
+                    let fx = self.sync.on_ws_frame(
+                        self.sync.generation(),
+                        crate::protocol::LocalWsFrame::BlocksChanged {
+                            upserted: vec![dto],
+                            deleted_ids: vec![],
+                        },
+                    );
+                    self.apply_sync_effects(fx, window, cx);
+                    if switch_and_focus {
+                        self.pending_focus_block_id = Some(bid);
+                    }
+                } else if switch_and_focus {
+                    self.pending_jump_after_buffer_load = Some(bid);
+                    self.switch_buffer(target_buf_id, cx);
+                }
+            }
+            BgEvent::SearchBlocksOk { req_seq, hits } => {
+                if self.active_modal == ActiveModal::QuickCapture
+                    && req_seq == self.quick_capture.search_req_seq
+                {
+                    self.quick_capture.remote_hits = hits
+                        .into_iter()
+                        .filter(|h| !h.is_locked)
+                        .map(|h| {
+                            let preview = h
+                                .preview
+                                .unwrap_or_default()
+                                .lines()
+                                .map(str::trim)
+                                .find(|l| !l.is_empty())
+                                .unwrap_or("(empty)")
+                                .chars()
+                                .take(96)
+                                .collect::<String>();
+                            QuickCaptureHit {
+                                block_id: h.id,
+                                buffer_id: h.buffer_id,
+                                buffer_name: h.buffer_name,
+                                lang: h.lang,
+                                preview,
+                            }
+                        })
+                        .collect();
+                    let total = self.quick_capture.merged_hits().len()
+                        + usize::from(
+                            crate::reader_capture::parse_quick_capture_input(
+                                &self.quick_capture.query,
+                            )
+                            .is_some(),
+                        );
+                    if total == 0 {
+                        self.quick_capture.selected_index = 0;
+                    } else if self.quick_capture.selected_index >= total {
+                        self.quick_capture.selected_index = total - 1;
+                    }
                 }
             }
             BgEvent::BufferCreated { buffer } => {
@@ -2233,9 +2574,9 @@ impl DaemonWorkbenchView {
                     self.bump_plugin_output_rev(&bid);
                     self.tier1_plugin_outputs.insert(bid, (plugin_id, result));
                 } else {
-                    let msg = match result {
-                        PluginResult::Toast { message, .. } => message,
-                        PluginResult::View { title, .. } => title,
+                    let msg = match &result {
+                        PluginResult::Toast { message, .. } => message.clone(),
+                        PluginResult::View { title, .. } => title.clone(),
                         _ => {
                             if self.prefs.locale == Locale::ZhCn {
                                 format!("插件 {plugin_id} 执行完成")
@@ -2244,8 +2585,18 @@ impl DaemonWorkbenchView {
                             }
                         }
                     };
+                    if self.reader_mode_open && matches!(result, PluginResult::View { .. }) {
+                        self.reader_plugin_output = Some((plugin_id.clone(), result));
+                    }
                     self.status_note = SharedString::from(msg);
                 }
+            }
+            BgEvent::QuickExcerptFinished {
+                tone,
+                message,
+                from_background,
+            } => {
+                self.deliver_excerpt_feedback(tone, message, from_background, window, cx);
             }
             BgEvent::ClipboardPageOk { page, append } => {
                 self.clipboard_drawer.apply_page(page, append);
@@ -2832,6 +3183,8 @@ impl DaemonWorkbenchView {
         self.measured_card_heights.borrow_mut().clear();
         self.pending_measured_updates.borrow_mut().clear();
         self.pending_scroll_reset_buffer_id = Some(buffer_id.clone());
+        self.reader_anchor_idx = 0;
+        self.reader_plugin_output = None;
         self.scroll_handle.set_offset(point(px(0.0), px(0.0)));
         self.bridge.send(BgCommand::LoadBuffer {
             conn_gen,
@@ -2919,7 +3272,7 @@ impl DaemonWorkbenchView {
     }
 
     fn effective_view_mode(&self, entry: &BlockSyncEntry) -> BlockViewMode {
-        if !supports_rich_view_mode(&entry.confirmed.lang) {
+        if entry.is_locked() || !supports_rich_view_mode(&entry.confirmed.lang) {
             return BlockViewMode::Source;
         }
         *self
@@ -2942,7 +3295,7 @@ impl DaemonWorkbenchView {
                 self.dispatch_save_for_block(&prev_id);
             }
         }
-        let (lang, draft_text) = {
+        let (lang, draft_text, is_preview_mode) = {
             let Some(entry) = self.sync.block(block_id) else {
                 if dismissed {
                     cx.notify();
@@ -2955,8 +3308,18 @@ impl DaemonWorkbenchView {
                 }
                 return None;
             }
-            (leak_or_static_lang(&entry.confirmed.lang), entry.draft_text.clone())
+            (
+                leak_or_static_lang(&entry.confirmed.lang),
+                entry.draft_text.clone(),
+                self.effective_view_mode(entry) == BlockViewMode::Preview,
+            )
         };
+        if is_preview_mode {
+            self.focused_block_id = Some(block_id.to_string());
+            self.focus_handle.focus(window, cx);
+            cx.notify();
+            return None;
+        }
         self.last_draft_lens
             .insert(block_id.to_string(), draft_text.chars().count());
         let lid = self.local_id_for(block_id);
@@ -3290,6 +3653,7 @@ impl DaemonWorkbenchView {
 
     fn open_command_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.note_activity();
+        self.recording_hotkey_slot = None;
         self.clear_overflow_menu_state();
         self.sidebar_menu_buffer_id = None;
         let target_entry = self.target_block_for_palette();
@@ -3316,6 +3680,7 @@ impl DaemonWorkbenchView {
 
     fn open_buffer_switcher(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.note_activity();
+        self.recording_hotkey_slot = None;
         self.clear_overflow_menu_state();
         self.sidebar_menu_buffer_id = None;
         self.buffer_switcher.query.clear();
@@ -3336,6 +3701,14 @@ impl DaemonWorkbenchView {
 
     fn restore_editor_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(bid) = self.focused_block_id.clone() {
+            if self
+                .sync
+                .block(&bid)
+                .is_some_and(|e| self.effective_view_mode(e) == BlockViewMode::Preview)
+            {
+                self.focus_handle.focus(window, cx);
+                return;
+            }
             if let Some(&lid) = self.id_map.get(&bid) {
                 if let Some(ed) = self.editor_pool.get(lid).cloned() {
                     ed.update(cx, |st, cx| st.focus(window, cx));
@@ -3445,10 +3818,47 @@ impl DaemonWorkbenchView {
                 }
             }
             CommandPaletteAction::CycleViewMode => {
-                if let Some(bid) = self.focused_block_id.clone() {
-                    let cur = *self.view_modes.get(&bid).unwrap_or(&BlockViewMode::Source);
-                    self.view_modes.insert(bid, cur.next());
+                self.set_or_cycle_focused_block_view_mode(None, false, window, cx);
+            }
+            CommandPaletteAction::ToggleBlockSplitMode => {
+                self.set_or_cycle_focused_block_view_mode(None, true, window, cx);
+            }
+            CommandPaletteAction::SetBlockModeSource => {
+                self.set_or_cycle_focused_block_view_mode(
+                    Some(BlockViewMode::Source),
+                    false,
+                    window,
+                    cx,
+                );
+            }
+            CommandPaletteAction::SetBlockModeSplit => {
+                self.set_or_cycle_focused_block_view_mode(
+                    Some(BlockViewMode::Split),
+                    false,
+                    window,
+                    cx,
+                );
+            }
+            CommandPaletteAction::SetBlockModePreview => {
+                self.set_or_cycle_focused_block_view_mode(
+                    Some(BlockViewMode::Preview),
+                    false,
+                    window,
+                    cx,
+                );
+            }
+            CommandPaletteAction::ToggleReaderMode => {
+                self.toggle_reader_mode(window, cx);
+            }
+            CommandPaletteAction::ToggleQuickCapture => {
+                if let Some(ref tx) = self.shell_cmd_tx {
+                    let _ = tx.send(ShellCommand::ToggleQuickCapture);
+                } else {
+                    self.open_quick_capture_from_shell(false, window, cx);
                 }
+            }
+            CommandPaletteAction::AddSelectionToDefaultBuffer => {
+                self.add_selection_to_default_buffer(window, cx);
             }
             CommandPaletteAction::OpenLanguagePicker => {
                 if let Some(bid) = self.focused_block_id.clone() {
@@ -3580,6 +3990,11 @@ impl DaemonWorkbenchView {
             .update(cx, |st, cx| st.set_placeholder(s.vault_pass_placeholder, window, cx));
         self.cmd_palette_input
             .update(cx, |st, cx| st.set_placeholder(s.cmd_filter_placeholder, window, cx));
+        self.quick_capture_input
+            .update(cx, |st, cx| st.set_placeholder(s.quick_capture_placeholder, window, cx));
+        self.default_buffer_pref_input.update(cx, |st, cx| {
+            st.set_placeholder(s.prefs_default_buffer_placeholder, window, cx)
+        });
         self.buffer_switcher_input
             .update(cx, |st, cx| st.set_placeholder(s.sidebar_filter_placeholder, window, cx));
         self.buffer_name_input
@@ -3673,10 +4088,1039 @@ impl DaemonWorkbenchView {
     }
 
     fn open_plugins_modal(&mut self, cx: &mut Context<Self>) {
+        self.recording_hotkey_slot = None;
         self.clear_overflow_menu_state();
         self.sidebar_menu_buffer_id = None;
         self.active_modal = ActiveModal::PluginsManager;
         self.bridge.send(BgCommand::LoadPluginCatalog);
+        cx.notify();
+    }
+
+    pub fn recording_hotkey_slot(&self) -> Option<GlobalHotkeySlot> {
+        self.recording_hotkey_slot
+    }
+
+    pub fn begin_or_toggle_hotkey_recording(
+        &mut self,
+        slot: GlobalHotkeySlot,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.note_activity();
+        if self.recording_hotkey_slot == Some(slot) {
+            self.recording_hotkey_slot = None;
+        } else {
+            self.recording_hotkey_slot = Some(slot);
+            self.focus_handle.focus(window, cx);
+        }
+        cx.notify();
+    }
+
+    pub fn set_global_hotkey_binding(
+        &mut self,
+        slot: GlobalHotkeySlot,
+        binding: GlobalHotkeyBinding,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), GlobalHotkeyError> {
+        let s = t(self.prefs.locale);
+        for other_slot in GlobalHotkeySlot::all() {
+            if other_slot != slot
+                && !binding.is_disabled()
+                && self.prefs.effective_hotkey(other_slot) == binding
+            {
+                self.push_toast(s.prefs_hotkey_duplicate_toast.to_string(), window, cx);
+                cx.notify();
+                return Err(GlobalHotkeyError::DuplicateInApp(other_slot));
+            }
+        }
+
+        if let Err(err) = apply_os_global_hotkey(slot, binding) {
+            let label = binding.display_label(crate::platform_shell::DesktopOs::current(), self.prefs.locale);
+            let msg = match err {
+                GlobalHotkeyError::InvalidChord => s.prefs_hotkey_needs_modifier_toast.to_string(),
+                GlobalHotkeyError::DuplicateInApp(_) => s.prefs_hotkey_duplicate_toast.to_string(),
+                GlobalHotkeyError::OsConflictOrRejected { .. } => {
+                    format_placeholders(s.prefs_hotkey_conflict_toast, &[("chord", &label)])
+                }
+            };
+            self.push_toast(msg, window, cx);
+            cx.notify();
+            return Err(err);
+        }
+
+        self.prefs.set_hotkey(slot, binding);
+        self.prefs.save();
+        self.recording_hotkey_slot = None;
+        let toast = if binding.is_disabled() {
+            s.prefs_hotkey_disabled_toast.to_string()
+        } else {
+            let label = binding.display_label(crate::platform_shell::DesktopOs::current(), self.prefs.locale);
+            format_placeholders(s.prefs_hotkey_saved_toast, &[("chord", &label)])
+        };
+        self.push_toast(toast, window, cx);
+        cx.notify();
+        Ok(())
+    }
+
+    pub fn handle_hotkey_recorder_keystroke(
+        &mut self,
+        ks: &gpui_kit::Keystroke,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(slot) = self.recording_hotkey_slot else {
+            return;
+        };
+        let s = t(self.prefs.locale);
+        match record_hotkey_from_keystroke(ks) {
+            RecordKeyOutcome::IgnoreModifierOnly => {}
+            RecordKeyOutcome::Cancel => {
+                self.recording_hotkey_slot = None;
+                cx.notify();
+            }
+            RecordKeyOutcome::RejectedNeedsModifier => {
+                self.push_toast(s.prefs_hotkey_needs_modifier_toast.to_string(), window, cx);
+                cx.notify();
+            }
+            RecordKeyOutcome::UnsupportedKey => {
+                self.push_toast(s.prefs_hotkey_unsupported_key_toast.to_string(), window, cx);
+                cx.notify();
+            }
+            RecordKeyOutcome::ClearToDisabled => {
+                let _ = self.set_global_hotkey_binding(
+                    slot,
+                    GlobalHotkeyBinding::Disabled,
+                    window,
+                    cx,
+                );
+            }
+            RecordKeyOutcome::Recorded(binding) => {
+                let _ = self.set_global_hotkey_binding(slot, binding, window, cx);
+            }
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Features 1-4: Tier-1 View Modes, Focus Reader, Quick Capture & Excerpt
+    // -----------------------------------------------------------------------
+
+    fn set_or_cycle_focused_block_view_mode(
+        &mut self,
+        explicit_mode: Option<BlockViewMode>,
+        toggle_split: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let dismissed = self.dismiss_menus();
+        let Some(bid) = self.focused_block_id.clone().or_else(|| {
+            let first = self
+                .sync
+                .ordered_blocks()
+                .into_iter()
+                .find(|e| !e.is_locked() && supports_rich_view_mode(&e.confirmed.lang))
+                .map(|e| e.confirmed.id.clone());
+            if let Some(ref id) = first {
+                self.focused_block_id = Some(id.clone());
+            }
+            first
+        }) else {
+            if dismissed {
+                cx.notify();
+            }
+            return;
+        };
+
+        // Guard active IME preedit composition so switching view modes never corrupts CJK input.
+        if let Some(&lid) = self.id_map.get(&bid) {
+            if let Some(editor) = self.editor_pool.get(lid) {
+                if editor.read(cx).is_composing() {
+                    return;
+                }
+            }
+        }
+
+        let Some(entry) = self.sync.block(&bid) else {
+            if dismissed {
+                cx.notify();
+            }
+            return;
+        };
+
+        // Hard Tier-1-only constraint: refuse Vault blocks (locked or unlocked in memory).
+        if entry.is_locked() {
+            self.push_toast(
+                t(self.prefs.locale).block_mode_standard_only_toast,
+                window,
+                cx,
+            );
+            cx.notify();
+            return;
+        }
+
+        if !supports_rich_view_mode(&entry.confirmed.lang) {
+            if explicit_mode.is_some() || toggle_split {
+                self.push_toast(t(self.prefs.locale).block_mode_rich_only_toast, window, cx);
+            }
+            if dismissed {
+                cx.notify();
+            }
+            return;
+        }
+
+        let cur = *self.view_modes.get(&bid).unwrap_or(&BlockViewMode::Source);
+        let next = if let Some(mode) = explicit_mode {
+            mode
+        } else if toggle_split {
+            match cur {
+                BlockViewMode::Split => BlockViewMode::Source,
+                BlockViewMode::Source | BlockViewMode::Preview => BlockViewMode::Split,
+            }
+        } else {
+            cur.next()
+        };
+
+        if self.pending_debounces.remove(&bid).is_some() {
+            self.dispatch_save_for_block(&bid);
+        }
+
+        self.view_modes.insert(bid.clone(), next);
+        match next {
+            BlockViewMode::Preview => {
+                // Keep focused_block_id intact while moving keyboard focus to root shell so
+                // pressing Cmd/Ctrl+E again immediately returns to Split/Source!
+                self.focus_handle.focus(window, cx);
+            }
+            BlockViewMode::Source | BlockViewMode::Split => {
+                let _ = self.focus_block(&bid, window, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn toggle_reader_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.dismiss_menus();
+        if self.reader_mode_open {
+            self.reader_mode_open = false;
+            self.reader_anchor_idx = 0;
+            self.reader_plugin_output = None;
+            self.restore_editor_focus(window, cx);
+        } else {
+            self.flush_dirty_blocks();
+            self.find_bar.open = false;
+            self.reader_mode_open = true;
+            self.reader_anchor_idx = 0;
+            self.reader_plugin_output = None;
+            self.focus_handle.focus(window, cx);
+        }
+        cx.notify();
+    }
+
+    fn exit_reader_and_edit_block(
+        &mut self,
+        block_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.reader_mode_open = false;
+        self.reader_anchor_idx = 0;
+        self.reader_plugin_output = None;
+        if self.view_modes.get(block_id) == Some(&BlockViewMode::Preview) {
+            self.view_modes.remove(block_id);
+        }
+        self.scroll_to_block(block_id);
+        let _ = self.focus_block(block_id, window, cx);
+        cx.notify();
+    }
+
+    fn render_focus_reader_surface(
+        &self,
+        notebook_title: &str,
+        ordered: &[&BlockSyncEntry],
+        pal: &EditorialPalette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let s = t(self.prefs.locale);
+        // SECURITY HARD INVARIANT: never read `draft_text` for Tier 2 (`entry.is_locked()`) blocks!
+        let inputs: Vec<crate::reader_capture::ReaderBlockInput<'_>> = ordered
+            .iter()
+            .map(|entry| {
+                if entry.is_locked() {
+                    crate::reader_capture::ReaderBlockInput {
+                        block_id: entry.confirmed.id.as_str(),
+                        lang: entry.confirmed.lang.as_str(),
+                        is_tier2: true,
+                        content: "",
+                    }
+                } else {
+                    crate::reader_capture::ReaderBlockInput {
+                        block_id: entry.confirmed.id.as_str(),
+                        lang: entry.confirmed.lang.as_str(),
+                        is_tier2: false,
+                        content: entry.draft_text.as_str(),
+                    }
+                }
+            })
+            .collect();
+        let projection = crate::reader_capture::reader_mode_helpers::project_blocks(&inputs);
+
+        let html_capsule_installed = self
+            .plugin_manager
+            .catalog
+            .iter()
+            .any(|p| p.summary.id == "html-capsule");
+        let first_tier1_block_id: Option<String> = self
+            .focused_block_id
+            .as_ref()
+            .filter(|bid| {
+                ordered
+                    .iter()
+                    .any(|e| &e.confirmed.id == *bid && !e.is_locked())
+            })
+            .cloned()
+            .or_else(|| {
+                ordered
+                    .iter()
+                    .find(|e| !e.is_locked())
+                    .map(|e| e.confirmed.id.clone())
+            });
+        let can_export_html =
+            html_capsule_installed && !projection.has_tier2_blocks && first_tier1_block_id.is_some();
+        let export_markdown = can_export_html.then(|| {
+            projection
+                .segments
+                .iter()
+                .filter_map(|seg| match seg {
+                    crate::reader_capture::ReaderSegment::Markdown { markdown, .. } => {
+                        Some(markdown.as_str())
+                    }
+                    crate::reader_capture::ReaderSegment::CodeBlock {
+                        fenced_markdown, ..
+                    } => Some(fenced_markdown.as_str()),
+                    crate::reader_capture::ReaderSegment::Tier2Placeholder { .. } => None,
+                })
+                .collect::<Vec<_>>()
+                .join("\n\n")
+        });
+
+        // Top reader toolbar (title + badge + HTML brief trigger + Exit Reader button)
+        let header_bar = div()
+            .w_full()
+            .px_6()
+            .py_2p5()
+            .bg(pal.bg_elev)
+            .border_b_1()
+            .border_color(pal.border_subtle)
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_3()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2p5()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(pal.text)
+                            .child(notebook_title.to_string()),
+                    )
+                    .child(
+                        div()
+                            .px_2()
+                            .py(px(2.0))
+                            .rounded(px(4.0))
+                            .bg(pal.bg_inset)
+                            .text_xs()
+                            .text_color(pal.accent)
+                            .child(s.reader_header_badge),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(pal.text_muted)
+                            .child(s.reader_double_click_hint),
+                    )
+                    .when(can_export_html, |el| {
+                        let combined_md = export_markdown.clone().unwrap_or_default();
+                        el.child(
+                            Button::new("reader-export-html")
+                                .xsmall()
+                                .secondary()
+                                .label(s.reader_export_html)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.flush_dirty_blocks();
+                                    this.reader_plugin_output = None;
+                                    this.bridge.send(BgCommand::InvokeTier1Plugin {
+                                        plugin_id: "html-capsule".to_string(),
+                                        block_id: None,
+                                        slot: PluginSlot::Command,
+                                        action: "export-html".to_string(),
+                                        content: Some(combined_md.clone()),
+                                        lang: Some("markdown".to_string()),
+                                        expected_heads: Vec::new(),
+                                    });
+                                    cx.notify();
+                                })),
+                        )
+                    })
+                    .child(
+                        Button::new("reader-exit-btn")
+                            .xsmall()
+                            .ghost()
+                            .icon(IconName::X)
+                            .label(s.topbar_reader_exit)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.toggle_reader_mode(window, cx);
+                            })),
+                    ),
+            );
+
+        let mut page = div()
+            .id("focus-reader-root")
+            .flex_1()
+            .w_full()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .bg(pal.bg)
+            .child(header_bar);
+
+        // Compact horizontal TOC jump bar when headings exist
+        if !projection.toc.is_empty() {
+            let mut toc_row = div()
+                .w_full()
+                .px_6()
+                .py_2()
+                .bg(pal.bg_card)
+                .border_b_1()
+                .border_color(pal.border_subtle)
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_1p5()
+                .child(
+                    div()
+                        .pr_1()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(pal.text_muted)
+                        .child(s.reader_toc_label),
+                );
+            if self.reader_anchor_idx > 0 {
+                toc_row = toc_row.child(
+                    Button::new("reader-toc-reset")
+                        .xsmall()
+                        .secondary()
+                        .icon(IconName::ArrowUp)
+                        .label(s.reader_toc_top)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.reader_anchor_idx = 0;
+                            cx.notify();
+                        })),
+                );
+            }
+            for (t_ix, item) in projection.toc.iter().take(18).enumerate() {
+                let target_idx = item.block_idx;
+                let is_active = self.reader_anchor_idx == target_idx;
+                let prefix = match item.level {
+                    1 => "",
+                    2 => "· ",
+                    _ => "  · ",
+                };
+                toc_row = toc_row.child(
+                    Button::new(("reader-toc-item", t_ix))
+                        .with_variant(if is_active {
+                            ButtonVariant::Secondary
+                        } else {
+                            ButtonVariant::Ghost
+                        })
+                        .xsmall()
+                        .label(format!("{prefix}{}", item.clean_title))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.reader_anchor_idx = target_idx;
+                            cx.notify();
+                        })),
+                );
+            }
+            page = page.child(toc_row);
+        }
+
+        let mut article = div()
+            .w_full()
+            .max_w(px(720.0))
+            .mx_auto()
+            .px_6()
+            .py_6()
+            .flex()
+            .flex_col()
+            .gap_5();
+
+        if let Some((ref plugin_id, ref result)) = self.reader_plugin_output {
+            let e_dis = cx.entity().clone();
+            let e_cpy = cx.entity().clone();
+            let callbacks = PluginActionCallbacks::default()
+                .with_dismiss(move |_win, cx| {
+                    e_dis.update(cx, |this, cx| {
+                        this.reader_plugin_output = None;
+                        cx.notify();
+                    });
+                })
+                .with_copied(move |_text, window, cx| {
+                    e_cpy.update(cx, |this, cx| {
+                        this.push_toast(t(this.prefs.locale).common_copied, window, cx);
+                    });
+                });
+            article = article.child(render_declarative_plugin_result_interactive(
+                0x5245_4144_4552_0001u64,
+                plugin_id,
+                result,
+                self.mermaid_cache.clone(),
+                self.security_audit.clone(),
+                callbacks,
+                self.prefs.locale,
+            ));
+        }
+
+        if projection.segments.is_empty() {
+            article = article.child(
+                div()
+                    .py_8()
+                    .text_sm()
+                    .text_color(pal.text_muted)
+                    .child(s.reader_empty_standard),
+            );
+        } else {
+            let start = self
+                .reader_anchor_idx
+                .min(projection.segments.len().saturating_sub(1));
+            for seg in projection.segments.iter().skip(start) {
+                match seg {
+                    crate::reader_capture::ReaderSegment::Tier2Placeholder { block_idx, .. } => {
+                        article = article.child(
+                            div()
+                                .id(("reader-vault-redacted", *block_idx))
+                                .w_full()
+                                .px_4()
+                                .py_3()
+                                .rounded(px(8.0))
+                                .bg(pal.bg_inset)
+                                .border_1()
+                                .border_color(pal.border_subtle)
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .text_xs()
+                                .text_color(pal.text_muted)
+                                .child(IconName::Lock)
+                                .child(s.reader_vault_redacted_card),
+                        );
+                    }
+                    crate::reader_capture::ReaderSegment::Markdown {
+                        block_id,
+                        block_idx,
+                        markdown,
+                    } => {
+                        let piclist_resolver = self
+                            .bridge
+                            .piclist
+                            .markdown_resolver(self.bridge.cmd_tx.clone());
+                        let md_view = build_safe_markdown_view_with_piclist(
+                            ("reader-md", *block_idx as u64),
+                            markdown,
+                            self.mermaid_cache.clone(),
+                            self.security_audit.clone(),
+                            pal.is_dark,
+                            self.prefs.locale,
+                            piclist_resolver,
+                        )
+                        .selectable(true);
+                        let bid_dbl = block_id.clone();
+                        let bid_btn = block_id.clone();
+                        article = article.child(
+                            div()
+                                .id(("reader-seg-md", *block_idx))
+                                .w_full()
+                                .rounded(px(8.0))
+                                .px_3()
+                                .py_2()
+                                .line_height(relative(1.75))
+                                .hover(|h| h.bg(pal.bg_card))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                                        if ev.click_count >= 2 {
+                                            this.exit_reader_and_edit_block(&bid_dbl, window, cx);
+                                        }
+                                    }),
+                                )
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .flex()
+                                        .justify_end()
+                                        .pb_1()
+                                        .child(
+                                            Button::new(("reader-edit-md", *block_idx))
+                                                .ghost()
+                                                .xsmall()
+                                                .icon(IconName::SquarePen)
+                                                .label(s.reader_edit_block)
+                                                .on_click(cx.listener(move |this, _, window, cx| {
+                                                    this.exit_reader_and_edit_block(
+                                                        &bid_btn, window, cx,
+                                                    );
+                                                })),
+                                        ),
+                                )
+                                .child(md_view),
+                        );
+                    }
+                    crate::reader_capture::ReaderSegment::CodeBlock {
+                        block_id,
+                        block_idx,
+                        lang,
+                        fenced_markdown,
+                    } => {
+                        let md_view = build_safe_markdown_view_themed_localized(
+                            ("reader-code", *block_idx as u64),
+                            fenced_markdown,
+                            self.mermaid_cache.clone(),
+                            self.security_audit.clone(),
+                            pal.is_dark,
+                            self.prefs.locale,
+                        )
+                        .selectable(true);
+                        let bid_dbl = block_id.clone();
+                        let bid_btn = block_id.clone();
+                        article = article.child(
+                            div()
+                                .id(("reader-seg-code", *block_idx))
+                                .w_full()
+                                .rounded(px(8.0))
+                                .px_3()
+                                .py_2()
+                                .hover(|h| h.bg(pal.bg_card))
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                                        if ev.click_count >= 2 {
+                                            this.exit_reader_and_edit_block(&bid_dbl, window, cx);
+                                        }
+                                    }),
+                                )
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .pb_1()
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(pal.text_muted)
+                                                .child(lang.clone()),
+                                        )
+                                        .child(
+                                            Button::new(("reader-edit-code", *block_idx))
+                                                .ghost()
+                                                .xsmall()
+                                                .icon(IconName::SquarePen)
+                                                .label(s.reader_edit_block)
+                                                .on_click(cx.listener(move |this, _, window, cx| {
+                                                    this.exit_reader_and_edit_block(
+                                                        &bid_btn, window, cx,
+                                                    );
+                                                })),
+                                        ),
+                                )
+                                .child(md_view),
+                        );
+                    }
+                }
+            }
+        }
+
+        page.child(
+            div()
+                .id(("focus-reader-scroll", self.reader_anchor_idx))
+                .flex_1()
+                .w_full()
+                .min_h_0()
+                .overflow_y_scrollbar()
+                .child(article),
+        )
+        .into_any_element()
+    }
+
+    pub fn open_quick_capture_from_shell(
+        &mut self,
+        summoned_from_hidden: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.recording_hotkey_slot = None;
+        self.clear_overflow_menu_state();
+        self.sidebar_menu_buffer_id = None;
+        self.quick_capture.scrub();
+        self.quick_capture.summoned_from_hidden = summoned_from_hidden;
+        self.quick_capture_input.update(cx, |st, cx| {
+            st.set_value("", window, cx);
+            st.focus(window, cx);
+        });
+        self.active_modal = ActiveModal::QuickCapture;
+        cx.notify();
+    }
+
+    fn close_quick_capture(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let hide_after = self.quick_capture.summoned_from_hidden;
+        self.quick_capture.scrub();
+        self.quick_capture_input
+            .update(cx, |st, cx| st.set_value("", window, cx));
+        self.active_modal = ActiveModal::None;
+        if hide_after {
+            let _ = self.handle_window_close_request(false, window, cx);
+            #[cfg(target_os = "macos")]
+            {
+                crate::macos_shell::hide_ns_window_and_restore_focus(window);
+                crate::macos_shell::sync_menu_state(false, self.prefs.hide_dock_icon);
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                window.minimize_window();
+            }
+        } else {
+            self.restore_editor_focus(window, cx);
+        }
+        cx.notify();
+    }
+
+    fn on_quick_capture_query_changed(&mut self, query: String, cx: &mut Context<Self>) {
+        self.quick_capture.query = query.clone();
+        self.quick_capture.selected_index = 0;
+        self.quick_capture.local_hits.clear();
+        self.quick_capture.remote_hits.clear();
+
+        let trimmed = query.trim();
+        let parsed = crate::reader_capture::parse_quick_capture_input(&query);
+        if trimmed.is_empty()
+            || parsed.as_ref().is_some_and(|p| p.force_capture)
+            || trimmed.contains('\n')
+            || trimmed.len() > 256
+        {
+            cx.notify();
+            return;
+        }
+
+        // 1. Instant local in-memory search strictly over Tier 1 (`!entry.is_locked()`) blocks.
+        let needle = trimmed.to_lowercase();
+        let active_buf_id = self.sync.active_buffer_id().unwrap_or("").to_string();
+        let active_buf_name = self
+            .sync
+            .buffers()
+            .iter()
+            .find(|b| b.id == active_buf_id)
+            .map(|b| b.name.clone())
+            .unwrap_or_else(|| "notebook".to_string());
+        for entry in self.sync.ordered_blocks() {
+            if entry.is_locked() {
+                continue;
+            }
+            if entry.draft_text.to_lowercase().contains(&needle) {
+                let preview = entry
+                    .draft_text
+                    .lines()
+                    .map(str::trim)
+                    .find(|l| !l.is_empty())
+                    .unwrap_or("(empty)")
+                    .chars()
+                    .take(96)
+                    .collect::<String>();
+                self.quick_capture.local_hits.push(QuickCaptureHit {
+                    block_id: entry.confirmed.id.clone(),
+                    buffer_id: entry.confirmed.buffer_id.clone(),
+                    buffer_name: active_buf_name.clone(),
+                    lang: entry.confirmed.lang.clone(),
+                    preview,
+                });
+                if self.quick_capture.local_hits.len() >= 8 {
+                    break;
+                }
+            }
+        }
+
+        // 2. Cross-notebook Tier-1 FTS5 query via Daemon `/v1/local/search`.
+        self.quick_capture.search_req_seq = self.quick_capture.search_req_seq.wrapping_add(1);
+        self.bridge.send(BgCommand::SearchBlocks {
+            req_seq: self.quick_capture.search_req_seq,
+            query: trimmed.to_string(),
+            limit: 12,
+        });
+        cx.notify();
+    }
+
+    fn jump_from_quick_capture(
+        &mut self,
+        buffer_id: &str,
+        block_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.quick_capture.scrub();
+        self.quick_capture_input
+            .update(cx, |st, cx| st.set_value("", window, cx));
+        self.active_modal = ActiveModal::None;
+        self.reader_mode_open = false;
+        self.reader_anchor_idx = 0;
+        self.reader_plugin_output = None;
+        if self.view_modes.get(block_id) == Some(&BlockViewMode::Preview) {
+            self.view_modes.remove(block_id);
+        }
+
+        if self.sync.active_buffer_id() == Some(buffer_id) {
+            self.scroll_to_block(block_id);
+            let _ = self.focus_block(block_id, window, cx);
+        } else {
+            self.pending_jump_after_buffer_load = Some(block_id.to_string());
+            self.switch_buffer(buffer_id.to_string(), cx);
+        }
+        cx.notify();
+    }
+
+    fn submit_quick_capture(
+        &mut self,
+        force_append: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let query = self.quick_capture.query.clone();
+        let Some(payload) = crate::reader_capture::parse_quick_capture_input(&query) else {
+            return;
+        };
+        let hits = if payload.force_capture {
+            Vec::new()
+        } else {
+            self.quick_capture.merged_hits()
+        };
+
+        if !force_append && !payload.force_capture && self.quick_capture.selected_index < hits.len()
+        {
+            let target = hits[self.quick_capture.selected_index].clone();
+            self.jump_from_quick_capture(&target.buffer_id, &target.block_id, window, cx);
+            return;
+        }
+
+        let target_buf = self.prefs.effective_default_buffer();
+        let notice = format_placeholders(
+            t(self.prefs.locale).quick_capture_saved_toast,
+            &[("buffer", target_buf.as_str())],
+        );
+        let hide_after = self.quick_capture.summoned_from_hidden;
+        self.bridge.send(BgCommand::AppendTier1ToNamedBuffer {
+            buffer_name: target_buf,
+            lang: payload.lang,
+            content: payload.body,
+            switch_and_focus: !hide_after,
+            notice: Some(notice),
+        });
+        self.close_quick_capture(window, cx);
+    }
+
+    fn save_default_buffer_pref(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let raw = self.default_buffer_pref_input.read(cx).value().to_string();
+        let clean = DesktopPrefs::sanitize_default_buffer_name(&raw);
+        self.prefs.default_buffer = clean.clone();
+        self.prefs.save();
+        self.default_buffer_pref_input
+            .update(cx, |st, cx| st.set_value(clean.clone(), window, cx));
+        let msg = format_placeholders(
+            t(self.prefs.locale).prefs_default_buffer_saved,
+            &[("buffer", clean.as_str())],
+        );
+        self.push_toast(msg, window, cx);
+        cx.notify();
+    }
+
+    /// Return currently selected text inside the focused standard (Tier-1) editor, if any.
+    /// Never falls back to full block content; refuses locked Vault blocks.
+    pub fn selected_tier1_text_if_any(&self, cx: &App) -> Result<Option<String>, &'static str> {
+        let Some(bid) = self.focused_block_id.as_ref() else {
+            return Ok(None);
+        };
+        let Some(entry) = self.sync.block(bid) else {
+            return Ok(None);
+        };
+        let selected_slice: Option<String> = self
+            .id_map
+            .get(bid)
+            .and_then(|&lid| self.editor_pool.get(lid))
+            .and_then(|editor| {
+                editor.read_with(cx, |st, _| {
+                    let val = st.value();
+                    let range = st.selected_range();
+                    if range.start < range.end
+                        && range.end <= val.len()
+                        && val.is_char_boundary(range.start)
+                        && val.is_char_boundary(range.end)
+                    {
+                        let slice = val[range].to_string();
+                        (!slice.trim().is_empty()).then_some(slice)
+                    } else {
+                        None
+                    }
+                })
+            });
+        if let Some(slice) = selected_slice {
+            if entry.is_locked() {
+                return Err(t(self.prefs.locale).excerpt_refused_vault_toast);
+            }
+            return Ok(Some(slice));
+        }
+        Ok(None)
+    }
+
+    pub fn add_selection_to_default_buffer(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.dismiss_menus();
+        let s = t(self.prefs.locale);
+        let Some(bid) = self.focused_block_id.clone() else {
+            self.deliver_excerpt_feedback(
+                crate::platform_shell::HudTone::Warning,
+                s.excerpt_empty_toast,
+                false,
+                window,
+                cx,
+            );
+            return;
+        };
+        let Some(entry) = self.sync.block(&bid).cloned() else {
+            self.deliver_excerpt_feedback(
+                crate::platform_shell::HudTone::Warning,
+                s.excerpt_empty_toast,
+                false,
+                window,
+                cx,
+            );
+            return;
+        };
+
+        // Hard Tier-1-only boundary: strictly refuse any Vault block (`is_locked == true`).
+        if entry.is_locked() {
+            self.deliver_excerpt_feedback(
+                crate::platform_shell::HudTone::Error,
+                s.excerpt_refused_vault_toast,
+                false,
+                window,
+                cx,
+            );
+            return;
+        }
+
+        let selected_slice: Option<String> = self
+            .id_map
+            .get(&bid)
+            .and_then(|&lid| self.editor_pool.get(lid))
+            .and_then(|editor| {
+                editor.read_with(cx, |st, _| {
+                    let val = st.value();
+                    let range = st.selected_range();
+                    if range.start < range.end
+                        && range.end <= val.len()
+                        && val.is_char_boundary(range.start)
+                        && val.is_char_boundary(range.end)
+                    {
+                        let slice = val[range].to_string();
+                        (!slice.trim().is_empty()).then_some(slice)
+                    } else {
+                        None
+                    }
+                })
+            });
+
+        let raw_excerpt = selected_slice.unwrap_or_else(|| entry.draft_text.clone());
+        if raw_excerpt.trim().is_empty() {
+            self.deliver_excerpt_feedback(
+                crate::platform_shell::HudTone::Warning,
+                s.excerpt_empty_toast,
+                false,
+                window,
+                cx,
+            );
+            return;
+        }
+
+        let src_buf_name = self
+            .sync
+            .active_buffer_id()
+            .and_then(|id| self.sync.buffers().iter().find(|b| b.id == id))
+            .map(|b| b.name.clone());
+        self.append_raw_excerpt_to_default_buffer(
+            &raw_excerpt,
+            Some(entry.confirmed.lang.as_str()),
+            src_buf_name.as_deref(),
+            window,
+            cx,
+        );
+    }
+
+    fn append_raw_excerpt_to_default_buffer(
+        &mut self,
+        raw_text: &str,
+        source_lang: Option<&str>,
+        source_buffer_name: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::platform_shell::HudTone;
+        let s = t(self.prefs.locale);
+        let bg = !Self::is_main_window_visible_and_active(window);
+        let trimmed = raw_text.trim();
+        if trimmed.is_empty() {
+            self.deliver_excerpt_feedback(
+                HudTone::Warning,
+                if bg {
+                    s.excerpt_no_selection_hud
+                } else {
+                    s.excerpt_empty_toast
+                },
+                bg,
+                window,
+                cx,
+            );
+            return;
+        }
+
+        if self.fresh_onboarding {
+            self.deliver_excerpt_feedback(
+                HudTone::Error,
+                s.excerpt_not_initialized_toast,
+                bg,
+                window,
+                cx,
+            );
+            return;
+        }
+
+        self.bridge.send(BgCommand::RunQuickExcerpt {
+            raw_text: raw_text.to_string(),
+            source_lang: source_lang.map(ToString::to_string),
+            source_buffer_name: source_buffer_name.map(ToString::to_string),
+            fallback_default_buffer: self.prefs.effective_default_buffer(),
+            from_background: bg,
+        });
         cx.notify();
     }
 
@@ -3722,11 +5166,16 @@ impl DaemonWorkbenchView {
             cx.notify();
             return;
         }
-        // 5) Active modal (CommandPalette, BufferSwitcher, Shortcuts, Plugins, Vault, Appearance, etc.)
+        // 5) Active modal (CommandPalette, QuickCapture, BufferSwitcher, Shortcuts, Plugins, Vault, Appearance, etc.)
         if self.active_modal != ActiveModal::None {
+            if self.active_modal == ActiveModal::QuickCapture {
+                self.close_quick_capture(window, cx);
+                return;
+            }
             if self.active_modal == ActiveModal::VaultDialog {
                 self.close_vault_panel(window, cx);
             } else {
+                self.recording_hotkey_slot = None;
                 self.active_modal = ActiveModal::None;
             }
             if let Some(bid) = self.focused_block_id.clone() {
@@ -3759,6 +5208,14 @@ impl DaemonWorkbenchView {
             cx.notify();
             return;
         }
+        // 8b) Focus Reader Mode -> return to editing stream
+        if self.reader_mode_open {
+            self.reader_mode_open = false;
+            self.reader_anchor_idx = 0;
+            self.restore_editor_focus(window, cx);
+            cx.notify();
+            return;
+        }
         // 9) Clear block focus
         if self.focused_block_id.take().is_some() {
             self.focus_handle.focus(window, cx);
@@ -3776,6 +5233,32 @@ impl DaemonWorkbenchView {
         let ks = &event.keystroke;
         let key = ks.key.as_str();
         let m = &ks.modifiers;
+
+        // Quick Capture arrow navigation
+        if self.active_modal == ActiveModal::QuickCapture {
+            let parsed = crate::reader_capture::parse_quick_capture_input(&self.quick_capture.query);
+            let hit_len = if parsed.as_ref().is_some_and(|p| p.force_capture) {
+                0
+            } else {
+                self.quick_capture.merged_hits().len()
+            };
+            let total_rows = hit_len + usize::from(parsed.is_some());
+            if total_rows > 0 && key == "down" {
+                self.quick_capture.selected_index = (self.quick_capture.selected_index + 1) % total_rows;
+                cx.stop_propagation();
+                cx.notify();
+                return;
+            } else if total_rows > 0 && key == "up" {
+                self.quick_capture.selected_index = if self.quick_capture.selected_index == 0 {
+                    total_rows - 1
+                } else {
+                    self.quick_capture.selected_index - 1
+                };
+                cx.stop_propagation();
+                cx.notify();
+                return;
+            }
+        }
 
         // Command palette arrow / Enter navigation (auto-skipping disabled items)
         if self.active_modal == ActiveModal::CommandPalette {
@@ -5230,7 +6713,8 @@ impl DaemonWorkbenchView {
             let anchor_map = self.overflow_anchor_bounds.clone();
             let weak_for_anchor = cx.entity().downgrade();
 
-            let supports_rich_views = supports_rich_view_mode(&entry.confirmed.lang);
+            let supports_rich_views =
+                !entry.is_locked() && supports_rich_view_mode(&entry.confirmed.lang);
             let block_header_bar = if !show_header_bar {
                 None
             } else {
@@ -5294,10 +6778,15 @@ impl DaemonWorkbenchView {
                                                 el.text_color(pal.text_muted)
                                                     .hover(|h| h.text_color(pal.text))
                                             })
-                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                            .on_click(cx.listener(move |this, _, window, cx| {
                                                 this.clear_overflow_menu_state();
-                                                this.view_modes.insert(b_target.clone(), target);
-                                                cx.notify();
+                                                this.focused_block_id = Some(b_target.clone());
+                                                this.set_or_cycle_focused_block_view_mode(
+                                                    Some(target),
+                                                    false,
+                                                    window,
+                                                    cx,
+                                                );
                                             }))
                                             .child(label)
                                     };
@@ -5317,18 +6806,18 @@ impl DaemonWorkbenchView {
                                                 b_mode_src.clone(),
                                             ))
                                             .child(seg(
-                                                "blk-prv",
-                                                s.block_mode_preview,
-                                                view_mode == BlockViewMode::Preview,
-                                                BlockViewMode::Preview,
-                                                b_mode_prv.clone(),
-                                            ))
-                                            .child(seg(
                                                 "blk-spl",
                                                 s.block_mode_split,
                                                 view_mode == BlockViewMode::Split,
                                                 BlockViewMode::Split,
                                                 b_mode_spl.clone(),
+                                            ))
+                                            .child(seg(
+                                                "blk-prv",
+                                                s.block_mode_preview,
+                                                view_mode == BlockViewMode::Preview,
+                                                BlockViewMode::Preview,
+                                                b_mode_prv.clone(),
                                             )),
                                     )
                                 }),
@@ -8329,7 +9818,7 @@ impl Render for DaemonWorkbenchView {
         let active_buf = self.sync.active_buffer_id().map(ToOwned::to_owned);
         let buffers = self.sync.buffers().to_vec();
         let ordered = self.sync.ordered_blocks();
-        let sidebar_visible = self.sidebar_open && viewport_w >= 860.0;
+        let sidebar_visible = self.sidebar_open && !self.reader_mode_open && viewport_w >= 860.0;
         let pane_w = self.compute_center_pane_width(viewport_w);
 
         let mut sizes: Vec<Size<Pixels>> = ordered
@@ -8459,7 +9948,7 @@ impl Render for DaemonWorkbenchView {
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(pal.text)
                     .whitespace_nowrap()
-                    .child(active_buf_name),
+                    .child(active_buf_name.clone()),
             )
             .when(!sidebar_visible, |el| {
                 el.child(
@@ -8796,6 +10285,40 @@ impl Render for DaemonWorkbenchView {
                                         "tb-new-block",
                                     ))
                                     .child(
+                                        Button::new("tb-quick-capture")
+                                            .ghost()
+                                            .xsmall()
+                                            .icon(IconName::SquarePen)
+                                            .tooltip(s.topbar_quick_capture)
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                if let Some(ref tx) = this.shell_cmd_tx {
+                                                    let _ = tx.send(ShellCommand::ToggleQuickCapture);
+                                                } else {
+                                                    this.open_quick_capture_from_shell(
+                                                        false, window, cx,
+                                                    );
+                                                }
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new("tb-reader-toggle")
+                                            .with_variant(if self.reader_mode_open {
+                                                ButtonVariant::Secondary
+                                            } else {
+                                                ButtonVariant::Ghost
+                                            })
+                                            .xsmall()
+                                            .icon(IconName::BookOpen)
+                                            .tooltip(if self.reader_mode_open {
+                                                s.topbar_reader_exit
+                                            } else {
+                                                s.topbar_reader
+                                            })
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.toggle_reader_mode(window, cx);
+                                            })),
+                                    )
+                                    .child(
                                         Button::new("tb-find-toggle")
                                             .ghost()
                                             .xsmall()
@@ -8823,6 +10346,7 @@ impl Render for DaemonWorkbenchView {
                                     )
                                     .child(
                                         Button::new("tb-appearance")
+                                            .debug_selector(|| "toggle-appearance-popover".to_string())
                                             .ghost()
                                             .xsmall()
                                             .icon(IconName::SlidersHorizontal)
@@ -8830,6 +10354,7 @@ impl Render for DaemonWorkbenchView {
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 this.clear_overflow_menu_state();
                                                 this.sidebar_menu_buffer_id = None;
+                                                this.recording_hotkey_slot = None;
                                                 this.active_modal =
                                                     if this.active_modal == ActiveModal::AppearancePopover {
                                                         ActiveModal::None
@@ -9095,7 +10620,14 @@ impl Render for DaemonWorkbenchView {
                 );
             }
 
-            if ordered.is_empty() && self.connected_port.is_some() {
+            if self.reader_mode_open {
+                center_col = center_col.child(self.render_focus_reader_surface(
+                    &active_buf_name,
+                    &ordered,
+                    &pal,
+                    cx,
+                ));
+            } else if ordered.is_empty() && self.connected_port.is_some() {
                 center_col = center_col.child(
                     div()
                         .flex_1()
@@ -9205,10 +10737,11 @@ impl Render for DaemonWorkbenchView {
 
         let footer_hint = if !self.vim.enabled && self.status_note.is_empty() {
             let k_sc = format_shortcut("Mod+K");
+            let qc_sc = format_shortcut("Mod+Shift+N");
             let enter_sc = format_shortcut("Mod+Enter");
             format_placeholders(
                 t(self.prefs.locale).empty_stream_shortcuts_hint,
-                &[("cmd", &k_sc), ("enter", &enter_sc)],
+                &[("cmd", &k_sc), ("qc", &qc_sc), ("enter", &enter_sc)],
             )
         } else {
             String::new()
@@ -9534,6 +11067,35 @@ impl Render for DaemonWorkbenchView {
                     None
                 }
             }
+            ActiveModal::QuickCapture => {
+                let e_hit = cx.entity().clone();
+                let e_cap = cx.entity().clone();
+                let e_cls = cx.entity().clone();
+                Some(render_quick_capture_modal(
+                    &self.quick_capture,
+                    self.prefs.locale,
+                    QuickCaptureActions {
+                        input: Some(self.quick_capture_input.clone()),
+                        default_buffer: self.prefs.effective_default_buffer(),
+                        on_select_hit: Some(Rc::new(move |buf_id, blk_id, win, cx| {
+                            e_hit.update(cx, |this, cx| {
+                                this.jump_from_quick_capture(&buf_id, &blk_id, win, cx);
+                            });
+                        })),
+                        on_capture_new: Some(Rc::new(move |win, cx| {
+                            e_cap.update(cx, |this, cx| {
+                                this.submit_quick_capture(true, win, cx);
+                            });
+                        })),
+                        on_close: Some(Rc::new(move |win, cx| {
+                            e_cls.update(cx, |this, cx| {
+                                this.close_quick_capture(win, cx);
+                            });
+                        })),
+                    },
+                    cx,
+                ))
+            }
             ActiveModal::CommandPalette => {
                 let e_exec = cx.entity().clone();
                 let e_close = cx.entity().clone();
@@ -9653,8 +11215,14 @@ impl Render for DaemonWorkbenchView {
             }
             ActiveModal::Shortcuts => {
                 let e_close = cx.entity().clone();
+                let e_prefs = cx.entity().clone();
                 Some(render_shortcuts_modal(
-                    self.prefs.locale,
+                    &self.prefs,
+                    Some(Rc::new(move |_, cx| {
+                        e_prefs.update(cx, |this, cx| {
+                            this.open_appearance_popover(cx);
+                        });
+                    })),
                     Some(Rc::new(move |_, cx| {
                         e_close.update(cx, |this, cx| {
                             this.active_modal = ActiveModal::None;
@@ -9719,9 +11287,19 @@ impl Render for DaemonWorkbenchView {
                 let e8 = cx.entity().clone();
                 let e9 = cx.entity().clone();
                 let e10 = cx.entity().clone();
+                let e_def_buf = cx.entity().clone();
+                let e_rec = cx.entity().clone();
+                let e_set_hk = cx.entity().clone();
+                let e_copy_cmd = cx.entity().clone();
                 Some(render_appearance_popover(
                     &self.prefs,
                     AppearancePopoverActions {
+                        default_buffer_input: Some(self.default_buffer_pref_input.clone()),
+                        on_save_default_buffer: Some(Rc::new(move |win, cx| {
+                            e_def_buf.update(cx, |this, cx| {
+                                this.save_default_buffer_pref(win, cx);
+                            });
+                        })),
                         on_set_theme: Some(Rc::new(move |pref, win, cx| {
                             e1.update(cx, |this, cx| this.apply_theme_pref(pref, win, cx));
                         })),
@@ -9737,12 +11315,35 @@ impl Render for DaemonWorkbenchView {
                                 cx.notify();
                             });
                         })),
-                        on_set_hotkey: Some(Rc::new(move |preset, _, cx| {
+                        on_set_hotkey: Some(Rc::new(move |preset, win, cx| {
                             e4.update(cx, |this, cx| {
-                                this.prefs.hotkey_preset = preset;
-                                this.prefs.save();
-                                #[cfg(target_os = "macos")]
-                                crate::macos_shell::update_hotkey_preset(preset);
+                                let _ = this.set_global_hotkey_binding(
+                                    GlobalHotkeySlot::ToggleWindow,
+                                    GlobalHotkeyBinding::from_preset(preset),
+                                    win,
+                                    cx,
+                                );
+                            });
+                        })),
+                        recording_hotkey_slot: self.recording_hotkey_slot,
+                        on_toggle_record_hotkey: Some(Rc::new(move |slot, win, cx| {
+                            e_rec.update(cx, |this, cx| {
+                                this.begin_or_toggle_hotkey_recording(slot, win, cx);
+                            });
+                        })),
+                        on_set_global_hotkey: Some(Rc::new(move |slot, binding, win, cx| {
+                            e_set_hk.update(cx, |this, cx| {
+                                let _ = this.set_global_hotkey_binding(slot, binding, win, cx);
+                            });
+                        })),
+                        on_copy_cli_command: Some(Rc::new(move |cmd, win, cx| {
+                            e_copy_cmd.update(cx, |this, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(cmd));
+                                this.push_toast(
+                                    t(this.prefs.locale).common_copied.to_string(),
+                                    win,
+                                    cx,
+                                );
                                 cx.notify();
                             });
                         })),
@@ -9768,6 +11369,7 @@ impl Render for DaemonWorkbenchView {
                         })),
                         on_open_shortcuts: Some(Rc::new(move |_, cx| {
                             e7.update(cx, |this, cx| {
+                                this.recording_hotkey_slot = None;
                                 this.active_modal = ActiveModal::Shortcuts;
                                 cx.notify();
                             });
@@ -9777,12 +11379,14 @@ impl Render for DaemonWorkbenchView {
                         })),
                         on_open_devices: Some(Rc::new(move |_, cx| {
                             e9.update(cx, |this, cx| {
+                                this.recording_hotkey_slot = None;
                                 this.active_modal = ActiveModal::None;
                                 this.open_drawer(ActiveDrawer::DevicesAndSpace, cx);
                             });
                         })),
                         on_close: Some(Rc::new(move |_, cx| {
                             e10.update(cx, |this, cx| {
+                                this.recording_hotkey_slot = None;
                                 this.active_modal = ActiveModal::None;
                                 cx.notify();
                             });
@@ -10153,8 +11757,12 @@ impl Render for DaemonWorkbenchView {
                     this.open_vault_panel(window, cx);
                 }
             }))
-            .on_action(cx.listener(|this, _: &NewBlockBelow, _, cx| {
-                if this.active_modal != ActiveModal::None {
+            .on_action(cx.listener(|this, _: &NewBlockBelow, window, cx| {
+                if this.active_modal == ActiveModal::QuickCapture {
+                    this.submit_quick_capture(true, window, cx);
+                    return;
+                }
+                if this.active_modal != ActiveModal::None || this.reader_mode_open {
                     return;
                 }
                 this.create_new_block(cx);
@@ -10194,26 +11802,71 @@ impl Render for DaemonWorkbenchView {
                     }
                 }
             }))
-            .on_action(cx.listener(|this, _: &CycleViewMode, _, cx| {
+            .on_action(cx.listener(|this, _: &CycleViewMode, window, cx| {
+                if this.active_modal != ActiveModal::None || this.reader_mode_open {
+                    return;
+                }
+                this.set_or_cycle_focused_block_view_mode(None, false, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleBlockSplitMode, window, cx| {
+                if this.active_modal != ActiveModal::None || this.reader_mode_open {
+                    return;
+                }
+                this.set_or_cycle_focused_block_view_mode(None, true, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SetBlockModeSource, window, cx| {
+                if this.active_modal != ActiveModal::None || this.reader_mode_open {
+                    return;
+                }
+                this.set_or_cycle_focused_block_view_mode(
+                    Some(BlockViewMode::Source),
+                    false,
+                    window,
+                    cx,
+                );
+            }))
+            .on_action(cx.listener(|this, _: &SetBlockModeSplit, window, cx| {
+                if this.active_modal != ActiveModal::None || this.reader_mode_open {
+                    return;
+                }
+                this.set_or_cycle_focused_block_view_mode(
+                    Some(BlockViewMode::Split),
+                    false,
+                    window,
+                    cx,
+                );
+            }))
+            .on_action(cx.listener(|this, _: &SetBlockModePreview, window, cx| {
+                if this.active_modal != ActiveModal::None || this.reader_mode_open {
+                    return;
+                }
+                this.set_or_cycle_focused_block_view_mode(
+                    Some(BlockViewMode::Preview),
+                    false,
+                    window,
+                    cx,
+                );
+            }))
+            .on_action(cx.listener(|this, _: &ToggleReaderMode, window, cx| {
                 if this.active_modal != ActiveModal::None {
                     return;
                 }
-                let dismissed = this.dismiss_menus();
-                if let Some(bid) = this.focused_block_id.clone() {
-                    let supports_rich = this
-                        .sync
-                        .block(&bid)
-                        .is_some_and(|e| supports_rich_view_mode(&e.confirmed.lang));
-                    if supports_rich {
-                        let cur = *this.view_modes.get(&bid).unwrap_or(&BlockViewMode::Source);
-                        this.view_modes.insert(bid, cur.next());
-                        cx.notify();
-                        return;
-                    }
+                this.toggle_reader_mode(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleQuickCapture, window, cx| {
+                if let Some(ref tx) = this.shell_cmd_tx {
+                    let _ = tx.send(ShellCommand::ToggleQuickCapture);
+                } else if this.active_modal == ActiveModal::QuickCapture {
+                    this.close_quick_capture(window, cx);
+                } else {
+                    this.open_quick_capture_from_shell(false, window, cx);
                 }
-                if dismissed {
-                    cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &AddSelectionToDefaultBuffer, window, cx| {
+                if this.active_modal != ActiveModal::None {
+                    return;
                 }
+                this.add_selection_to_default_buffer(window, cx);
             }))
             .on_action(cx.listener(|this, _: &OpenLanguagePicker, _, cx| {
                 if this.active_modal != ActiveModal::None {
@@ -11116,6 +12769,288 @@ fn classify_clipboard_for_piclist(
             plain_text.trim().is_empty().then_some(PastedImagePayload::SvgBlocked)
         }
         crate::piclist::PasteboardImageProbe::None => None,
+    }
+}
+
+/// Outcome returned when submitting a standalone floating Quick Capture window.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum QuickCaptureFloatingOutcome {
+    CapturedToDefaultBuffer,
+    JumpToHit { buffer_id: String, block_id: String },
+}
+
+/// Standalone, borderless Spotlight-style floating Quick Capture bar rendered inside its own
+/// transparent `WindowKind::PopUp` (`NSPanel` on macOS) so it never pulls up the main workbench.
+pub struct QuickCaptureFloatingView {
+    workbench: Entity<DaemonWorkbenchView>,
+    input: Entity<InputState>,
+    focus_handle: FocusHandle,
+    summoned_while_main_hidden: bool,
+    on_finish: Rc<dyn Fn(Option<(String, String)>, bool, &mut Window, &mut App)>,
+    finished: bool,
+    seen_active: Rc<std::cell::Cell<bool>>,
+    _subs: Vec<Subscription>,
+}
+
+impl QuickCaptureFloatingView {
+    pub fn new(
+        workbench: Entity<DaemonWorkbenchView>,
+        summoned_while_main_hidden: bool,
+        on_finish: Rc<dyn Fn(Option<(String, String)>, bool, &mut Window, &mut App)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let locale = workbench.read(cx).prefs().locale;
+        let placeholder = t(locale).quick_capture_placeholder;
+        let input = cx.new(|cx| {
+            let st = InputState::new(window, cx).placeholder(placeholder);
+            st.focus(window, cx);
+            st
+        });
+        let focus_handle = cx.focus_handle();
+
+        workbench.update(cx, |wb, cx| {
+            wb.reset_quick_capture_state(cx);
+        });
+
+        let mut subs = Vec::new();
+        subs.push(cx.observe(&workbench, |_, _, cx| {
+            cx.notify();
+        }));
+
+        subs.push(cx.subscribe_in(
+            &input,
+            window,
+            |this, inp, event: &InputEvent, window, cx| match event {
+                InputEvent::Change => {
+                    let q = inp.read(cx).value().to_string();
+                    this.workbench.update(cx, |wb, cx| {
+                        wb.set_quick_capture_query(q, cx);
+                    });
+                    cx.notify();
+                }
+                InputEvent::PressEnter {
+                    secondary, shift, ..
+                } => {
+                    let force = *secondary || *shift;
+                    this.submit(force, window, cx);
+                }
+                _ => {}
+            },
+        ));
+
+        let seen_active = Rc::new(std::cell::Cell::new(window.is_window_active()));
+        let seen_for_obs = seen_active.clone();
+        subs.push(cx.observe_window_activation(window, move |this, window, cx| {
+            if window.is_window_active() {
+                seen_for_obs.set(true);
+            } else if seen_for_obs.get() && !this.finished {
+                this.dismiss(true, window, cx);
+            }
+        }));
+
+        Self {
+            workbench,
+            input,
+            focus_handle,
+            summoned_while_main_hidden,
+            on_finish,
+            finished: false,
+            seen_active,
+            _subs: subs,
+        }
+    }
+
+    pub fn prepare_for_open(
+        &mut self,
+        summoned_while_main_hidden: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.finished = false;
+        self.summoned_while_main_hidden = summoned_while_main_hidden;
+        self.seen_active.set(window.is_window_active());
+        self.workbench.update(cx, |wb, cx| {
+            wb.reset_quick_capture_state(cx);
+        });
+        self.input.update(cx, |st, cx| {
+            st.set_value("", window, cx);
+            st.focus(window, cx);
+        });
+        cx.notify();
+    }
+
+    pub fn mark_hidden_from_shell(&mut self, cx: &mut Context<Self>) {
+        self.finished = true;
+        self.seen_active.set(false);
+        self.workbench.update(cx, |wb, cx| {
+            wb.reset_quick_capture_state(cx);
+        });
+        cx.notify();
+    }
+
+    fn dismiss(&mut self, is_focus_loss: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.finished {
+            return;
+        }
+        self.finished = true;
+        self.workbench.update(cx, |wb, cx| {
+            wb.reset_quick_capture_state(cx);
+        });
+        let cb = self.on_finish.clone();
+        window.defer(cx, move |w, app| {
+            cb(None, is_focus_loss, w, app);
+        });
+    }
+
+    fn submit(&mut self, force_append: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.finished {
+            return;
+        }
+        let switch_and_focus = !self.summoned_while_main_hidden;
+        let outcome = self.workbench.update(cx, |wb, cx| {
+            wb.execute_quick_capture_from_floating(force_append, switch_and_focus, cx)
+        });
+        let Some(outcome) = outcome else {
+            return;
+        };
+        self.finished = true;
+        let jump = match outcome {
+            QuickCaptureFloatingOutcome::CapturedToDefaultBuffer => None,
+            QuickCaptureFloatingOutcome::JumpToHit {
+                buffer_id,
+                block_id,
+            } => Some((buffer_id, block_id)),
+        };
+        let cb = self.on_finish.clone();
+        window.defer(cx, move |w, app| {
+            cb(jump, false, w, app);
+        });
+    }
+}
+
+impl Render for QuickCaptureFloatingView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (qc_state, locale, default_buffer) = {
+            let wb = self.workbench.read(cx);
+            (
+                wb.quick_capture_state().clone(),
+                wb.prefs().locale,
+                wb.prefs().effective_default_buffer(),
+            )
+        };
+        let e_hit = cx.entity().clone();
+        let e_cap = cx.entity().clone();
+        let e_cls = cx.entity().clone();
+
+        div()
+            .id("qc-floating-shell")
+            .track_focus(&self.focus_handle)
+            .size_full()
+            .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                let ks = &ev.keystroke;
+                let key = ks.key.as_str();
+                let m = &ks.modifiers;
+                if key == "escape" {
+                    cx.stop_propagation();
+                    this.dismiss(false, window, cx);
+                } else if key == "up" && !m.platform && !m.control && !m.alt {
+                    cx.stop_propagation();
+                    this.workbench.update(cx, |wb, cx| {
+                        wb.move_quick_capture_selection(-1, cx);
+                    });
+                    cx.notify();
+                } else if key == "down" && !m.platform && !m.control && !m.alt {
+                    cx.stop_propagation();
+                    this.workbench.update(cx, |wb, cx| {
+                        wb.move_quick_capture_selection(1, cx);
+                    });
+                    cx.notify();
+                } else if (key == "enter" || key == "return")
+                    && (m.platform || m.control || m.shift)
+                {
+                    cx.stop_propagation();
+                    this.submit(true, window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &DismissTopOverlay, window, cx| {
+                this.dismiss(false, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleQuickCapture, window, cx| {
+                this.dismiss(false, window, cx);
+            }))
+            .child(render_quick_capture_floating_card(
+                &qc_state,
+                locale,
+                QuickCaptureActions {
+                    input: Some(self.input.clone()),
+                    default_buffer,
+                    on_select_hit: Some(Rc::new(move |buf_id, blk_id, win, cx| {
+                        e_hit.update(cx, |this, cx| {
+                            if this.finished {
+                                return;
+                            }
+                            this.finished = true;
+                            this.workbench.update(cx, |wb, cx| {
+                                wb.reset_quick_capture_state(cx);
+                            });
+                            let cb = this.on_finish.clone();
+                            let target = Some((buf_id, blk_id));
+                            win.defer(cx, move |w, app| {
+                                cb(target, false, w, app);
+                            });
+                        });
+                    })),
+                    on_capture_new: Some(Rc::new(move |win, cx| {
+                        e_cap.update(cx, |this, cx| {
+                            this.submit(true, win, cx);
+                        });
+                    })),
+                    on_close: Some(Rc::new(move |win, cx| {
+                        e_cls.update(cx, |this, cx| {
+                            this.dismiss(false, win, cx);
+                        });
+                    })),
+                },
+                cx,
+            ))
+    }
+}
+
+/// Compact non-activating floating HUD view confirming background global quick-excerpt results.
+pub struct QuickExcerptHudView {
+    tone: crate::platform_shell::HudTone,
+    message: String,
+}
+
+impl QuickExcerptHudView {
+    pub fn new(tone: crate::platform_shell::HudTone, message: String) -> Self {
+        Self { tone, message }
+    }
+
+    pub fn set_feedback(
+        &mut self,
+        tone: crate::platform_shell::HudTone,
+        msg: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.tone = tone;
+        self.message = msg;
+        cx.notify();
+    }
+
+    pub fn tone(&self) -> crate::platform_shell::HudTone {
+        self.tone
+    }
+
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+}
+
+impl Render for QuickExcerptHudView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        render_floating_hud_pill(self.tone, &self.message, cx)
     }
 }
 
@@ -14451,6 +16386,181 @@ mod tests {
             vcx.debug_bounds("cmd-desc-tooltip").is_some(),
             "hovering second plugin command row should display tooltip"
         );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[gpui_kit::test]
+    async fn quick_excerpt_workbench_delivers_success_warning_and_vault_refusal_feedback(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use std::cell::RefCell;
+        use crate::platform_shell::{HudTone, ShellCommand};
+        use crate::protocol::{BufferDto, LocalWsFrame};
+
+        let dir = std::env::temp_dir().join(format!(
+            "mynote-qe-wb-feedback-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create tmp dir");
+
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+        });
+
+        let (shell_tx, mut shell_rx) = tokio::sync::mpsc::unbounded_channel::<ShellCommand>();
+        let view_slot: Rc<RefCell<Option<Entity<DaemonWorkbenchView>>>> =
+            Rc::new(RefCell::new(None));
+        let slot_init = view_slot.clone();
+        let data_dir = dir.clone();
+        let (_root, vcx) = cx.add_window_view(|window, cx| {
+            crate::theme::apply_editorial_theme(
+                crate::prefs::ThemePreference::Light,
+                Some(window),
+                cx,
+            );
+            let view = cx.new(|cx| {
+                let mut v = DaemonWorkbenchView::new(data_dir, window, cx);
+                v.prefs.locale = Locale::ZhCn;
+                v.set_shell_command_sender(shell_tx);
+                v
+            });
+            *slot_init.borrow_mut() = Some(view.clone());
+            gpui_kit::component::Root::new(view, window, cx)
+        });
+        let view = view_slot.borrow().clone().expect("view");
+
+        // 1. Fresh onboarding refuses quick excerpt with Error feedback.
+        vcx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                this.fresh_onboarding = true;
+                this.apply_shell_command_from_bus(
+                    ShellCommand::QuickExcerpt("hello".to_string()),
+                    window,
+                    cx,
+                );
+                this.fresh_onboarding = false;
+            });
+        });
+        match shell_rx.try_recv().expect("fresh_onboarding must emit HUD") {
+            ShellCommand::ShowFloatingHud { tone, message } => {
+                assert_eq!(tone, HudTone::Error);
+                assert!(
+                    message.contains("初始化"),
+                    "expected init error feedback, got: {message}"
+                );
+            }
+            other => panic!("unexpected shell command: {other:?}"),
+        }
+
+        // 2. Locked Vault block refusal emits Error feedback.
+        vcx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                let sync = this.sync_engine_mut();
+                let (cg, _) = sync.on_daemon_reconnected();
+                let _ = sync.on_ws_frame(
+                    cg,
+                    LocalWsFrame::BuffersChanged {
+                        upserted: vec![BufferDto {
+                            id: "buf-1".to_string(),
+                            name: "notes".to_string(),
+                            position: "a0".to_string(),
+                            block_count: Some(1),
+                            updated_at_ms: 1,
+                        }],
+                        deleted_ids: vec![],
+                    },
+                );
+                let (cg, req_seq) = sync.begin_buffer_load("buf-1".to_string());
+                let _ = sync.apply_buffer_blocks(
+                    cg,
+                    "buf-1",
+                    req_seq,
+                    vec![BlockDto {
+                        id: "blk-locked".to_string(),
+                        buffer_id: "buf-1".to_string(),
+                        buffer_name: Some("notes".to_string()),
+                        position: "a0".to_string(),
+                        lang: "markdown".to_string(),
+                        is_locked: true,
+                        has_unlocked_concurrent_version: false,
+                        public_hint: None,
+                        head_op_ids: vec!["op-1".to_string()],
+                        display_op_id: Some("op-1".to_string()),
+                        has_conflict: false,
+                        content: None,
+                        versions: vec![],
+                        updated_at_ms: 1,
+                    }],
+                );
+                this.focused_block_id = Some("blk-locked".to_string());
+                this.add_selection_to_default_buffer(window, cx);
+                assert!(
+                    this.status_note.contains("保险库"),
+                    "expected status_note vault refusal, got: {}",
+                    this.status_note
+                );
+            });
+        });
+        match shell_rx.try_recv().expect("vault refusal must emit HUD") {
+            ShellCommand::ShowFloatingHud { tone, message } => {
+                assert_eq!(tone, HudTone::Error);
+                assert!(
+                    message.contains("保险库"),
+                    "expected vault refusal HUD, got: {message}"
+                );
+            }
+            other => panic!("unexpected shell command: {other:?}"),
+        }
+
+        // 3. Async BgEvent::QuickExcerptFinished delivers both Success and Error feedback.
+        vcx.update(|window, cx| {
+            view.update(cx, |this, cx| {
+                this.handle_bg_event(
+                    BgEvent::QuickExcerptFinished {
+                        tone: HudTone::Success,
+                        message: "已摘录至「inbox」（rust）".to_string(),
+                        from_background: true,
+                    },
+                    window,
+                    cx,
+                );
+                this.handle_bg_event(
+                    BgEvent::QuickExcerptFinished {
+                        tone: HudTone::Error,
+                        message: "一键摘录失败：本地后台服务未连接".to_string(),
+                        from_background: true,
+                    },
+                    window,
+                    cx,
+                );
+            });
+        });
+        match shell_rx.try_recv().expect("success event must emit HUD") {
+            ShellCommand::ShowFloatingHud { tone, message } => {
+                assert_eq!(tone, HudTone::Success);
+                assert!(
+                    message.contains("inbox") && message.contains("rust"),
+                    "unexpected success HUD: {message}"
+                );
+            }
+            other => panic!("unexpected shell command: {other:?}"),
+        }
+        match shell_rx.try_recv().expect("error event must emit HUD") {
+            ShellCommand::ShowFloatingHud { tone, message } => {
+                assert_eq!(tone, HudTone::Error);
+                assert!(
+                    message.contains("一键摘录失败"),
+                    "unexpected error HUD: {message}"
+                );
+            }
+            other => panic!("unexpected shell command: {other:?}"),
+        }
 
         let _ = std::fs::remove_dir_all(&dir);
     }

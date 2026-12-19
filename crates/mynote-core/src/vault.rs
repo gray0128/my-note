@@ -210,6 +210,7 @@ impl VaultSession {
 
     /// Unlock this session using the Vault passphrase and return `(generation, pass_key, kdf_salt)`
     /// for biometric Keychain enrollment without storing the raw passphrase.
+    #[allow(clippy::type_complexity)]
     pub fn unlock_with_passphrase_and_export_pass_key(
         &mut self,
         passphrase: &[u8],
@@ -387,6 +388,7 @@ impl VaultSession {
 
     /// Change Vault passphrase without changing VKEK and return
     /// `(updated_header_bytes, gen, new_pass_key, new_salt)` for seamless biometric re-keying.
+    #[allow(clippy::type_complexity)]
     pub fn change_passphrase_bytes_with_pass_key(
         &self,
         current_header_bytes: &[u8],

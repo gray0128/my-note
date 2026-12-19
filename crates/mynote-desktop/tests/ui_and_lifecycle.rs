@@ -598,3 +598,1103 @@ fn plugin_actions_deduplicate_and_distinguish_titles_and_descriptions() {
     assert_eq!(locked_menu.groups[0].plugin_id, "calc");
     assert_eq!(locked_menu.total_actions, 3);
 }
+
+#[test]
+fn tier1_new_official_plugins_localize_options_and_scenarios() {
+    use mynote_desktop::protocol::PluginDiscoveryReportDto;
+    use mynote_desktop::workbench_panels::{
+        PluginManagerState, PluginOptionKind, PluginOptionSpec, localized_plugin_option_meta,
+    };
+
+    let report: PluginDiscoveryReportDto = serde_json::from_value(serde_json::json!({
+        "plugins_dir": "/tmp/plugins",
+        "plugins": [
+            {
+                "id": "quick-excerpt",
+                "name": "Quick Excerpt to Default Buffer",
+                "version": "0.1.0",
+                "runtime": "exec",
+                "tier2_capable": false,
+                "slots": ["command"],
+                "options": [
+                    { "key": "default_buffer", "label": "Default Buffer", "kind": "string", "required": false, "default": "inbox" }
+                ],
+                "contributes": {
+                    "commands": [{ "id": "add-to-default-buffer", "title": "Add Selection or Block to Default Buffer", "languages": [] }]
+                }
+            },
+            {
+                "id": "bi-translate",
+                "name": "LLM Bidirectional Translator & Dictionary",
+                "version": "0.2.0",
+                "runtime": "exec",
+                "tier2_capable": false,
+                "slots": ["transform", "inspector"],
+                "options": [
+                    { "key": "base_url", "label": "API Base URL", "kind": "string", "required": false, "default": "https://api.openai.com/v1" },
+                    { "key": "api_key", "label": "API Key", "kind": "secret", "required": false }
+                ],
+                "contributes": {
+                    "transforms": [{ "id": "interleave-translate", "title": "Bidirectional Translate & Interleave", "languages": ["markdown", "text"] }],
+                    "inspectors": [
+                        { "id": "preview-bi-diff", "title": "Preview Bilingual Translation Diff", "languages": ["markdown", "text"] },
+                        { "id": "dict-lookup", "title": "Dictionary Lookup (Word / Phrase)", "languages": ["markdown", "text"] },
+                        { "id": "explain-english", "title": "Explain Grammar & Expressions", "languages": ["markdown", "text"] }
+                    ]
+                }
+            }
+        ],
+        "errors": []
+    }))
+    .unwrap();
+
+    let mut mgr = PluginManagerState::default();
+    mgr.apply_discovery_report(&report);
+    assert_eq!(mgr.catalog.len(), 2);
+
+    let (qe_label, qe_desc, _) = localized_plugin_option_meta(
+        "quick-excerpt",
+        &PluginOptionSpec {
+            key: "default_buffer".to_string(),
+            label: "Default Buffer".to_string(),
+            description: None,
+            kind: PluginOptionKind::String,
+            required: false,
+            default_value: Some(serde_json::json!("inbox")),
+        },
+        true,
+    );
+    assert_eq!(qe_label, "默认目标笔记本");
+    assert!(qe_desc.is_some());
+
+    let (bt_label, bt_desc, _) = localized_plugin_option_meta(
+        "bi-translate",
+        &PluginOptionSpec {
+            key: "base_url".to_string(),
+            label: "API Base URL".to_string(),
+            description: None,
+            kind: PluginOptionKind::String,
+            required: false,
+            default_value: Some(serde_json::json!("https://api.openai.com/v1")),
+        },
+        true,
+    );
+    assert_eq!(bt_label, "API 基础地址");
+    assert!(bt_desc.is_some());
+}
+
+static PREFS_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[gpui_kit::test]
+fn appearance_popover_global_hotkey_recorder_cancel_duplicate_rebind_and_clear(
+    cx: &mut TestAppContext,
+) {
+    use mynote_desktop::platform_shell::{GlobalHotkeyBinding, GlobalHotkeySlot, HotkeyChord, HotkeyKey};
+
+    let _env_guard = PREFS_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "mynote-hotkey-rec-test-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let _ = fs::remove_dir_all(&tmp_dir);
+    fs::create_dir_all(&tmp_dir).expect("create tmp dir");
+    let prefs_path = tmp_dir.join("prefs.json");
+    unsafe {
+        std::env::set_var("MYNOTE_DESKTOP_PREFS_PATH", &prefs_path);
+    }
+
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        register_default_keybindings(cx);
+    });
+
+    let mut view_handle: Option<Entity<DaemonWorkbenchView>> = None;
+    let data_dir = tmp_dir.clone();
+    let win = cx.open_window(size(px(1180.0), px(780.0)), |window, cx| {
+        apply_editorial_theme(ThemePreference::Dark, Some(window), cx);
+        let view = cx.new(|cx| DaemonWorkbenchView::new(data_dir, window, cx));
+        view_handle = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let view = view_handle.expect("view");
+
+    // 1. Open AppearancePopover and start recording ToggleWindow hotkey.
+    cx.update_window(win.into(), |_, window, cx| {
+        view.update(cx, |this, cx| {
+            this.open_appearance_popover(cx);
+            this.begin_or_toggle_hotkey_recording(GlobalHotkeySlot::ToggleWindow, window, cx);
+            assert_eq!(
+                this.recording_hotkey_slot(),
+                Some(GlobalHotkeySlot::ToggleWindow)
+            );
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    // 2. Pressing Escape while recording exits recording WITHOUT closing AppearancePopover.
+    cx.simulate_keystrokes(win.into(), "escape");
+    cx.run_until_parked();
+    cx.update(|cx| {
+        let this = view.read(cx);
+        assert_eq!(this.recording_hotkey_slot(), None);
+        assert_eq!(this.active_modal(), &ActiveModal::AppearancePopover);
+    });
+
+    // 3. Re-enter recording for ToggleWindow and press QuickCapture's chord (ctrl-alt-n) -> rejected as duplicate.
+    cx.update_window(win.into(), |_, window, cx| {
+        view.update(cx, |this, cx| {
+            this.begin_or_toggle_hotkey_recording(GlobalHotkeySlot::ToggleWindow, window, cx);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.simulate_keystrokes(win.into(), "ctrl-alt-n");
+    cx.run_until_parked();
+    cx.update(|cx| {
+        let this = view.read(cx);
+        assert_eq!(
+            this.prefs().effective_window_hotkey(),
+            GlobalHotkeyBinding::default_toggle_window()
+        );
+        // Remains in recording mode so the user can immediately try another chord.
+        assert_eq!(
+            this.recording_hotkey_slot(),
+            Some(GlobalHotkeySlot::ToggleWindow)
+        );
+    });
+
+    // 4. Press a valid new chord (ctrl-alt-k) -> saved and persisted to prefs.json.
+    cx.simulate_keystrokes(win.into(), "ctrl-alt-k");
+    cx.run_until_parked();
+    let expected_k = GlobalHotkeyBinding::Chord(HotkeyChord {
+        ctrl: true,
+        alt: true,
+        shift: false,
+        meta: false,
+        key: HotkeyKey::K,
+    });
+    cx.update(|cx| {
+        let this = view.read(cx);
+        assert_eq!(this.recording_hotkey_slot(), None);
+        assert_eq!(this.prefs().effective_window_hotkey(), expected_k);
+    });
+
+    // 5. Enter recording for QuickCapture and press Backspace -> disabled and persisted.
+    cx.update_window(win.into(), |_, window, cx| {
+        view.update(cx, |this, cx| {
+            this.begin_or_toggle_hotkey_recording(GlobalHotkeySlot::QuickCapture, window, cx);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.simulate_keystrokes(win.into(), "backspace");
+    cx.run_until_parked();
+
+    let saved_raw = fs::read_to_string(&prefs_path).expect("read saved prefs.json");
+    let saved: mynote_desktop::prefs::DesktopPrefs =
+        serde_json::from_str(&saved_raw).expect("parse saved prefs.json");
+    assert_eq!(saved.effective_window_hotkey(), expected_k);
+    assert_eq!(
+        saved.effective_quick_capture_hotkey(),
+        GlobalHotkeyBinding::Disabled
+    );
+    assert_eq!(
+        saved.effective_quick_excerpt_hotkey(),
+        GlobalHotkeyBinding::default_quick_excerpt()
+    );
+
+    // 6. QuickExcerpt slot: duplicate against ToggleWindow (ctrl-alt-k) rejected, custom ctrl-alt-e saved.
+    cx.update_window(win.into(), |_, window, cx| {
+        view.update(cx, |this, cx| {
+            this.begin_or_toggle_hotkey_recording(GlobalHotkeySlot::QuickExcerpt, window, cx);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.simulate_keystrokes(win.into(), "ctrl-alt-k");
+    cx.run_until_parked();
+    cx.update(|cx| {
+        let this = view.read(cx);
+        assert_eq!(
+            this.prefs().effective_quick_excerpt_hotkey(),
+            GlobalHotkeyBinding::default_quick_excerpt()
+        );
+        assert_eq!(
+            this.recording_hotkey_slot(),
+            Some(GlobalHotkeySlot::QuickExcerpt)
+        );
+    });
+    cx.simulate_keystrokes(win.into(), "ctrl-alt-e");
+    cx.run_until_parked();
+    let expected_e = GlobalHotkeyBinding::Chord(HotkeyChord {
+        ctrl: true,
+        alt: true,
+        shift: false,
+        meta: false,
+        key: HotkeyKey::E,
+    });
+    let saved_raw2 = fs::read_to_string(&prefs_path).expect("read saved prefs2.json");
+    let saved2: mynote_desktop::prefs::DesktopPrefs =
+        serde_json::from_str(&saved_raw2).expect("parse saved prefs2.json");
+    assert_eq!(saved2.effective_quick_excerpt_hotkey(), expected_e);
+
+    unsafe {
+        std::env::remove_var("MYNOTE_DESKTOP_PREFS_PATH");
+    }
+    let _ = fs::remove_dir_all(&tmp_dir);
+}
+
+#[gpui_kit::test]
+fn markdown_block_cmd_e_cycles_continuously_across_all_three_modes_and_direct_shortcuts(
+    cx: &mut TestAppContext,
+) {
+    use mynote_desktop::actions::{
+        CycleViewMode, SetBlockModePreview, SetBlockModeSource, SetBlockModeSplit,
+        ToggleBlockSplitMode,
+    };
+
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        register_default_keybindings(cx);
+    });
+
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "mynote-view-cycle-test-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let _ = fs::remove_dir_all(&tmp_dir);
+    fs::create_dir_all(&tmp_dir).expect("create tmp dir");
+
+    let mut view_handle: Option<Entity<DaemonWorkbenchView>> = None;
+    let data_dir = tmp_dir.clone();
+    let win = cx.open_window(size(px(1180.0), px(780.0)), |window, cx| {
+        apply_editorial_theme(ThemePreference::Light, Some(window), cx);
+        let view = cx.new(|cx| DaemonWorkbenchView::new(data_dir, window, cx));
+        view_handle = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let view = view_handle.expect("view");
+
+    // Seed a single unlocked Markdown block without manually setting focused_block_id first.
+    cx.update_window(win.into(), |_, window, cx| {
+        view.update(cx, |this, cx| {
+            let sync = this.sync_engine_mut();
+            let (conn_gen, req_seq) = sync.begin_buffer_load("buf-1".to_string());
+            let blk = BlockDto {
+                id: "blk-md-1".to_string(),
+                buffer_id: "buf-1".to_string(),
+                buffer_name: Some("Inbox".to_string()),
+                position: "a0".to_string(),
+                lang: "markdown".to_string(),
+                is_locked: false,
+                has_unlocked_concurrent_version: false,
+                public_hint: None,
+                head_op_ids: vec!["op-1".to_string()],
+                display_op_id: Some("op-1".to_string()),
+                has_conflict: false,
+                content: Some("# Title\n\nHello world\n".to_string()),
+                updated_at_ms: 0,
+                versions: vec![BlockVersionDto {
+                    op_id: "op-1".to_string(),
+                    hlc: String::new(),
+                    device_id: String::new(),
+                    actor: "human".to_string(),
+                    is_display: true,
+                    is_locked: false,
+                    key_id: None,
+                    content: Some("# Title\n\nHello world\n".to_string()),
+                    mnb1_b64: None,
+                    mnw1_b64: None,
+                }],
+            };
+            sync.apply_buffer_blocks(conn_gen, "buf-1", req_seq, vec![blk])
+                .expect("apply buffer blocks");
+            cx.notify();
+        });
+        window.refresh();
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    let expect_mode = |cx: &mut TestAppContext, expected: BlockViewMode, step: &str| {
+        cx.update(|cx| {
+            let this = view.read(cx);
+            assert_eq!(
+                this.block_view_mode("blk-md-1"),
+                expected,
+                "unexpected mode at step: {step}"
+            );
+        });
+    };
+
+    // Initial: Source. Even with focused_block_id == None, Cmd+E auto-picks first rich block -> Split.
+    expect_mode(cx, BlockViewMode::Source, "initial");
+
+    // 4 consecutive Cmd+E cycles: Source -> Split -> Preview -> Source -> Split.
+    for (expected, label) in [
+        (BlockViewMode::Split, "1st Cmd+E -> Split"),
+        (BlockViewMode::Preview, "2nd Cmd+E -> Preview"),
+        (BlockViewMode::Source, "3rd Cmd+E -> Source"),
+        (BlockViewMode::Split, "4th Cmd+E -> Split"),
+    ] {
+        cx.update_window(win.into(), |_, window, cx| {
+            window.dispatch_action(Box::new(CycleViewMode), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        expect_mode(cx, expected, label);
+    }
+
+    // ToggleBlockSplitMode (Cmd+Shift+E): Split -> Source -> Split.
+    cx.update_window(win.into(), |_, window, cx| {
+        window.dispatch_action(Box::new(ToggleBlockSplitMode), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    expect_mode(cx, BlockViewMode::Source, "Cmd+Shift+E -> Source");
+    cx.update_window(win.into(), |_, window, cx| {
+        window.dispatch_action(Box::new(ToggleBlockSplitMode), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    expect_mode(cx, BlockViewMode::Split, "Cmd+Shift+E -> Split");
+
+    // Direct mode shortcuts (Cmd+Alt+1/2/3).
+    cx.update_window(win.into(), |_, window, cx| {
+        window.dispatch_action(Box::new(SetBlockModePreview), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    expect_mode(cx, BlockViewMode::Preview, "Cmd+Alt+3 -> Preview");
+
+    cx.update_window(win.into(), |_, window, cx| {
+        window.dispatch_action(Box::new(SetBlockModeSource), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    expect_mode(cx, BlockViewMode::Source, "Cmd+Alt+1 -> Source");
+
+    cx.update_window(win.into(), |_, window, cx| {
+        window.dispatch_action(Box::new(SetBlockModeSplit), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    expect_mode(cx, BlockViewMode::Split, "Cmd+Alt+2 -> Split");
+
+    let _ = fs::remove_dir_all(&tmp_dir);
+}
+
+#[gpui_kit::test]
+async fn e2e_ux_walkthrough_popover_modals_floating_qc_reader_and_zh_plugins(
+    cx: &mut TestAppContext,
+) {
+    use std::cell::RefCell;
+    use std::process::Command;
+    use std::rc::Rc;
+    use gpui_kit::{Bounds, Modifiers, Styled as _, point};
+    use mynote_core::plugin::PluginSlot;
+    use mynote_desktop::actions::{OpenPluginsDialog, ToggleReaderMode, ToggleShortcutsDialog};
+    use mynote_desktop::daemon_workbench::QuickCaptureFloatingView;
+    use mynote_desktop::platform_shell::ShellCommand;
+    use mynote_desktop::protocol::{BufferDto, LocalWsFrame, PluginDiscoveryReportDto};
+    use mynote_desktop::workbench_panels::{
+        PluginManagerState, localized_plugin_action_meta, localized_plugin_option_meta,
+        localized_plugin_title_and_desc,
+    };
+
+    let _env_guard = PREFS_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "mynote-e2e-ux-test-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let _ = fs::remove_dir_all(&tmp_dir);
+    fs::create_dir_all(&tmp_dir).expect("create tmp dir");
+    let prefs_path = tmp_dir.join("prefs.json");
+    fs::write(
+        &prefs_path,
+        r#"{"theme":"light","vim_enabled":false,"window_hotkey":{"mode":"disabled"},"quick_capture_hotkey":{"mode":"disabled"},"hide_dock_icon":false,"locale":"zh_cn","default_buffer":"inbox"}"#,
+    )
+    .expect("write zh prefs");
+    unsafe {
+        std::env::set_var("MYNOTE_DESKTOP_PREFS_PATH", &prefs_path);
+    }
+
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        register_default_keybindings(cx);
+    });
+
+    let view_slot: Rc<RefCell<Option<Entity<DaemonWorkbenchView>>>> =
+        Rc::new(RefCell::new(None));
+    let slot_init = view_slot.clone();
+    let data_dir = tmp_dir.clone();
+    let (_root, vcx) = cx.add_window_view(|window, cx| {
+        apply_editorial_theme(ThemePreference::Light, Some(window), cx);
+        let view = cx.new(|cx| DaemonWorkbenchView::new(data_dir, window, cx));
+        *slot_init.borrow_mut() = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let view = view_slot.borrow().clone().expect("view");
+    let main_bounds = Bounds::new(point(px(0.0), px(0.0)), size(px(1180.0), px(780.0)));
+    vcx.simulate_resize(size(px(1180.0), px(780.0)));
+
+    let draw_main = |vcx: &mut gpui_kit::VisualTestContext| {
+        vcx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+    };
+
+    // Seed buffer + unlocked Markdown block (with headings + LLMTranslate keyword) + locked Vault block.
+    vcx.update(|window, cx| {
+        view.update(cx, |this, cx| {
+            let sync = this.sync_engine_mut();
+            let (conn_gen, _) = sync.on_daemon_reconnected();
+            let _ = sync.on_ws_frame(
+                conn_gen,
+                LocalWsFrame::BuffersChanged {
+                    upserted: vec![
+                        BufferDto {
+                            id: "buf-1".to_string(),
+                            name: "notes".to_string(),
+                            position: "a0".to_string(),
+                            block_count: Some(2),
+                            updated_at_ms: 1,
+                        },
+                        BufferDto {
+                            id: "buf-inbox".to_string(),
+                            name: "inbox".to_string(),
+                            position: "a1".to_string(),
+                            block_count: Some(0),
+                            updated_at_ms: 1,
+                        },
+                    ],
+                    deleted_ids: vec![],
+                },
+            );
+            let (cg, req_seq) = sync.begin_buffer_load("buf-1".to_string());
+            let md_body = "# 架构评估\n\n大模型 LLMTranslate 自动双向翻译测试正文\n\n## 细节验证\n\n```rust\nfn ok() {}\n```\n";
+            sync.apply_buffer_blocks(
+                cg,
+                "buf-1",
+                req_seq,
+                vec![
+                    BlockDto {
+                        id: "blk-md-1".to_string(),
+                        buffer_id: "buf-1".to_string(),
+                        buffer_name: Some("notes".to_string()),
+                        position: "a0".to_string(),
+                        lang: "markdown".to_string(),
+                        is_locked: false,
+                        has_unlocked_concurrent_version: false,
+                        public_hint: None,
+                        head_op_ids: vec!["op-1".to_string()],
+                        display_op_id: Some("op-1".to_string()),
+                        has_conflict: false,
+                        content: Some(md_body.to_string()),
+                        updated_at_ms: 1,
+                        versions: vec![BlockVersionDto {
+                            op_id: "op-1".to_string(),
+                            hlc: String::new(),
+                            device_id: String::new(),
+                            actor: "human".to_string(),
+                            is_display: true,
+                            is_locked: false,
+                            key_id: None,
+                            content: Some(md_body.to_string()),
+                            mnb1_b64: None,
+                            mnw1_b64: None,
+                        }],
+                    },
+                    BlockDto {
+                        id: "blk-vault-1".to_string(),
+                        buffer_id: "buf-1".to_string(),
+                        buffer_name: Some("notes".to_string()),
+                        position: "a1".to_string(),
+                        lang: "markdown".to_string(),
+                        is_locked: true,
+                        has_unlocked_concurrent_version: false,
+                        public_hint: Some("secret-hint".to_string()),
+                        head_op_ids: vec!["op-v1".to_string()],
+                        display_op_id: Some("op-v1".to_string()),
+                        has_conflict: false,
+                        content: None,
+                        updated_at_ms: 2,
+                        versions: vec![],
+                    },
+                ],
+            )
+            .expect("apply buffer blocks");
+            cx.notify();
+        });
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    vcx.run_until_parked();
+
+    // 1. AppearancePopover geometry & single-row Default Notebook input + Save button.
+    let toggle_pt = vcx
+        .debug_bounds("toggle-appearance-popover")
+        .expect("toggle-appearance-popover bounds")
+        .center();
+    vcx.simulate_click(toggle_pt, Modifiers::default());
+    vcx.run_until_parked();
+    draw_main(vcx);
+
+    let pop = vcx
+        .debug_bounds("appearance-popover")
+        .expect("appearance-popover bounds");
+    let inp = vcx
+        .debug_bounds("prefs-default-buffer-input")
+        .expect("prefs-default-buffer-input bounds");
+    let save_btn = vcx
+        .debug_bounds("prefs-default-buffer-save")
+        .expect("prefs-default-buffer-save bounds");
+    let hk_win = vcx
+        .debug_bounds("prefs-hk-rec-window")
+        .expect("prefs-hk-rec-window bounds");
+    let hk_qc = vcx
+        .debug_bounds("prefs-hk-rec-qc")
+        .expect("prefs-hk-rec-qc bounds");
+    let hk_qe = vcx
+        .debug_bounds("prefs-hk-rec-qe")
+        .expect("prefs-hk-rec-qe bounds");
+
+    for (name, b) in [
+        ("appearance-popover", pop),
+        ("prefs-default-buffer-input", inp),
+        ("prefs-default-buffer-save", save_btn),
+        ("prefs-hk-rec-window", hk_win),
+        ("prefs-hk-rec-qc", hk_qc),
+        ("prefs-hk-rec-qe", hk_qe),
+    ] {
+        assert!(
+            b.size.width > px(0.0) && b.size.height > px(0.0),
+            "{name} must have non-empty bounds: {b:?}"
+        );
+        assert!(
+            b.left() >= main_bounds.left()
+                && b.right() <= main_bounds.right()
+                && b.top() >= main_bounds.top()
+                && b.bottom() <= main_bounds.bottom(),
+            "{name} out of window bounds: {b:?}"
+        );
+    }
+    assert!(
+        (inp.center().y - save_btn.center().y).abs() < px(6.0),
+        "default buffer input and save button must align on one row: inp={inp:?}, save={save_btn:?}"
+    );
+    assert!(
+        inp.right() <= save_btn.left(),
+        "default buffer input must sit to the left of save button: inp={inp:?}, save={save_btn:?}"
+    );
+
+    // 2. Shortcuts (Cmd+/) -> click "shortcuts-open-prefs-hotkeys" -> switches to AppearancePopover.
+    vcx.update(|window, cx| {
+        window.dispatch_action(Box::new(ToggleShortcutsDialog), cx);
+    });
+    vcx.run_until_parked();
+    draw_main(vcx);
+    vcx.update(|_, cx| {
+        assert_eq!(view.read(cx).active_modal(), &ActiveModal::Shortcuts);
+    });
+
+    let jump_pt = vcx
+        .debug_bounds("shortcuts-open-prefs-hotkeys")
+        .expect("shortcuts-open-prefs-hotkeys bounds")
+        .center();
+    vcx.simulate_click(jump_pt, Modifiers::default());
+    vcx.run_until_parked();
+    draw_main(vcx);
+    vcx.update(|_, cx| {
+        assert_eq!(
+            view.read(cx).active_modal(),
+            &ActiveModal::AppearancePopover
+        );
+    });
+
+    // Close popover via Esc.
+    vcx.update(|window, cx| {
+        window.dispatch_action(Box::new(DismissTopOverlay), cx);
+    });
+    vcx.run_until_parked();
+
+    // 3. Parse every real workspace plugins/*/plugin.toml (+ ahub-routines) and inspect PluginsManager under ZhCn.
+    let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let repo_root = manifest_dir.parent().unwrap().parent().unwrap();
+    let py_out = Command::new("python3")
+        .arg("-c")
+        .arg(
+            r#"
+import json, pathlib, sys, tomllib
+root = pathlib.Path(sys.argv[1]) / "plugins"
+plugins = []
+for p in sorted(root.glob("*/plugin.toml")):
+    d = tomllib.loads(p.read_text(encoding="utf-8"))
+    plugins.append({
+        "id": d["id"],
+        "name": d.get("name", d["id"]),
+        "version": d.get("version", "0.1.0"),
+        "description": d.get("description"),
+        "runtime": d.get("runtime", "exec"),
+        "tier2_capable": bool(d.get("tier2_capable", False)),
+        "slots": d.get("slots", ["command"]),
+        "contributes": d.get("contributes", {}),
+        "options": d.get("options", []),
+    })
+plugins.append({
+    "id": "ahub-routines",
+    "name": "Agent Hub Routines Manager",
+    "version": "0.1.0",
+    "description": "Manage, validate, and inspect ahub-assistant declarative cron routines",
+    "runtime": "exec",
+    "tier2_capable": False,
+    "slots": ["command", "inspector"],
+    "contributes": {
+        "commands": [
+            {"id": "new-routine", "title": "New Agent Routine Block", "languages": ["markdown"]},
+            {"id": "toggle-routine", "title": "Toggle Routine Enabled/Paused", "languages": ["markdown"]},
+        ],
+        "inspectors": [
+            {"id": "inspect-routines-table", "title": "Inspect All Routines Overview", "languages": ["markdown"]},
+            {"id": "inspect-routine-kv", "title": "Validate & Inspect Routine", "languages": ["markdown"]},
+        ],
+    },
+    "options": [],
+})
+print(json.dumps({"plugins_dir": str(root), "plugins": plugins, "errors": []}, ensure_ascii=False))
+"#,
+        )
+        .arg(repo_root)
+        .output()
+        .expect("run python3 tomllib parser");
+    assert!(
+        py_out.status.success(),
+        "failed to parse plugin manifests: {}",
+        String::from_utf8_lossy(&py_out.stderr)
+    );
+    let report: PluginDiscoveryReportDto =
+        serde_json::from_slice(&py_out.stdout).expect("deserialize PluginDiscoveryReportDto");
+    assert_eq!(report.plugins.len(), 14, "expected 14 real+ahub plugins");
+
+    let mut mgr = PluginManagerState::default();
+    mgr.apply_discovery_report(&report);
+    assert_eq!(mgr.catalog.len(), 14);
+
+    // Verify Chinese localization coverage for all 14 plugins & their real manifest options/actions.
+    for item in &mgr.catalog {
+        let p = &item.summary;
+        let (zh_title, zh_desc) =
+            localized_plugin_title_and_desc(&p.id, &p.name, p.description.as_deref(), true);
+        assert!(
+            zh_title.chars().any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c)) || p.id == "piclist",
+            "plugin `{}` title not localized in ZhCn: {zh_title}",
+            p.id
+        );
+        assert!(
+            zh_desc
+                .as_deref()
+                .unwrap_or("")
+                .chars()
+                .any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c)),
+            "plugin `{}` desc not localized in ZhCn",
+            p.id
+        );
+        for opt in &item.options {
+            let (zh_l, zh_d, _) = localized_plugin_option_meta(&p.id, opt, true);
+            assert!(
+                zh_l.chars().any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c)) || opt.key == "api_key",
+                "plugin `{}` option `{}` label not localized: {zh_l}",
+                p.id,
+                opt.key
+            );
+            assert!(
+                zh_d.as_deref()
+                    .unwrap_or("")
+                    .chars()
+                    .any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c)),
+                "plugin `{}` option `{}` desc not localized",
+                p.id,
+                opt.key
+            );
+        }
+        for cmd in &p.contributes.commands {
+            let meta = localized_plugin_action_meta(
+                &p.id,
+                PluginSlot::Command,
+                &cmd.id,
+                &cmd.title,
+                &cmd.languages,
+                None,
+                true,
+            );
+            assert!(
+                meta.title
+                    .chars()
+                    .any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c)),
+                "plugin `{}` command `{}` not localized: {}",
+                p.id,
+                cmd.id,
+                meta.title
+            );
+        }
+    }
+
+    // Verify quick-excerpt is excluded from in-app Command Palette and block overflow plugin menu.
+    let palette_items = mynote_desktop::workbench_overlays::build_command_palette_entries(
+        mynote_desktop::prefs::Locale::ZhCn,
+        Some("markdown"),
+        false,
+        false,
+        &mgr.catalog,
+    );
+    assert!(
+        palette_items.iter().all(|e| e.id != "cmd-quick-excerpt"
+            && !e.id.starts_with("plugin-quick-excerpt-")),
+        "quick-excerpt must not appear in in-app Command Palette"
+    );
+    let menu_groups = mynote_desktop::workbench_panels::build_block_plugin_menu_groups(
+        mynote_desktop::prefs::Locale::ZhCn,
+        "markdown",
+        false,
+        false,
+        &mgr.catalog,
+    );
+    assert!(
+        menu_groups.groups.iter().all(|g| g.plugin_id != "quick-excerpt"),
+        "quick-excerpt must not appear in in-app block overflow Plugins submenu"
+    );
+
+    // Open PluginsManager modal and assert panel bounds fit cleanly inside the main window.
+    vcx.update(|window, cx| {
+        window.dispatch_action(Box::new(OpenPluginsDialog), cx);
+    });
+    vcx.run_until_parked();
+    draw_main(vcx);
+
+    let pm_bounds = vcx
+        .debug_bounds("plugin-manager-panel")
+        .expect("plugin-manager-panel bounds");
+    assert!(
+        pm_bounds.size.width > px(400.0) && pm_bounds.size.height > px(300.0),
+        "plugin-manager-panel too small: {pm_bounds:?}"
+    );
+    assert!(
+        pm_bounds.left() >= main_bounds.left()
+            && pm_bounds.right() <= main_bounds.right()
+            && pm_bounds.top() >= main_bounds.top()
+            && pm_bounds.bottom() <= main_bounds.bottom(),
+        "plugin-manager-panel overflows main window: {pm_bounds:?}"
+    );
+
+    vcx.update(|window, cx| {
+        window.dispatch_action(Box::new(DismissTopOverlay), cx);
+    });
+    vcx.run_until_parked();
+
+    // 4. Feature 2 (Reader Mode) & Feature 4 (Excerpt to default buffer).
+    vcx.update(|window, cx| {
+        window.dispatch_action(Box::new(ToggleReaderMode), cx);
+    });
+    vcx.run_until_parked();
+    draw_main(vcx);
+    vcx.update(|window, cx| {
+        window.dispatch_action(Box::new(DismissTopOverlay), cx);
+    });
+    vcx.run_until_parked();
+    draw_main(vcx);
+
+    vcx.update(|window, cx| {
+        view.update(cx, |this, cx| {
+            this.apply_shell_command_from_bus(
+                ShellCommand::QuickExcerpt("来自全局热键的摘录内容".to_string()),
+                window,
+                cx,
+            );
+        });
+    });
+    vcx.run_until_parked();
+
+    // 5. Standalone QuickCaptureFloatingView compact vs expanded geometry & outcomes.
+    let finish_outcomes: Rc<RefCell<Vec<Option<(String, String)>>>> =
+        Rc::new(RefCell::new(Vec::new()));
+    let outcomes_cb = finish_outcomes.clone();
+    let wb_for_qc = view.clone();
+    let (_qc_root, qc_vcx) = cx.add_window_view(|window, cx| {
+        apply_editorial_theme(ThemePreference::Light, Some(window), cx);
+        let qv = cx.new(|cx| {
+            QuickCaptureFloatingView::new(
+                wb_for_qc,
+                true,
+                Rc::new(move |jump, _focus_lost, _, _| {
+                    outcomes_cb.borrow_mut().push(jump);
+                }),
+                window,
+                cx,
+            )
+        });
+        Root::new(qv, window, cx).bg(gpui_kit::transparent_black())
+    });
+    qc_vcx.simulate_resize(size(px(652.0), px(420.0)));
+
+    let draw_qc = |qc_vcx: &mut gpui_kit::VisualTestContext| {
+        qc_vcx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+    };
+
+    qc_vcx.run_until_parked();
+    draw_qc(qc_vcx);
+    let compact_card = qc_vcx
+        .debug_bounds("qc-floating-card")
+        .expect("qc-floating-card compact bounds");
+    assert!(
+        compact_card.size.height < px(140.0),
+        "empty floating Quick Capture card must be compact (<140px), got {:?}",
+        compact_card.size
+    );
+
+    // Query matching seeded Tier-1 block expands the card downward.
+    qc_vcx.update(|_window, cx| {
+        view.update(cx, |wb, cx| {
+            wb.set_quick_capture_query("LLMTranslate".to_string(), cx);
+        });
+    });
+    qc_vcx.run_until_parked();
+    draw_qc(qc_vcx);
+    let expanded_card = qc_vcx
+        .debug_bounds("qc-floating-card")
+        .expect("qc-floating-card expanded bounds");
+    assert!(
+        expanded_card.size.height > compact_card.size.height + px(80.0)
+            && expanded_card.size.height > px(160.0),
+        "floating Quick Capture card must expand when showing hits (compact={:?}, expanded={:?})",
+        compact_card.size,
+        expanded_card.size
+    );
+
+    // Selecting the hit and pressing Enter emits Some((buf_id, blk_id)).
+    qc_vcx.simulate_keystrokes("enter");
+    qc_vcx.run_until_parked();
+    assert_eq!(
+        finish_outcomes.borrow().as_slice(),
+        &[Some(("buf-1".to_string(), "blk-md-1".to_string()))],
+        "Enter on search hit must return jump target"
+    );
+
+    // Second floating window instance: "+ 端到端速记" + Enter emits None (main window stays hidden).
+    let outcomes_cb2 = finish_outcomes.clone();
+    let wb_for_qc2 = view.clone();
+    let (_qc_root2, qc_vcx2) = cx.add_window_view(|window, cx| {
+        apply_editorial_theme(ThemePreference::Light, Some(window), cx);
+        let qv = cx.new(|cx| {
+            QuickCaptureFloatingView::new(
+                wb_for_qc2,
+                true,
+                Rc::new(move |jump, _focus_lost, _, _| {
+                    outcomes_cb2.borrow_mut().push(jump);
+                }),
+                window,
+                cx,
+            )
+        });
+        Root::new(qv, window, cx).bg(gpui_kit::transparent_black())
+    });
+    qc_vcx2.simulate_resize(size(px(652.0), px(420.0)));
+    qc_vcx2.update(|_window, cx| {
+        view.update(cx, |wb, cx| {
+            wb.set_quick_capture_query("+ 端到端速记".to_string(), cx);
+        });
+    });
+    qc_vcx2.run_until_parked();
+    qc_vcx2.simulate_keystrokes("enter");
+    qc_vcx2.run_until_parked();
+    assert_eq!(
+        finish_outcomes.borrow().as_slice(),
+        &[
+            Some(("buf-1".to_string(), "blk-md-1".to_string())),
+            None,
+        ],
+        "Enter on `+ note` must capture and return None so main window stays hidden"
+    );
+
+    unsafe {
+        std::env::remove_var("MYNOTE_DESKTOP_PREFS_PATH");
+    }
+    let _ = fs::remove_dir_all(&tmp_dir);
+}
+
+#[gpui_kit::test]
+async fn quick_excerpt_always_emits_feedback_on_success_and_failure(cx: &mut TestAppContext) {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    use gpui_kit::Styled as _;
+    use mynote_desktop::daemon_workbench::QuickExcerptHudView;
+    use mynote_desktop::platform_shell::{HudTone, ShellCommand};
+
+    let _env_guard = PREFS_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "mynote-qe-feedback-test-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let _ = fs::remove_dir_all(&tmp_dir);
+    fs::create_dir_all(&tmp_dir).expect("create tmp dir");
+    let prefs_path = tmp_dir.join("prefs.json");
+    fs::write(
+        &prefs_path,
+        r#"{"theme":"light","vim_enabled":false,"window_hotkey":{"mode":"disabled"},"quick_capture_hotkey":{"mode":"disabled"},"hide_dock_icon":false,"locale":"zh_cn","default_buffer":"inbox"}"#,
+    )
+    .expect("write zh prefs");
+    unsafe {
+        std::env::set_var("MYNOTE_DESKTOP_PREFS_PATH", &prefs_path);
+    }
+
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        register_default_keybindings(cx);
+    });
+
+    let (shell_tx, mut shell_rx) = tokio::sync::mpsc::unbounded_channel::<ShellCommand>();
+    let view_slot: Rc<RefCell<Option<Entity<DaemonWorkbenchView>>>> =
+        Rc::new(RefCell::new(None));
+    let slot_init = view_slot.clone();
+    let data_dir = tmp_dir.clone();
+    let (_root, vcx) = cx.add_window_view(|window, cx| {
+        apply_editorial_theme(ThemePreference::Light, Some(window), cx);
+        let view = cx.new(|cx| {
+            let mut v = DaemonWorkbenchView::new(data_dir, window, cx);
+            v.set_shell_command_sender(shell_tx);
+            v
+        });
+        *slot_init.borrow_mut() = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let view = view_slot.borrow().clone().expect("view");
+    vcx.simulate_resize(size(px(960.0), px(640.0)));
+
+    // 1. Empty quick excerpt immediately emits Warning HUD feedback.
+    vcx.update(|window, cx| {
+        view.update(cx, |this, cx| {
+            this.apply_shell_command_from_bus(
+                ShellCommand::QuickExcerpt("   ".to_string()),
+                window,
+                cx,
+            );
+        });
+    });
+    match shell_rx.try_recv().expect("empty excerpt must emit HUD") {
+        ShellCommand::ShowFloatingHud { tone, message } => {
+            assert_eq!(tone, HudTone::Warning);
+            assert!(
+                message.contains("未检测到") || message.contains("No selected"),
+                "unexpected empty excerpt HUD: {message}"
+            );
+        }
+        other => panic!("unexpected shell command: {other:?}"),
+    }
+
+    // 2. Excerpting with no focused editable block emits Warning feedback.
+    vcx.update(|window, cx| {
+        view.update(cx, |this, cx| {
+            this.add_selection_to_default_buffer(window, cx);
+        });
+    });
+    match shell_rx.try_recv().expect("unfocused excerpt must emit HUD") {
+        ShellCommand::ShowFloatingHud { tone, message } => {
+            assert_eq!(tone, HudTone::Warning);
+            assert!(
+                message.contains("未检测到") || message.contains("No selected"),
+                "unexpected unfocused excerpt HUD: {message}"
+            );
+        }
+        other => panic!("unexpected shell command: {other:?}"),
+    }
+
+    // 3. Unconnected background excerpt asynchronously emits Error HUD (never silent).
+    vcx.update(|window, cx| {
+        view.update(cx, |this, cx| {
+            this.apply_shell_command_from_bus(
+                ShellCommand::QuickExcerpt("来自测试的摘录片段".to_string()),
+                window,
+                cx,
+            );
+        });
+    });
+    let mut got_err = None;
+    for _ in 0..80 {
+        vcx.executor()
+            .advance_clock(std::time::Duration::from_millis(60));
+        vcx.run_until_parked();
+        if let Ok(cmd) = shell_rx.try_recv() {
+            got_err = Some(cmd);
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    match got_err.expect("unconnected excerpt must emit Error HUD") {
+        ShellCommand::ShowFloatingHud { tone, message } => {
+            assert_eq!(tone, HudTone::Error);
+            assert!(
+                message.contains("一键摘录失败"),
+                "expected localized failure message, got: {message}"
+            );
+        }
+        other => panic!("unexpected shell command: {other:?}"),
+    }
+
+    // 4. Floating HUD pill renders pill and status dot for Success, Warning, and Error tones.
+    let hud_slot: Rc<RefCell<Option<Entity<QuickExcerptHudView>>>> =
+        Rc::new(RefCell::new(None));
+    let hud_slot_init = hud_slot.clone();
+    let (_hud_root, hud_vcx) = cx.add_window_view(|window, cx| {
+        apply_editorial_theme(ThemePreference::Light, Some(window), cx);
+        let hv = cx.new(|_| QuickExcerptHudView::new(HudTone::Success, "已摘录".to_string()));
+        *hud_slot_init.borrow_mut() = Some(hv.clone());
+        Root::new(hv, window, cx).bg(gpui_kit::transparent_black())
+    });
+    let hv = hud_slot.borrow().clone().expect("hud view");
+    hud_vcx.simulate_resize(size(px(460.0), px(84.0)));
+
+    for (tone, msg, dot_selector) in [
+        (HudTone::Success, "已摘录至「inbox」（rust）", "qe-hud-dot-success"),
+        (HudTone::Warning, "未检测到选中文本", "qe-hud-dot-warning"),
+        (HudTone::Error, "一键摘录失败：本地后台服务未连接", "qe-hud-dot-error"),
+    ] {
+        hud_vcx.update(|window, cx| {
+            hv.update(cx, |v, cx| v.set_feedback(tone, msg.to_string(), cx));
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        let pill = hud_vcx
+            .debug_bounds("qe-hud-pill")
+            .expect("qe-hud-pill must render");
+        let dot = hud_vcx
+            .debug_bounds(dot_selector)
+            .expect("tone dot must render");
+        assert!(pill.size.width > px(0.0) && pill.size.height > px(0.0));
+        assert!(dot.size.width > px(0.0) && dot.size.height > px(0.0));
+    }
+
+    unsafe {
+        std::env::remove_var("MYNOTE_DESKTOP_PREFS_PATH");
+    }
+    let _ = fs::remove_dir_all(&tmp_dir);
+}

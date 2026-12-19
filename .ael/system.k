@@ -475,6 +475,7 @@ ael.Component("exec_plugins") {
 impl.Bind(ref.component("exec_plugins")) {
     owns = [
         impl.glob("plugins/agent-board/**")
+        impl.glob("plugins/bi-translate/**")
         impl.glob("plugins/clip-inbox/**")
         impl.glob("plugins/dead-drop/**")
         impl.glob("plugins/html-capsule/**")
@@ -482,6 +483,7 @@ impl.Bind(ref.component("exec_plugins")) {
         impl.glob("plugins/oplog-timeline/**")
         impl.glob("plugins/piclist/**")
         impl.glob("plugins/query-runner/**")
+        impl.glob("plugins/quick-excerpt/**")
     ]
     code = [impl.symbol("resolve_readonly_sqlite_uri", file="plugins/query-runner/main.py")]
 }

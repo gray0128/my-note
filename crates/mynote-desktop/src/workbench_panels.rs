@@ -863,6 +863,18 @@ pub fn localized_plugin_title_and_desc(
             "安全 HTTP 与只读 SQL 执行器",
             "内置防 SSRF 的受控 HTTP 请求与隔离只读 SQLite 查询执行器。",
         )),
+        "bi-translate" => Some((
+            "大模型双向交错翻译与词典",
+            "面向普通 Markdown 与文本块的通用大模型双向翻译与词典插件：接入任意 OpenAI 兼容端点（云端 HTTPS 或本机/局域网/Tailscale），支持双向自动语种切换、单词/短语词典模式、SSE 流式重组与代码块无损保留。",
+        )),
+        "quick-excerpt" => Some((
+            "选中内容一键摘录至默认笔记本",
+            "在任意应用中选中片段后按下全局摘录热键，自动去缩进、识别语言并可选包裹引用格式，静默写入默认笔记本（如 inbox）。",
+        )),
+        "ahub-routines" => Some((
+            "Agent Hub 定时例程管家",
+            "在专属端到端加密笔记本中管理、校验与检视 ahub-assistant 声明式定时例程（ahub-routine/v1）。",
+        )),
         _ => None,
     };
     if let Some((title, desc)) = mapped {
@@ -889,6 +901,9 @@ pub fn localized_plugin_short_name(id: &str, fallback_name: &str, is_zh: bool) -
             "oplog-timeline" => Some("OpLog Timeline"),
             "piclist" => Some("PicList"),
             "query-runner" => Some("Query Runner"),
+            "bi-translate" => Some("LLM Translate"),
+            "quick-excerpt" => Some("Quick Excerpt"),
+            "ahub-routines" => Some("Routines"),
             _ => None,
         };
         return short.unwrap_or(fallback_name).to_string();
@@ -905,6 +920,9 @@ pub fn localized_plugin_short_name(id: &str, fallback_name: &str, is_zh: bool) -
         "oplog-timeline" => Some("OpLog 时间线"),
         "piclist" => Some("PicList"),
         "query-runner" => Some("查询执行器"),
+        "bi-translate" => Some("双向翻译"),
+        "quick-excerpt" => Some("一键摘录"),
+        "ahub-routines" => Some("定时例程"),
         _ => None,
     };
     short.unwrap_or(fallback_name).to_string()
@@ -1414,6 +1432,102 @@ pub fn localized_plugin_action_meta(
             Some("Inspect"),
         )),
 
+        // Universal LLM Bidirectional Translator & Dictionary
+        ("bi-translate", _, "interleave-translate", true) => Some((
+            "按段自动双向交错翻译",
+            "逐段自动识别语种方向并调用 OpenAI 兼容大模型交错插入译文（单词或短语可按词典模式输出），完整保留代码块、公式与 YAML 头。",
+            Some("改写"),
+        )),
+        ("bi-translate", _, "interleave-translate", false) => Some((
+            "Bidirectional Translate & Interleave",
+            "Bidirectionally translate prose paragraphs via any OpenAI-compatible LLM (with optional word/phrase dictionary mode) while preserving code and math fences.",
+            Some("Transform"),
+        )),
+        ("bi-translate", _, "preview-bi-diff", true) => Some((
+            "只读预览双语交错对照差异",
+            "不改动当前笔记块，在检视面板中对比原文与大模型双语交错译文。",
+            Some("检视"),
+        )),
+        ("bi-translate", _, "preview-bi-diff", false) => Some((
+            "Preview Bilingual Translation Diff",
+            "Preview original vs. bilingual interleaved output without modifying the block.",
+            Some("Inspect"),
+        )),
+        ("bi-translate", _, "dict-lookup", true) => Some((
+            "词典查词（单词/短语）",
+            "参照 Bob 词典卡片结构输出音标、词性释义、词形变化与双语例句（优先使用选区文本）。",
+            Some("检视"),
+        )),
+        ("bi-translate", _, "dict-lookup", false) => Some((
+            "Dictionary Lookup (Word / Phrase)",
+            "Output a Bob-style dictionary card with phonetics, POS meanings, inflections, and bilingual examples (prioritizes selection).",
+            Some("Inspect"),
+        )),
+        ("bi-translate", _, "explain-english", true) => Some((
+            "六维语法与表达精讲",
+            "按句式、语法、固定结构、核心词汇、典故与其他表达方式六个维度生成中文精讲。",
+            Some("检视"),
+        )),
+        ("bi-translate", _, "explain-english", false) => Some((
+            "Explain Grammar & Expressions",
+            "Generate a 6-part Chinese study breakdown (sentence structure, grammar, idioms, vocabulary, allusions, alternatives).",
+            Some("Inspect"),
+        )),
+
+        // Quick Excerpt
+        ("quick-excerpt", _, "add-to-default-buffer", true) => Some((
+            "跨应用摘录选中内容至默认笔记本",
+            "通过全局摘录热键提取任意应用中的选中片段，自动去缩进与识别语言后静默追加到默认笔记本。",
+            Some("命令"),
+        )),
+        ("quick-excerpt", _, "add-to-default-buffer", false) => Some((
+            "Excerpt External Selection to Default Notebook",
+            "Capture selected text from any app via the global excerpt hotkey, dedent, infer language, and silently append to your default notebook.",
+            Some("Command"),
+        )),
+
+        // Agent Hub Routines Manager
+        ("ahub-routines", _, "new-routine", true) => Some((
+            "新建 Agent 定时例程块",
+            "在专属例程笔记本中插入一条标准 ahub-routine/v1 定时任务模板。",
+            Some("命令"),
+        )),
+        ("ahub-routines", _, "new-routine", false) => Some((
+            "New Agent Routine Block",
+            "Insert a standard ahub-routine/v1 schedule template into the dedicated routines notebook.",
+            Some("Command"),
+        )),
+        ("ahub-routines", _, "toggle-routine", true) => Some((
+            "切换例程启用 / 暂停状态",
+            "快速切换当前例程块的 enabled 状态并写回变更。",
+            Some("命令"),
+        )),
+        ("ahub-routines", _, "toggle-routine", false) => Some((
+            "Toggle Routine Enabled/Paused",
+            "Flip the enabled state of the active routine block and save it back.",
+            Some("Command"),
+        )),
+        ("ahub-routines", _, "inspect-routines-table", true) => Some((
+            "总览全部定时例程状态表",
+            "只读扫描例程笔记本中的所有定时任务，汇总表达式、时区与启用状态。",
+            Some("检视"),
+        )),
+        ("ahub-routines", _, "inspect-routines-table", false) => Some((
+            "Inspect All Routines Overview",
+            "Read-only overview table of all routines, cron schedules, timezones, and states.",
+            Some("Inspect"),
+        )),
+        ("ahub-routines", _, "inspect-routine-kv", true) => Some((
+            "校验并检视当前例程字段",
+            "只读校验当前 ahub-routine/v1 例程块字段完整性并展开结构化键值视图。",
+            Some("检视"),
+        )),
+        ("ahub-routines", _, "inspect-routine-kv", false) => Some((
+            "Validate & Inspect Routine",
+            "Read-only schema validation and key/value breakdown of the active routine block.",
+            Some("Inspect"),
+        )),
+
         _ => None,
     };
 
@@ -1468,6 +1582,9 @@ pub fn build_block_plugin_menu_groups(
     let mut universal_groups: Vec<BlockPluginMenuGroup> = Vec::new();
 
     for item in catalog {
+        if item.summary.id == "quick-excerpt" {
+            continue;
+        }
         let is_exec = item.summary.runtime.eq_ignore_ascii_case("exec");
         let is_tier2 = item.summary.tier2_capable && !is_exec;
         let short_name =
@@ -2175,6 +2292,298 @@ fn builtin_plugin_metadata(
                 ],
             )
         }
+        "quick-excerpt" => {
+            let sample_code = "    def greet(name: str) -> str:\n        return f\"hello {name}\"\n";
+            (
+                vec![PluginActionSpec {
+                    slot: PluginSlot::Command,
+                    action_id: "add-to-default-buffer".to_string(),
+                    title: if is_zh {
+                        "将选区或当前块加入默认笔记本".to_string()
+                    } else {
+                        "Add Selection or Block to Default Buffer".to_string()
+                    },
+                    languages: vec![],
+                }],
+                vec![PluginScenarioStep {
+                    step_index: 0,
+                    title: if is_zh {
+                        "步骤 1：摘录缩进代码片段至默认笔记本".to_string()
+                    } else {
+                        "Step 1: Excerpt indented snippet to default buffer".to_string()
+                    },
+                    description: if is_zh {
+                        "自动剥离公共前导缩进、推断语言标签，并将摘录追加至 default_buffer（默认 inbox）。".to_string()
+                    } else {
+                        "Strip common leading indentation, infer the language tag, and append to default_buffer (defaults to inbox).".to_string()
+                    },
+                    sample_lang: "text".to_string(),
+                    sample_content: sample_code.to_string(),
+                    slot: PluginSlot::Command,
+                    action_id: "add-to-default-buffer".to_string(),
+                }],
+                vec![
+                    PluginOptionSpec {
+                        key: "default_buffer".to_string(),
+                        label: if is_zh {
+                            "默认目标笔记本".to_string()
+                        } else {
+                            "Default Target Buffer".to_string()
+                        },
+                        description: Some(if is_zh {
+                            "目标笔记本名称（1-64 个可打印字符，禁止控制字符且不得以 '-' 开头，默认 inbox）。".to_string()
+                        } else {
+                            "Target notebook name (1-64 printable chars, no control chars, must not start with '-', defaults to inbox).".to_string()
+                        }),
+                        kind: PluginOptionKind::String,
+                        required: false,
+                        default_value: Some(serde_json::json!("inbox")),
+                    },
+                    PluginOptionSpec {
+                        key: "dedent_code".to_string(),
+                        label: if is_zh {
+                            "自动去除公共前导缩进".to_string()
+                        } else {
+                            "Dedent Code".to_string()
+                        },
+                        description: Some(if is_zh {
+                            "剥离提取代码片段或统一缩进摘录中的公共前导空白。".to_string()
+                        } else {
+                            "Strip common leading indentation from extracted code snippets or uniformly indented excerpts.".to_string()
+                        }),
+                        kind: PluginOptionKind::Boolean,
+                        required: false,
+                        default_value: Some(serde_json::json!(true)),
+                    },
+                    PluginOptionSpec {
+                        key: "detect_lang".to_string(),
+                        label: if is_zh {
+                            "自动识别语言标签".to_string()
+                        } else {
+                            "Detect Language".to_string()
+                        },
+                        description: Some(if is_zh {
+                            "当源语言为通用文本时，自动根据围栏标记或代码特征推断语言。".to_string()
+                        } else {
+                            "Infer language from fenced blocks or code heuristics when source language is generic.".to_string()
+                        }),
+                        kind: PluginOptionKind::Boolean,
+                        required: false,
+                        default_value: Some(serde_json::json!(true)),
+                    },
+                    PluginOptionSpec {
+                        key: "wrap_as_quote".to_string(),
+                        label: if is_zh {
+                            "正文包装为引用块".to_string()
+                        } else {
+                            "Wrap Prose as Quote".to_string()
+                        },
+                        description: Some(if is_zh {
+                            "将 Markdown 或纯文本摘录格式化为引用块，并在来源不同时附带来源笔记本页脚。".to_string()
+                        } else {
+                            "Format markdown or plain-text excerpts as Markdown blockquotes with an optional source buffer footer.".to_string()
+                        }),
+                        kind: PluginOptionKind::Boolean,
+                        required: false,
+                        default_value: Some(serde_json::json!(false)),
+                    },
+                ],
+            )
+        }
+        "bi-translate" => {
+            let sample_md = if is_zh {
+                "# 大模型双语交错示例\n\nZero-knowledge end-to-end encryption keeps sensitive notes unreadable on the relay server.\n\n```rust\nlet keep_intact = true;\n```"
+            } else {
+                "# Bilingual Interleave Sample\n\nZero-knowledge end-to-end encryption keeps sensitive notes unreadable on the relay server.\n\n```rust\nlet keep_intact = true;\n```"
+            };
+            let opt = |key: &str,
+                       zh_label: &str,
+                       en_label: &str,
+                       zh_desc: &str,
+                       en_desc: &str,
+                       kind: PluginOptionKind,
+                       default_value: Option<serde_json::Value>| PluginOptionSpec {
+                key: key.to_string(),
+                label: if is_zh { zh_label } else { en_label }.to_string(),
+                description: Some(if is_zh { zh_desc } else { en_desc }.to_string()),
+                kind,
+                required: false,
+                default_value,
+            };
+            (
+                vec![
+                    PluginActionSpec {
+                        slot: PluginSlot::Transform,
+                        action_id: "interleave-translate".to_string(),
+                        title: if is_zh {
+                            "按段双向交错翻译".to_string()
+                        } else {
+                            "Bidirectional Translate & Interleave".to_string()
+                        },
+                        languages: vec!["markdown".into(), "text".into()],
+                    },
+                    PluginActionSpec {
+                        slot: PluginSlot::Inspector,
+                        action_id: "preview-bi-diff".to_string(),
+                        title: if is_zh {
+                            "预览双语交错翻译差异".to_string()
+                        } else {
+                            "Preview Bilingual Translation Diff".to_string()
+                        },
+                        languages: vec!["markdown".into(), "text".into()],
+                    },
+                    PluginActionSpec {
+                        slot: PluginSlot::Inspector,
+                        action_id: "dict-lookup".to_string(),
+                        title: if is_zh {
+                            "词典查词（单词/短语）".to_string()
+                        } else {
+                            "Dictionary Lookup (Word / Phrase)".to_string()
+                        },
+                        languages: vec!["markdown".into(), "text".into()],
+                    },
+                    PluginActionSpec {
+                        slot: PluginSlot::Inspector,
+                        action_id: "explain-english".to_string(),
+                        title: if is_zh {
+                            "六维语法与表达精讲".to_string()
+                        } else {
+                            "Explain Grammar & Expressions".to_string()
+                        },
+                        languages: vec!["markdown".into(), "text".into()],
+                    },
+                ],
+                vec![
+                    PluginScenarioStep {
+                        step_index: 0,
+                        title: if is_zh {
+                            "步骤 1：预览双语交错翻译差异".to_string()
+                        } else {
+                            "Step 1: Preview bilingual translation diff".to_string()
+                        },
+                        description: if is_zh {
+                            "在不改动原文的情况下预览按段交错结果，代码块与表格自动原样保留。".to_string()
+                        } else {
+                            "Preview paragraph-interleaved output without mutating source text; code fences and tables stay untouched.".to_string()
+                        },
+                        sample_lang: "markdown".to_string(),
+                        sample_content: sample_md.to_string(),
+                        slot: PluginSlot::Inspector,
+                        action_id: "preview-bi-diff".to_string(),
+                    },
+                    PluginScenarioStep {
+                        step_index: 1,
+                        title: if is_zh {
+                            "步骤 2：原地写入双语交错译文".to_string()
+                        } else {
+                            "Step 2: Apply interleaved translation in place".to_string()
+                        },
+                        description: if is_zh {
+                            "支持双向语种自动切换与重复执行幂等跳过，避免产生重复译文段落。".to_string()
+                        } else {
+                            "Supports bidirectional auto detection and idempotent re-runs to prevent duplicate translation paragraphs.".to_string()
+                        },
+                        sample_lang: "markdown".to_string(),
+                        sample_content: sample_md.to_string(),
+                        slot: PluginSlot::Transform,
+                        action_id: "interleave-translate".to_string(),
+                    },
+                ],
+                vec![
+                    opt("api_key", "API Key", "API Key", "公网 HTTPS 端点必填（仅加密保存于系统凭据库）；本机/局域网/Tailscale 免鉴权端点可留空。", "Required for public HTTPS endpoints (stored in OS keyring); leave blank for unauthenticated local/LAN/Tailscale endpoints.", PluginOptionKind::Secret, None),
+                    opt("base_url", "API 基础地址", "API Base URL", "任意 OpenAI 兼容 /chat/completions 基础地址（公网仅允许 HTTPS，本机/局域网/Tailscale 支持 HTTP）。", "OpenAI-compatible /chat/completions base URL (HTTPS required on public hosts; HTTP allowed on loopback/LAN/Tailscale).", PluginOptionKind::String, Some(serde_json::json!("https://api.openai.com/v1"))),
+                    opt("model", "模型标识", "Model", "OpenAI 兼容模型名（如 gpt-4o-mini、deepseek-chat、qwen-plus、gemini-2.5-flash、qwen2.5:14b）。", "OpenAI-compatible model identifier (e.g. gpt-4o-mini, deepseek-chat, qwen-plus, gemini-2.5-flash, qwen2.5:14b).", PluginOptionKind::String, Some(serde_json::json!("gpt-4o-mini"))),
+                    opt("source_language", "源语言", "Source Language", "Bob 标准语言代码或 'auto' 自动检测。", "Bob language code (e.g. zh-Hans, zh-Hant, en, ja, ko) or 'auto'.", PluginOptionKind::String, Some(serde_json::json!("auto"))),
+                    opt("target_language", "目标语言", "Target Language", "设为 'auto' 时在主语言与副语言间双向自动切换，也可指定固定语言代码。", "Bob language code or 'auto' for bidirectional switching between first_language and second_language.", PluginOptionKind::String, Some(serde_json::json!("auto"))),
+                    opt("first_language", "自动互译主语言", "Primary Language (Auto)", "目标语言为 auto 且原文非主语言时，默认翻译为此语言（默认 zh-Hans）。", "Target language when target_language='auto' and source text is not already in first_language.", PluginOptionKind::String, Some(serde_json::json!("zh-Hans"))),
+                    opt("second_language", "自动互译副语言", "Secondary Language (Auto)", "目标语言为 auto 且原文已为主语言时，自动切换为此语言（默认 en）。", "Fallback target language when target_language='auto' and source text matches first_language.", PluginOptionKind::String, Some(serde_json::json!("en"))),
+                    opt("dictionary_mode", "单词与短语词典模式", "Word & Phrase Dictionary Mode", "开启后，对单个单词或短语输出音标、词性释义、词形变化与双语例句。", "When true, single words or short phrases output pronunciation, POS definitions, inflections, and bilingual examples.", PluginOptionKind::Boolean, Some(serde_json::json!(true))),
+                    opt("stream", "启用 SSE 流式请求", "SSE Streaming Request", "请求体附加 stream=true 并重组 SSE 分片（自动忽略 reasoning_content）。", "Send stream=true over /chat/completions and reassemble SSE delta chunks (ignores reasoning_content).", PluginOptionKind::Boolean, Some(serde_json::json!(false))),
+                    opt("insert_style", "译文插排样式", "Insert Style", "译文交错插入方式：'paragraph'（独立段落）或 'blockquote'（引用块）。", "How translations are interleaved: 'paragraph' or 'blockquote'.", PluginOptionKind::String, Some(serde_json::json!("paragraph"))),
+                    opt("context", "背景上下文", "Context", "可选的背景说明，用于专业术语或语境消歧。", "Optional background context for disambiguation.", PluginOptionKind::String, Some(serde_json::json!(""))),
+                    opt("glossary", "行内术语表", "Inline Glossary", "每行一条术语映射（支持 =>、->、→、= 或制表符，# 开头忽略）。", "Optional glossary entries, one per line (supports =>, ->, →, =, or tab; # lines ignored).", PluginOptionKind::String, Some(serde_json::json!(""))),
+                    opt("style", "翻译风格", "Translation Style", "可选翻译风格指令（例如：'书面语，简洁准确'）。", "Optional translation style instruction.", PluginOptionKind::String, Some(serde_json::json!(""))),
+                    opt("custom_prompt", "自定义提示词模板", "Custom Prompt Template", "可选模板，支持 {target_lang}、{source_lang}、{source_text}、{context}、{glossary}、{style}。", "Optional template supporting {target_lang}, {source_lang}, {source_text}, {context}, {glossary}, and {style}.", PluginOptionKind::String, Some(serde_json::json!(""))),
+                    opt("temperature", "采样温度", "Temperature", "可选采样温度（>= 0）；留空则不在请求体中发送。", "Optional sampling temperature (>= 0). Leave empty to omit.", PluginOptionKind::String, Some(serde_json::json!(""))),
+                    opt("top_p", "核采样 Top-p", "Top-p", "可选核采样参数（0..=1）；留空则不在请求体中发送。", "Optional nucleus sampling parameter (0..=1). Leave empty to omit.", PluginOptionKind::String, Some(serde_json::json!(""))),
+                    opt("max_tokens", "最大输出 Token 数", "Max Tokens", "可选最大输出 Token 数（整数 >= 1）；留空则不发送。", "Optional maximum output tokens (integer >= 1). Leave empty to omit.", PluginOptionKind::String, Some(serde_json::json!(""))),
+                    opt("extra_json", "附加 JSON 请求体", "Extra JSON Payload", "可选 JSON 对象，在请求发送前合并到请求体末尾。", "Optional JSON object merged last into the request body.", PluginOptionKind::String, Some(serde_json::json!(""))),
+                    opt("http_timeout_sec", "HTTP 请求超时（秒）", "HTTP Timeout (sec)", "单次 HTTP 请求超时秒数（1..=28，默认 25）。", "Per-request HTTP timeout in seconds (1..=28, default 25).", PluginOptionKind::Number, Some(serde_json::json!(25))),
+                ],
+            )
+        }
+        "clip-inbox" | "agent-board" | "dead-drop" | "dev-toolkit" | "html-capsule"
+        | "micro-handoff" | "oplog-timeline" | "query-runner" | "ahub-routines" => {
+            let opt = |key: &str,
+                       zh_label: &str,
+                       en_label: &str,
+                       zh_desc: &str,
+                       en_desc: &str,
+                       kind: PluginOptionKind,
+                       default_value: Option<serde_json::Value>| PluginOptionSpec {
+                key: key.to_string(),
+                label: if is_zh { zh_label } else { en_label }.to_string(),
+                description: Some(if is_zh { zh_desc } else { en_desc }.to_string()),
+                kind,
+                required: false,
+                default_value,
+            };
+            let opts = match plugin_id {
+                "clip-inbox" => vec![
+                    opt("auto_promote", "自动分拣匹配的剪贴板条目", "Auto-Promote Matching Clips", "默认关闭（建议仅在一台常驻桌面开启）：自动将匹配的剪贴板文本归入目标收件箱。云端剪贴板保留期受限（主空间 30 天/1000 条，受邀空间 14 天/500 条）。", "Default false (enable on one always-on desktop only). Automatically promotes matching clip.received text items into inbox_buffer (relay retention is bounded: 30d/1,000 items primary, 14d/500 items invited).", PluginOptionKind::Boolean, Some(serde_json::json!(false))),
+                    opt("inbox_buffer", "收件箱目标笔记本", "Inbox Target Buffer", "归档剪贴板条目的目标笔记本名称（首次写入时自动创建）。", "Target note buffer name for promoted blocks (created automatically on first insert).", PluginOptionKind::String, Some(serde_json::json!("inbox"))),
+                    opt("match_prefix", "触发前缀", "Trigger Prefix", "不区分大小写，入库前自动剥离前缀与紧随空白；留空则匹配全部通过筛选的文本剪贴板。", "Case-insensitive prefix stripped with following whitespace before block insertion; empty matches all filtered text clips.", PluginOptionKind::String, Some(serde_json::json!("@inbox"))),
+                    opt("source_device_filter", "允许的来源设备 ID", "Allowed Source Device IDs", "逗号分隔的来源 device_id 白名单；留空表示接收全部设备。", "Comma-separated allowlist of source device_id values; leave empty to accept all devices.", PluginOptionKind::String, Some(serde_json::json!(""))),
+                ],
+                "agent-board" => vec![
+                    opt("target_buffer", "协同看板专用笔记本", "Target Handoff Buffer", "Agent 任务看板所在的专用笔记本名称；后台保存监听会自动忽略其他笔记本。", "Non-empty dedicated buffer name for the agent board; on-board-saved ignores all other buffers.", PluginOptionKind::String, Some(serde_json::json!("handoff"))),
+                    opt("default_owner", "默认任务认领人", "Default Task Owner", "执行认领任务且未显式传入 owner 参数时使用的默认负责人标识。", "Fallback owner identifier used by claim-task when owner arg is omitted.", PluginOptionKind::String, Some(serde_json::json!(""))),
+                ],
+                "dead-drop" => vec![
+                    opt("target_buffer", "盲投递归档笔记本", "Target Buffer", "接收并归档盲投递通知卡片的目标笔记本名称。", "Destination buffer where received dead-drop alert cards are archived.", PluginOptionKind::String, Some(serde_json::json!("drops"))),
+                    opt("drop_prefix", "明文投递识别前缀", "Plaintext Drop Prefix", "除标准 mynote-drop/v1 JSON 信封外额外识别的明文投递前缀。", "Plaintext prefix recognized alongside standard mynote-drop/v1 JSON envelopes.", PluginOptionKind::String, Some(serde_json::json!("@drop"))),
+                    opt("max_drops_per_min", "每分钟最大发送次数", "Max Drops Per Minute", "本机 60 秒滑动窗口内的盲投递发送速率上限（1..=60）。", "Local 60-second sliding window send cap for send-drop (integer 1..=60).", PluginOptionKind::Number, Some(serde_json::json!(10))),
+                    opt("default_sender", "默认发送方标识", "Default Sender Label", "外发 mynote-drop/v1 信封默认附带的发送方标签。", "Default sender identifier stamped on outgoing mynote-drop/v1 envelopes.", PluginOptionKind::String, Some(serde_json::json!(""))),
+                ],
+                "dev-toolkit" => vec![
+                    opt("indent", "JSON 对比缩进空格数", "JSON Diff Indent", "语义对比规范化 JSON 时的缩进空格数（0..=8，0 为紧凑单行）。", "JSON canonicalization indentation spaces in semantic-diff (0..=8, 0 for compact single-line).", PluginOptionKind::Number, Some(serde_json::json!(2))),
+                    opt("delimiter", "双段对比分隔符", "Diff Delimiter", "未显式传入右侧文本时，用于切分上下两段待对比内容的单行分隔符。", "Non-empty single-line delimiter splitting left and right sections when right arg is omitted.", PluginOptionKind::String, Some(serde_json::json!("==="))),
+                ],
+                "html-capsule" => vec![
+                    opt("output_dir", "默认导出目录", "Default Output Directory", "可选的默认导出目录（须位于数据目录之外）；留空时默认返回 HTML 源码预览。", "Optional default export directory outside data dir; empty returns HTML source preview unless out arg is given.", PluginOptionKind::String, Some(serde_json::json!(""))),
+                    opt("theme", "导出配色主题", "Color Theme", "内联样式主题：auto（跟随系统）、light（浅色）或 dark（深色）。", "Inline CSS color theme: auto, light, or dark.", PluginOptionKind::String, Some(serde_json::json!("auto"))),
+                    opt("include_shred_banner", "附带销毁边界提示横幅", "Include Shred Boundary Banner", "在导出页面顶部提示离线 HTML 文件脱离约 37 天密码学销毁边界。", "Render notice that exported HTML files are outside the ~37-day cryptographic shred boundary.", PluginOptionKind::Boolean, Some(serde_json::json!(true))),
+                    opt("passphrase", "密囊加密口令", "Capsule Passphrase", "加密保存在系统凭据库中的默认导出密囊口令（不能为空）。", "OS credential store passphrase for export-capsule (empty rejected).", PluginOptionKind::Secret, None),
+                    opt("pbkdf2_iterations", "口令派生迭代次数", "PBKDF2 Iterations", "PBKDF2-HMAC-SHA256 密钥派生迭代次数（600000..=2000000）。", "PBKDF2-HMAC-SHA256 iteration count (integer 600000..=2000000).", PluginOptionKind::Number, Some(serde_json::json!(600000))),
+                ],
+                "micro-handoff" => vec![
+                    opt("desktop_notify", "接收端系统桌面通知", "Passive OS Desktop Notification", "收到跨桌面瞬时接力内容时弹出零命令插值的原生系统通知。", "Emit a zero-shell-interpolation passive OS notification on receiving desktops when true.", PluginOptionKind::Boolean, Some(serde_json::json!(true))),
+                    opt("sender_label", "发送端设备显示名", "Sender Label", "外发瞬时接力消息时附带的可读来源设备标签。", "Optional readable source device label attached to outgoing handoff envelopes.", PluginOptionKind::String, Some(serde_json::json!(""))),
+                ],
+                "oplog-timeline" => vec![
+                    opt("since_hours", "默认回溯时长（小时）", "Lookback Window (Hours)", "时间线聚合默认向前回溯的小时数（0.1..=720）。", "Default aggregation lookback window in hours (0.1..=720).", PluginOptionKind::Number, Some(serde_json::json!(24))),
+                    opt("other_device_only", "仅汇总跨设备变更", "Cross-Device Changes Only", "开启后仅统计来源设备与本机不同的远端改动。", "Summarize only changes where device_id differs from the local device_id.", PluginOptionKind::Boolean, Some(serde_json::json!(false))),
+                    opt("target_buffer", "复盘草稿目标笔记本", "Postmortem Target Buffer", "导出复盘草稿时写入的目标笔记本名称。", "Target buffer name for export-postmortem drafts.", PluginOptionKind::String, Some(serde_json::json!("postmortem"))),
+                    opt("max_blocks", "单次最大扫描块数", "Max Scanned Blocks", "单次运行最多扫描的近期活跃与回收站块数量（1..=200）。", "Maximum number of recent active and trashed blocks scanned per run (1..=200).", PluginOptionKind::Number, Some(serde_json::json!(50))),
+                ],
+                "query-runner" => vec![
+                    opt("allow_private_network", "允许访问本机与局域网地址", "Allow Private Network", "开启后放行 localhost、回环、局域网与 Tailscale 内网地址请求（默认关闭以防 SSRF）。", "Disable SSRF blocking of localhost, loopback, RFC 1918 private networks, CGNAT/Tailscale, and link-local addresses.", PluginOptionKind::Boolean, Some(serde_json::json!(false))),
+                    opt("http_timeout_sec", "HTTP 请求超时（秒）", "HTTP Timeout (Seconds)", "单次 HTTP 连接与读取超时秒数（1..=25）。", "Per-request HTTP connect and read timeout in seconds (1..=25).", PluginOptionKind::Number, Some(serde_json::json!(15))),
+                    opt("max_response_bytes", "最大响应字节数", "Max HTTP Response Bytes", "HTTP 响应体截断前的最大读取字节数（1024..=1048576）。", "Maximum HTTP response body bytes to read before truncation (1024..=1048576).", PluginOptionKind::Number, Some(serde_json::json!(131072))),
+                    opt("use_hurl_if_available", "优先调用本机 hurl", "Use Hurl If Available", "通过相同的地址安全校验后，若 PATH 中存在 hurl 则调用其执行请求。", "Invoke hurl from PATH when true after passing the same SSRF URL/IP validation.", PluginOptionKind::Boolean, Some(serde_json::json!(false))),
+                    opt("bearer_token", "默认 Bearer 鉴权令牌", "Default Bearer Token", "存于系统凭据库的可选默认 Bearer 令牌（未手写 Authorization 头时自动注入并在输出中脱敏）。", "Optional OS credential store Bearer token injected when no Authorization header is present and scrubbed from outputs.", PluginOptionKind::Secret, None),
+                    opt("sql_db_path", "只读 SQLite 数据库路径", "SQLite Database Path", "默认每次使用独立 ':memory:' 内存库，或填写数据目录之外的外部只读文件路径。", "Target SQLite path: ':memory:' per call by default, or an external read-only file outside data dir.", PluginOptionKind::String, Some(serde_json::json!(":memory:"))),
+                    opt("max_sql_rows", "SQL 最大返回行数", "Max SQL Rows", "单条 SQL 查询最多返回的结果行数（1..=1000）。", "Maximum result rows returned per SQL query (1..=1000).", PluginOptionKind::Number, Some(serde_json::json!(100))),
+                ],
+                "ahub-routines" => vec![
+                    opt("target_buffer", "例程专用笔记本", "Target Routines Buffer", "存放 ahub-routine/v1 定时例程块的专用笔记本名称（默认 routines）。", "Dedicated buffer name for ahub-routine/v1 blocks; on-routine-saved ignores all other buffers.", PluginOptionKind::String, Some(serde_json::json!("routines"))),
+                    opt("default_timezone", "默认时区（IANA）", "Default IANA Timezone", "例程块省略 timezone 字段时使用的默认时区（例如 Asia/Shanghai）。", "Fallback IANA timezone when a routine block omits timezone (e.g. Asia/Shanghai).", PluginOptionKind::String, Some(serde_json::json!("Asia/Shanghai"))),
+                    opt("max_routines", "最大启用例程告警阈值", "Max Enabled Routines", "当启用态例程数超过该上限时在总览与后台检查中发出提醒。", "Warn in overview/reactor when enabled routines exceed MAX_ROUTINES.", PluginOptionKind::Number, Some(serde_json::json!(20))),
+                ],
+                _ => Vec::new(),
+            };
+            (Vec::new(), Vec::new(), opts)
+        }
         _ => (Vec::new(), Vec::new(), Vec::new()),
     }
 }
@@ -2208,6 +2617,25 @@ pub fn localized_plugin_option_meta(
         ("piclist", "skip_domains", false) => "e.g. badges.example.com".to_string(),
         ("piclist", "download_timeout_sec", _) => "15".to_string(),
         ("piclist", "max_images_per_run", _) => "20".to_string(),
+        ("bi-translate", "base_url", _) => "https://api.openai.com/v1".to_string(),
+        ("bi-translate", "model", _) => "gpt-4o-mini".to_string(),
+        ("bi-translate", "source_language", _) => "auto".to_string(),
+        ("bi-translate", "target_language", _) => "auto | zh-Hans | en | ja ...".to_string(),
+        ("bi-translate", "first_language", _) => "zh-Hans".to_string(),
+        ("bi-translate", "second_language", _) => "en".to_string(),
+        ("bi-translate", "insert_style", _) => "paragraph | blockquote".to_string(),
+        ("quick-excerpt", "default_buffer", _) => "inbox".to_string(),
+        ("clip-inbox", "inbox_buffer", _) => "inbox".to_string(),
+        ("clip-inbox", "match_prefix", _) => "@inbox".to_string(),
+        ("agent-board", "target_buffer", _) => "handoff".to_string(),
+        ("dead-drop", "target_buffer", _) => "drops".to_string(),
+        ("dead-drop", "drop_prefix", _) => "@drop".to_string(),
+        ("dev-toolkit", "delimiter", _) => "===".to_string(),
+        ("html-capsule", "theme", _) => "auto | light | dark".to_string(),
+        ("oplog-timeline", "target_buffer", _) => "postmortem".to_string(),
+        ("query-runner", "sql_db_path", _) => ":memory:".to_string(),
+        ("ahub-routines", "target_buffer", _) => "routines".to_string(),
+        ("ahub-routines", "default_timezone", _) => "Asia/Shanghai".to_string(),
         _ => label.clone(),
     };
     (label, description, placeholder)
@@ -2244,6 +2672,42 @@ pub fn builtin_plugin_guide(plugin_id: &str, is_zh: bool) -> Vec<(&'static str, 
                 "Uploaded CDN hosts are remembered automatically for inline preview. Add legacy CDN domains under Trusted Image Hosts or run article localization via Cmd/Ctrl+K.",
             ),
         ],
+        ("bi-translate", true) => vec![
+            (
+                "通用 OpenAI 兼容端点",
+                "支持任意云端 OpenAI 兼容 HTTPS 服务（如 OpenAI、DeepSeek、通义千问、Gemini、OpenRouter，需填 API Key）以及本机 Ollama/vLLM、局域网或 Tailscale 上的免鉴权 HTTP 服务。",
+            ),
+            (
+                "Bob 双向语种对与无损交错",
+                "目标语言设为 auto 时自动在 first_language 与 second_language 间逐段双向互译（默认 zh-Hans 与 en 互译），完整跳过 YAML 头、代码块、公式与表格并幂等跳过已插入译文。",
+            ),
+            (
+                "单词词典模式与语法精讲",
+                "开启 dictionary_mode 后，单个单词或短语自动输出音标、词性释义、词形变化与双语例句；也可单独运行「词典查词」或「六维语法与表达精讲」只读检视。",
+            ),
+        ],
+        ("bi-translate", false) => vec![
+            (
+                "Universal OpenAI-Compatible Endpoints",
+                "Connect to any cloud HTTPS OpenAI-compatible API (OpenAI, DeepSeek, Qwen, Gemini, OpenRouter; API Key required) or unauthenticated localhost/LAN/Tailscale HTTP servers such as Ollama or vLLM.",
+            ),
+            (
+                "Bob-Style Bidirectional Language Pair",
+                "With target_language='auto', each prose paragraph switches bidirectionally between first_language and second_language (default zh-Hans <-> en) while preserving front matter, code fences, math, and tables.",
+            ),
+            (
+                "Dictionary Mode & Study Inspector",
+                "With dictionary_mode enabled, single words and short phrases return phonetics, POS definitions, inflections, and bilingual examples. Run Dictionary Lookup or Grammar Breakdown for read-only views.",
+            ),
+        ],
+        ("quick-excerpt", true) => vec![(
+            "全局快捷键一键摘录",
+            "在任意应用中选中文本后按全局摘录热键（默认 ⌃⌥D / Ctrl+Alt+D，可在右上角「偏好设置」中点击修改），无需唤起主窗口即可静默摘录到默认笔记本。macOS 首次跨应用划词需在「系统设置 - 辅助功能」中授权 MyNote；亦支持系统「服务 -> Send Selection to MyNote Default Buffer」。",
+        )],
+        ("quick-excerpt", false) => vec![(
+            "One-Key Global Shortcut",
+            "Select text in any app and press the global excerpt hotkey (default Ctrl/⌃+Alt/⌥+D, customizable in Preferences) to silently format and append it to your default notebook without raising the main window. Grant Accessibility access on first use on macOS, or use macOS Services.",
+        )],
         _ => Vec::new(),
     }
 }
@@ -4805,11 +5269,14 @@ impl RenderOnce for DevicesPanelElement {
         }
 
         div()
+            .debug_selector(|| "devices-panel".to_string())
             .w_full()
             .h_full()
             .flex()
             .flex_col()
             .bg(pal.bg_elev)
+            .rounded(px(11.0))
+            .overflow_hidden()
             .p_4()
             .gap_2p5()
             .child(header)
@@ -4843,14 +5310,28 @@ impl RenderOnce for PluginManagerPanelElement {
             .catalog
             .iter()
             .filter(|c| {
-                query_lower.is_empty()
-                    || c.summary.id.to_ascii_lowercase().contains(&query_lower)
+                if query_lower.is_empty() {
+                    return true;
+                }
+                let (loc_name, loc_desc) = localized_plugin_title_and_desc(
+                    &c.summary.id,
+                    &c.summary.name,
+                    c.summary.description.as_deref(),
+                    is_zh,
+                );
+                c.summary.id.to_ascii_lowercase().contains(&query_lower)
                     || c.summary.name.to_ascii_lowercase().contains(&query_lower)
                     || c.summary
                         .description
                         .as_deref()
                         .unwrap_or("")
                         .to_ascii_lowercase()
+                        .contains(&query_lower)
+                    || loc_name.to_lowercase().contains(&query_lower)
+                    || loc_desc
+                        .as_deref()
+                        .unwrap_or("")
+                        .to_lowercase()
                         .contains(&query_lower)
             })
             .collect();
@@ -5310,9 +5791,9 @@ impl RenderOnce for PluginManagerPanelElement {
                                     item.summary
                                         .slots
                                         .iter()
-                                        .map(|s| s.as_str())
+                                        .map(|sl| slot_label_for(*sl, true))
                                         .collect::<Vec<_>>()
-                                        .join(", "),
+                                        .join("、"),
                                     mem_note
                                 )
                             } else {
@@ -5321,7 +5802,7 @@ impl RenderOnce for PluginManagerPanelElement {
                                     item.summary
                                         .slots
                                         .iter()
-                                        .map(|s| s.as_str())
+                                        .map(|sl| sl.as_str())
                                         .collect::<Vec<_>>()
                                         .join(", "),
                                     mem_note
@@ -5796,11 +6277,11 @@ impl RenderOnce for PluginManagerPanelElement {
                                     .text_xs()
                                     .text_color(pal.text_muted)
                                     .font_features(tnum_features())
-                                    .child(format!(
-                                        "Step {} / {}",
-                                        active_step + 1,
-                                        item.scenarios.len()
-                                    )),
+                                    .child(if is_zh {
+                                        format!("步骤 {} / {}", active_step + 1, item.scenarios.len())
+                                    } else {
+                                        format!("Step {} / {}", active_step + 1, item.scenarios.len())
+                                    }),
                             ),
                     );
 
@@ -5922,11 +6403,14 @@ impl RenderOnce for PluginManagerPanelElement {
         }
 
         div()
+            .debug_selector(|| "plugin-manager-panel".to_string())
             .w_full()
             .h_full()
             .flex()
             .flex_col()
             .bg(pal.bg_elev)
+            .rounded(px(11.0))
+            .overflow_hidden()
             .p_3()
             .gap_2p5()
             .child(header)
@@ -6445,5 +6929,94 @@ mod tests {
             window.render_frame(cx);
         })
         .unwrap();
+    }
+
+    #[test]
+    fn all_14_plugins_have_complete_chinese_titles_actions_and_options() {
+        let plugin_ids = [
+            "agent-board",
+            "ahub-routines",
+            "bi-translate",
+            "calc",
+            "clip-inbox",
+            "dead-drop",
+            "dev-toolkit",
+            "html-capsule",
+            "json-inspect",
+            "micro-handoff",
+            "oplog-timeline",
+            "piclist",
+            "query-runner",
+            "quick-excerpt",
+        ];
+
+        for pid in plugin_ids {
+            let (zh_title, zh_desc) = localized_plugin_title_and_desc(
+                pid,
+                "Fallback English Name",
+                Some("Fallback English Description"),
+                true,
+            );
+            assert!(
+                zh_title.chars().any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c)) || pid == "piclist",
+                "plugin `{pid}` Chinese title missing CJK: {zh_title}"
+            );
+            assert!(
+                zh_desc
+                    .as_deref()
+                    .unwrap_or("")
+                    .chars()
+                    .any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c)),
+                "plugin `{pid}` Chinese description missing CJK"
+            );
+
+            let (_, _, bi_opts) = builtin_plugin_metadata(pid, true);
+            assert!(
+                !bi_opts.is_empty(),
+                "plugin `{pid}` should define localized built-in option metadata"
+            );
+            for opt in &bi_opts {
+                let (zh_lbl, zh_d, _) = localized_plugin_option_meta(pid, opt, true);
+                assert!(
+                    zh_lbl.chars().any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c))
+                        || opt.key == "api_key",
+                    "plugin `{pid}` option `{}` Chinese label missing CJK: {zh_lbl}",
+                    opt.key
+                );
+                assert!(
+                    zh_d.as_deref()
+                        .unwrap_or("")
+                        .chars()
+                        .any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c)),
+                    "plugin `{pid}` option `{}` Chinese desc missing CJK",
+                    opt.key
+                );
+            }
+        }
+
+        // Verify ahub-routines actions also localize cleanly in Chinese.
+        for (slot, act_id) in [
+            (PluginSlot::Command, "new-routine"),
+            (PluginSlot::Command, "toggle-routine"),
+            (PluginSlot::Inspector, "inspect-routines-table"),
+            (PluginSlot::Inspector, "inspect-routine-kv"),
+        ] {
+            let meta = localized_plugin_action_meta(
+                "ahub-routines",
+                slot,
+                act_id,
+                "Fallback",
+                &["markdown".to_string()],
+                None,
+                true,
+            );
+            assert!(
+                meta.title
+                    .chars()
+                    .any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c)),
+                "ahub-routines action `{act_id}` title missing CJK: {}",
+                meta.title
+            );
+        }
     }
 }

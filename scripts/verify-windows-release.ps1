@@ -106,8 +106,8 @@ try {
     Copy-Item -Path 'deploy/ios-shortcuts/*' -Destination "$stageDir/deploy/ios-shortcuts/" -Recurse -Force
     Copy-Item -LiteralPath 'plugins/README.md' -Destination "$stageDir/plugins/README.md" -Force
     $officialPlugins = @(
-        'calc', 'json-inspect', 'dev-toolkit', 'agent-board', 'dead-drop',
-        'oplog-timeline', 'clip-inbox', 'micro-handoff', 'html-capsule', 'piclist', 'query-runner'
+        'calc', 'json-inspect', 'dev-toolkit', 'agent-board', 'bi-translate', 'dead-drop',
+        'oplog-timeline', 'clip-inbox', 'micro-handoff', 'html-capsule', 'piclist', 'query-runner', 'quick-excerpt'
     )
     foreach ($pluginId in $officialPlugins) {
         $srcPluginDir = Join-Path 'plugins' $pluginId
@@ -136,7 +136,7 @@ try {
         $extLsRaw = & $releaseBin --data-dir $pluginSmokeDataDir ext ls --json
         if ($LASTEXITCODE -ne 0) { throw "mynote.exe ext ls --json failed ($LASTEXITCODE)" }
         $extLsObj = $extLsRaw | ConvertFrom-Json
-        if (-not $extLsObj.ok -or @($extLsObj.data.errors).Count -ne 0 -or @($extLsObj.data.plugins).Count -ne 10) {
+        if (-not $extLsObj.ok -or @($extLsObj.data.errors).Count -ne 0 -or @($extLsObj.data.plugins).Count -ne @($officialPlugins).Count) {
             throw "Unexpected staged plugins discovery report: $extLsRaw"
         }
     } finally {

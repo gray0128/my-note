@@ -9,7 +9,7 @@
           "content_hash": "98d5f12656727a958549b488440f61dff2b98eb0998d068fce23d44dcc42473d"
         },
         "scripts/check-architecture.py": {
-          "content_hash": "614a8805ef9f4374c308c7546c5d2eb547ebaa5dabc6f9ce3c994e1d44e2e1d2"
+          "content_hash": "782e13bded4d54616bfac0ec2419aae4b3b29afa0eeb2aa80b10348d5d5c4465"
         }
       }
     },
@@ -39,7 +39,7 @@
     "invariant.cloud_cf_loc_budget": {
       "verifier_files": {
         "scripts/check-architecture.py": {
-          "content_hash": "614a8805ef9f4374c308c7546c5d2eb547ebaa5dabc6f9ce3c994e1d44e2e1d2"
+          "content_hash": "782e13bded4d54616bfac0ec2419aae4b3b29afa0eeb2aa80b10348d5d5c4465"
         }
       }
     },
@@ -159,7 +159,7 @@
     "invariant.sanitized_declarative_rendering_and_csp": {
       "verifier_files": {
         "scripts/check-architecture.py": {
-          "content_hash": "614a8805ef9f4374c308c7546c5d2eb547ebaa5dabc6f9ce3c994e1d44e2e1d2"
+          "content_hash": "782e13bded4d54616bfac0ec2419aae4b3b29afa0eeb2aa80b10348d5d5c4465"
         },
         "tests/e2e/test_m3_sec06_pele_history.py": {
           "content_hash": "74af24486c6eefbd9570082fec0ef3f1ad01bfb07e1193b41f445303c62f7524"
@@ -191,7 +191,7 @@
     "invariant.sync_core_loc_budget": {
       "verifier_files": {
         "scripts/check-architecture.py": {
-          "content_hash": "614a8805ef9f4374c308c7546c5d2eb547ebaa5dabc6f9ce3c994e1d44e2e1d2"
+          "content_hash": "782e13bded4d54616bfac0ec2419aae4b3b29afa0eeb2aa80b10348d5d5c4465"
         }
       }
     },
@@ -226,14 +226,14 @@
     "measure.cloud_cf_lines": {
       "verifier_files": {
         "scripts/check-architecture.py": {
-          "content_hash": "614a8805ef9f4374c308c7546c5d2eb547ebaa5dabc6f9ce3c994e1d44e2e1d2"
+          "content_hash": "782e13bded4d54616bfac0ec2419aae4b3b29afa0eeb2aa80b10348d5d5c4465"
         }
       }
     },
     "measure.sync_core_lines": {
       "verifier_files": {
         "scripts/check-architecture.py": {
-          "content_hash": "614a8805ef9f4374c308c7546c5d2eb547ebaa5dabc6f9ce3c994e1d44e2e1d2"
+          "content_hash": "782e13bded4d54616bfac0ec2419aae4b3b29afa0eeb2aa80b10348d5d5c4465"
         }
       }
     },

@@ -286,7 +286,21 @@ pub(crate) async fn handle_invoke_plugin(
     let host_exec = state.plugin_host.clone();
     let manifest_clone = manifest.clone();
     let action_clone = resolved_action.clone();
-    let args_clone = body.args.clone();
+    let mut args_clone = body.args.clone();
+    if manifest.id.as_str() == "quick-excerpt" && !args_clone.contains_key("_source_buffer") {
+        if let Some(ref bid) = ctx_buffer_id {
+            let resolved_name = {
+                let store = state.store.lock().unwrap();
+                store
+                    .list_buffers()
+                    .ok()
+                    .and_then(|bufs| bufs.into_iter().find(|b| &b.id == bid).map(|b| b.name))
+            };
+            if let Some(name) = resolved_name {
+                args_clone.insert("_source_buffer".to_string(), serde_json::Value::String(name));
+            }
+        }
+    }
     let invoke_res = tokio::task::spawn_blocking(move || {
         let out = host_exec.invoke_installed_plugin(
             &manifest_clone,

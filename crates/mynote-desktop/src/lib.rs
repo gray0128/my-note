@@ -16,6 +16,7 @@ pub mod platform_shell;
 pub mod plugin_view;
 pub mod prefs;
 pub mod protocol;
+pub mod reader_capture;
 pub mod sync_engine;
 pub mod theme;
 pub mod tier2_plugin_host;

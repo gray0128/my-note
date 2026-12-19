@@ -63,6 +63,7 @@ jobs:
           python3 scripts/check-context.py
           python3 scripts/check-architecture.py --selftest
           python3 scripts/check-architecture.py
+          python3 -B -m unittest discover -s tests/plugins -p 'test_*.py' -v
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown

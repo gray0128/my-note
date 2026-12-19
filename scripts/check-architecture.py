@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import shutil
 import sys
@@ -16,6 +17,35 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+
+IGNORED_WALK_DIRS = frozenset({
+    ".git",
+    "__pycache__",
+    "target",
+    "node_modules",
+    "dist",
+    "dist-pwa",
+    "pkg",
+    "pkg-pwa",
+    ".wrangler",
+    ".vite",
+    "coverage",
+})
+
+
+def iter_source_files(base: Path) -> list[Path]:
+    """Walk `base` deterministically while pruning build/cache directories in-place."""
+    if not base.is_dir():
+        return []
+    found: list[Path] = []
+    for dirpath, dirnames, filenames in os.walk(base):
+        dirnames[:] = sorted(d for d in dirnames if d not in IGNORED_WALK_DIRS)
+        root_path = Path(dirpath)
+        for fname in sorted(filenames):
+            p = root_path / fname
+            if p.is_file():
+                found.append(p)
+    return found
 
 FORBIDDEN_CORE_DEPS = {
     "tokio",
@@ -112,7 +142,7 @@ def audit_repo(repo: Path) -> list[tuple[str, str]]:
     # ARCH-02: mynote-core non-test, non-sim production code is strictly Sans-I/O & deterministic
     core_src = repo / "crates" / "mynote-core" / "src"
     if core_src.is_dir():
-        for rs in sorted(core_src.rglob("*.rs")):
+        for rs in (p for p in iter_source_files(core_src) if p.suffix == ".rs"):
             rel = rs.relative_to(repo).as_posix()
             if "/sim/" in rel:
                 continue
@@ -127,8 +157,8 @@ def audit_repo(repo: Path) -> list[tuple[str, str]]:
         base = repo / sub
         if not base.exists():
             continue
-        for p in sorted(base.rglob("*")):
-            if not p.is_file() or p.suffix in {".md", ".png", ".wasm"} or "__pycache__" in p.parts:
+        for p in iter_source_files(base):
+            if p.suffix in {".md", ".png", ".wasm"}:
                 continue
             rel = p.relative_to(repo).as_posix()
             if rel.startswith("evals/archive/"):
@@ -142,8 +172,8 @@ def audit_repo(repo: Path) -> list[tuple[str, str]]:
     if cf_src.is_dir():
         cf_loc = sum(
             len(p.read_text(encoding="utf-8").splitlines())
-            for p in cf_src.rglob("*")
-            if p.is_file() and p.suffix in {".ts", ".mts", ".js", ".mjs"}
+            for p in iter_source_files(cf_src)
+            if p.suffix in {".ts", ".mts", ".js", ".mjs"}
         )
         if cf_loc > CLOUD_CF_MAX_LOC:
             failures.append(("ARCH-04", f"cloud-cf/src/ LOC={cf_loc} exceeds <= {CLOUD_CF_MAX_LOC} budget"))
@@ -196,8 +226,8 @@ def audit_repo(repo: Path) -> list[tuple[str, str]]:
 
     web_src = repo / "web" / "src"
     if web_src.is_dir():
-        for wp in sorted(web_src.rglob("*")):
-            if wp.is_file() and wp.suffix in {".ts", ".tsx", ".css"}:
+        for wp in iter_source_files(web_src):
+            if wp.suffix in {".ts", ".tsx", ".css"}:
                 wtxt = wp.read_text(encoding="utf-8")
                 for emo in FORBIDDEN_UI_EMOJIS:
                     if emo in wtxt:
@@ -276,8 +306,8 @@ def copy_minimal_fixture(src_repo: Path, dst: Path) -> None:
             shutil.copy2(sp, dp)
     cf_src = src_repo / "cloud-cf" / "src"
     if cf_src.is_dir():
-        for sp in sorted(cf_src.rglob("*")):
-            if sp.is_file() and sp.suffix in {".ts", ".mts", ".js", ".mjs"}:
+        for sp in iter_source_files(cf_src):
+            if sp.suffix in {".ts", ".mts", ".js", ".mjs"}:
                 rel_cf = sp.relative_to(src_repo)
                 dp = dst / rel_cf
                 dp.parent.mkdir(parents=True, exist_ok=True)
@@ -290,6 +320,9 @@ def run_selftest(src_repo: Path) -> int:
     try:
         clean = base_tmp / "clean"
         copy_minimal_fixture(src_repo, clean)
+        fake_target = clean / "crates/mynote-desktop/target/debug/fake.d"
+        fake_target.parent.mkdir(parents=True, exist_ok=True)
+        fake_target.write_text("spikes/s0-1\n", encoding="utf-8")
         clean_failures = audit_repo(clean)
         if clean_failures:
             print(f"[arch-selftest] FAIL: baseline fixture unexpectedly failed: {clean_failures}", file=sys.stderr)
@@ -386,8 +419,8 @@ def main() -> int:
 
     cf_loc = sum(
         len(p.read_text(encoding="utf-8").splitlines())
-        for p in (repo / "cloud-cf" / "src").rglob("*")
-        if p.is_file() and p.suffix in {".ts", ".mts", ".js", ".mjs"}
+        for p in iter_source_files(repo / "cloud-cf" / "src")
+        if p.suffix in {".ts", ".mts", ".js", ".mjs"}
     )
     sync_loc = sum(
         len(strip_rust_cfg_test_tail((repo / "crates" / "mynote-core" / "src" / f).read_text(encoding="utf-8")).splitlines())

@@ -1574,6 +1574,324 @@ const OFFICIAL_CATALOG: Readonly<Record<string, OfficialPluginMeta>> = {
       ],
     },
   },
+
+  "quick-excerpt": {
+    id: "quick-excerpt",
+    name: {
+      "zh-CN": "选中内容一键加入默认笔记本",
+      en: "Quick Excerpt to Default Buffer",
+    },
+    description: {
+      "zh-CN":
+        "仅限 Tier-1 普通笔记：将选中文本或当前块自动剥离公共缩进、推断代码语言，并一键追加到默认笔记本（default_buffer，默认 inbox）。",
+      en: "Tier-1-only one-step excerpt formatter and inserter into the configured default note buffer.",
+    },
+    actions: {
+      "command:add-to-default-buffer": {
+        "zh-CN": "将选区或当前块加入默认笔记本",
+        en: "Add Selection or Block to Default Buffer",
+      },
+    },
+    options: {
+      default_buffer: {
+        label: { "zh-CN": "默认目标笔记本", en: "Default Buffer" },
+        description: {
+          "zh-CN": "目标笔记本名称（1..=64 个可打印字符，禁止控制字符且不得以 '-' 开头）。",
+          en: "Target note buffer name (1..=64 printable characters, no control characters, must not start with '-').",
+        },
+      },
+      dedent_code: {
+        label: { "zh-CN": "自动去除公共前导缩进", en: "Dedent Code" },
+        description: {
+          "zh-CN": "剥离提取代码片段或统一缩进摘录中的公共前导空白。",
+          en: "Strip common leading indentation from extracted code snippets or uniformly indented excerpts.",
+        },
+      },
+      detect_lang: {
+        label: { "zh-CN": "自动识别语言标签", en: "Detect Language" },
+        description: {
+          "zh-CN": "当源语言为通用文本时，自动根据围栏标记或代码特征推断语言。",
+          en: "Infer language from fenced blocks or code heuristics when source language is generic.",
+        },
+      },
+      wrap_as_quote: {
+        label: { "zh-CN": "正文包装为引用块", en: "Wrap Prose as Quote" },
+        description: {
+          "zh-CN": "将 Markdown 或纯文本摘录格式化为引用块，并附带来源笔记本页脚。",
+          en: "Format markdown or plain-text excerpts as Markdown blockquotes with an optional source buffer footer.",
+        },
+      },
+    },
+    scenarios: [
+      {
+        title: { "zh-CN": "一键摘录代码片段至 inbox", en: "Excerpt Code Snippet to inbox" },
+        summary: {
+          "zh-CN": "自动去掉公共缩进并推断为 python 语言块。",
+          en: "Automatically dedents indentation and infers python language.",
+        },
+        sampleLang: "text",
+        sampleContent: '    def greet(name: str) -> str:\n        return f"hello {name}"\n',
+        recommendedAction: { slot: "command", actionId: "add-to-default-buffer" },
+      },
+    ],
+    storyboard: {
+      nodes: [
+        { "zh-CN": "选中文本 / 当前块", en: "Selection / Block" },
+        { "zh-CN": "语言推断与去缩进", en: "Detect & Dedent" },
+        { "zh-CN": "追加至默认笔记本", en: "Insert to Default" },
+      ],
+      stages: [
+        {
+          label: { "zh-CN": "1 仅限 Tier-1 普通内容", en: "1 Tier-1 Only Guard" },
+          caption: {
+            "zh-CN": "仅处理普通块或跨应用选中文本，保险库加密块绝不触发。",
+            en: "Accepts only unlocked Tier-1 notes or system service selections.",
+          },
+          activeNode: 0,
+          frameHeader: "tier-1 · add-to-default-buffer",
+          lines: [{ code: '    def greet(name): return name' }],
+        },
+        {
+          label: { "zh-CN": "2 自动格式化", en: "2 Auto Format" },
+          caption: {
+            "zh-CN": "剥离公共缩进、展开单围栏代码块并推断语言标签。",
+            en: "Strips common indentation, unwraps single fences, and detects language.",
+          },
+          activeNode: 1,
+          frameHeader: "lang=python · dedent=true",
+          lines: [{ code: "def greet(name): return name", tone: "emerald" }],
+        },
+        {
+          label: { "zh-CN": "3 声明式插入", en: "3 Declarative Insert" },
+          caption: {
+            "zh-CN": "通过 insert_block 协议追加至 default_buffer（默认 inbox）。",
+            en: "Appends via declarative insert_block into default_buffer.",
+          },
+          activeNode: 2,
+          frameHeader: "buffer=inbox",
+          lines: [{ code: '{"kind":"insert_block","buffer":"inbox"}', badge: "OK", tone: "accent" }],
+        },
+      ],
+    },
+  },
+
+  "bi-translate": {
+    id: "bi-translate",
+    name: {
+      "zh-CN": "大模型双向翻译与词典",
+      en: "LLM Bidirectional Translator & Dictionary",
+    },
+    description: {
+      "zh-CN":
+        "仅限 Tier-1 普通笔记：接入任意 OpenAI 兼容端点（云端 HTTPS 或本机/局域网/Tailscale），支持参考 Bob 的双向自动语种切换、按段交错插译、单词/短语词典模式、SSE 流式与语法精讲。",
+      en: "Tier-1-only OpenAI-compatible LLM bidirectional paragraph-interleaved Markdown translator and Bob-style word/phrase dictionary.",
+    },
+    actions: {
+      "transform:interleave-translate": {
+        "zh-CN": "按段双向交错翻译",
+        en: "Bidirectional Translate & Interleave",
+      },
+      "inspector:preview-bi-diff": {
+        "zh-CN": "预览双语交错翻译差异",
+        en: "Preview Bilingual Translation Diff",
+      },
+      "inspector:dict-lookup": {
+        "zh-CN": "词典查词（单词/短语）",
+        en: "Dictionary Lookup (Word / Phrase)",
+      },
+      "inspector:explain-english": {
+        "zh-CN": "六维语法与表达精讲",
+        en: "Explain Grammar & Expressions",
+      },
+    },
+    options: {
+      api_key: {
+        label: { "zh-CN": "API Key", en: "API Key" },
+        description: {
+          "zh-CN": "公网 HTTPS 端点必填（加密保存于系统凭据库）；本机/局域网/Tailscale 免鉴权端点可留空。",
+          en: "Required for public HTTPS endpoints (stored in OS keyring); leave blank for unauthenticated local/LAN/Tailscale endpoints.",
+        },
+      },
+      base_url: {
+        label: { "zh-CN": "API 基础地址", en: "API Base URL" },
+        description: {
+          "zh-CN": "任意 OpenAI 兼容 /chat/completions 基础地址；公网仅允许 HTTPS，本机/局域网/Tailscale 支持 HTTP。",
+          en: "OpenAI-compatible /chat/completions base URL; HTTPS required on public hosts, HTTP allowed on loopback/LAN/Tailscale.",
+        },
+      },
+      model: {
+        label: { "zh-CN": "模型标识", en: "Model" },
+        description: {
+          "zh-CN": "如 gpt-4o-mini、deepseek-chat、qwen-plus、gemini-2.5-flash 或本地模型 qwen2.5:14b。",
+          en: "Model identifier (e.g. gpt-4o-mini, deepseek-chat, qwen-plus, gemini-2.5-flash, qwen2.5:14b).",
+        },
+      },
+      source_language: {
+        label: { "zh-CN": "源语言", en: "Source Language" },
+        description: {
+          "zh-CN": "Bob 标准语言代码（如 zh-Hans、zh-Hant、en、ja、ko），默认 auto 自动检测。",
+          en: "Bob language code (e.g. zh-Hans, zh-Hant, en, ja, ko) or 'auto'.",
+        },
+      },
+      target_language: {
+        label: { "zh-CN": "目标语言", en: "Target Language" },
+        description: {
+          "zh-CN": "设为 auto 时在主语言与副语言之间双向自动切换，也可指定固定语言代码。",
+          en: "Bob language code or 'auto' for bidirectional switching between primary and secondary languages.",
+        },
+      },
+      first_language: {
+        label: { "zh-CN": "自动互译主语言", en: "Primary Language (Auto)" },
+        description: {
+          "zh-CN": "目标语言为 auto 且原文非主语言时，默认翻译为此语言（默认 zh-Hans）。",
+          en: "Target language when target_language='auto' and input is not in first_language.",
+        },
+      },
+      second_language: {
+        label: { "zh-CN": "自动互译副语言", en: "Secondary Language (Auto)" },
+        description: {
+          "zh-CN": "目标语言为 auto 且原文已为主语言时，自动切换为此语言（默认 en）。",
+          en: "Fallback target language when target_language='auto' and input matches first_language.",
+        },
+      },
+      dictionary_mode: {
+        label: { "zh-CN": "单词与短语词典模式", en: "Word & Phrase Dictionary Mode" },
+        description: {
+          "zh-CN": "开启后，对单个单词或短语输出音标、词性释义、词形变化与双语例句。",
+          en: "When true, single words or short phrases output pronunciation, POS definitions, inflections, and bilingual examples.",
+        },
+      },
+      stream: {
+        label: { "zh-CN": "启用 SSE 流式请求", en: "SSE Streaming Request" },
+        description: {
+          "zh-CN": "请求体附加 stream=true 并自动重组 SSE 分片（自动忽略 reasoning_content）。",
+          en: "Send stream=true and reassemble SSE delta chunks (ignores reasoning_content).",
+        },
+      },
+      insert_style: {
+        label: { "zh-CN": "译文插排样式", en: "Insert Style" },
+        description: {
+          "zh-CN": "paragraph（独立段落）或 blockquote（引用块）。",
+          en: "Insert translations as 'paragraph' or 'blockquote'.",
+        },
+      },
+      context: {
+        label: { "zh-CN": "背景上下文", en: "Context" },
+        description: {
+          "zh-CN": "可选的背景说明，用于专业术语或语境消歧。",
+          en: "Optional background context for disambiguation.",
+        },
+      },
+      glossary: {
+        label: { "zh-CN": "行内术语表", en: "Inline Glossary" },
+        description: {
+          "zh-CN": "每行一条术语映射（支持 =>、->、→、= 或制表符，# 开头忽略）。",
+          en: "Optional glossary entries, one per line (supports =>, ->, →, =, or tab; # lines ignored).",
+        },
+      },
+      style: {
+        label: { "zh-CN": "翻译风格", en: "Translation Style" },
+        description: {
+          "zh-CN": "可选翻译风格指令（例如：'书面语，简洁准确'）。",
+          en: "Optional translation style instruction.",
+        },
+      },
+      custom_prompt: {
+        label: { "zh-CN": "自定义提示词模板", en: "Custom Prompt Template" },
+        description: {
+          "zh-CN": "支持 {target_lang}、{source_lang}、{source_text}、{context}、{glossary}、{style}。",
+          en: "Optional prompt template supporting {target_lang}, {source_lang}, {source_text}, {context}, {glossary}, and {style}.",
+        },
+      },
+      temperature: {
+        label: { "zh-CN": "采样温度", en: "Temperature" },
+        description: {
+          "zh-CN": "可选采样温度（>= 0）；留空则不在请求体中发送。",
+          en: "Optional sampling temperature (>= 0). Leave empty to omit.",
+        },
+      },
+      top_p: {
+        label: { "zh-CN": "核采样 Top-p", en: "Top-p" },
+        description: {
+          "zh-CN": "可选核采样参数（0..=1）；留空则不在请求体中发送。",
+          en: "Optional nucleus sampling parameter (0..=1). Leave empty to omit.",
+        },
+      },
+      max_tokens: {
+        label: { "zh-CN": "最大输出 Token 数", en: "Max Tokens" },
+        description: {
+          "zh-CN": "可选最大输出 Token 数（整数 >= 1）；留空则不发送。",
+          en: "Optional maximum output tokens (integer >= 1). Leave empty to omit.",
+        },
+      },
+      extra_json: {
+        label: { "zh-CN": "附加 JSON 请求体", en: "Extra JSON Payload" },
+        description: {
+          "zh-CN": "可选 JSON 对象，在请求发送前合并到请求体末尾。",
+          en: "Optional JSON object merged last into the request body.",
+        },
+      },
+      http_timeout_sec: {
+        label: { "zh-CN": "HTTP 请求超时（秒）", en: "HTTP Timeout (sec)" },
+        description: {
+          "zh-CN": "单次 HTTP 请求超时秒数（1..=28，默认 25）。",
+          en: "Per-request HTTP timeout in seconds (1..=28, default 25).",
+        },
+      },
+    },
+    scenarios: [
+      {
+        title: { "zh-CN": "预览双语交错翻译差异", en: "Preview Bilingual Interleave Diff" },
+        summary: {
+          "zh-CN": "跳过代码块与表格，先以 Diff 方式核对译文再决定是否写回。",
+          en: "Preserves code fences and tables while previewing interleaved output as a diff.",
+        },
+        sampleLang: "markdown",
+        sampleContent:
+          "# Bilingual Translation Sample\n\nZero-knowledge end-to-end encryption keeps sensitive notes unreadable on the relay server.\n\n```rust\nlet keep_intact = true;\n```\n",
+        recommendedAction: { slot: "inspector", actionId: "preview-bi-diff" },
+      },
+    ],
+    storyboard: {
+      nodes: [
+        { "zh-CN": "语种与形态判定", en: "Detect Script & Kind" },
+        { "zh-CN": "通用 LLM 请求", en: "OpenAI-Compat LLM" },
+        { "zh-CN": "幂等交错与词典", en: "Idempotent Interleave" },
+      ],
+      stages: [
+        {
+          label: { "zh-CN": "1 保留代码与表格", en: "1 Preserve Structure" },
+          caption: {
+            "zh-CN": "围栏代码、数学公式、YAML 前置信息与 GFM 表格自动原样透传；单词或短语可进入词典模式。",
+            en: "Code fences, math blocks, front matter, and GFM tables pass through untouched; words/phrases enter dictionary mode.",
+          },
+          activeNode: 0,
+          frameHeader: "markdown · tier-1 unlocked",
+          lines: [{ code: "```rust  (passthrough)", tone: "muted" }],
+        },
+        {
+          label: { "zh-CN": "2 兼容端点与 SSE 流式", en: "2 Compatible Endpoint & SSE" },
+          caption: {
+            "zh-CN": "统一走 /chat/completions（支持 SSE 重组与 <think> 清洗），禁止 3xx 重定向与元地址并脱敏 api_key。",
+            en: "Calls /chat/completions with optional SSE reassembly, blocks redirects/metadata IPs, and scrubs api_key.",
+          },
+          activeNode: 1,
+          frameHeader: "POST cloud https / localhost / tailscale",
+          lines: [{ code: "gpt-4o-mini · max_batch=12", tone: "accent" }],
+        },
+        {
+          label: { "zh-CN": "3 重复执行幂等跳过", en: "3 Idempotent Re-run" },
+          caption: {
+            "zh-CN": "识别已存在的双语对照段落与词典释义块，重复运行零重复请求。",
+            en: "Skips already-interleaved translation pairs and dictionary cards on repeated runs.",
+          },
+          activeNode: 2,
+          frameHeader: "insert_style=paragraph|blockquote",
+          lines: [{ code: "re-run: 0 duplicate paragraphs", badge: "IDEMPOTENT", tone: "emerald" }],
+        },
+      ],
+    },
+  },
 };
 
 export function getOfficialPluginMeta(pluginId: string): OfficialPluginMeta | null {

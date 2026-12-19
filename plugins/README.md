@@ -1,6 +1,6 @@
 # Official plugins (`plugins/`)
 
-Release archives bundle clean runtime copies (`plugin.toml` plus `.wasm` or `.py` entrypoints) of the 11 official plugins and never enable plugins automatically.
+Release archives bundle clean runtime copies (`plugin.toml` plus `.wasm` or `.py` entrypoints) of the 13 official plugins and never enable plugins automatically.
 
 ## Catalog and trust boundaries
 
@@ -13,6 +13,7 @@ Release archives bundle clean runtime copies (`plugin.toml` plus `.wasm` or `.py
 | `json-inspect` | `wasm` | Yes | `canonical-json`, `inspect-kv`, `inspect-table` — RFC 8259 key sorter, KV flattener, JSONL table view |
 | `dev-toolkit` | `wasm` | Yes | `semantic-diff`, `inspect-tokens`, `inline-hints`, `base64-*`, `url-*` — JSON/text diff and JWT/epoch/CIDR/cron inspector |
 | `agent-board` | `exec` (`worker`) | No | `init-board`, `claim-task`, `handoff-task`, `inspect-board`, `on-board-saved` — optimistic-lock agent task handoffs |
+| `bi-translate` | `exec` (`worker`) | No | `interleave-translate`, `preview-bi-diff`, `dict-lookup`, `explain-english` — OpenAI-compatible LLM bidirectional paragraph-interleaved Markdown translator, Bob-style word/phrase dictionary & grammar inspector |
 | `clip-inbox` | `exec` (`worker`) | No | `triage-latest`, `on-clip-received` — deduplicated `@inbox` text clip promotion into `inbox` buffer |
 | `dead-drop` | `exec` (`worker`) | No | `send-drop`, `render-drop-client`, `inspect-drop`, `on-drop-received` — one-way `clip-write` E2EE alert archiving |
 | `html-capsule` | `exec` (`oneshot`) | No | `preview-html`, `export-html`, `export-capsule` — zero-CDN GFM HTML brief & PBKDF2/AES-GCM self-decrypting capsule |
@@ -20,6 +21,7 @@ Release archives bundle clean runtime copies (`plugin.toml` plus `.wasm` or `.py
 | `oplog-timeline` | `exec` (`oneshot`) | No | `context-handoff`, `preview-timeline`, `export-postmortem` — read-only OpLog 5-minute session summary |
 | `piclist` | `exec` (`worker`) | No | `localize-images`, `inspect-images`, `check-health` — Markdown-only PicList auto-uploader & external article image localizer (zero local image backups) |
 | `query-runner` | `exec` (`worker`) | No | `run-http`, `run-sql`, `inspect-sql` — SSRF-guarded HTTP runner & isolated read-only SQLite query tool |
+| `quick-excerpt` | `exec` (`worker`) | No | `add-to-default-buffer` — one-step excerpt dedent, language inference, optional blockquote attribution, and insertion into configured `default_buffer` |
 
 ## Install and manage locally
 

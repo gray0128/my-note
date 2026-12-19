@@ -1395,6 +1395,7 @@ fn build_router(state: Arc<DaemonState>) -> Router {
             "/v1/local/blocks",
             get(handle_list_blocks).post(handle_create_block),
         )
+        .route("/v1/local/search", get(handle_search_blocks))
         .route(
             "/v1/local/blocks/{id}",
             get(handle_get_block)
@@ -1884,6 +1885,58 @@ async fn handle_delete_buffer(
 #[derive(Deserialize)]
 struct BlocksQuery {
     buffer_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct SearchBlocksQuery {
+    q: Option<String>,
+    buffer_id: Option<String>,
+    limit: Option<usize>,
+}
+
+/// Convert arbitrary user search input into safe double-quoted FTS5 prefix tokens so punctuation
+/// (`-`, `+`, `:`, `*`, quotes, parentheses) never triggers SQLite FTS5 syntax errors.
+pub(crate) fn sanitize_fts5_query(raw: &str) -> Option<String> {
+    let mut tokens = Vec::new();
+    for part in raw.split_whitespace() {
+        let cleaned: String = part.chars().filter(|c| !c.is_control()).collect();
+        let trimmed = cleaned.trim_matches('"');
+        if trimmed.is_empty() {
+            continue;
+        }
+        let escaped = trimmed.replace('"', "\"\"");
+        tokens.push(format!("\"{escaped}\"*"));
+    }
+    if tokens.is_empty() {
+        None
+    } else {
+        Some(tokens.join(" "))
+    }
+}
+
+/// `GET /v1/local/search?q=...&buffer_id=...&limit=...` — strictly Tier 1 (`is_locked == 0`) FTS5 search.
+async fn handle_search_blocks(
+    State(state): State<Arc<DaemonState>>,
+    Query(q): Query<SearchBlocksQuery>,
+) -> Response {
+    let raw_q = q.q.as_deref().unwrap_or("").trim();
+    let Some(fts_query) = sanitize_fts5_query(raw_q) else {
+        return ok_json(Vec::<mynote_store::store::BlockSummaryDto>::new());
+    };
+    let limit = q.limit.unwrap_or(24).clamp(1, 100);
+    let buf_filter = q.buffer_id.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let res = {
+        let store = state.store.lock().unwrap();
+        store.search_blocks(&fts_query, buf_filter, limit)
+    };
+    match res {
+        Ok(hits) => {
+            // Defense-in-depth: strictly filter out any locked block even though SQLite enforces `b.is_locked = 0`.
+            let tier1_only: Vec<_> = hits.into_iter().filter(|h| !h.is_locked).collect();
+            ok_json(tier1_only)
+        }
+        Err(e) => core_err_to_response(e),
+    }
 }
 
 async fn handle_list_blocks(State(state): State<Arc<DaemonState>>, Query(q): Query<BlocksQuery>) -> Response {

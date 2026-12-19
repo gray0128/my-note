@@ -60,6 +60,24 @@ pub fn extract_session_cookie<'a>(
 // ---------- Wire DTOs aligned with `crates/mynote-cli/src/daemon.rs` & `web/src/types.ts` ----------
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BlockSearchHitDto {
+    pub id: String,
+    pub buffer_id: String,
+    #[serde(default)]
+    pub buffer_name: String,
+    #[serde(default)]
+    pub position: String,
+    #[serde(default)]
+    pub lang: String,
+    #[serde(default)]
+    pub is_locked: bool,
+    #[serde(default)]
+    pub preview: Option<String>,
+    #[serde(default)]
+    pub updated_at_ms: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BufferDto {
     pub id: String,
     pub name: String,

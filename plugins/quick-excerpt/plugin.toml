@@ -1,0 +1,46 @@
+schema_version = 1
+id = "quick-excerpt"
+name = "Quick Excerpt to Default Buffer"
+version = "0.1.0"
+description = "Tier-1-only one-step excerpt formatter and inserter into the configured default note buffer."
+slots = ["command"]
+runtime = "exec"
+mode = "worker"
+idle_ttl_ms = 120000
+timeout_ms = 5000
+tier2_capable = false
+scopes = ["block:read", "block:insert"]
+entry = { launcher = "python", script = "main.py" }
+
+[[options]]
+key = "default_buffer"
+label = "Default Buffer"
+description = "Target note buffer name (1..=64 printable characters, no control characters, must not start with '-')."
+kind = "string"
+default = "inbox"
+
+[[options]]
+key = "dedent_code"
+label = "Dedent Code"
+description = "Strip common leading indentation from extracted code snippets or uniformly indented excerpts."
+kind = "boolean"
+default = true
+
+[[options]]
+key = "detect_lang"
+label = "Detect Language"
+description = "Infer language from fenced blocks or code heuristics when source language is generic."
+kind = "boolean"
+default = true
+
+[[options]]
+key = "wrap_as_quote"
+label = "Wrap Prose as Quote"
+description = "Format markdown or plain-text excerpts as Markdown blockquotes with an optional source buffer footer."
+kind = "boolean"
+default = false
+
+[[contributes.commands]]
+id = "add-to-default-buffer"
+title = "Add Selection or Block to Default Buffer"
+languages = []
