@@ -1,0 +1,3553 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light" data-backdrop="paper" data-topbar="island" data-cta="split" data-glass-scope="chrome" data-physics="wobble" data-preset="a">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>MyNote 光学玻璃界面设计稿 · Liquid Glass Lab</title>
+  <style>
+    /* =========================================================================
+       0. Color Scheme & Design Tokens (Zero-CDN System Stacks)
+       ========================================================================= */
+    :root {
+      color-scheme: light dark;
+      --sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", "PingFang SC",
+        "Hiragino Sans GB", "Noto Sans SC", "Microsoft YaHei", system-ui, sans-serif;
+      --mono: "SF Mono", "JetBrains Mono", "Cascadia Mono", ui-monospace, SFMono-Regular, Menlo,
+        Consolas, "PingFang SC", "Noto Sans Mono CJK SC", monospace;
+
+      --stream-max-width: 940px;
+
+      /* Concentric radius scale (outer = inner + padding) */
+      --r-xs: 6px;
+      --r-sm: 8px;
+      --r-md: 12px;
+      --r-lg: 16px;
+      --r-xl: 20px;
+      --r-pill: 999px;
+
+      /* Live Tweakable Optical Parameters */
+      --lg-blur: 16px;
+      --lg-sat: 165%;
+      --lg-specular: 0.78;
+      --lg-dispersion: 0.42;
+      --lg-frost: 0.56;
+      --lg-shadow: 1;
+      --lg-motion-ms: 180ms;
+
+      /* Pointer light angle default (top-left light source) */
+      --ptr-angle: 132deg;
+      --ptr-x: 24%;
+      --ptr-y: 12%;
+
+      /* Light Warm Alabaster (Default - mirrors web/src/tokens.css) */
+      --bg: #F5F3EE;
+      --bg-elev: #FAF8F4;
+      --bg-card: #FFFFFF;
+      --bg-inset: #EFECE5;
+      --bg-hover: #EAE6DC;
+      --bg-active: #E3DFD3;
+      --border: #DDD7CB;
+      --border-subtle: rgba(24, 23, 21, 0.08);
+      --border-focus: #3C6791;
+
+      --text: #181715;
+      --text-sec: #4A463F;
+      --text-muted: #656056;
+
+      --accent: #2E5A88;
+      --accent-solid: #2B527A;
+      --accent-solid-hover: #224364;
+      --accent-fg: #FFFFFF;
+      --accent-soft: rgba(46, 90, 136, 0.09);
+
+      --green: #156A48;
+      --green-soft: rgba(21, 106, 72, 0.10);
+      --amber: #8F5100;
+      --amber-soft: rgba(180, 105, 8, 0.10);
+      --vault-tint: rgba(180, 105, 8, 0.05);
+      --vault-border: rgba(143, 81, 0, 0.34);
+      --red: #B42828;
+      --red-soft: rgba(180, 40, 40, 0.10);
+
+      /* Code Syntax (Warm Light) */
+      --tok-kw: #7D3C98;
+      --tok-str: #1B6B47;
+      --tok-num: #A04E00;
+      --tok-cmt: #7A7468;
+      --tok-fn: #24578A;
+      --tok-type: #0E6B74;
+
+      /* Optical Glass Palette (Light) */
+      --glass-rgb: 255, 255, 255;
+      --glass-edge-rgb: 234, 231, 224;
+      --glass-alpha-center: calc(0.30 + var(--lg-frost) * 0.42);
+      --glass-alpha-edge: calc(0.52 + var(--lg-frost) * 0.34);
+      --glass-well: rgba(24, 23, 21, 0.055);
+      --glass-well-strong: rgba(24, 23, 21, 0.09);
+      --glass-hi-a: rgba(255, 255, 255, calc(0.28 + var(--lg-specular) * 0.68));
+      --glass-hi-b: rgba(255, 255, 255, calc(0.10 + var(--lg-specular) * 0.25));
+      --glass-dark-rim: rgba(24, 23, 21, calc(0.05 + var(--lg-specular) * 0.08));
+      --glass-caustic: rgba(255, 255, 255, calc(0.25 + var(--lg-specular) * 0.55));
+      --glass-disp-c: rgba(14, 165, 233, calc(var(--lg-dispersion) * 0.34));
+      --glass-disp-w: rgba(245, 158, 11, calc(var(--lg-dispersion) * 0.28));
+      --glass-shadow-contact: rgba(24, 23, 21, calc(0.06 * var(--lg-shadow)));
+      --glass-shadow-ambient: rgba(24, 23, 21, calc(0.11 * var(--lg-shadow)));
+      --glass-shadow-deep: rgba(24, 23, 21, calc(0.16 * var(--lg-shadow)));
+      --glass-track-bg: rgba(24, 23, 21, 0.06);
+      --glass-lens-bg: rgba(255, 255, 255, calc(0.54 + var(--lg-frost) * 0.34));
+    }
+
+    /* Preset C: Cold Quartz Light (matching liquidglass.onemorethink.dev tone) */
+    :root[data-preset="c"][data-theme="light"] {
+      --bg: #F5F6F8;
+      --bg-elev: #FBFBFD;
+      --bg-card: #FFFFFF;
+      --bg-inset: #ECEEF2;
+      --bg-hover: #E6E9EF;
+      --bg-active: #DDE1E8;
+      --border: #D9DDE5;
+      --border-subtle: rgba(15, 23, 42, 0.08);
+      --border-focus: #2563EB;
+      --text: #141518;
+      --text-sec: #454952;
+      --text-muted: #666B75;
+      --accent: #2563EB;
+      --accent-solid: #2563EB;
+      --accent-solid-hover: #1D4ED8;
+      --accent-soft: rgba(37, 99, 235, 0.09);
+      --glass-edge-rgb: 226, 228, 233;
+      --glass-well: rgba(15, 23, 42, 0.055);
+      --glass-well-strong: rgba(15, 23, 42, 0.09);
+      --glass-track-bg: rgba(15, 23, 42, 0.065);
+    }
+
+    /* Dark Obsidian Carbon (mirrors web/src/tokens.css) */
+    :root[data-theme="dark"] {
+      --bg: #111110;
+      --bg-elev: #171614;
+      --bg-card: #1C1B19;
+      --bg-inset: #131210;
+      --bg-hover: #252320;
+      --bg-active: #2D2B27;
+      --border: #2A2825;
+      --border-subtle: rgba(255, 255, 255, 0.09);
+      --border-focus: #7AA4CF;
+
+      --text: #ECEAE4;
+      --text-sec: #C4C0B7;
+      --text-muted: #ACA79D;
+
+      --accent: #8CB4E0;
+      --accent-solid: #3B6694;
+      --accent-solid-hover: #4976A6;
+      --accent-fg: #FAF8F4;
+      --accent-soft: rgba(140, 180, 224, 0.14);
+
+      --green: #52D39E;
+      --green-soft: rgba(82, 211, 158, 0.14);
+      --amber: #EAB350;
+      --amber-soft: rgba(234, 176, 74, 0.14);
+      --vault-tint: rgba(234, 176, 74, 0.06);
+      --vault-border: rgba(234, 179, 80, 0.36);
+      --red: #F48585;
+      --red-soft: rgba(244, 133, 133, 0.14);
+
+      --tok-kw: #CFA3F0;
+      --tok-str: #78D8AA;
+      --tok-num: #F2B563;
+      --tok-cmt: #8C867B;
+      --tok-fn: #8AB8E6;
+      --tok-type: #76CED4;
+
+      --glass-rgb: 42, 44, 49;
+      --glass-edge-rgb: 28, 29, 33;
+      --glass-alpha-center: calc(0.28 + var(--lg-frost) * 0.42);
+      --glass-alpha-edge: calc(0.46 + var(--lg-frost) * 0.36);
+      --glass-well: rgba(0, 0, 0, 0.28);
+      --glass-well-strong: rgba(0, 0, 0, 0.42);
+      --glass-hi-a: rgba(255, 255, 255, calc(0.10 + var(--lg-specular) * 0.42));
+      --glass-hi-b: rgba(255, 255, 255, calc(0.03 + var(--lg-specular) * 0.12));
+      --glass-dark-rim: rgba(0, 0, 0, calc(0.25 + var(--lg-specular) * 0.28));
+      --glass-caustic: rgba(255, 255, 255, calc(0.06 + var(--lg-specular) * 0.22));
+      --glass-disp-c: rgba(56, 189, 248, calc(var(--lg-dispersion) * 0.38));
+      --glass-disp-w: rgba(251, 191, 36, calc(var(--lg-dispersion) * 0.30));
+      --glass-shadow-contact: rgba(0, 0, 0, calc(0.28 * var(--lg-shadow)));
+      --glass-shadow-ambient: rgba(0, 0, 0, calc(0.42 * var(--lg-shadow)));
+      --glass-shadow-deep: rgba(0, 0, 0, calc(0.56 * var(--lg-shadow)));
+      --glass-track-bg: rgba(255, 255, 255, 0.08);
+      --glass-lens-bg: rgba(255, 255, 255, calc(0.12 + var(--lg-frost) * 0.16));
+    }
+
+    :root[data-preset="c"][data-theme="dark"] {
+      --bg: #111216;
+      --bg-elev: #17181C;
+      --bg-card: #1D1F24;
+      --bg-inset: #131418;
+      --border: #2B2E36;
+      --accent: #60A5FA;
+      --accent-solid: #2563EB;
+      --accent-solid-hover: #3B82F6;
+      --border-focus: #60A5FA;
+    }
+
+    /* Preset D: Flat Baseline (zero glass, zero refraction, instant crisp) */
+    :root[data-preset="d"] {
+      --lg-blur: 0px;
+      --lg-sat: 100%;
+      --lg-specular: 0;
+      --lg-dispersion: 0;
+      --lg-frost: 1;
+      --lg-shadow: 0.25;
+      --lg-motion-ms: 100ms;
+    }
+
+    /* =========================================================================
+       1. Base & Backdrop Texture Modes
+       ========================================================================= */
+    * { box-sizing: border-box; }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      height: 100%;
+      background-color: var(--bg);
+      color: var(--text);
+      font-family: var(--sans);
+      font-size: 14px;
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
+    }
+
+    body {
+      overflow: hidden;
+      position: relative;
+      transition: background-color 220ms ease-out, color 180ms ease-out;
+    }
+
+    /* Backdrop layer sits behind the whole workbench so clear glass & overlays can refract */
+    .backdrop-layer {
+      position: fixed;
+      inset: 0;
+      z-index: 0;
+      pointer-events: none;
+      overflow: hidden;
+      transition: opacity 260ms ease-out;
+    }
+
+    .backdrop-grid {
+      position: absolute;
+      inset: 0;
+      opacity: 0;
+      background-image:
+        linear-gradient(to right, rgba(24, 23, 21, 0.055) 1px, transparent 1px),
+        linear-gradient(to bottom, rgba(24, 23, 21, 0.055) 1px, transparent 1px);
+      background-size: 32px 32px;
+      mask-image: radial-gradient(ellipse 86% 78% at 50% 24%, #000 30%, transparent 100%);
+      -webkit-mask-image: radial-gradient(ellipse 86% 78% at 50% 24%, #000 30%, transparent 100%);
+      transition: opacity 260ms ease-out;
+    }
+    :root[data-theme="dark"] .backdrop-grid {
+      background-image:
+        linear-gradient(to right, rgba(255, 255, 255, 0.065) 1px, transparent 1px),
+        linear-gradient(to bottom, rgba(255, 255, 255, 0.065) 1px, transparent 1px);
+    }
+    :root[data-backdrop="grid"] .backdrop-grid {
+      opacity: 1;
+    }
+
+    .backdrop-mesh {
+      position: absolute;
+      inset: -12%;
+      opacity: 0;
+      background:
+        radial-gradient(38% 36% at 14% 16%, rgba(56, 149, 255, 0.30), transparent 72%),
+        radial-gradient(34% 38% at 86% 18%, rgba(244, 114, 182, 0.24), transparent 70%),
+        radial-gradient(40% 34% at 72% 76%, rgba(52, 211, 153, 0.24), transparent 72%),
+        radial-gradient(36% 36% at 22% 82%, rgba(251, 191, 36, 0.26), transparent 70%),
+        radial-gradient(28% 28% at 50% 44%, rgba(167, 139, 250, 0.16), transparent 72%);
+      filter: blur(42px);
+      transition: opacity 320ms ease-out;
+    }
+    :root[data-theme="dark"] .backdrop-mesh {
+      background:
+        radial-gradient(38% 36% at 14% 16%, rgba(56, 149, 255, 0.24), transparent 72%),
+        radial-gradient(34% 38% at 86% 18%, rgba(236, 72, 153, 0.18), transparent 70%),
+        radial-gradient(40% 34% at 72% 76%, rgba(16, 185, 129, 0.20), transparent 72%),
+        radial-gradient(36% 36% at 22% 82%, rgba(245, 158, 11, 0.18), transparent 70%),
+        radial-gradient(28% 28% at 50% 44%, rgba(139, 92, 246, 0.15), transparent 72%);
+    }
+    :root[data-backdrop="mesh"] .backdrop-mesh {
+      opacity: 1;
+    }
+
+    /* Accessibility & Focus */
+    :focus-visible {
+      outline: 2px solid var(--border-focus);
+      outline-offset: 2px;
+    }
+
+    .tabular { font-variant-numeric: tabular-nums; }
+
+    .sr-only {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip: rect(0, 0, 0, 0);
+      white-space: nowrap;
+      border: 0;
+    }
+
+    button {
+      font-family: inherit;
+      font-size: inherit;
+      color: inherit;
+      background: none;
+      border: 0;
+      padding: 0;
+      cursor: pointer;
+    }
+
+    button:disabled {
+      cursor: not-allowed;
+      opacity: 0.48;
+    }
+
+    .icon {
+      width: 15px;
+      height: 15px;
+      flex-shrink: 0;
+      display: block;
+    }
+    .icon-sm { width: 13px; height: 13px; }
+    .icon-lg { width: 18px; height: 18px; }
+
+    /* =========================================================================
+       2. Five-Layer Optical Glass Surface System
+       ========================================================================= */
+    .glass-surface {
+      position: relative;
+      background:
+        radial-gradient(125% 110% at 50% 20%,
+          rgba(var(--glass-rgb), var(--glass-alpha-center)) 0%,
+          rgba(var(--glass-edge-rgb), var(--glass-alpha-edge)) 100%);
+      -webkit-backdrop-filter: blur(var(--lg-blur)) saturate(var(--lg-sat)) contrast(1.03);
+      backdrop-filter: blur(var(--lg-blur)) saturate(var(--lg-sat)) contrast(1.03);
+      box-shadow:
+        /* Inner dark well (crucial on light plain paper to separate edge) */
+        inset 0 0 0 0.5px var(--glass-dark-rim),
+        /* Inner top specular rim */
+        inset 0 1px 0.5px 0 var(--glass-hi-a),
+        /* Inner caustic bounce line near bottom */
+        inset 0 -1px 1px 0 var(--glass-caustic),
+        /* Subtle horizontal chromatic dispersion at curved flanks */
+        inset 1.5px 0 3px -1px var(--glass-disp-c),
+        inset -1.5px 0 3px -1px var(--glass-disp-w),
+        /* Dual-layer external elevation shadow */
+        0 1px 2px var(--glass-shadow-contact),
+        0 8px 24px -6px var(--glass-shadow-ambient);
+      transition:
+        background-color var(--lg-motion-ms) ease-out,
+        box-shadow var(--lg-motion-ms) ease-out,
+        transform 160ms cubic-bezier(0.2, 0.8, 0.2, 1),
+        border-color var(--lg-motion-ms) ease-out;
+    }
+
+    /* 1px Fresnel + pointer-tracking specular ring via masked pseudo-element */
+    .glass-surface::before {
+      content: "";
+      position: absolute;
+      inset: 0;
+      border-radius: inherit;
+      padding: 1px;
+      pointer-events: none;
+      background:
+        conic-gradient(
+          from var(--ptr-angle) at 50% 50%,
+          var(--glass-hi-a) 0deg,
+          var(--glass-hi-b) 55deg,
+          var(--glass-dark-rim) 140deg,
+          var(--glass-caustic) 210deg,
+          var(--glass-disp-w) 265deg,
+          var(--glass-disp-c) 315deg,
+          var(--glass-hi-a) 360deg
+        );
+      -webkit-mask:
+        linear-gradient(#000 0 0) content-box,
+        linear-gradient(#000 0 0);
+      -webkit-mask-composite: xor;
+      mask:
+        linear-gradient(#000 0 0) content-box,
+        linear-gradient(#000 0 0);
+      mask-composite: exclude;
+      opacity: calc(0.15 + var(--lg-specular) * 0.85);
+      transition: opacity 180ms ease-out;
+    }
+
+    /* Flat baseline preset disables glass illusion completely */
+    :root[data-preset="d"] .glass-surface {
+      background: var(--bg-card);
+      -webkit-backdrop-filter: none;
+      backdrop-filter: none;
+      border: 1px solid var(--border);
+      box-shadow: 0 1px 2px rgba(24, 23, 21, 0.04);
+    }
+    :root[data-preset="d"] .glass-surface::before {
+      opacity: 0;
+    }
+
+    /* Tinted glass (for primary CTA over plain surfaces) */
+    .glass-tinted {
+      position: relative;
+      background:
+        linear-gradient(180deg,
+          rgba(255, 255, 255, calc(0.18 * var(--lg-specular))) 0%,
+          rgba(255, 255, 255, 0) 48%,
+          rgba(0, 0, 0, 0.08) 100%),
+        var(--accent-solid);
+      color: var(--accent-fg);
+      box-shadow:
+        inset 0 1px 0.5px rgba(255, 255, 255, calc(0.16 + var(--lg-specular) * 0.36)),
+        inset 0 -1px 1px rgba(0, 0, 0, 0.18),
+        0 1px 2px rgba(24, 23, 21, 0.12),
+        0 8px 20px -6px color-mix(in srgb, var(--accent-solid) 48%, transparent);
+      transition:
+        background-color 140ms ease-out,
+        box-shadow 160ms ease-out,
+        transform 150ms cubic-bezier(0.2, 0.8, 0.2, 1);
+    }
+    .glass-tinted:hover:not(:disabled) {
+      background:
+        linear-gradient(180deg,
+          rgba(255, 255, 255, calc(0.24 * var(--lg-specular))) 0%,
+          rgba(255, 255, 255, 0.02) 48%,
+          rgba(0, 0, 0, 0.06) 100%),
+        var(--accent-solid-hover);
+    }
+    :root[data-preset="d"] .glass-tinted {
+      background: var(--accent-solid);
+      box-shadow: 0 1px 2px rgba(24, 23, 21, 0.1);
+    }
+
+    /* =========================================================================
+       3. App Shell & Topbar (Island vs Full 48px Bar)
+       ========================================================================= */
+    .app-shell {
+      position: relative;
+      z-index: 1;
+      display: flex;
+      flex-direction: column;
+      height: 100vh;
+      overflow: hidden;
+    }
+
+    .topbar-wrap {
+      flex-shrink: 0;
+      position: relative;
+      z-index: 20;
+      padding: 12px 16px 6px;
+      transition: padding 220ms ease-out, background-color 220ms ease-out, border-color 220ms ease-out;
+    }
+
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      max-width: 1180px;
+      margin: 0 auto;
+      min-height: 44px;
+    }
+
+    /* Full 48px Instrument Bar mode */
+    :root[data-topbar="bar"] .topbar-wrap {
+      padding: 0 16px;
+      background: rgba(var(--glass-rgb), calc(0.62 + var(--lg-frost) * 0.30));
+      -webkit-backdrop-filter: blur(var(--lg-blur)) saturate(var(--lg-sat));
+      backdrop-filter: blur(var(--lg-blur)) saturate(var(--lg-sat));
+      border-bottom: 1px solid var(--border);
+    }
+    :root[data-topbar="bar"][data-preset="d"] .topbar-wrap {
+      background: var(--bg-elev);
+      -webkit-backdrop-filter: none;
+      backdrop-filter: none;
+    }
+    :root[data-topbar="bar"] .topbar {
+      max-width: none;
+      height: 48px;
+    }
+    :root[data-topbar="bar"] .topbar-island {
+      background: transparent;
+      -webkit-backdrop-filter: none;
+      backdrop-filter: none;
+      box-shadow: none;
+      border-color: transparent;
+      padding: 0;
+    }
+    :root[data-topbar="bar"] .topbar-island::before {
+      opacity: 0;
+    }
+
+    /* Island capsules in floating mode */
+    .topbar-island {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 4px;
+      border-radius: var(--r-pill);
+      min-width: 0;
+    }
+    .topbar-island-left {
+      padding-left: 12px;
+      gap: 10px;
+      flex: 0 1 auto;
+    }
+    .topbar-island-right {
+      gap: 6px;
+      padding-inline: 6px;
+      flex-shrink: 0;
+    }
+
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      font-weight: 650;
+      font-size: 14px;
+      letter-spacing: -0.02em;
+      color: var(--text);
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+    .brand-mark {
+      width: 22px;
+      height: 22px;
+      border-radius: 7px;
+      display: grid;
+      place-items: center;
+      background: var(--accent-soft);
+      color: var(--accent);
+      box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 20%, transparent);
+    }
+
+    /* Traveling Glass Lens Track (Buffers & Mode Seg) */
+    .lens-track {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      gap: 2px;
+      padding: 3px;
+      border-radius: var(--r-pill);
+      background: var(--glass-track-bg);
+      box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.06);
+      min-width: 0;
+      isolation: isolate;
+    }
+    :root[data-theme="dark"] .lens-track {
+      box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.32);
+    }
+
+    .lens-pill {
+      position: absolute;
+      top: 3px;
+      left: 3px;
+      height: calc(100% - 6px);
+      border-radius: var(--r-pill);
+      pointer-events: none;
+      z-index: 0;
+      background:
+        radial-gradient(120% 100% at 50% 25%,
+          var(--glass-lens-bg) 0%,
+          rgba(var(--glass-edge-rgb), calc(0.45 + var(--lg-frost) * 0.35)) 100%);
+      box-shadow:
+        inset 0 0 0 0.5px var(--glass-dark-rim),
+        inset 0 1px 0.5px var(--glass-hi-a),
+        inset 0 -1px 1px var(--glass-caustic),
+        inset 1.5px 0 2.5px -1px var(--glass-disp-c),
+        inset -1.5px 0 2.5px -1px var(--glass-disp-w),
+        0 1px 2px var(--glass-shadow-contact),
+        0 4px 10px -2px var(--glass-shadow-ambient);
+      transform-origin: center center;
+      will-change: transform, width;
+    }
+    :root[data-preset="d"] .lens-pill {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      box-shadow: 0 1px 2px rgba(24, 23, 21, 0.06);
+    }
+
+    .lens-tab {
+      position: relative;
+      z-index: 1;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      height: 30px;
+      padding: 0 11px;
+      border-radius: var(--r-pill);
+      font-size: 13px;
+      font-weight: 500;
+      color: var(--text-sec);
+      white-space: nowrap;
+      transition: color 140ms ease-out;
+    }
+    .lens-tab:hover {
+      color: var(--text);
+    }
+    .lens-tab[aria-selected="true"],
+    .lens-tab[aria-pressed="true"] {
+      color: var(--text);
+      font-weight: 600;
+    }
+    .lens-tab .count {
+      font-size: 11px;
+      font-weight: 500;
+      color: var(--text-muted);
+      font-variant-numeric: tabular-nums;
+    }
+
+    /* Compact mode segmented lens inside block card headers */
+    .lens-track.is-compact {
+      padding: 2px;
+      border-radius: var(--r-sm);
+    }
+    .lens-track.is-compact .lens-pill {
+      top: 2px;
+      left: 2px;
+      height: calc(100% - 4px);
+      border-radius: var(--r-xs);
+    }
+    .lens-track.is-compact .lens-tab {
+      height: 24px;
+      padding: 0 9px;
+      font-size: 12px;
+      border-radius: var(--r-xs);
+    }
+
+    /* Topbar controls */
+    .tb-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      height: 34px;
+      padding: 0 10px;
+      border-radius: var(--r-pill);
+      font-size: 12.5px;
+      font-weight: 500;
+      color: var(--text-sec);
+      white-space: nowrap;
+      transition: background-color 140ms ease-out, color 140ms ease-out, transform 140ms ease-out;
+    }
+    .tb-btn:hover:not(:disabled) {
+      background: var(--glass-well);
+      color: var(--text);
+    }
+    .tb-btn:active:not(:disabled) {
+      transform: scale(0.96);
+    }
+    .tb-btn[aria-pressed="true"] {
+      background: var(--accent-soft);
+      color: var(--accent);
+      font-weight: 600;
+      box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 26%, transparent);
+    }
+    .tb-btn.icon-only {
+      width: 34px;
+      padding: 0;
+    }
+    .tb-btn.is-vault-unlocked {
+      background: var(--amber-soft);
+      color: var(--amber);
+      box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--amber) 32%, transparent);
+    }
+    .tb-sep {
+      width: 1px;
+      height: 16px;
+      background: var(--border-subtle);
+      flex-shrink: 0;
+      margin-inline: 2px;
+    }
+    .kbd-hint {
+      font-family: var(--mono);
+      font-size: 10.5px;
+      padding: 1px 5px;
+      border-radius: 5px;
+      color: var(--text-muted);
+      background: var(--glass-well);
+      letter-spacing: 0.01em;
+    }
+
+    /* Tinted Optical Glass Primary CTA (Split Select-Type or Clean Single Pill) */
+    .new-blk-wrap {
+      position: relative;
+      display: inline-flex;
+      flex-shrink: 0;
+    }
+    .new-blk-split {
+      display: inline-flex;
+      align-items: center;
+      height: 34px;
+      border-radius: var(--r-pill);
+      overflow: hidden;
+    }
+    :root[data-preset="d"] .new-blk-split {
+      border-radius: var(--r-sm);
+    }
+    .new-blk-main {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      height: 100%;
+      padding: 0 11px 0 13px;
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--accent-fg);
+      white-space: nowrap;
+      text-shadow: 0 1px 1px rgba(0, 0, 0, 0.14);
+      transition: background-color 130ms ease-out, transform 120ms ease-out;
+    }
+    .new-blk-main:hover:not(:disabled),
+    .new-blk-caret:hover:not(:disabled) {
+      background: rgba(255, 255, 255, 0.12);
+    }
+    .new-blk-main:active:not(:disabled),
+    .new-blk-caret:active:not(:disabled) {
+      background: rgba(0, 0, 0, 0.10);
+      transform: scale(0.96);
+    }
+    .new-blk-sep {
+      width: 1px;
+      height: 16px;
+      background: rgba(255, 255, 255, 0.24);
+      flex-shrink: 0;
+    }
+    .new-blk-caret {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 28px;
+      height: 100%;
+      color: var(--accent-fg);
+      transition: background-color 130ms ease-out, transform 140ms ease-out;
+    }
+    .new-blk-caret svg {
+      transition: transform 180ms cubic-bezier(0.2, 0.85, 0.2, 1);
+    }
+    .new-blk-caret[aria-expanded="true"] svg {
+      transform: rotate(180deg);
+    }
+
+    /* Single clean pill mode (ctaStyle = "single") */
+    :root[data-cta="single"] .new-blk-sep,
+    :root[data-cta="single"] .new-blk-caret {
+      display: none;
+    }
+    :root[data-cta="single"] .new-blk-main {
+      padding: 0 14px;
+    }
+
+    /* New Block Type Glass Popover (mounted at body root to escape parent backdrop-filter root) */
+    .new-blk-popover {
+      position: fixed;
+      top: 56px;
+      left: 0;
+      width: 248px;
+      padding: 6px;
+      border-radius: var(--r-lg);
+      z-index: 65;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      background:
+        radial-gradient(125% 110% at 50% 0%,
+          rgba(var(--glass-rgb), calc(0.68 + var(--lg-frost) * 0.24)) 0%,
+          rgba(var(--glass-edge-rgb), calc(0.76 + var(--lg-frost) * 0.20)) 100%);
+      -webkit-backdrop-filter: blur(calc(var(--lg-blur) + 6px)) saturate(185%) contrast(1.04);
+      backdrop-filter: blur(calc(var(--lg-blur) + 6px)) saturate(185%) contrast(1.04);
+      opacity: 0;
+      pointer-events: none;
+      transform: translateY(-6px) scale(0.96);
+      transform-origin: top left;
+      transition: opacity 160ms ease-out, transform 220ms cubic-bezier(0.2, 1.08, 0.32, 1);
+    }
+    :root[data-preset="d"] .new-blk-popover {
+      background: var(--bg-card);
+      -webkit-backdrop-filter: none;
+      backdrop-filter: none;
+      border: 1px solid var(--border);
+    }
+    .new-blk-popover.is-open {
+      opacity: 1;
+      pointer-events: auto;
+      transform: translateY(0) scale(1);
+    }
+    .new-blk-option {
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+      padding: 9px 10px;
+      border-radius: var(--r-md);
+      text-align: left;
+      transition: background-color 130ms ease-out, transform 120ms ease-out;
+    }
+    .new-blk-option:hover {
+      background: var(--glass-well);
+    }
+    .new-blk-option:active {
+      transform: scale(0.98);
+    }
+    .new-blk-opt-icon {
+      width: 26px;
+      height: 26px;
+      border-radius: var(--r-sm);
+      display: grid;
+      place-items: center;
+      flex-shrink: 0;
+      background: var(--accent-soft);
+      color: var(--accent);
+    }
+    .new-blk-opt-icon.is-vault {
+      background: var(--amber-soft);
+      color: var(--amber);
+    }
+    .new-blk-opt-text {
+      display: flex;
+      flex-direction: column;
+      gap: 1px;
+      min-width: 0;
+    }
+    .new-blk-opt-text strong {
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--text);
+      line-height: 1.3;
+    }
+    .new-blk-opt-text span {
+      font-size: 11px;
+      color: var(--text-muted);
+      line-height: 1.35;
+    }
+
+    /* Sync Pill & Peek Card */
+    .sync-wrap {
+      position: relative;
+      display: inline-flex;
+    }
+    .sync-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      height: 34px;
+      padding: 0 10px;
+      border-radius: var(--r-pill);
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--text-sec);
+      transition: background-color 140ms ease-out, color 140ms ease-out, transform 140ms ease-out;
+    }
+    .sync-pill:hover {
+      background: var(--glass-well);
+      color: var(--text);
+    }
+    .sync-pill:active { transform: scale(0.96); }
+    .sync-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--green);
+      box-shadow: 0 0 0 3px var(--green-soft);
+      transition: background-color 180ms ease-out, box-shadow 180ms ease-out;
+    }
+    .sync-pill[data-state="conflict"] .sync-dot {
+      background: var(--amber);
+      box-shadow: 0 0 0 3px var(--amber-soft);
+    }
+    .sync-pill[data-state="syncing"] .sync-dot {
+      background: var(--accent);
+      box-shadow: 0 0 0 3px var(--accent-soft);
+      animation: pulse-dot 1.1s ease-in-out infinite;
+    }
+    @keyframes pulse-dot {
+      0%, 100% { transform: scale(1); opacity: 1; }
+      50% { transform: scale(1.22); opacity: 0.72; }
+    }
+
+    .sync-peek {
+      position: absolute;
+      top: calc(100% + 10px);
+      right: 0;
+      width: 268px;
+      padding: 13px 14px;
+      border-radius: var(--r-lg);
+      z-index: 40;
+      opacity: 0;
+      pointer-events: none;
+      transform: translateY(-6px) scale(0.97);
+      transform-origin: top right;
+      transition: opacity 180ms ease-out, transform 220ms cubic-bezier(0.2, 0.9, 0.2, 1);
+    }
+    .sync-wrap:hover .sync-peek,
+    .sync-wrap:focus-within .sync-peek,
+    .sync-wrap.is-open .sync-peek {
+      opacity: 1;
+      pointer-events: auto;
+      transform: translateY(0) scale(1);
+    }
+    .peek-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-weight: 600;
+      font-size: 13px;
+      margin-bottom: 6px;
+    }
+    .peek-grid {
+      display: grid;
+      grid-template-columns: 1fr auto;
+      gap: 4px 12px;
+      font-size: 12px;
+      color: var(--text-sec);
+      font-variant-numeric: tabular-nums;
+    }
+    .peek-grid span:nth-child(even) {
+      font-family: var(--mono);
+      font-size: 11.5px;
+      color: var(--text);
+      text-align: right;
+    }
+
+    /* =========================================================================
+       4. Find Bar (Collapsible Optical Bar)
+       ========================================================================= */
+    .find-bar-wrap {
+      display: grid;
+      grid-template-rows: 0fr;
+      opacity: 0;
+      transition: grid-template-rows 220ms cubic-bezier(0.2, 0.8, 0.2, 1), opacity 180ms ease-out;
+      flex-shrink: 0;
+      position: relative;
+      z-index: 15;
+    }
+    .find-bar-wrap.is-open {
+      grid-template-rows: 1fr;
+      opacity: 1;
+    }
+    .find-bar-clip {
+      overflow: hidden;
+    }
+    .find-bar {
+      max-width: var(--stream-max-width);
+      margin: 6px auto 4px;
+      padding: 6px 10px;
+      border-radius: var(--r-pill);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .find-input {
+      flex: 1;
+      min-width: 140px;
+      height: 28px;
+      border: 0;
+      background: transparent;
+      color: var(--text);
+      font-size: 13px;
+      outline: none;
+    }
+    .find-input::placeholder { color: var(--text-muted); }
+    .find-count {
+      font-family: var(--mono);
+      font-size: 11.5px;
+      color: var(--text-muted);
+      font-variant-numeric: tabular-nums;
+      min-width: 48px;
+      text-align: right;
+    }
+
+    /* =========================================================================
+       5. Main Workspace & Block Stream
+       ========================================================================= */
+    .workspace {
+      flex: 1;
+      min-height: 0;
+      display: flex;
+      position: relative;
+      overflow: hidden;
+    }
+
+    .stream-scroll {
+      flex: 1;
+      min-width: 0;
+      overflow-y: auto;
+      padding: 16px 24px 120px;
+      scroll-behavior: smooth;
+    }
+
+    .stream {
+      max-width: var(--stream-max-width);
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    /* Subtle stream meta strip */
+    .stream-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 2px 4px;
+    }
+    .stream-title-row {
+      display: flex;
+      align-items: baseline;
+      gap: 10px;
+      min-width: 0;
+    }
+    .stream-title {
+      margin: 0;
+      font-size: 19px;
+      font-weight: 650;
+      letter-spacing: -0.025em;
+      text-wrap: balance;
+    }
+    .stream-meta {
+      font-size: 12px;
+      color: var(--text-muted);
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+    .vim-pill {
+      display: none;
+      font-family: var(--mono);
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: 0.04em;
+      padding: 2px 8px;
+      border-radius: var(--r-pill);
+      color: var(--accent);
+      background: var(--accent-soft);
+      box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 26%, transparent);
+    }
+    :root[data-vim="on"] .vim-pill { display: inline-flex; }
+
+    /* Block Cards: Plain Paper in Preset A/C/D, Frosted Optical Glass in Preset B */
+    .block-card {
+      position: relative;
+      border-radius: var(--r-lg);
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      box-shadow:
+        0 1px 2px rgba(24, 23, 21, 0.03),
+        0 4px 12px -4px rgba(24, 23, 21, 0.04);
+      overflow: hidden;
+      transition:
+        border-color 160ms ease-out,
+        box-shadow 180ms ease-out,
+        background-color 220ms ease-out,
+        opacity 180ms ease-out;
+    }
+    :root[data-theme="dark"] .block-card {
+      box-shadow:
+        0 1px 2px rgba(0, 0, 0, 0.25),
+        0 6px 16px -6px rgba(0, 0, 0, 0.35);
+    }
+    .block-card:focus-within,
+    .block-card.is-focused {
+      border-color: var(--border-focus);
+      box-shadow:
+        0 0 0 1px color-mix(in srgb, var(--border-focus) 26%, transparent),
+        0 6px 20px -8px rgba(24, 23, 21, 0.08);
+    }
+    .block-card.is-dimmed {
+      opacity: 0.32;
+    }
+
+    /* Full Liquid Desk mode (Preset B): upgrade cards into translucent glass */
+    :root[data-glass-scope="all"]:not([data-preset="d"]) .block-card {
+      background:
+        radial-gradient(125% 110% at 50% 0%,
+          rgba(var(--glass-rgb), calc(0.32 + var(--lg-frost) * 0.44)) 0%,
+          rgba(var(--glass-edge-rgb), calc(0.42 + var(--lg-frost) * 0.36)) 100%);
+      -webkit-backdrop-filter: blur(var(--lg-blur)) saturate(var(--lg-sat));
+      backdrop-filter: blur(var(--lg-blur)) saturate(var(--lg-sat));
+      border-color: transparent;
+      box-shadow:
+        inset 0 0 0 0.5px var(--glass-dark-rim),
+        inset 0 1px 0.5px var(--glass-hi-a),
+        inset 0 -1px 1px var(--glass-caustic),
+        inset 1.5px 0 3px -1px var(--glass-disp-c),
+        inset -1.5px 0 3px -1px var(--glass-disp-w),
+        0 2px 6px var(--glass-shadow-contact),
+        0 12px 32px -10px var(--glass-shadow-ambient);
+    }
+
+    /* Block Header */
+    .block-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 8px 12px;
+      border-bottom: 1px solid var(--border-subtle);
+      background: rgba(var(--glass-rgb), 0.25);
+    }
+    :root[data-theme="dark"] .block-head {
+      background: rgba(255, 255, 255, 0.015);
+    }
+    .block-head-left, .block-head-right {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+    }
+
+    .lang-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      height: 24px;
+      padding: 0 8px;
+      border-radius: var(--r-xs);
+      font-family: var(--mono);
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--text-sec);
+      background: var(--glass-well);
+      cursor: pointer;
+    }
+    .lang-pill select {
+      border: 0;
+      background: transparent;
+      color: inherit;
+      font: inherit;
+      cursor: pointer;
+      outline: none;
+    }
+
+    .blk-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      height: 22px;
+      padding: 0 8px;
+      border-radius: var(--r-pill);
+      font-size: 11.5px;
+      font-weight: 600;
+      white-space: nowrap;
+    }
+    .blk-badge.is-vault {
+      background: var(--amber-soft);
+      color: var(--amber);
+    }
+    .blk-badge.is-conflict {
+      background: var(--amber-soft);
+      color: var(--amber);
+      box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--amber) 28%, transparent);
+    }
+    .blk-badge.is-ok {
+      background: var(--green-soft);
+      color: var(--green);
+    }
+    .blk-badge.is-sec {
+      background: var(--accent-soft);
+      color: var(--accent);
+    }
+
+    .blk-meta-time {
+      font-size: 11.5px;
+      color: var(--text-muted);
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+
+    .blk-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 4px;
+      height: 26px;
+      padding: 0 8px;
+      border-radius: var(--r-xs);
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--text-sec);
+      white-space: nowrap;
+      transition: background-color 130ms ease-out, color 130ms ease-out, transform 130ms ease-out;
+    }
+    .blk-btn:hover:not(:disabled) {
+      background: var(--glass-well);
+      color: var(--text);
+    }
+    .blk-btn:active:not(:disabled) { transform: scale(0.96); }
+    .blk-btn.is-icon {
+      width: 26px;
+      padding: 0;
+    }
+    .blk-btn.is-danger:hover:not(:disabled) {
+      background: var(--red-soft);
+      color: var(--red);
+    }
+
+    /* Block Body */
+    .block-body {
+      padding: 14px 16px;
+    }
+    .block-body.is-flush {
+      padding: 0;
+    }
+
+    /* Code Split / Source / Preview Layout */
+    .code-grid {
+      display: grid;
+      grid-template-columns: 1fr;
+    }
+    .code-grid[data-mode="split"] {
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    }
+    .code-editor {
+      width: 100%;
+      min-height: 204px;
+      padding: 14px 15px;
+      border: 0;
+      resize: vertical;
+      background: transparent;
+      color: var(--text);
+      font-family: var(--mono);
+      font-size: 12px;
+      line-height: 1.62;
+      outline: none;
+      display: block;
+    }
+    .code-preview {
+      margin: 0;
+      padding: 14px 15px;
+      background: var(--bg-inset);
+      font-family: var(--mono);
+      font-size: 12px;
+      line-height: 1.62;
+      overflow-x: auto;
+      white-space: pre;
+    }
+    :root[data-glass-scope="all"]:not([data-preset="d"]) .code-preview {
+      background: var(--glass-well);
+    }
+    .code-grid[data-mode="split"] .code-preview {
+      border-left: 1px solid var(--border-subtle);
+    }
+    .tok-kw { color: var(--tok-kw); font-weight: 600; }
+    .tok-str { color: var(--tok-str); }
+    .tok-num { color: var(--tok-num); }
+    .tok-cmt { color: var(--tok-cmt); font-style: italic; }
+    .tok-fn { color: var(--tok-fn); }
+    .tok-type { color: var(--tok-type); }
+
+    /* Markdown + Offline Mermaid Block */
+    .md-prose h3 {
+      margin: 0 0 8px;
+      font-size: 15.5px;
+      font-weight: 650;
+      letter-spacing: -0.015em;
+      text-wrap: balance;
+    }
+    .md-prose p {
+      margin: 0 0 12px;
+      color: var(--text-sec);
+      font-size: 13.5px;
+      line-height: 1.62;
+      text-wrap: pretty;
+    }
+    .md-prose code {
+      font-family: var(--mono);
+      font-size: 12px;
+      padding: 1px 5px;
+      border-radius: 5px;
+      background: var(--glass-well);
+      color: var(--text);
+    }
+    .mermaid-box {
+      border-radius: var(--r-md);
+      padding: 14px;
+      background: var(--bg-inset);
+      border: 1px solid var(--border-subtle);
+      overflow-x: auto;
+    }
+    :root[data-glass-scope="all"]:not([data-preset="d"]) .mermaid-box {
+      background: var(--glass-well);
+    }
+    .mermaid-box svg {
+      display: block;
+      width: 100%;
+      max-width: 780px;
+      height: auto;
+      margin: 0 auto;
+    }
+
+    /* Tier 2 Vault Block — Signature Optical Privacy Glass Use Case */
+    .block-card.is-vault-card {
+      border-color: var(--vault-border);
+      background:
+        linear-gradient(180deg, var(--vault-tint) 0%, transparent 65%),
+        var(--bg-card);
+    }
+    .vault-stage {
+      position: relative;
+      min-height: 138px;
+      overflow: hidden;
+    }
+    .vault-secret-content {
+      padding: 14px 16px;
+      font-family: var(--mono);
+      font-size: 12.5px;
+      line-height: 1.68;
+      color: var(--text);
+      transition: filter 340ms cubic-bezier(0.2, 0.8, 0.2, 1), opacity 260ms ease-out;
+    }
+    .vault-secret-content.is-concealed {
+      filter: blur(8px) saturate(1.2);
+      opacity: 0.42;
+      user-select: none;
+      pointer-events: none;
+    }
+    .vault-secret-line {
+      display: grid;
+      grid-template-columns: 150px 1fr;
+      gap: 10px;
+      padding: 3px 0;
+    }
+    .vault-secret-key { color: var(--amber); font-weight: 600; }
+    .vault-secret-val { color: var(--text-sec); }
+
+    .vault-frost-veil {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      padding: 18px 22px;
+      background:
+        repeating-linear-gradient(
+          90deg,
+          rgba(255, 255, 255, 0.14) 0px,
+          rgba(255, 255, 255, 0.02) 14px,
+          rgba(180, 105, 8, 0.04) 28px
+        ),
+        radial-gradient(100% 140% at 18% 20%,
+          rgba(255, 250, 240, calc(0.42 + var(--lg-frost) * 0.34)) 0%,
+          rgba(244, 232, 209, calc(0.28 + var(--lg-frost) * 0.34)) 100%);
+      -webkit-backdrop-filter: blur(calc(var(--lg-blur) * 0.72 + 4px)) saturate(145%);
+      backdrop-filter: blur(calc(var(--lg-blur) * 0.72 + 4px)) saturate(145%);
+      box-shadow:
+        inset 0 1px 0.5px rgba(255, 255, 255, calc(0.32 + var(--lg-specular) * 0.56)),
+        inset 0 -1px 1px rgba(180, 105, 8, 0.16),
+        inset 1px 0 3px rgba(180, 105, 8, 0.06);
+      opacity: 1;
+      transition: opacity 260ms ease-out;
+    }
+    :root[data-theme="dark"] .vault-frost-veil {
+      background:
+        radial-gradient(100% 140% at 18% 20%,
+          rgba(54, 42, 24, calc(0.48 + var(--lg-frost) * 0.32)) 0%,
+          rgba(28, 25, 21, calc(0.56 + var(--lg-frost) * 0.30)) 100%);
+      box-shadow:
+        inset 0 1px 0.5px rgba(255, 224, 166, calc(0.14 + var(--lg-specular) * 0.25)),
+        inset 0 -1px 1px rgba(0, 0, 0, 0.35);
+    }
+    :root[data-preset="d"] .vault-frost-veil {
+      -webkit-backdrop-filter: none;
+      backdrop-filter: none;
+      background: var(--bg-inset);
+    }
+    .vault-frost-veil.is-unlocked {
+      opacity: 0;
+      pointer-events: none;
+    }
+    .vault-hint-title {
+      font-weight: 650;
+      font-size: 13.5px;
+      color: var(--text);
+      margin-bottom: 3px;
+      display: flex;
+      align-items: center;
+      gap: 7px;
+    }
+    .vault-hint-desc {
+      font-size: 12px;
+      color: var(--text-muted);
+      font-family: var(--mono);
+    }
+    .vault-unlock-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      height: 36px;
+      padding: 0 15px;
+      border-radius: var(--r-pill);
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--amber);
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+    .vault-unlock-btn:active { transform: scale(0.96); }
+
+    /* Conflict Card (Concurrent Path-gamma leaves) */
+    .block-card.has-conflict {
+      border-color: var(--vault-border);
+    }
+    .conflict-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 10px;
+      padding: 9px 14px;
+      background: var(--vault-tint);
+      border-bottom: 1px solid var(--border-subtle);
+    }
+    .conflict-msg {
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--amber);
+      display: flex;
+      align-items: center;
+      gap: 7px;
+    }
+    .glass-btn-group {
+      display: inline-flex;
+      align-items: center;
+      border-radius: var(--r-pill);
+      padding: 2px;
+      gap: 2px;
+    }
+    .glass-btn-group button {
+      height: 26px;
+      padding: 0 10px;
+      border-radius: var(--r-pill);
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--text-sec);
+      white-space: nowrap;
+      transition: background-color 140ms ease-out, color 140ms ease-out, transform 130ms ease-out;
+    }
+    .glass-btn-group button:hover {
+      background: var(--glass-well);
+      color: var(--text);
+    }
+    .glass-btn-group button:active { transform: scale(0.96); }
+    .glass-btn-group button.is-primary {
+      background: var(--accent-soft);
+      color: var(--accent);
+      font-weight: 600;
+    }
+    .conflict-diff-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 12px;
+      padding: 14px 16px;
+    }
+    .leaf-pane {
+      border-radius: var(--r-md);
+      border: 1px solid var(--border-subtle);
+      background: var(--bg-inset);
+      overflow: hidden;
+    }
+    :root[data-glass-scope="all"]:not([data-preset="d"]) .leaf-pane {
+      background: var(--glass-well);
+    }
+    .leaf-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 7px 10px;
+      border-bottom: 1px solid var(--border-subtle);
+      font-size: 11.5px;
+      color: var(--text-muted);
+      font-family: var(--mono);
+    }
+    .leaf-head strong { color: var(--text); font-weight: 600; }
+    .leaf-code {
+      padding: 10px 12px;
+      font-family: var(--mono);
+      font-size: 12px;
+      line-height: 1.65;
+      margin: 0;
+      white-space: pre-wrap;
+    }
+    .diff-del {
+      background: var(--red-soft);
+      color: var(--red);
+      padding: 1px 3px;
+      border-radius: 3px;
+      text-decoration: line-through;
+    }
+    .diff-add {
+      background: var(--green-soft);
+      color: var(--green);
+      padding: 1px 3px;
+      border-radius: 3px;
+      font-weight: 600;
+    }
+
+    /* =========================================================================
+       6. Side Drawer (Clipboard / History DAG / Trash with Slide-to-Shred)
+       ========================================================================= */
+    .drawer {
+      width: 0;
+      opacity: 0;
+      flex-shrink: 0;
+      overflow: hidden;
+      border-left: 0 solid transparent;
+      transition: width 260ms cubic-bezier(0.2, 0.85, 0.2, 1), opacity 200ms ease-out;
+      position: relative;
+      z-index: 12;
+      background:
+        radial-gradient(120% 100% at 85% 10%,
+          rgba(var(--glass-rgb), calc(0.56 + var(--lg-frost) * 0.34)) 0%,
+          rgba(var(--glass-edge-rgb), calc(0.68 + var(--lg-frost) * 0.28)) 100%);
+      -webkit-backdrop-filter: blur(var(--lg-blur)) saturate(var(--lg-sat));
+      backdrop-filter: blur(var(--lg-blur)) saturate(var(--lg-sat));
+    }
+    :root[data-preset="d"] .drawer {
+      background: var(--bg-elev);
+      -webkit-backdrop-filter: none;
+      backdrop-filter: none;
+    }
+    .drawer.is-open {
+      width: 348px;
+      opacity: 1;
+      border-left: 1px solid var(--border);
+    }
+    .drawer-inner {
+      width: 348px;
+      height: 100%;
+      display: flex;
+      flex-direction: column;
+    }
+    .drawer-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 12px 14px;
+      border-bottom: 1px solid var(--border-subtle);
+      flex-shrink: 0;
+    }
+    .drawer-title {
+      font-size: 13.5px;
+      font-weight: 650;
+      display: flex;
+      align-items: center;
+      gap: 7px;
+    }
+    .drawer-body {
+      flex: 1;
+      overflow-y: auto;
+      padding: 12px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .drawer-card {
+      padding: 11px 12px;
+      border-radius: var(--r-md);
+      background: var(--bg-card);
+      border: 1px solid var(--border-subtle);
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+    :root[data-glass-scope="all"]:not([data-preset="d"]) .drawer-card {
+      background: rgba(var(--glass-rgb), 0.56);
+    }
+    .drawer-card-meta {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 11.5px;
+      color: var(--text-muted);
+      font-family: var(--mono);
+    }
+    .drawer-snippet {
+      font-family: var(--mono);
+      font-size: 12px;
+      color: var(--text-sec);
+      background: var(--bg-inset);
+      padding: 8px 10px;
+      border-radius: var(--r-xs);
+      margin: 0;
+      white-space: pre-wrap;
+      line-height: 1.5;
+    }
+
+    /* Slide-to-Shred Liquid Glass Track (Signature high-stakes confirmation) */
+    .shred-track {
+      position: relative;
+      height: 46px;
+      border-radius: var(--r-pill);
+      background: var(--red-soft);
+      box-shadow: inset 0 1px 3px rgba(180, 40, 40, 0.14), inset 0 0 0 1px color-mix(in srgb, var(--red) 20%, transparent);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      overflow: hidden;
+      user-select: none;
+      touch-action: none;
+      margin-top: 2px;
+    }
+    .shred-track-label {
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--red);
+      letter-spacing: 0.01em;
+      pointer-events: none;
+      padding-left: 34px;
+      transition: opacity 150ms ease-out;
+    }
+    .shred-thumb {
+      position: absolute;
+      left: 3px;
+      top: 3px;
+      width: 54px;
+      height: 40px;
+      border-radius: var(--r-pill);
+      display: grid;
+      place-items: center;
+      color: var(--red);
+      cursor: grab;
+      z-index: 2;
+      will-change: transform;
+      background:
+        radial-gradient(120% 100% at 50% 25%,
+          rgba(var(--glass-rgb), 0.72) 0%,
+          rgba(var(--glass-edge-rgb), 0.56) 100%);
+      -webkit-backdrop-filter: blur(8px) saturate(180%);
+      backdrop-filter: blur(8px) saturate(180%);
+      box-shadow:
+        inset 0 0 0 0.5px var(--glass-dark-rim),
+        inset 0 1px 1px var(--glass-hi-a),
+        inset 0 -1px 1px var(--glass-caustic),
+        inset 1.5px 0 3px -1px var(--glass-disp-c),
+        inset -1.5px 0 3px -1px var(--glass-disp-w),
+        0 2px 8px rgba(180, 40, 40, 0.20),
+        0 1px 2px rgba(0, 0, 0, 0.08);
+    }
+    .shred-thumb:active { cursor: grabbing; }
+    .shred-track.is-done {
+      background: var(--green-soft);
+      box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--green) 28%, transparent);
+    }
+    .shred-track.is-done .shred-track-label {
+      color: var(--green);
+      padding-left: 0;
+    }
+    .shred-track.is-done .shred-thumb {
+      opacity: 0;
+      pointer-events: none;
+    }
+
+    /* =========================================================================
+       7. Floating Cmd+K Command / Quick Capture Glass Island
+       ========================================================================= */
+    .cmd-overlay {
+      position: fixed;
+      inset: 0;
+      z-index: 60;
+      display: flex;
+      align-items: flex-start;
+      justify-content: center;
+      padding-top: 96px;
+      pointer-events: none;
+      opacity: 0;
+      transition: opacity 180ms ease-out;
+    }
+    .cmd-overlay.is-open {
+      pointer-events: auto;
+      opacity: 1;
+    }
+    .cmd-scrim {
+      position: absolute;
+      inset: 0;
+      background: rgba(24, 23, 21, 0.14);
+      -webkit-backdrop-filter: blur(2px);
+      backdrop-filter: blur(2px);
+    }
+    :root[data-theme="dark"] .cmd-scrim {
+      background: rgba(0, 0, 0, 0.42);
+    }
+    .cmd-island {
+      position: relative;
+      z-index: 2;
+      width: min(560px, calc(100vw - 32px));
+      border-radius: var(--r-xl);
+      overflow: hidden;
+      transform: translateY(-10px) scale(0.97);
+      transition: transform 240ms cubic-bezier(0.2, 1.12, 0.32, 1);
+    }
+    .cmd-overlay.is-open .cmd-island {
+      transform: translateY(0) scale(1);
+    }
+    .cmd-input-row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 13px 16px;
+      border-bottom: 1px solid var(--border-subtle);
+    }
+    .cmd-input {
+      flex: 1;
+      border: 0;
+      background: transparent;
+      color: var(--text);
+      font-size: 14.5px;
+      outline: none;
+    }
+    .cmd-input::placeholder { color: var(--text-muted); }
+    .cmd-list {
+      padding: 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      max-height: 290px;
+      overflow-y: auto;
+    }
+    .cmd-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 9px 11px;
+      border-radius: var(--r-md);
+      font-size: 13px;
+      color: var(--text);
+      text-align: left;
+      transition: background-color 120ms ease-out;
+    }
+    .cmd-item:hover,
+    .cmd-item.is-active {
+      background: var(--glass-well);
+    }
+    .cmd-item-left {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+    }
+    .cmd-foot {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 8px 14px;
+      border-top: 1px solid var(--border-subtle);
+      font-size: 11.5px;
+      color: var(--text-muted);
+    }
+
+    /* =========================================================================
+       8. Design Tweak Dock (Bottom-Right Collapsible Control Console)
+       ========================================================================= */
+    .tweak-dock {
+      position: fixed;
+      right: 16px;
+      bottom: 16px;
+      z-index: 80;
+      width: 312px;
+      border-radius: var(--r-xl);
+      overflow: hidden;
+      transition: width 220ms cubic-bezier(0.2, 0.85, 0.2, 1), border-radius 200ms ease-out, left 240ms cubic-bezier(0.2, 0.85, 0.2, 1), right 240ms cubic-bezier(0.2, 0.85, 0.2, 1);
+    }
+    .tweak-dock.is-shifted {
+      right: 364px;
+    }
+    .tweak-dock.is-left {
+      right: auto;
+      left: 16px;
+    }
+    .tweak-dock.is-collapsed {
+      width: auto;
+      border-radius: var(--r-pill);
+    }
+    .tweak-dock.is-collapsed .tweak-body {
+      display: none;
+    }
+    .tweak-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 9px 12px;
+      border-bottom: 1px solid var(--border-subtle);
+    }
+    .tweak-dock.is-collapsed .tweak-head {
+      border-bottom: 0;
+      padding: 8px 12px;
+    }
+    .tweak-title {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      font-size: 12.5px;
+      font-weight: 650;
+      color: var(--text);
+      white-space: nowrap;
+    }
+    .tweak-head-actions {
+      display: inline-flex;
+      align-items: center;
+      gap: 2px;
+    }
+    .tweak-body {
+      padding: 11px 12px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      max-height: 68vh;
+      overflow-y: auto;
+    }
+    .tweak-sec {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+    .tweak-label-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 11.5px;
+      color: var(--text-sec);
+      font-weight: 500;
+    }
+    .tweak-val {
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--text-muted);
+      font-variant-numeric: tabular-nums;
+    }
+    .preset-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 5px;
+    }
+    .seg-grid-2 {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 4px;
+      padding: 3px;
+      border-radius: var(--r-sm);
+      background: var(--glass-track-bg);
+    }
+    .seg-grid-3 {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 3px;
+      padding: 3px;
+      border-radius: var(--r-sm);
+      background: var(--glass-track-bg);
+    }
+    .tweak-chip {
+      height: 27px;
+      padding: 0 7px;
+      border-radius: var(--r-xs);
+      font-size: 11.5px;
+      font-weight: 500;
+      color: var(--text-sec);
+      text-align: center;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      transition: background-color 130ms ease-out, color 130ms ease-out, box-shadow 130ms ease-out;
+    }
+    .tweak-chip:hover { color: var(--text); }
+    .tweak-chip[aria-pressed="true"] {
+      background: var(--bg-card);
+      color: var(--text);
+      font-weight: 600;
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08), inset 0 0 0 0.5px var(--border-subtle);
+    }
+    .preset-btn {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+      padding: 6px 8px;
+      border-radius: var(--r-sm);
+      background: var(--glass-well);
+      text-align: left;
+      transition: background-color 130ms ease-out, box-shadow 130ms ease-out;
+    }
+    .preset-btn strong {
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--text);
+    }
+    .preset-btn span {
+      font-size: 10.5px;
+      color: var(--text-muted);
+    }
+    .preset-btn[aria-pressed="true"] {
+      background: var(--accent-soft);
+      box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--accent) 55%, transparent);
+    }
+    .preset-btn[aria-pressed="true"] strong {
+      color: var(--accent);
+    }
+
+    .tweak-range {
+      width: 100%;
+      height: 18px;
+      accent-color: var(--accent-solid);
+      cursor: pointer;
+    }
+
+    .tweak-actions {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 5px;
+      padding-top: 2px;
+      border-top: 1px solid var(--border-subtle);
+    }
+    .tweak-act-btn {
+      height: 28px;
+      border-radius: var(--r-xs);
+      font-size: 11.5px;
+      font-weight: 500;
+      color: var(--text-sec);
+      background: var(--glass-well);
+      transition: background-color 130ms ease-out, color 130ms ease-out, transform 120ms ease-out;
+    }
+    .tweak-act-btn:hover { color: var(--text); background: var(--glass-well-strong); }
+    .tweak-act-btn:active { transform: scale(0.96); }
+
+    .tweak-export-btn {
+      height: 32px;
+      border-radius: var(--r-sm);
+      font-size: 12px;
+      font-weight: 600;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+    }
+
+    /* Toast */
+    .toast-stack {
+      position: fixed;
+      left: 50%;
+      bottom: 20px;
+      transform: translateX(-50%);
+      z-index: 90;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      pointer-events: none;
+    }
+    .toast {
+      padding: 8px 14px;
+      border-radius: var(--r-pill);
+      font-size: 12.5px;
+      font-weight: 500;
+      color: var(--text);
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      animation: toast-in 240ms cubic-bezier(0.2, 1.15, 0.3, 1) both;
+    }
+    @keyframes toast-in {
+      from { opacity: 0; transform: translateY(10px) scale(0.94); }
+      to { opacity: 1; transform: translateY(0) scale(1); }
+    }
+
+    @media (max-width: 900px) {
+      .conflict-diff-grid,
+      .code-grid[data-mode="split"] { grid-template-columns: 1fr; }
+      .kbd-hint { display: none; }
+      .drawer.is-open { position: fixed; right: 0; top: 0; bottom: 0; width: min(340px, 92vw); }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after {
+        animation-duration: 0.01ms !important;
+        transition-duration: 0.01ms !important;
+      }
+    }
+  </style>
+</head>
+<body>
+  <!-- Environmental Backdrop (Paper / Grid / Chromatic Mesh) -->
+  <div class="backdrop-layer" aria-hidden="true">
+    <div class="backdrop-grid"></div>
+    <div class="backdrop-mesh"></div>
+  </div>
+
+  <!-- Main MyNote Workbench Shell -->
+  <div class="app-shell">
+    <header class="topbar-wrap">
+      <div class="topbar">
+        <!-- Left Island: Brand + Traveling-Lens Buffer Tabs -->
+        <div class="topbar-island topbar-island-left glass-surface">
+          <div class="brand">
+            <span class="brand-mark" aria-hidden="true">
+              <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="4" y="4" width="16" height="16" rx="4"/>
+                <path d="M8 9h8M8 13h5M8 17h3"/>
+              </svg>
+            </span>
+            <span>MyNote</span>
+          </div>
+
+          <div class="lens-track" role="tablist" aria-label="Buffer 切换" id="buffer-tabs">
+            <div class="lens-pill" id="buffer-lens" aria-hidden="true"></div>
+            <button type="button" class="lens-tab" role="tab" data-buf="scratchpad" aria-selected="true">
+              scratchpad <span class="count" id="cnt-scratchpad">4</span>
+            </button>
+            <button type="button" class="lens-tab" role="tab" data-buf="runbook" aria-selected="false">
+              incident-runbook <span class="count" id="cnt-runbook">2</span>
+            </button>
+            <button type="button" class="lens-tab" role="tab" data-buf="vault" aria-selected="false">
+              vault-keys <span class="count" id="cnt-vault">2</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Right Island: Core Instrument Toolbar -->
+        <div class="topbar-island topbar-island-right glass-surface" role="toolbar" aria-label="工作台操作">
+          <!-- Tinted Optical Glass Primary CTA (Split Select-Type or Clean Single Pill) -->
+          <div class="new-blk-wrap" id="new-block-wrap">
+            <div class="new-blk-split glass-tinted">
+              <button type="button" class="new-blk-main" id="btn-new-block" title="新建默认代码块 (⌘↵)">
+                <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+                <span>新建块</span>
+              </button>
+              <span class="new-blk-sep" aria-hidden="true"></span>
+              <button type="button" class="new-blk-caret" id="btn-new-block-menu" aria-label="选择新建块类型" aria-haspopup="menu" aria-expanded="false" aria-controls="new-block-popover" title="选择新建块类型">
+                <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+              </button>
+            </div>
+          </div>
+
+          <button type="button" class="tb-btn icon-only" id="btn-find" aria-label="查找替换" aria-pressed="false" title="查找替换 (⌘F)">
+            <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          </button>
+
+          <button type="button" class="tb-btn" id="btn-cmd" title="命令面板与速记浮岛 (⌘K)">
+            <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 17l6-5-6-5M12 19h8"/></svg>
+            <span class="kbd-hint">⌘K</span>
+          </button>
+
+          <button type="button" class="tb-btn" id="btn-vim" aria-pressed="false" title="切换 Vim 模态">
+            Vim
+          </button>
+
+          <span class="tb-sep" role="separator" aria-orientation="vertical"></span>
+
+          <button type="button" class="tb-btn" id="btn-clip" aria-pressed="false" title="剪贴板抽屉 (⌘\)">
+            <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="4" width="8" height="4" rx="1"/><path d="M8 6H6a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-2"/></svg>
+            <span class="tabular" id="clip-badge">3</span>
+          </button>
+
+          <button type="button" class="tb-btn" id="btn-vault" aria-pressed="false" title="全局 Tier 2 保险库锁 (⌘⇧L)">
+            <svg class="icon icon-sm" id="vault-nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+            <span id="vault-nav-label">已锁定</span>
+          </button>
+
+          <button type="button" class="tb-btn" id="btn-trash" aria-pressed="false" title="废纸篓与滑轨粉碎">
+            <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M8 6V4h8v2M6 6l1 14a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-14"/></svg>
+            <span class="tabular" id="trash-badge">2</span>
+          </button>
+
+          <span class="tb-sep" role="separator" aria-orientation="vertical"></span>
+
+          <div class="sync-wrap" id="sync-wrap">
+            <button type="button" class="sync-pill" id="sync-pill" data-state="conflict" aria-expanded="false">
+              <span class="sync-dot" aria-hidden="true"></span>
+              <span id="sync-label">冲突 1</span>
+            </button>
+            <div class="sync-peek glass-surface" role="tooltip" id="sync-peek">
+              <div class="peek-head">
+                <span id="peek-state-text">存在并发冲突叶</span>
+                <span class="blk-badge is-sec" id="peek-epoch">e7</span>
+              </div>
+              <div class="peek-grid">
+                <span>本地设备</span><span>MacMini.local</span>
+                <span>HLC 水位</span><span id="peek-hlc">#1,284</span>
+                <span>待推送操作</span><span>0</span>
+                <span>密钥表自检</span><span style="color:var(--green)">正常</span>
+                <span>废纸篓待粉碎</span><span id="peek-trash">2</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <!-- Collapsible Glass Find Bar -->
+    <div class="find-bar-wrap" id="find-bar-wrap">
+      <div class="find-bar-clip">
+        <div class="find-bar glass-surface">
+          <svg class="icon icon-sm" style="color:var(--text-muted)" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <input type="search" class="find-input" id="find-input" placeholder="筛选当前 Buffer 中的块内容（如 vault、cf、mermaid）...">
+          <span class="find-count" id="find-count"></span>
+          <button type="button" class="blk-btn" id="btn-find-clear">清空</button>
+          <button type="button" class="blk-btn is-icon" id="btn-find-close" aria-label="关闭查找">
+            <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Main Workspace: Block Stream + Right Side Drawer -->
+    <div class="workspace">
+      <main class="stream-scroll" id="stream-scroll">
+        <div class="stream" id="stream"></div>
+      </main>
+
+      <!-- Side Drawer (Clipboard / Trash Slide-to-Shred / History DAG) -->
+      <aside class="drawer" id="drawer" aria-label="侧边抽屉">
+        <div class="drawer-inner">
+          <div class="drawer-head">
+            <div class="drawer-title" id="drawer-title">抽屉</div>
+            <button type="button" class="blk-btn is-icon" id="btn-drawer-close" aria-label="关闭抽屉">
+              <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+            </button>
+          </div>
+          <div class="drawer-body" id="drawer-body"></div>
+        </div>
+      </aside>
+    </div>
+  </div>
+
+  <!-- New Block Type Glass Popover (top-level to blur page content cleanly) -->
+  <div class="new-blk-popover glass-surface" id="new-block-popover" role="menu" aria-label="新建块类型">
+    <button type="button" class="new-blk-option" role="menuitem" data-new-kind="code">
+      <span class="new-blk-opt-icon" aria-hidden="true">
+        <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m8 6-6 6 6 6M16 6l6 6-6 6"/></svg>
+      </span>
+      <span class="new-blk-opt-text">
+        <strong>代码块</strong>
+        <span>Rust / TOML / SQL 分栏高亮</span>
+      </span>
+    </button>
+    <button type="button" class="new-blk-option" role="menuitem" data-new-kind="markdown">
+      <span class="new-blk-opt-icon" aria-hidden="true">
+        <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h10M4 18h14"/></svg>
+      </span>
+      <span class="new-blk-opt-text">
+        <strong>Markdown 图文块</strong>
+        <span>支持离线纯血 Mermaid 架构图</span>
+      </span>
+    </button>
+    <button type="button" class="new-blk-option" role="menuitem" data-new-kind="vault">
+      <span class="new-blk-opt-icon is-vault" aria-hidden="true">
+        <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+      </span>
+      <span class="new-blk-opt-text">
+        <strong>Tier 2 保险库加密块</strong>
+        <span>客户端 VKEK 加密与毛玻璃隐私罩</span>
+      </span>
+    </button>
+  </div>
+
+  <!-- Floating Cmd+K Command / Quick Capture Glass Island -->
+  <div class="cmd-overlay" id="cmd-overlay" aria-hidden="true">
+    <div class="cmd-scrim" id="cmd-scrim"></div>
+    <div class="cmd-island glass-surface" role="dialog" aria-label="命令面板与速记浮岛">
+      <div class="cmd-input-row">
+        <svg class="icon" style="color:var(--accent)" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input type="text" class="cmd-input" id="cmd-input" placeholder="输入命令，或直接输入一句灵感回车插入新块...">
+        <span class="kbd-hint">Esc</span>
+      </div>
+      <div class="cmd-list" id="cmd-list"></div>
+      <div class="cmd-foot">
+        <span>拖动页面滚动可实时观察玻璃浮岛对底层代码与色块的折射</span>
+        <span class="tabular">离线零上传</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- Bottom-Right Collapsible Design Tweak Dock -->
+  <section class="tweak-dock glass-surface" id="tweak-dock" aria-label="实时设计调参台">
+    <div class="tweak-head">
+      <span class="tweak-title">
+        <svg class="icon icon-sm" style="color:var(--accent)" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v3M12 18v3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M3 12h3M18 12h3M4.9 19.1 7 17M17 7l2.1-2.1"/><circle cx="12" cy="12" r="3.5"/></svg>
+        设计调参台
+      </span>
+      <div class="tweak-head-actions">
+        <button type="button" class="blk-btn is-icon" id="btn-dock-side" title="切换靠左 / 靠右" aria-label="切换停靠位置">
+          <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M8 7l-4 5 4 5M16 7l4 5-4 5"/></svg>
+        </button>
+        <button type="button" class="blk-btn is-icon" id="btn-dock-fold" title="折叠 / 展开" aria-label="折叠或展开调参台">
+          <svg class="icon icon-sm" id="dock-fold-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6 15l6-6 6 6"/></svg>
+        </button>
+      </div>
+    </div>
+
+    <div class="tweak-body">
+      <div class="tweak-sec">
+        <div class="tweak-label-row"><span>方案预设</span><span class="tweak-val" id="val-preset">A</span></div>
+        <div class="preset-grid">
+          <button type="button" class="preset-btn" data-preset="a" aria-pressed="true">
+            <strong>A. 克制光学浮层</strong><span>推荐 · 纸感底+透镜</span>
+          </button>
+          <button type="button" class="preset-btn" data-preset="b" aria-pressed="false">
+            <strong>B. 全液态悬浮台</strong><span>彩斑底+卡片全玻璃</span>
+          </button>
+          <button type="button" class="preset-btn" data-preset="c" aria-pressed="false">
+            <strong>C. 冷调石英浅色</strong><span>原站冷白+钴蓝</span>
+          </button>
+          <button type="button" class="preset-btn" data-preset="d" aria-pressed="false">
+            <strong>D. 现行平面基线</strong><span>零玻璃对照组</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="tweak-sec">
+        <div class="tweak-label-row"><span>明暗主题 / 顶栏形态</span></div>
+        <div class="seg-grid-2">
+          <button type="button" class="tweak-chip" data-theme-set="light" aria-pressed="true">浅色</button>
+          <button type="button" class="tweak-chip" data-theme-set="dark" aria-pressed="false">深色</button>
+        </div>
+        <div class="seg-grid-2">
+          <button type="button" class="tweak-chip" data-topbar-set="island" aria-pressed="true">悬浮胶囊岛</button>
+          <button type="button" class="tweak-chip" data-topbar-set="bar" aria-pressed="false">一体 48px 栏</button>
+        </div>
+        <div class="tweak-label-row" style="margin-top:4px"><span>新建按钮形态</span></div>
+        <div class="seg-grid-2">
+          <button type="button" class="tweak-chip" data-cta-set="split" aria-pressed="true">分体选类型</button>
+          <button type="button" class="tweak-chip" data-cta-set="single" aria-pressed="false">极简单胶囊</button>
+        </div>
+      </div>
+
+      <div class="tweak-sec">
+        <div class="tweak-label-row"><span>底层参照纹理</span></div>
+        <div class="seg-grid-3">
+          <button type="button" class="tweak-chip" data-backdrop-set="paper" aria-pressed="true">暖白素纸</button>
+          <button type="button" class="tweak-chip" data-backdrop-set="grid" aria-pressed="false">冷白微格</button>
+          <button type="button" class="tweak-chip" data-backdrop-set="mesh" aria-pressed="false">环境彩斑</button>
+        </div>
+      </div>
+
+      <div class="tweak-sec">
+        <div class="tweak-label-row"><span>磨砂厚度 (Blur)</span><span class="tweak-val" id="val-blur">16px</span></div>
+        <input type="range" class="tweak-range" id="rng-blur" min="0" max="28" step="1" value="16">
+      </div>
+
+      <div class="tweak-sec">
+        <div class="tweak-label-row"><span>高光与焦散锐度</span><span class="tweak-val" id="val-spec">78%</span></div>
+        <input type="range" class="tweak-range" id="rng-spec" min="0" max="100" step="2" value="78">
+      </div>
+
+      <div class="tweak-sec">
+        <div class="tweak-label-row"><span>边缘微色散 (Dispersion)</span><span class="tweak-val" id="val-disp">42%</span></div>
+        <input type="range" class="tweak-range" id="rng-disp" min="0" max="100" step="2" value="42">
+      </div>
+
+      <div class="tweak-sec">
+        <div class="tweak-label-row"><span>交互弹性档位</span></div>
+        <div class="seg-grid-3">
+          <button type="button" class="tweak-chip" data-phys-set="wobble" aria-pressed="true">液态果冻</button>
+          <button type="button" class="tweak-chip" data-phys-set="crisp" aria-pressed="false">临界干脆</button>
+          <button type="button" class="tweak-chip" data-phys-set="instant" aria-pressed="false">克制瞬时</button>
+        </div>
+      </div>
+
+      <div class="tweak-actions">
+        <button type="button" class="tweak-act-btn" id="act-cmd">开关 ⌘K 浮岛</button>
+        <button type="button" class="tweak-act-btn" id="act-vault">切换保险库锁</button>
+        <button type="button" class="tweak-act-btn" id="act-trash">废纸篓滑轨粉碎</button>
+        <button type="button" class="tweak-act-btn" id="act-reset">重置冲突演示</button>
+      </div>
+
+      <button type="button" class="tweak-export-btn glass-tinted" id="btn-export-json">
+        <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+        <span id="export-label">复制定稿参数 JSON</span>
+      </button>
+    </div>
+  </section>
+
+  <!-- Toast Stack -->
+  <div class="toast-stack" id="toast-stack" role="status" aria-live="polite"></div>
+
+  <script>
+    (() => {
+      "use strict";
+
+      /* -----------------------------------------------------------------------
+         1. Analytical Damped Spring Solver (ported physics concepts; zero idle CPU)
+         ----------------------------------------------------------------------- */
+      function stepSpring(s, target, omega, zeta, dt) {
+        const d = s.x - target;
+        if (zeta > 0.9995) {
+          const b = s.v + omega * d;
+          const e = Math.exp(-omega * dt);
+          s.x = target + (d + b * dt) * e;
+          s.v = (s.v - omega * b * dt) * e;
+        } else {
+          const wd = omega * Math.sqrt(1 - zeta * zeta);
+          const b = (s.v + zeta * omega * d) / wd;
+          const e = Math.exp(-zeta * omega * dt);
+          const cos = Math.cos(wd * dt);
+          const sin = Math.sin(wd * dt);
+          const x = (d * cos + b * sin) * e;
+          s.x = target + x;
+          s.v = e * wd * (b * cos - d * sin) - zeta * omega * x;
+        }
+        const settled = Math.abs(s.x - target) < 0.0005 * Math.max(1, Math.abs(target)) && Math.abs(s.v) < 0.01;
+        if (settled) {
+          s.x = target;
+          s.v = 0;
+        }
+        return !settled;
+      }
+
+      const PHYSICS_PROFILES = {
+        wobble:  { omegaX: 17, zetaX: 0.42, omegaY: 12, zetaY: 0.34, lensOmega: 18, lensZeta: 0.54, stretchGain: 0.00045 },
+        crisp:   { omegaX: 24, zetaX: 0.96, omegaY: 24, zetaY: 0.96, lensOmega: 26, lensZeta: 0.96, stretchGain: 0.00018 },
+        instant: { omegaX: 52, zetaX: 1.0,  omegaY: 52, zetaY: 1.0,  lensOmega: 54, lensZeta: 1.0,  stretchGain: 0 }
+      };
+
+      const activeSprings = new Set();
+      let rafId = 0;
+      let lastTs = 0;
+
+      function ensureLoop() {
+        if (rafId) return;
+        lastTs = performance.now();
+        rafId = requestAnimationFrame(tick);
+      }
+
+      function tick(now) {
+        const dt = Math.min(0.032, Math.max(0.001, (now - lastTs) / 1000));
+        lastTs = now;
+        for (const fn of [...activeSprings]) {
+          if (!fn(dt)) activeSprings.delete(fn);
+        }
+        if (activeSprings.size > 0) {
+          rafId = requestAnimationFrame(tick);
+        } else {
+          rafId = 0;
+        }
+      }
+
+      /* -----------------------------------------------------------------------
+         2. Travelling Glass Lens Controller
+         ----------------------------------------------------------------------- */
+      function bindLensTrack(trackEl, pillEl, getActiveEl) {
+        const sx = { x: 0, v: 0 };
+        const sw = { x: 0, v: 0 };
+        let initialized = false;
+        let targetX = 0;
+        let targetW = 0;
+
+        function measure() {
+          const active = getActiveEl();
+          if (!active) return false;
+          const padLeft = parseFloat(getComputedStyle(trackEl).paddingLeft) || 3;
+          targetX = active.offsetLeft - padLeft;
+          targetW = active.offsetWidth;
+          return true;
+        }
+
+        function apply(stretchX, stretchY) {
+          pillEl.style.width = `${Math.max(12, sw.x).toFixed(2)}px`;
+          pillEl.style.transform = `translate3d(${sx.x.toFixed(2)}px, 0, 0) scale(${stretchX.toFixed(4)}, ${stretchY.toFixed(4)})`;
+        }
+
+        function update(immediate = false) {
+          if (!measure()) return;
+          if (!initialized || immediate) {
+            sx.x = targetX; sx.v = 0;
+            sw.x = targetW; sw.v = 0;
+            initialized = true;
+            apply(1, 1);
+            return;
+          }
+          const job = (dt) => {
+            const p = PHYSICS_PROFILES[state.physics];
+            const mx = stepSpring(sx, targetX, p.lensOmega, p.lensZeta, dt);
+            const mw = stepSpring(sw, targetW, p.lensOmega * 0.92, Math.max(0.45, p.lensZeta * 0.95), dt);
+            const speed = Math.min(900, Math.abs(sx.v));
+            const stretchX = 1 + speed * p.stretchGain;
+            const stretchY = 1 - speed * (p.stretchGain * 0.42);
+            apply(stretchX, stretchY);
+            return mx || mw;
+          };
+          activeSprings.add(job);
+          ensureLoop();
+        }
+
+        requestAnimationFrame(() => update(true));
+        return { update };
+      }
+
+      /* -----------------------------------------------------------------------
+         3. App State & Sample MyNote Data
+         ----------------------------------------------------------------------- */
+      const PRESETS = {
+        a: { name: "克制光学浮层", theme: "light", backdrop: "paper", topbar: "island", glassScope: "chrome", blur: 16, spec: 78, disp: 42, physics: "wobble" },
+        b: { name: "全液态悬浮台", theme: "light", backdrop: "mesh",  topbar: "island", glassScope: "all",    blur: 20, spec: 92, disp: 68, physics: "wobble" },
+        c: { name: "冷调石英浅色", theme: "light", backdrop: "grid",  topbar: "island", glassScope: "chrome", blur: 14, spec: 86, disp: 54, physics: "crisp"  },
+        d: { name: "现行平面基线", theme: "light", backdrop: "paper", topbar: "bar",    glassScope: "chrome", blur: 0,  spec: 0,  disp: 0,  physics: "instant" }
+      };
+
+      const state = {
+        preset: "a",
+        theme: "light",
+        backdrop: "paper",
+        topbar: "island",
+        ctaStyle: "split",
+        newMenuOpen: false,
+        glassScope: "chrome",
+        blur: 16,
+        spec: 78,
+        disp: 42,
+        physics: "wobble",
+        buffer: "scratchpad",
+        findQuery: "",
+        findOpen: false,
+        vim: false,
+        vaultUnlocked: false,
+        drawer: null, // null | 'clip' | 'trash' | 'history'
+        cmdOpen: false,
+        conflictResolved: false,
+        activeBlockMode: "split",
+        activeLang: "rust",
+        hlc: 1284,
+        blocks: {
+          scratchpad: [
+            {
+              id: "blk-code",
+              type: "code",
+              lang: "rust",
+              mode: "split",
+              updated: "19:02",
+              content: `// Path-gamma 因果叶物化（先求叶子，再验密钥）
+pub fn materialize_block(
+    ops: &[OpEnvelope],
+    keys: &KeyTable,
+) -> BlockView {
+    let leaves = compute_leaves(ops);
+    let shown = pick_display(&leaves);
+    let open = !shown.locked
+        || keys.has(&shown.key_id);
+    BlockView {
+        conflict: leaves.len() > 1,
+        text: open.then(|| decrypt(shown)),
+    }
+}`
+            },
+            {
+              id: "blk-md",
+              type: "markdown",
+              lang: "markdown",
+              updated: "18:47",
+              title: "双宿主插件与 Tier 2 零信任边界",
+              body: "桌面端仅通过 `LocalIpc` 唤起守护进程；Tier 2 `VKEK` 严格驻留客户端 `VaultSession`，云端与 `exec` 插件永不触达明文。",
+              rawSearch: "markdown mermaid LocalIpc VKEK VaultSession tier 2 零信任 离线渲染"
+            },
+            {
+              id: "blk-vault",
+              type: "vault",
+              lang: "toml",
+              updated: "16:15",
+              hint: "生产 Cloudflare Access 令牌与恢复包核验记录",
+              keyId: "key_v2_8f4c",
+              secrets: [
+                ["cf_access_aud", "e9a4c1d2-772b-41fa-90ce-44f9a1c3182e"],
+                ["worker_endpoint", "https://mynote.bobocai.win/v1/sync"],
+                ["recovery_check", "2026-12-10 · 演练通过（24 词离线保管）"]
+              ]
+            },
+            {
+              id: "blk-conflict",
+              type: "conflict",
+              lang: "toml",
+              updated: "19:01",
+              resolvedText: "",
+              localDev: "MacMini.local",
+              remoteDev: "omarchy",
+              localText: `[sync]\nmin_client_version = "0.7.4"\nclip_auto_apply = "silent"\ndebounce_ms = 180`,
+              remoteText: `[sync]\nmin_client_version = "0.7.5"\nclip_auto_apply = "silent"\ndebounce_ms = 320`
+            }
+          ],
+          runbook: [
+            {
+              id: "rb-1",
+              type: "code",
+              lang: "bash",
+              mode: "preview",
+              updated: "昨天 21:40",
+              content: `# 新设备接入前先核验已注册设备，严禁提前创建空 mynote.db
+mynote device ls --json
+mynote version --json
+# 确认版本满足 D13 门槛后，交互式解封 SMK 并拉起守护
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.mynote.daemon.plist`
+            },
+            {
+              id: "rb-2",
+              type: "markdown",
+              lang: "markdown",
+              updated: "12-14",
+              title: "426 显式升级处置清单",
+              body: "边缘返回 `426 CLIENT_UPGRADE_REQUIRED` 时保留 `device_token`，仅写入本地门槛标记并暂停 WS/60s 轮询，经进程外校验脚本升级后自动恢复。",
+              rawSearch: "426 upgrade token ws 轮询 升级"
+            }
+          ],
+          vault: [
+            {
+              id: "vk-1",
+              type: "vault",
+              lang: "toml",
+              updated: "12-12",
+              hint: "独立空间受邀公钥指纹与 R2 生命周期前缀",
+              keyId: "key_v2_2a19",
+              secrets: [
+                ["space_locator", "mynote-space:v1:sp_prod_091a"],
+                ["r2_prefix", "archives/ops/ · snapshots/state/"],
+                ["rotate_policy", "90d · 2P-Set 密钥表显式吊销"]
+              ]
+            },
+            {
+              id: "vk-2",
+              type: "code",
+              lang: "sql",
+              mode: "preview",
+              updated: "12-08",
+              content: `-- 云端 DO SQL 守卫：静态 ? 绑定且单次 <= 100 参数
+SELECT block_id, op_id, hlc, device_id
+FROM ops_log
+WHERE epoch = ? AND seq > ?
+ORDER BY seq ASC
+LIMIT 100;`
+            }
+          ]
+        },
+        clips: [
+          { id: "c1", source: "iOS 快捷指令", time: "2 分钟前", text: "npx modern-web-guidance@latest retrieve \"natural-interactions\"" },
+          { id: "c2", source: "omarchy · Wayland", time: "18 分钟前", text: "liquidglass 短板：素底无物可折易显脏灰；36 个 canvas 开销不可直搬。" },
+          { id: "c3", source: "MacBookPro.local", time: "1 小时前", text: "https://mynote.bobocai.win/healthz" }
+        ],
+        trash: [
+          { id: "t1", buffer: "scratchpad", deletedAt: "今天 15:22", preview: "// 临时调试片段：旧版 backdrop-filter 实验参数", state: "可粉碎", done: false },
+          { id: "t2", buffer: "runbook", deletedAt: "昨天 09:11", preview: "curl -sS https://staging.example.invalid/old-webhook", state: "可粉碎", done: false }
+        ]
+      };
+
+      const COMMANDS = [
+        { id: "new-block", label: "在当前 Buffer 新建代码块", hint: "⌘↵" },
+        { id: "toggle-vault", label: "切换 Tier 2 保险库解锁状态", hint: "⌘⇧L" },
+        { id: "open-trash", label: "打开废纸篓滑轨彻底粉碎", hint: "Shred" },
+        { id: "preset-b", label: "预览预设 B：全液态悬浮台（彩斑折射）", hint: "Preset" },
+        { id: "preset-a", label: "恢复预设 A：克制光学浮层（推荐）", hint: "Preset" },
+        { id: "toggle-theme", label: "切换浅色 / 深色主题", hint: "Theme" },
+        { id: "open-clip", label: "打开剪贴板收件箱", hint: "⌘\\" }
+      ];
+
+      /* -----------------------------------------------------------------------
+         4. Lightweight Helpers (Icons, Syntax Highlight, Toast)
+         ----------------------------------------------------------------------- */
+      function esc(str) {
+        return str.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+      }
+
+      function highlightCode(src, lang) {
+        let code = esc(src);
+        if (lang === "rust") {
+          code = code
+            .replace(/(\/\/[^\n]*)/g, '<span class="tok-cmt">$1</span>')
+            .replace(/\b(pub|fn|let|if|else|match|struct|return|true|false)\b/g, '<span class="tok-kw">$1</span>')
+            .replace(/\b(OpEnvelope|KeyTable|BlockView|None|Some)\b/g, '<span class="tok-type">$1</span>')
+            .replace(/\b(\d+)\b/g, '<span class="tok-num">$1</span>');
+        } else if (lang === "toml") {
+          code = code
+            .replace(/(#[^\n]*)/g, '<span class="tok-cmt">$1</span>')
+            .replace(/("[^"]*")/g, '<span class="tok-str">$1</span>')
+            .replace(/^(\[[^\]]+\])/gm, '<span class="tok-type">$1</span>')
+            .replace(/\b(\d+)\b/g, '<span class="tok-num">$1</span>');
+        } else if (lang === "sql") {
+          code = code
+            .replace(/(--[^\n]*)/g, '<span class="tok-cmt">$1</span>')
+            .replace(/\b(SELECT|FROM|WHERE|AND|ORDER BY|ASC|LIMIT)\b/g, '<span class="tok-kw">$1</span>')
+            .replace(/\b(\d+)\b/g, '<span class="tok-num">$1</span>');
+        } else {
+          code = code
+            .replace(/(#[^\n]*)/g, '<span class="tok-cmt">$1</span>')
+            .replace(/\b(mynote|launchctl)\b/g, '<span class="tok-fn">$1</span>');
+        }
+        return code;
+      }
+
+      function showToast(msg) {
+        const stack = document.getElementById("toast-stack");
+        const el = document.createElement("div");
+        el.className = "toast glass-surface";
+        el.innerHTML = `<svg class="icon icon-sm" style="color:var(--accent)" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg><span>${esc(msg)}</span>`;
+        stack.appendChild(el);
+        setTimeout(() => {
+          el.style.transition = "opacity 220ms ease-out, transform 220ms ease-out";
+          el.style.opacity = "0";
+          el.style.transform = "translateY(8px) scale(0.95)";
+          setTimeout(() => el.remove(), 240);
+        }, 2100);
+      }
+
+      /* -----------------------------------------------------------------------
+         5. Apply Optical Parameters & Sync Tweak UI
+         ----------------------------------------------------------------------- */
+      function applyVisualState() {
+        const root = document.documentElement;
+        root.dataset.preset = state.preset;
+        root.dataset.theme = state.theme;
+        root.dataset.backdrop = state.backdrop;
+        root.dataset.topbar = state.topbar;
+        root.dataset.cta = state.ctaStyle;
+        root.dataset.glassScope = state.glassScope;
+        root.dataset.physics = state.physics;
+        root.dataset.vim = state.vim ? "on" : "off";
+
+        root.style.setProperty("--lg-blur", `${state.blur}px`);
+        root.style.setProperty("--lg-sat", state.preset === "d" ? "100%" : `${115 + Math.round(state.blur * 3.1)}%`);
+        root.style.setProperty("--lg-specular", (state.spec / 100).toFixed(2));
+        root.style.setProperty("--lg-dispersion", (state.disp / 100).toFixed(2));
+        root.style.setProperty("--lg-frost", state.preset === "d" ? "1" : (state.glassScope === "all" ? "0.42" : "0.56"));
+        root.style.setProperty("--lg-shadow", state.preset === "d" ? "0.25" : (0.55 + (state.spec / 100) * 0.6).toFixed(2));
+
+        document.getElementById("val-preset").textContent = state.preset.toUpperCase();
+        document.getElementById("val-blur").textContent = `${state.blur}px`;
+        document.getElementById("val-spec").textContent = `${state.spec}%`;
+        document.getElementById("val-disp").textContent = `${state.disp}%`;
+        document.getElementById("rng-blur").value = String(state.blur);
+        document.getElementById("rng-spec").value = String(state.spec);
+        document.getElementById("rng-disp").value = String(state.disp);
+
+        document.querySelectorAll(".preset-btn[data-preset]").forEach((b) => {
+          b.setAttribute("aria-pressed", String(b.dataset.preset === state.preset));
+        });
+        document.querySelectorAll("[data-theme-set]").forEach((b) => {
+          b.setAttribute("aria-pressed", String(b.dataset.themeSet === state.theme));
+        });
+        document.querySelectorAll("[data-topbar-set]").forEach((b) => {
+          b.setAttribute("aria-pressed", String(b.dataset.topbarSet === state.topbar));
+        });
+        document.querySelectorAll("[data-cta-set]").forEach((b) => {
+          b.setAttribute("aria-pressed", String(b.dataset.ctaSet === state.ctaStyle));
+        });
+        document.querySelectorAll("[data-backdrop-set]").forEach((b) => {
+          b.setAttribute("aria-pressed", String(b.dataset.backdropSet === state.backdrop));
+        });
+        document.querySelectorAll("[data-phys-set]").forEach((b) => {
+          b.setAttribute("aria-pressed", String(b.dataset.physSet === state.physics));
+        });
+
+        bufferLens.update(false);
+        modeLenses.forEach((l) => l.update(true));
+      }
+
+      function applyPreset(key) {
+        const p = PRESETS[key];
+        if (!p) return;
+        state.preset = key;
+        state.theme = p.theme;
+        state.backdrop = p.backdrop;
+        state.topbar = p.topbar;
+        state.glassScope = p.glassScope;
+        state.blur = p.blur;
+        state.spec = p.spec;
+        state.disp = p.disp;
+        state.physics = p.physics;
+        applyVisualState();
+        showToast(`已切换：${key.toUpperCase()}. ${p.name}`);
+      }
+
+      /* -----------------------------------------------------------------------
+         6. Render Topbar Status, Stream Blocks & Drawers
+         ----------------------------------------------------------------------- */
+      let modeLenses = [];
+
+      function updateStatusChrome() {
+        document.getElementById("cnt-scratchpad").textContent = String(state.blocks.scratchpad.length);
+        document.getElementById("cnt-runbook").textContent = String(state.blocks.runbook.length);
+        document.getElementById("cnt-vault").textContent = String(state.blocks.vault.length);
+        document.getElementById("clip-badge").textContent = String(state.clips.length);
+        const activeTrash = state.trash.filter((t) => !t.done).length;
+        document.getElementById("trash-badge").textContent = String(activeTrash);
+        document.getElementById("peek-trash").textContent = String(activeTrash);
+        document.getElementById("peek-hlc").textContent = `#${state.hlc.toLocaleString("en-US")}`;
+
+        const vaultBtn = document.getElementById("btn-vault");
+        vaultBtn.classList.toggle("is-vault-unlocked", state.vaultUnlocked);
+        vaultBtn.setAttribute("aria-pressed", String(state.vaultUnlocked));
+        document.getElementById("vault-nav-label").textContent = state.vaultUnlocked ? "已解锁 04:58" : "已锁定";
+        document.getElementById("vault-nav-icon").innerHTML = state.vaultUnlocked
+          ? '<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 7.5-1.9"/>'
+          : '<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>';
+
+        const hasConflict = !state.conflictResolved && state.blocks.scratchpad.some((b) => b.type === "conflict");
+        const syncPill = document.getElementById("sync-pill");
+        syncPill.dataset.state = hasConflict ? "conflict" : "synced";
+        document.getElementById("sync-label").textContent = hasConflict ? "冲突 1" : "已同步";
+        document.getElementById("peek-state-text").textContent = hasConflict ? "存在并发冲突叶" : "三端状态一致";
+
+        document.getElementById("btn-vim").setAttribute("aria-pressed", String(state.vim));
+        document.getElementById("btn-clip").setAttribute("aria-pressed", String(state.drawer === "clip"));
+        document.getElementById("btn-trash").setAttribute("aria-pressed", String(state.drawer === "trash"));
+        document.getElementById("btn-find").setAttribute("aria-pressed", String(state.findOpen));
+      }
+
+      function renderStream() {
+        const stream = document.getElementById("stream");
+        modeLenses = [];
+        const list = state.blocks[state.buffer] || [];
+        const q = state.findQuery.trim().toLowerCase();
+        let matched = 0;
+
+        const bufTitles = {
+          scratchpad: "scratchpad",
+          runbook: "incident-runbook",
+          vault: "vault-keys"
+        };
+
+        let html = `
+          <div class="stream-head">
+            <div class="stream-title-row">
+              <h1 class="stream-title">${esc(bufTitles[state.buffer] || state.buffer)}</h1>
+              <span class="stream-meta">${list.length} 个块 · 离线优先 E2EE</span>
+              <span class="vim-pill">NORMAL</span>
+            </div>
+            <span class="stream-meta">纸面归纸面，透镜归浮层</span>
+          </div>
+        `;
+
+        stream.innerHTML = html;
+
+        for (const blk of list) {
+          const searchable = [blk.content || "", blk.title || "", blk.body || "", blk.hint || "", blk.rawSearch || "", blk.localText || ""].join(" ").toLowerCase();
+          const isMatch = !q || searchable.includes(q);
+          if (isMatch) matched += 1;
+
+          const card = document.createElement("article");
+          card.className = "block-card" + (!isMatch ? " is-dimmed" : "");
+          card.dataset.blockId = blk.id;
+
+          if (blk.type === "code") {
+            const mode = blk.mode || "split";
+            card.innerHTML = `
+              <div class="block-head">
+                <div class="block-head-left">
+                  <label class="lang-pill" title="切换语法高亮">
+                    <select data-lang-for="${blk.id}" aria-label="代码块语言">
+                      <option value="rust" ${blk.lang === "rust" ? "selected" : ""}>rust</option>
+                      <option value="toml" ${blk.lang === "toml" ? "selected" : ""}>toml</option>
+                      <option value="sql" ${blk.lang === "sql" ? "selected" : ""}>sql</option>
+                      <option value="bash" ${blk.lang === "bash" ? "selected" : ""}>bash</option>
+                    </select>
+                  </label>
+                  <div class="lens-track is-compact" data-mode-track="${blk.id}" role="group" aria-label="编辑模式">
+                    <div class="lens-pill" aria-hidden="true"></div>
+                    <button type="button" class="lens-tab" data-mode-btn="${blk.id}" data-mode="source" aria-pressed="${mode === "source"}">源码</button>
+                    <button type="button" class="lens-tab" data-mode-btn="${blk.id}" data-mode="split" aria-pressed="${mode === "split"}">分栏</button>
+                    <button type="button" class="lens-tab" data-mode-btn="${blk.id}" data-mode="preview" aria-pressed="${mode === "preview"}">预览</button>
+                  </div>
+                </div>
+                <div class="block-head-right">
+                  <span class="blk-meta-time">${esc(blk.updated)}</span>
+                  <button type="button" class="blk-btn" data-act="format" data-id="${blk.id}" title="离线格式化 (⌘⇧F)">格式化</button>
+                  <button type="button" class="blk-btn" data-act="copy" data-id="${blk.id}">复制</button>
+                  <button type="button" class="blk-btn" data-act="history" data-id="${blk.id}">历史</button>
+                  <button type="button" class="blk-btn is-icon is-danger" data-act="trash" data-id="${blk.id}" aria-label="移入废纸篓" title="移入废纸篓">
+                    <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M3 6h18M8 6V4h8v2M6 6l1 14a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-14"/></svg>
+                  </button>
+                </div>
+              </div>
+              <div class="code-grid" data-mode="${mode}">
+                ${mode !== "preview" ? `<textarea class="code-editor" data-editor="${blk.id}" spellcheck="false" aria-label="代码块编辑">${esc(blk.content)}</textarea>` : ""}
+                ${mode !== "source" ? `<pre class="code-preview" data-preview="${blk.id}">${highlightCode(blk.content, blk.lang)}</pre>` : ""}
+              </div>
+            `;
+          } else if (blk.type === "markdown") {
+            card.innerHTML = `
+              <div class="block-head">
+                <div class="block-head-left">
+                  <span class="lang-pill">markdown</span>
+                  <span class="blk-badge is-sec">SEC-06 离线渲染</span>
+                </div>
+                <div class="block-head-right">
+                  <span class="blk-meta-time">${esc(blk.updated)}</span>
+                  <button type="button" class="blk-btn" data-act="history" data-id="${blk.id}">历史</button>
+                </div>
+              </div>
+              <div class="block-body md-prose">
+                <h3>${esc(blk.title)}</h3>
+                <p>${esc(blk.body).replace(/`([^`]+)`/g, "<code>$1</code>")}</p>
+                <div class="mermaid-box" aria-label="离线架构流向图">
+                  <svg viewBox="0 0 740 124" xmlns="http://www.w3.org/2000/svg">
+                    <defs>
+                      <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                        <path d="M 0 1 L 8 5 L 0 9 z" fill="currentColor" opacity="0.65"/>
+                      </marker>
+                    </defs>
+                    <g fill="none" stroke="currentColor" stroke-opacity="0.24" stroke-width="1.2">
+                      <rect x="14" y="24" width="160" height="76" rx="12" fill="var(--bg-card)" stroke="var(--accent)" stroke-opacity="0.45"/>
+                      <rect x="228" y="24" width="174" height="76" rx="12" fill="var(--bg-card)"/>
+                      <rect x="456" y="24" width="130" height="76" rx="12" fill="var(--bg-card)"/>
+                      <rect x="618" y="24" width="108" height="76" rx="12" fill="var(--vault-tint)" stroke="var(--amber)" stroke-opacity="0.55"/>
+                    </g>
+                    <g stroke="currentColor" stroke-opacity="0.55" stroke-width="1.5" marker-end="url(#arr)">
+                      <line x1="176" y1="62" x2="224" y2="62"/>
+                      <line x1="404" y1="62" x2="452" y2="62"/>
+                    </g>
+                    <g stroke="var(--amber)" stroke-dasharray="4 3" stroke-opacity="0.65" stroke-width="1.4">
+                      <line x1="588" y1="62" x2="616" y2="62"/>
+                    </g>
+                    <g font-family="var(--sans)" fill="var(--text)" text-anchor="middle">
+                      <text x="94" y="56" font-size="12.5" font-weight="600">GPUI Desktop</text>
+                      <text x="94" y="76" font-size="11" fill="var(--text-muted)">VaultSession · VKEK</text>
+                      <text x="315" y="56" font-size="12.5" font-weight="600">LocalIpc (0600)</text>
+                      <text x="315" y="76" font-size="11" fill="var(--text-muted)">无存储直连守护进程</text>
+                      <text x="521" y="56" font-size="12.5" font-weight="600">Daemon / Relay</text>
+                      <text x="521" y="76" font-size="11" fill="var(--text-muted)">仅见密文信封</text>
+                      <text x="672" y="56" font-size="12.5" font-weight="600" fill="var(--amber)">exec 插件</text>
+                      <text x="672" y="76" font-size="11" fill="var(--text-muted)">禁触 Tier 2</text>
+                    </g>
+                  </svg>
+                </div>
+              </div>
+            `;
+          } else if (blk.type === "vault") {
+            card.classList.add("is-vault-card");
+            card.innerHTML = `
+              <div class="block-head">
+                <div class="block-head-left">
+                  <span class="blk-badge is-vault">
+                    <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+                    Tier 2 保险库
+                  </span>
+                  <span class="lang-pill">${esc(blk.keyId)}</span>
+                </div>
+                <div class="block-head-right">
+                  <span class="blk-meta-time">${esc(blk.updated)}</span>
+                  <button type="button" class="blk-btn" data-act="toggle-vault">
+                    ${state.vaultUnlocked ? "重新封存" : "解锁查看"}
+                  </button>
+                </div>
+              </div>
+              <div class="vault-stage">
+                <div class="vault-secret-content ${state.vaultUnlocked ? "" : "is-concealed"}">
+                  ${blk.secrets.map(([k, v]) => `<div class="vault-secret-line"><span class="vault-secret-key">${esc(k)}</span><span class="vault-secret-val">${esc(v)}</span></div>`).join("")}
+                </div>
+                <div class="vault-frost-veil ${state.vaultUnlocked ? "is-unlocked" : ""}">
+                  <div>
+                    <div class="vault-hint-title">
+                      <svg class="icon icon-sm" style="color:var(--amber)" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+                      ${esc(blk.hint)}
+                    </div>
+                    <div class="vault-hint-desc">光学毛玻璃隐私罩 · 仅明文公开摘要，密钥永不离开客户端</div>
+                  </div>
+                  <button type="button" class="vault-unlock-btn glass-surface" data-act="toggle-vault">
+                    <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 7.5-1.9"/></svg>
+                    解锁保险库
+                  </button>
+                </div>
+              </div>
+            `;
+          } else if (blk.type === "conflict") {
+            if (!state.conflictResolved) {
+              card.classList.add("has-conflict");
+              card.innerHTML = `
+                <div class="conflict-bar">
+                  <div class="conflict-msg">
+                    <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 9v4M12 17h.01M10.3 3.9 2.4 18a2 2 0 0 0 1.7 3h15.8a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/></svg>
+                    并发双叶冲突：${esc(blk.localDev)} 与 ${esc(blk.remoteDev)}
+                  </div>
+                  <div class="glass-btn-group glass-surface" role="group" aria-label="冲突裁决">
+                    <button type="button" data-resolve="local">保留本机叶</button>
+                    <button type="button" data-resolve="remote">采纳远端叶</button>
+                    <button type="button" class="is-primary" data-resolve="merge">合并两叶</button>
+                  </div>
+                </div>
+                <div class="conflict-diff-grid">
+                  <div class="leaf-pane">
+                    <div class="leaf-head"><strong>${esc(blk.localDev)} (当前展示)</strong><span>hlc #1283</span></div>
+                    <pre class="leaf-code">[sync]
+min_client_version = "<span class="diff-del">0.7.4</span>"
+clip_auto_apply = "silent"
+debounce_ms = <span class="diff-del">180</span></pre>
+                  </div>
+                  <div class="leaf-pane">
+                    <div class="leaf-head"><strong>${esc(blk.remoteDev)} (远端并发)</strong><span>hlc #1284</span></div>
+                    <pre class="leaf-code">[sync]
+min_client_version = "<span class="diff-add">0.7.5</span>"
+clip_auto_apply = "silent"
+debounce_ms = <span class="diff-add">320</span></pre>
+                  </div>
+                </div>
+              `;
+            } else {
+              card.innerHTML = `
+                <div class="block-head">
+                  <div class="block-head-left">
+                    <span class="lang-pill">toml</span>
+                    <span class="blk-badge is-ok">冲突已裁决</span>
+                  </div>
+                  <div class="block-head-right">
+                    <span class="blk-meta-time">刚刚</span>
+                    <button type="button" class="blk-btn" id="btn-inline-reset-conflict">恢复演示</button>
+                  </div>
+                </div>
+                <pre class="code-preview">${highlightCode(blk.resolvedText, "toml")}</pre>
+              `;
+            }
+          }
+
+          stream.appendChild(card);
+
+          const modeTrack = card.querySelector("[data-mode-track]");
+          if (modeTrack) {
+            const pill = modeTrack.querySelector(".lens-pill");
+            const lens = bindLensTrack(modeTrack, pill, () => modeTrack.querySelector('[aria-pressed="true"]'));
+            modeLenses.push(lens);
+          }
+        }
+
+        const countEl = document.getElementById("find-count");
+        countEl.textContent = q ? `${matched} / ${list.length}` : "";
+        updateStatusChrome();
+      }
+
+      /* -----------------------------------------------------------------------
+         7. Side Drawer Rendering + Real Draggable Slide-to-Shred Track
+         ----------------------------------------------------------------------- */
+      function renderDrawer() {
+        const drawer = document.getElementById("drawer");
+        const title = document.getElementById("drawer-title");
+        const body = document.getElementById("drawer-body");
+
+        const dock = document.getElementById("tweak-dock");
+        if (!state.drawer) {
+          drawer.classList.remove("is-open");
+          dock.classList.remove("is-shifted");
+          updateStatusChrome();
+          return;
+        }
+        drawer.classList.add("is-open");
+        dock.classList.add("is-shifted");
+
+        if (state.drawer === "clip") {
+          title.textContent = "剪贴板通道 (物理隔离)";
+          body.innerHTML = state.clips.map((c) => `
+            <div class="drawer-card">
+              <div class="drawer-card-meta"><span>${esc(c.source)}</span><span>${esc(c.time)}</span></div>
+              <pre class="drawer-snippet">${esc(c.text)}</pre>
+              <div style="display:flex;justify-content:flex-end;gap:6px">
+                <button type="button" class="blk-btn" data-clip-insert="${c.id}" style="color:var(--accent);font-weight:600">插入为新块</button>
+              </div>
+            </div>
+          `).join("");
+        } else if (state.drawer === "trash") {
+          title.textContent = "废纸篓 · 液态滑轨粉碎";
+          body.innerHTML = `
+            <div style="font-size:12px;color:var(--text-muted);line-height:1.5">
+              拖动玻璃透镜滑块到底才会触发彻底粉碎（Cryptographic Shred）；中途松手将按弹簧物理回弹。
+            </div>
+          ` + state.trash.map((t) => `
+            <div class="drawer-card">
+              <div class="drawer-card-meta"><span>${esc(t.buffer)}</span><span>${esc(t.deletedAt)}</span></div>
+              <pre class="drawer-snippet">${esc(t.preview)}</pre>
+              <div class="shred-track ${t.done ? "is-done" : ""}" data-shred-track="${t.id}">
+                <span class="shred-track-label">${t.done ? "已彻底粉碎（密钥已擦除）" : "向右滑动彻底粉碎"}</span>
+                <div class="shred-thumb" data-shred-thumb="${t.id}" role="slider" aria-label="滑动彻底粉碎" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${t.done ? 100 : 0}" tabindex="0">
+                  <svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
+                </div>
+              </div>
+            </div>
+          `).join("");
+          body.querySelectorAll("[data-shred-track]").forEach(bindShredTrack);
+        } else if (state.drawer === "history") {
+          title.textContent = "块因果历史 DAG";
+          body.innerHTML = `
+            <div class="drawer-card">
+              <div class="drawer-card-meta"><strong>update · hlc #1284</strong><span class="blk-badge is-ok">当前</span></div>
+              <div style="font-size:11.5px;color:var(--text-muted)">19:02 · MacMini.local · human</div>
+              <pre class="drawer-snippet"><span class="diff-add">+ let unlocked = !display_op.is_locked || keys.has(&amp;display_op.key_id);</span></pre>
+            </div>
+            <div class="drawer-card">
+              <div class="drawer-card-meta"><strong>update · hlc #1279</strong><span class="blk-badge is-sec">agent:pi</span></div>
+              <div style="font-size:11.5px;color:var(--text-muted)">18:41 · MacMini.local</div>
+              <pre class="drawer-snippet"><span class="diff-del">- let unlocked = keys.has(&amp;display_op.key_id);</span></pre>
+            </div>
+            <div class="drawer-card">
+              <div class="drawer-card-meta"><strong>create · hlc #1240</strong><span style="color:var(--text-muted)">已校验</span></div>
+              <div style="font-size:11.5px;color:var(--text-muted)">昨天 22:10 · omarchy · human</div>
+            </div>
+          `;
+        }
+        updateStatusChrome();
+      }
+
+      function bindShredTrack(track) {
+        const id = track.dataset.shredTrack;
+        const item = state.trash.find((t) => t.id === id);
+        if (!item || item.done) return;
+        const thumb = track.querySelector("[data-shred-thumb]");
+        const label = track.querySelector(".shred-track-label");
+        const spring = { x: 0, v: 0 };
+        let dragging = false;
+        let startPointerX = 0;
+        let startX = 0;
+
+        function maxDrag() {
+          return Math.max(40, track.clientWidth - thumb.offsetWidth - 6);
+        }
+
+        function setX(x, scaleX = 1) {
+          thumb.style.transform = `translate3d(${x.toFixed(2)}px, 0, 0) scale(${scaleX.toFixed(3)}, 1)`;
+          const ratio = Math.min(1, Math.max(0, x / maxDrag()));
+          label.style.opacity = String(Math.max(0, 1 - ratio * 1.45));
+          thumb.setAttribute("aria-valuenow", String(Math.round(ratio * 100)));
+        }
+
+        function springBack() {
+          const job = (dt) => {
+            const p = PHYSICS_PROFILES[state.physics];
+            const moving = stepSpring(spring, 0, p.lensOmega, p.lensZeta, dt);
+            setX(spring.x, 1 + Math.min(0.14, Math.abs(spring.v) * 0.00025));
+            return moving;
+          };
+          activeSprings.add(job);
+          ensureLoop();
+        }
+
+        thumb.addEventListener("pointerdown", (e) => {
+          dragging = true;
+          startPointerX = e.clientX;
+          startX = spring.x;
+          thumb.setPointerCapture(e.pointerId);
+        });
+
+        thumb.addEventListener("pointermove", (e) => {
+          if (!dragging) return;
+          const next = Math.max(0, Math.min(maxDrag(), startX + (e.clientX - startPointerX)));
+          spring.x = next;
+          setX(next, 1.06);
+        });
+
+        function finishDrag() {
+          if (!dragging) return;
+          dragging = false;
+          if (spring.x >= maxDrag() * 0.86) {
+            item.done = true;
+            track.classList.add("is-done");
+            label.textContent = "已彻底粉碎（密钥已擦除）";
+            label.style.opacity = "1";
+            updateStatusChrome();
+            showToast("已完成粉碎确认（示例数据）");
+          } else {
+            springBack();
+          }
+        }
+
+        thumb.addEventListener("pointerup", finishDrag);
+        thumb.addEventListener("pointercancel", finishDrag);
+      }
+
+      /* -----------------------------------------------------------------------
+         8. Command Palette & Quick Capture Floating Glass Island
+         ----------------------------------------------------------------------- */
+      function renderCmdList() {
+        const list = document.getElementById("cmd-list");
+        const q = document.getElementById("cmd-input").value.trim().toLowerCase();
+        const filtered = COMMANDS.filter((c) => !q || c.label.toLowerCase().includes(q));
+        let html = filtered.map((c, idx) => `
+          <button type="button" class="cmd-item ${idx === 0 ? "is-active" : ""}" data-cmd="${c.id}">
+            <span class="cmd-item-left">
+              <svg class="icon icon-sm" style="color:var(--accent)" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="m9 18 6-6-6-6"/></svg>
+              <span>${esc(c.label)}</span>
+            </span>
+            <span class="kbd-hint">${esc(c.hint)}</span>
+          </button>
+        `).join("");
+        if (q) {
+          html += `
+            <button type="button" class="cmd-item" data-cmd="quick-add">
+              <span class="cmd-item-left">
+                <svg class="icon icon-sm" style="color:var(--green)" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+                <span>速记插入新块：<strong>${esc(document.getElementById("cmd-input").value.trim())}</strong></span>
+              </span>
+              <span class="kbd-hint">↵</span>
+            </button>
+          `;
+        }
+        list.innerHTML = html;
+      }
+
+      function toggleCmd(force) {
+        state.cmdOpen = typeof force === "boolean" ? force : !state.cmdOpen;
+        const overlay = document.getElementById("cmd-overlay");
+        overlay.classList.toggle("is-open", state.cmdOpen);
+        overlay.setAttribute("aria-hidden", String(!state.cmdOpen));
+        if (state.cmdOpen) {
+          renderCmdList();
+          setTimeout(() => document.getElementById("cmd-input").focus(), 40);
+        }
+      }
+
+      function runCommand(id) {
+        const raw = document.getElementById("cmd-input").value.trim();
+        if (id === "quick-add" && raw) {
+          addNewBlock(raw, "bash");
+          document.getElementById("cmd-input").value = "";
+        } else if (id === "new-block") {
+          addNewBlock();
+        } else if (id === "toggle-vault") {
+          state.vaultUnlocked = !state.vaultUnlocked;
+          renderStream();
+          showToast(state.vaultUnlocked ? "保险库已解锁（光学隐私雾退去）" : "保险库已重新上锁");
+        } else if (id === "open-trash") {
+          state.drawer = "trash";
+          renderDrawer();
+        } else if (id === "open-clip") {
+          state.drawer = "clip";
+          renderDrawer();
+        } else if (id === "preset-a") {
+          applyPreset("a");
+        } else if (id === "preset-b") {
+          applyPreset("b");
+        } else if (id === "toggle-theme") {
+          state.theme = state.theme === "light" ? "dark" : "light";
+          applyVisualState();
+        }
+        toggleCmd(false);
+      }
+
+      /* -----------------------------------------------------------------------
+         9. Actions & Event Wiring
+         ----------------------------------------------------------------------- */
+      function positionNewMenu() {
+        const wrap = document.getElementById("new-block-wrap");
+        const pop = document.getElementById("new-block-popover");
+        if (!wrap || !pop) return;
+        const r = wrap.getBoundingClientRect();
+        const maxLeft = Math.max(12, window.innerWidth - 260);
+        pop.style.top = `${Math.round(r.bottom + 10)}px`;
+        pop.style.left = `${Math.round(Math.min(maxLeft, r.left))}px`;
+      }
+
+      function setNewMenuOpen(open) {
+        state.newMenuOpen = Boolean(open);
+        const pop = document.getElementById("new-block-popover");
+        const caret = document.getElementById("btn-new-block-menu");
+        if (state.newMenuOpen) positionNewMenu();
+        if (pop) pop.classList.toggle("is-open", state.newMenuOpen);
+        if (caret) caret.setAttribute("aria-expanded", String(state.newMenuOpen));
+      }
+
+      function addNewBlock(text, lang = "rust", kind = "code") {
+        setNewMenuOpen(false);
+        state.hlc += 1;
+        const id = `blk-${Date.now()}`;
+        if (kind === "markdown") {
+          state.blocks[state.buffer].unshift({
+            id,
+            type: "markdown",
+            lang: "markdown",
+            updated: "刚刚",
+            title: "新建 Markdown 笔记块",
+            body: text || "离线优先写入本地 SQLite，支持 `SEC-06` 安全预览与纯血 Rust Mermaid 架构图。",
+            rawSearch: "新建 markdown mermaid 笔记"
+          });
+        } else if (kind === "vault") {
+          state.blocks[state.buffer].unshift({
+            id,
+            type: "vault",
+            lang: "toml",
+            updated: "刚刚",
+            hint: "新建 Tier 2 加密块（仅公开摘要明文可见）",
+            keyId: `key_v2_${String(state.hlc).slice(-4)}`,
+            secrets: [
+              ["secret_token", "mn_live_example_sealed_on_client"],
+              ["boundary", "VKEK 仅驻留客户端 VaultSession"]
+            ]
+          });
+        } else {
+          state.blocks[state.buffer].unshift({
+            id,
+            type: "code",
+            lang,
+            mode: "split",
+            updated: "刚刚",
+            content: text || `// 新建临时块 · 离线优先写入\nlet mode = "${state.preset.toUpperCase()}";\nlet blur_px = ${state.blur};`
+          });
+        }
+        renderStream();
+        document.getElementById("stream-scroll").scrollTo({ top: 0, behavior: "smooth" });
+        const toastMap = {
+          code: "已新建代码块",
+          markdown: "已新建 Markdown 图文块",
+          vault: "已新建 Tier 2 保险库加密块"
+        };
+        showToast(toastMap[kind] || "已新建块");
+      }
+
+      const bufferLens = bindLensTrack(
+        document.getElementById("buffer-tabs"),
+        document.getElementById("buffer-lens"),
+        () => document.querySelector('#buffer-tabs [aria-selected="true"]')
+      );
+
+      document.getElementById("buffer-tabs").addEventListener("click", (e) => {
+        const tab = e.target.closest("[data-buf]");
+        if (!tab) return;
+        state.buffer = tab.dataset.buf;
+        document.querySelectorAll('#buffer-tabs [data-buf]').forEach((b) => {
+          b.setAttribute("aria-selected", String(b === tab));
+        });
+        bufferLens.update(false);
+        renderStream();
+      });
+
+      document.getElementById("btn-new-block").addEventListener("click", () => addNewBlock());
+      document.getElementById("btn-new-block-menu").addEventListener("click", (e) => {
+        e.stopPropagation();
+        setNewMenuOpen(!state.newMenuOpen);
+      });
+      document.getElementById("new-block-popover").addEventListener("click", (e) => {
+        const opt = e.target.closest("[data-new-kind]");
+        if (!opt) return;
+        addNewBlock(undefined, "rust", opt.dataset.newKind);
+      });
+      document.addEventListener("click", (e) => {
+        if (state.newMenuOpen && !e.target.closest("#new-block-wrap") && !e.target.closest("#new-block-popover")) {
+          setNewMenuOpen(false);
+        }
+      });
+
+      document.getElementById("btn-find").addEventListener("click", () => {
+        state.findOpen = !state.findOpen;
+        document.getElementById("find-bar-wrap").classList.toggle("is-open", state.findOpen);
+        updateStatusChrome();
+        if (state.findOpen) setTimeout(() => document.getElementById("find-input").focus(), 60);
+      });
+      document.getElementById("find-input").addEventListener("input", (e) => {
+        state.findQuery = e.target.value;
+        renderStream();
+      });
+      document.getElementById("btn-find-clear").addEventListener("click", () => {
+        state.findQuery = "";
+        document.getElementById("find-input").value = "";
+        renderStream();
+      });
+      document.getElementById("btn-find-close").addEventListener("click", () => {
+        state.findOpen = false;
+        state.findQuery = "";
+        document.getElementById("find-input").value = "";
+        document.getElementById("find-bar-wrap").classList.remove("is-open");
+        renderStream();
+      });
+
+      document.getElementById("btn-cmd").addEventListener("click", () => toggleCmd());
+      document.getElementById("cmd-scrim").addEventListener("click", () => toggleCmd(false));
+      document.getElementById("cmd-input").addEventListener("input", renderCmdList);
+      document.getElementById("cmd-input").addEventListener("keydown", (e) => {
+        if (e.key === "Enter") {
+          const val = e.target.value.trim();
+          const first = document.querySelector("#cmd-list .cmd-item");
+          if (val && first && first.dataset.cmd === "quick-add") {
+            runCommand("quick-add");
+          } else if (first) {
+            runCommand(first.dataset.cmd);
+          } else if (val) {
+            runCommand("quick-add");
+          }
+        }
+      });
+      document.getElementById("cmd-list").addEventListener("click", (e) => {
+        const btn = e.target.closest("[data-cmd]");
+        if (btn) runCommand(btn.dataset.cmd);
+      });
+
+      document.getElementById("btn-vim").addEventListener("click", () => {
+        state.vim = !state.vim;
+        applyVisualState();
+        updateStatusChrome();
+      });
+
+      document.getElementById("btn-vault").addEventListener("click", () => {
+        state.vaultUnlocked = !state.vaultUnlocked;
+        renderStream();
+        showToast(state.vaultUnlocked ? "保险库已解锁" : "保险库已封存");
+      });
+
+      document.getElementById("btn-clip").addEventListener("click", () => {
+        state.drawer = state.drawer === "clip" ? null : "clip";
+        renderDrawer();
+      });
+      document.getElementById("btn-trash").addEventListener("click", () => {
+        state.drawer = state.drawer === "trash" ? null : "trash";
+        renderDrawer();
+      });
+      document.getElementById("btn-drawer-close").addEventListener("click", () => {
+        state.drawer = null;
+        renderDrawer();
+      });
+
+      document.getElementById("sync-pill").addEventListener("click", () => {
+        document.getElementById("sync-wrap").classList.toggle("is-open");
+      });
+
+      /* Stream Delegation */
+      const streamEl = document.getElementById("stream");
+      streamEl.addEventListener("click", (e) => {
+        const modeBtn = e.target.closest("[data-mode-btn]");
+        if (modeBtn) {
+          const id = modeBtn.dataset.modeBtn;
+          const blk = state.blocks[state.buffer].find((b) => b.id === id);
+          if (blk) {
+            blk.mode = modeBtn.dataset.mode;
+            renderStream();
+          }
+          return;
+        }
+        const actBtn = e.target.closest("[data-act]");
+        if (actBtn) {
+          const act = actBtn.dataset.act;
+          const id = actBtn.dataset.id;
+          const list = state.blocks[state.buffer];
+          const idx = list.findIndex((b) => b.id === id);
+          if (act === "toggle-vault") {
+            state.vaultUnlocked = !state.vaultUnlocked;
+            renderStream();
+            showToast(state.vaultUnlocked ? "Tier 2 保险库已解锁，光学雾层消散" : "已重新封存");
+          } else if (act === "copy" && idx >= 0) {
+            navigator.clipboard?.writeText(list[idx].content || "").catch(() => {});
+            showToast("已复制代码块内容");
+          } else if (act === "format" && idx >= 0) {
+            list[idx].content = list[idx].content.replace(/[ \t]+$/gm, "").trim() + "\n";
+            renderStream();
+            showToast("已完成离线格式化");
+          } else if (act === "history") {
+            state.drawer = "history";
+            renderDrawer();
+          } else if (act === "trash" && idx >= 0) {
+            const [removed] = list.splice(idx, 1);
+            state.trash.unshift({
+              id: `t-${Date.now()}`,
+              buffer: state.buffer,
+              deletedAt: "刚刚",
+              preview: (removed.content || removed.title || "").slice(0, 72),
+              state: "可粉碎",
+              done: false
+            });
+            renderStream();
+            if (state.drawer === "trash") renderDrawer();
+            showToast("已移入废纸篓，可滑动彻底粉碎");
+          }
+          return;
+        }
+        const resolveBtn = e.target.closest("[data-resolve]");
+        if (resolveBtn) {
+          const mode = resolveBtn.dataset.resolve;
+          const blk = state.blocks.scratchpad.find((b) => b.type === "conflict");
+          if (blk) {
+            blk.resolvedText = mode === "local" ? blk.localText : mode === "remote" ? blk.remoteText :
+              `[sync]\nmin_client_version = "0.7.5"  # 采纳远端\nclip_auto_apply = "silent"\ndebounce_ms = 240             # 折中合并`;
+            state.conflictResolved = true;
+            state.hlc += 1;
+            renderStream();
+            showToast("冲突叶已消解，状态转为已同步");
+          }
+          return;
+        }
+        if (e.target.closest("#btn-inline-reset-conflict")) {
+          state.conflictResolved = false;
+          renderStream();
+        }
+      });
+
+      streamEl.addEventListener("input", (e) => {
+        const ta = e.target.closest("[data-editor]");
+        if (!ta) return;
+        const id = ta.dataset.editor;
+        const blk = state.blocks[state.buffer].find((b) => b.id === id);
+        if (!blk) return;
+        blk.content = ta.value;
+        const preview = streamEl.querySelector(`[data-preview="${id}"]`);
+        if (preview) preview.innerHTML = highlightCode(blk.content, blk.lang);
+      });
+
+      streamEl.addEventListener("change", (e) => {
+        const sel = e.target.closest("[data-lang-for]");
+        if (!sel) return;
+        const blk = state.blocks[state.buffer].find((b) => b.id === sel.dataset.langFor);
+        if (blk) {
+          blk.lang = sel.value;
+          renderStream();
+        }
+      });
+
+      document.getElementById("drawer-body").addEventListener("click", (e) => {
+        const ins = e.target.closest("[data-clip-insert]");
+        if (!ins) return;
+        const clip = state.clips.find((c) => c.id === ins.dataset.clipInsert);
+        if (clip) addNewBlock(clip.text, "bash");
+      });
+
+      /* Tweak Dock Controls */
+      document.querySelectorAll(".preset-btn[data-preset]").forEach((btn) => {
+        btn.addEventListener("click", () => applyPreset(btn.dataset.preset));
+      });
+      document.querySelectorAll("[data-theme-set]").forEach((btn) => {
+        btn.addEventListener("click", () => { state.theme = btn.dataset.themeSet; applyVisualState(); });
+      });
+      document.querySelectorAll("[data-topbar-set]").forEach((btn) => {
+        btn.addEventListener("click", () => { state.topbar = btn.dataset.topbarSet; applyVisualState(); });
+      });
+      document.querySelectorAll("[data-cta-set]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          state.ctaStyle = btn.dataset.ctaSet;
+          if (state.ctaStyle === "single") setNewMenuOpen(false);
+          applyVisualState();
+        });
+      });
+      document.querySelectorAll("[data-backdrop-set]").forEach((btn) => {
+        btn.addEventListener("click", () => { state.backdrop = btn.dataset.backdropSet; applyVisualState(); });
+      });
+      document.querySelectorAll("[data-phys-set]").forEach((btn) => {
+        btn.addEventListener("click", () => { state.physics = btn.dataset.physSet; applyVisualState(); });
+      });
+
+      document.getElementById("rng-blur").addEventListener("input", (e) => {
+        state.blur = Number(e.target.value);
+        if (state.preset === "d") state.preset = "a";
+        applyVisualState();
+      });
+      document.getElementById("rng-spec").addEventListener("input", (e) => {
+        state.spec = Number(e.target.value);
+        if (state.preset === "d") state.preset = "a";
+        applyVisualState();
+      });
+      document.getElementById("rng-disp").addEventListener("input", (e) => {
+        state.disp = Number(e.target.value);
+        if (state.preset === "d") state.preset = "a";
+        applyVisualState();
+      });
+
+      document.getElementById("act-cmd").addEventListener("click", () => toggleCmd());
+      document.getElementById("act-vault").addEventListener("click", () => {
+        state.vaultUnlocked = !state.vaultUnlocked;
+        renderStream();
+      });
+      document.getElementById("act-trash").addEventListener("click", () => {
+        state.drawer = "trash";
+        renderDrawer();
+      });
+      document.getElementById("act-reset").addEventListener("click", () => {
+        state.conflictResolved = false;
+        state.trash.forEach((t) => { t.done = false; });
+        renderStream();
+        if (state.drawer === "trash") renderDrawer();
+        showToast("已重置冲突与粉碎演示");
+      });
+
+      document.getElementById("btn-dock-fold").addEventListener("click", () => {
+        const dock = document.getElementById("tweak-dock");
+        const collapsed = dock.classList.toggle("is-collapsed");
+        document.getElementById("dock-fold-icon").innerHTML = collapsed
+          ? '<path d="M6 9l6 6 6-6"/>'
+          : '<path d="M6 15l6-6 6 6"/>';
+      });
+      document.getElementById("btn-dock-side").addEventListener("click", () => {
+        document.getElementById("tweak-dock").classList.toggle("is-left");
+      });
+
+      document.getElementById("btn-export-json").addEventListener("click", async () => {
+        const payload = {
+          preset: state.preset,
+          theme: state.theme,
+          backdrop: state.backdrop,
+          topbar: state.topbar,
+          ctaStyle: state.ctaStyle,
+          glassScope: state.glassScope,
+          blurPx: state.blur,
+          specularPct: state.spec,
+          dispersionPct: state.disp,
+          physics: state.physics
+        };
+        const text = JSON.stringify(payload, null, 2);
+        try {
+          await navigator.clipboard.writeText(text);
+          document.getElementById("export-label").textContent = "已复制参数 JSON";
+        } catch {
+          document.getElementById("export-label").textContent = "已输出到控制台";
+          console.log("MyNote Design Tokens:", text);
+        }
+        showToast("定稿参数 JSON 已就绪，可直接发回定稿");
+        setTimeout(() => {
+          document.getElementById("export-label").textContent = "复制定稿参数 JSON";
+        }, 1800);
+      });
+
+      /* Pointer-tracking light angle on glass surfaces (lightweight, throttled via rAF) */
+      let ptrPending = false;
+      let ptrX = 0;
+      let ptrY = 0;
+      window.addEventListener("pointermove", (e) => {
+        ptrX = e.clientX;
+        ptrY = e.clientY;
+        if (ptrPending || state.preset === "d") return;
+        ptrPending = true;
+        requestAnimationFrame(() => {
+          const cx = window.innerWidth * 0.5;
+          const cy = window.innerHeight * 0.35;
+          const ang = (Math.atan2(ptrY - cy, ptrX - cx) * 180) / Math.PI + 90;
+          document.documentElement.style.setProperty("--ptr-angle", `${Math.round(ang)}deg`);
+          ptrPending = false;
+        });
+      }, { passive: true });
+
+      /* Global keyboard shortcuts */
+      window.addEventListener("keydown", (e) => {
+        const meta = e.metaKey || e.ctrlKey;
+        if (meta && e.key.toLowerCase() === "k") {
+          e.preventDefault();
+          toggleCmd();
+        } else if (meta && e.key.toLowerCase() === "f") {
+          e.preventDefault();
+          state.findOpen = true;
+          document.getElementById("find-bar-wrap").classList.add("is-open");
+          updateStatusChrome();
+          setTimeout(() => document.getElementById("find-input").focus(), 40);
+        } else if (meta && e.key === "Enter") {
+          e.preventDefault();
+          addNewBlock();
+        } else if (meta && e.shiftKey && e.key.toLowerCase() === "l") {
+          e.preventDefault();
+          state.vaultUnlocked = !state.vaultUnlocked;
+          renderStream();
+        } else if (e.key === "Escape") {
+          if (state.newMenuOpen) setNewMenuOpen(false);
+          else if (state.cmdOpen) toggleCmd(false);
+          else if (state.drawer) { state.drawer = null; renderDrawer(); }
+          else if (state.findOpen) {
+            state.findOpen = false;
+            document.getElementById("find-bar-wrap").classList.remove("is-open");
+            updateStatusChrome();
+          }
+        }
+      });
+
+      window.addEventListener("resize", () => {
+        bufferLens.update(true);
+        modeLenses.forEach((l) => l.update(true));
+        if (state.newMenuOpen) positionNewMenu();
+      }, { passive: true });
+
+      /* Initial Boot */
+      applyVisualState();
+      renderStream();
+      window.__mynoteLab = { state, applyPreset, toggleCmd, setNewMenuOpen, renderDrawer, renderStream };
+    })();
+  </script>
+</body>
+</html>

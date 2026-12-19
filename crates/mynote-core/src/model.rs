@@ -17,7 +17,7 @@ pub enum EntityType {
     Block,
 }
 
-/// Operation type (`docs/data-structures.md`; `Resolve` is accepted as an alias for `Update`).
+/// Operation type (`.ael/system.k`; `Resolve` is accepted as an alias for `Update`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum OpType {
@@ -265,7 +265,7 @@ pub struct MaterializedBuffer {
     pub deleted_at_ms: Option<i64>,
 }
 
-/// Shred mark lifecycle (`docs/data-structures.md`, M2 active, M1 schema ready).
+/// Shred mark lifecycle (`.ael/system.k`, M2 active, M1 schema ready).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ShredMarkState {
@@ -298,7 +298,7 @@ pub struct ShredMarkRow {
     pub executed_at_ms: Option<i64>,
 }
 
-/// Four-state device token scope (`docs/interface-contracts.md`, D1′ / D8).
+/// Four-state device token scope (`.ael/system.k`, D1′ / D8).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum DeviceScope {
     #[serde(rename = "read")]

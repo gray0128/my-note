@@ -1,5 +1,5 @@
 //! Persistent non-secret `<data_dir>/plugin_options.json` (`schema_version = 1`) and
-//! OS credential store `PluginOptionKind::Secret` integration (`docs/official-plugins-spec.md`, D12).
+//! OS credential store `PluginOptionKind::Secret` integration (`.ael/system.k`, D12).
 //!
 //! Security & integrity invariants:
 //! - Non-secret options (`String` | `Number` | `Boolean`) are validated against `PluginManifestV1.options`
@@ -533,7 +533,7 @@ pub fn purge_plugin_options(
     Ok(())
 }
 
-/// Merge plugin arguments for local Tier 1 host execution ONLY (`docs/official-plugins-spec.md` item 4):
+/// Merge plugin arguments for local Tier 1 host execution ONLY (`.ael/system.k` item 4):
 /// `manifest.options[*].default < plugin_options.json + OS credential store secrets < caller_args`.
 ///
 /// Tier 2 browser Web Workers NEVER call this function and NEVER receive OS credential store secrets.

@@ -1,6 +1,7 @@
 .PHONY: help eval-selftest eval-fast eval-contract eval-ui eval-all
 
 PYTHON ?= python3
+AEL ?= $(shell if [ -x "$(HOME)/.local/bin/ael" ]; then echo "$(HOME)/.local/bin/ael"; else echo ael; fi)
 E2E_PYTHON ?= $(shell $(PYTHON) -c "import playwright" >/dev/null 2>&1 && echo "$(PYTHON)" || echo "uv run --with playwright $(PYTHON)")
 
 help:
@@ -12,13 +13,16 @@ help:
 	@echo "  make eval-all       Full local gate (eval-contract + eval-ui)"
 
 eval-selftest:
+	$(PYTHON) scripts/check-context.py --selftest
 	$(PYTHON) scripts/check-architecture.py --selftest
 	@if grep -q -- '--selftest' evals/golden/run_golden.py; then \
 		./evals/golden/run_golden.sh --selftest; \
 	fi
 
 eval-fast: eval-selftest
+	$(PYTHON) scripts/check-context.py
 	$(PYTHON) scripts/check-architecture.py
+	$(AEL) --no-daemon check --strict $(AEL_FLAGS)
 	cargo fmt --all -- --check
 	cargo test -p mynote-core replay_all_active_regression_seeds_from_evals
 
@@ -28,6 +32,7 @@ eval-contract: eval-fast
 	pnpm --dir cloud-cf typecheck && pnpm --dir cloud-cf test
 	cargo clippy --workspace --all-targets -- -D warnings
 	MYNOTE_DST_SEEDS=$${MYNOTE_DST_SEEDS:-100} cargo test --workspace
+	cargo check -p mynote-core --no-default-features
 	cargo check -p mynote-core --target wasm32-unknown-unknown
 	cargo check -p mynote-wasm --target wasm32-unknown-unknown --no-default-features --features desktop
 	cargo check -p mynote-wasm --target wasm32-unknown-unknown --no-default-features --features pwa

@@ -58,6 +58,7 @@ body {
   padding: 0 14px;
   background: var(--bg-elev);
   border-bottom: 1px solid var(--border);
+  box-shadow: inset 0 1px 0 var(--glass-specular);
   flex-shrink: 0;
 }
 
@@ -67,6 +68,7 @@ body {
   gap: 8px;
   min-width: 0;
   flex: 1;
+  overflow: hidden;
 }
 
 .topbar-right {
@@ -85,6 +87,8 @@ body {
 }
 
 .brand {
+  position: relative;
+  flex-shrink: 0;
   display: inline-flex;
   align-items: center;
   gap: 7px;
@@ -93,7 +97,6 @@ body {
   color: var(--text);
   font-size: 14px;
   white-space: nowrap;
-  text-wrap: balance;
 }
 
 .brand .icon {
@@ -187,14 +190,14 @@ body {
   border: 1px solid transparent;
   background: transparent;
   color: var(--text-muted);
-  padding: 5px 10px;
-  border-radius: var(--radius-sm);
+  padding: 5px 11px;
+  border-radius: 999px;
   font-family: var(--sans);
   font-size: 13px;
   font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
-  transition-property: background-color, border-color, color, opacity, scale, max-inline-size;
+  transition-property: background-color, border-color, color, opacity, box-shadow, scale, max-inline-size;
   transition-duration: 140ms;
   transition-timing-function: ease-out;
 }
@@ -219,18 +222,13 @@ body {
 .buf-tab.active {
   min-inline-size: max-content;
   max-inline-size: 240px;
-  background: var(--accent-soft);
+  background: var(--glass-lens);
   color: var(--accent);
   font-weight: 600;
-}
-
-.buf-tab.active::after {
-  content: "";
-  position: absolute;
-  inset-inline: 8px;
-  inset-block-end: 0;
-  border-block-end: 2px solid var(--accent);
-  pointer-events: none;
+  box-shadow:
+    inset 0 1px 0 var(--glass-specular),
+    inset 0 0 0 1px var(--glass-rim),
+    0 1px 2px oklch(0 0 0 / 0.08);
 }
 
 .buf-tab.is-dragging {
@@ -257,6 +255,7 @@ body {
 }
 
 .switcher-btn {
+  flex-shrink: 0;
   min-height: 28px;
   padding-inline: 7px;
   gap: 6px;
@@ -276,11 +275,16 @@ body {
   top: var(--ctx-y, 48px);
   z-index: 80;
   min-width: 172px;
-  padding: 4px;
-  border-radius: var(--radius-lg);
-  background: var(--bg-elev);
+  padding: 5px;
+  border-radius: var(--radius-xl);
+  background: var(--glass-surface);
+  -webkit-backdrop-filter: blur(18px) saturate(165%);
+  backdrop-filter: blur(18px) saturate(165%);
   color: var(--text);
-  box-shadow: var(--shadow-popover);
+  box-shadow:
+    inset 0 1px 0 var(--glass-specular),
+    0 0 0 1px var(--glass-rim),
+    var(--shadow-popover);
   display: flex;
   flex-direction: column;
   gap: 1px;
@@ -444,6 +448,106 @@ body {
   height: 28px;
   padding: 0;
   gap: 0;
+}
+
+.topbar .btn-icon-only .ui-icon {
+  width: 15px;
+  height: 15px;
+}
+
+/* ---------- Tinted Optical Glass Split New-Block Capsule ---------- */
+
+.new-block-split {
+  display: inline-flex;
+  align-items: stretch;
+  border-radius: 999px;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.24),
+    0 1px 2px oklch(0 0 0 / 0.12);
+  flex-shrink: 0;
+}
+
+.btn.new-block-main-btn {
+  border-radius: 999px 0 0 999px;
+  min-height: 28px;
+  padding: 0 10px 0 9px;
+  gap: 4px;
+  font-size: 12px;
+  font-weight: 600;
+  border-color: var(--accent-solid);
+  border-inline-end: 1px solid rgba(255, 255, 255, 0.26);
+}
+
+.btn.new-block-caret-btn {
+  border-radius: 0 999px 999px 0;
+  min-height: 28px;
+  width: 26px;
+  min-width: 26px;
+  padding: 0;
+  gap: 0;
+  border-color: var(--accent-solid);
+  border-inline-start: none;
+}
+
+.btn.new-block-caret-btn[aria-expanded="true"] {
+  background: var(--accent-solid-hover);
+  border-color: var(--accent-solid-hover);
+}
+
+.new-block-caret-icon {
+  width: 12px;
+  height: 12px;
+  opacity: 0.92;
+}
+
+.new-block-popover {
+  min-width: 248px;
+  padding: 5px;
+}
+
+.new-block-opt {
+  align-items: flex-start;
+  gap: 10px;
+  padding: 8px 10px;
+  white-space: normal;
+}
+
+.new-block-opt-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  flex: none;
+  margin-top: 1px;
+}
+
+.new-block-opt.is-vault .new-block-opt-icon {
+  background: var(--amber-bg);
+  color: var(--amber);
+}
+
+.new-block-opt-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.new-block-opt-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+  line-height: 1.3;
+}
+
+.new-block-opt-desc {
+  font-size: 11px;
+  color: var(--text-muted);
+  line-height: 1.35;
 }
 
 .trash-btn {
@@ -649,10 +753,14 @@ body {
   min-width: 176px;
   max-width: 240px;
   padding: 8px 10px;
-  border-radius: var(--radius-md);
-  border: 1px solid var(--border);
-  background: var(--bg-elev);
-  box-shadow: var(--shadow-pop, 0 8px 24px rgba(0, 0, 0, 0.14));
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--glass-rim);
+  background: var(--glass-surface);
+  -webkit-backdrop-filter: blur(18px) saturate(165%);
+  backdrop-filter: blur(18px) saturate(165%);
+  box-shadow:
+    inset 0 1px 0 var(--glass-specular),
+    var(--shadow-popover);
   display: flex;
   flex-direction: column;
   gap: 3px;
@@ -680,6 +788,11 @@ body {
 }
 
 @media (max-width: 960px) {
+  .btn.new-block-main-btn {
+    padding-inline: 8px;
+    gap: 0;
+  }
+
   .btn-label-collapsible,
   .topbar-kbd-collapsible {
     position: absolute;
@@ -691,6 +804,88 @@ body {
     clip: rect(0, 0, 0, 0);
     white-space: nowrap;
     border: 0;
+  }
+}
+
+@media (max-width: 760px) {
+  .topbar {
+    padding: 0 8px;
+    gap: 6px;
+  }
+
+  .topbar-left {
+    gap: 5px;
+  }
+
+  .topbar-right {
+    gap: 2px;
+  }
+
+  .topbar-sep {
+    display: none;
+  }
+
+  .brand-text,
+  [data-testid="vault-btn"] .btn-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    clip-path: inset(50%);
+    white-space: nowrap;
+    border: 0;
+  }
+
+  .topbar .btn-icon-only,
+  .topbar .sync-pill {
+    width: 26px;
+    height: 26px;
+  }
+
+  .topbar [data-testid="vault-btn"],
+  .topbar .trash-btn,
+  .topbar .switcher-btn {
+    min-height: 26px;
+    padding-inline: 6px;
+  }
+
+  .topbar .btn.new-block-main-btn {
+    min-height: 26px;
+    padding-inline: 7px;
+  }
+
+  .topbar .btn.new-block-caret-btn {
+    min-height: 26px;
+    width: 22px;
+    min-width: 22px;
+  }
+
+  .topbar .btn-chip {
+    padding: 2px 6px;
+    min-height: 24px;
+  }
+
+  .topbar .theme-trigger {
+    min-height: 26px;
+    padding: 3px 5px;
+  }
+
+  .topbar .lang-seg-btn {
+    min-height: 22px;
+    padding: 2px 6px;
+    font-size: 11px;
+  }
+}
+
+@media (max-width: 500px) {
+  .topbar {
+    height: auto;
+    min-height: 44px;
+    padding-block: 5px;
+    flex-wrap: wrap;
   }
 }
 
@@ -866,7 +1061,7 @@ body {
   max-width: var(--stream-max-width);
   background: var(--bg-card);
   border: 1px solid transparent;
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-lg);
   box-shadow: var(--shadow-card);
   overflow: hidden;
   transition-property: box-shadow, border-color, max-width;
@@ -1032,27 +1227,23 @@ body {
   color: var(--text);
 }
 
-/* Quiet single-line sealed Vault body with crisp straight inner accent (zero pinched corner) */
+/* Quiet single-line sealed Vault body with reeded optical-glass privacy veil */
 .locked-card {
   position: relative;
-  padding: 8px 16px 8px 18px;
-  background: var(--vault-tint);
+  padding: 8px 16px;
+  background: repeating-linear-gradient(
+    90deg,
+    var(--vault-tint) 0px,
+    var(--vault-tint) 6px,
+    var(--vault-glass-stripe) 6px,
+    var(--vault-glass-stripe) 12px
+  );
   color: var(--text-secondary);
   font-size: 13px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-}
-
-.locked-card::before {
-  content: "";
-  position: absolute;
-  inset-block: 7px;
-  inset-inline-start: 0;
-  width: 2.5px;
-  border-radius: 0 2px 2px 0;
-  background: var(--amber);
 }
 
 .locked-card-msg {
@@ -1547,9 +1738,14 @@ body {
 .modal {
   width: 460px;
   max-width: 92vw;
-  background: var(--bg-elev);
+  background: var(--glass-surface);
+  -webkit-backdrop-filter: blur(20px) saturate(165%);
+  backdrop-filter: blur(20px) saturate(165%);
   border-radius: var(--radius-xl);
-  box-shadow: var(--shadow-modal);
+  box-shadow:
+    inset 0 1px 0 var(--glass-specular),
+    0 0 0 1px var(--glass-rim),
+    var(--shadow-modal);
   padding: 16px;
   display: flex;
   flex-direction: column;
@@ -1831,11 +2027,15 @@ dialog.buffer-delete-dialog[open] {
   max-width: 92vw;
   margin: auto;
   padding: 18px 20px;
-  border: 1px solid var(--border);
+  border: 1px solid var(--glass-rim);
   border-radius: var(--radius-xl);
-  background: var(--bg-elev);
+  background: var(--glass-surface);
+  -webkit-backdrop-filter: blur(20px) saturate(165%);
+  backdrop-filter: blur(20px) saturate(165%);
   color: var(--text);
-  box-shadow: var(--shadow-modal);
+  box-shadow:
+    inset 0 1px 0 var(--glass-specular),
+    var(--shadow-modal);
 }
 
 dialog.buffer-delete-dialog::backdrop {
@@ -2021,13 +2221,18 @@ dialog.buffer-delete-dialog::backdrop {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  background: var(--bg-elev);
+  background: var(--glass-surface);
+  -webkit-backdrop-filter: blur(18px) saturate(165%);
+  backdrop-filter: blur(18px) saturate(165%);
   color: var(--text);
   padding: 9px 14px;
-  border-radius: var(--radius-lg);
+  border-radius: 999px;
   font-size: 12.5px;
   font-weight: 500;
-  box-shadow: var(--shadow-popover);
+  box-shadow:
+    inset 0 1px 0 var(--glass-specular),
+    0 0 0 1px var(--glass-rim),
+    var(--shadow-popover);
   z-index: 50;
   max-width: min(460px, 90vw);
 }
@@ -2111,17 +2316,17 @@ dialog.buffer-delete-dialog::backdrop {
   align-items: center;
   padding: 2px;
   gap: 1px;
-  border: 1px solid var(--border);
-  border-radius: 7px;
-  background: var(--seg-track);
+  border: 1px solid var(--glass-rim);
+  border-radius: 999px;
+  background: var(--glass-track);
 }
 
 .mode-seg-btn {
   border: none;
-  border-radius: 5px;
+  border-radius: 999px;
   background: transparent;
   color: var(--text-muted);
-  padding: 2px 8px;
+  padding: 2px 9px;
   font-size: 11px;
   font-weight: 500;
   min-height: 22px;
@@ -2134,10 +2339,11 @@ dialog.buffer-delete-dialog::backdrop {
 
 .mode-seg-btn[aria-pressed="true"],
 .mode-seg-btn[aria-pressed="true"]:hover:not(:disabled) {
-  background: var(--seg-active-bg);
+  background: var(--glass-lens);
   color: var(--seg-active-text);
   font-weight: 600;
   box-shadow:
+    inset 0 1px 0 var(--glass-specular),
     0 1px 2px oklch(0 0 0 / 0.14),
     inset 0 0 0 1px var(--seg-active-border);
 }

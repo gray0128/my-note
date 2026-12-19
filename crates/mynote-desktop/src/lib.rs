@@ -19,6 +19,7 @@ pub mod protocol;
 pub mod reader_capture;
 pub mod sync_engine;
 pub mod theme;
+pub mod ui;
 pub mod tier2_plugin_host;
 pub mod transport;
 pub mod vault_biometric;

@@ -2,7 +2,6 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::time::Instant;
 
-use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{
     Editor, EditorState, InputEvent, MoveDown, MoveLeft, MoveRight, MoveUp, Position, Redo, Undo,
 };
@@ -18,6 +17,7 @@ use crate::corpus::{BlockId, BlockRecord, BlockViewMode, CorpusKind, generate_co
 use crate::editor_pool::{DEFAULT_EDITOR_LRU_CAPACITY, EditorPool};
 use crate::markdown::{MarkdownSecurityAudit, build_safe_markdown_view};
 use crate::mermaid::MermaidTextureCache;
+use crate::ui::{ActionTone, UiButton};
 use crate::vim::{VimCommand, VimMode, VimState};
 
 /// Stage A GPUI workbench view validating:
@@ -333,7 +333,7 @@ impl WorkbenchView {
             )
         };
 
-        // Hard invariant from docs/gpui-desktop.md:
+        // Hard invariant from .ael/system.k:
         // Never intercept block-level or Vim shortcuts during active IME composition.
         if is_composing {
             return false;
@@ -688,8 +688,9 @@ impl WorkbenchView {
                 )
                 .child(
                     div().flex().items_center().gap_1().child(
-                        Button::new(("mode-btn", id.0))
+                        UiButton::new(("mode-btn", id.0))
                             .ghost()
+                            .compact()
                             .label(block.view_mode.label())
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.cycle_block_view_mode(id, cx);
@@ -878,11 +879,17 @@ impl Render for WorkbenchView {
                     )
                     .children(CorpusKind::ALL.into_iter().map(|kind| {
                         let active = self.corpus == kind;
-                        let btn = Button::new(("corpus", kind as usize)).label(kind.label());
-                        let btn = if active { btn.primary() } else { btn.ghost() };
-                        btn.on_click(cx.listener(move |this, _, window, cx| {
-                            this.load_corpus(kind, window, cx);
-                        }))
+                        UiButton::new(("corpus", kind as usize))
+                            .tone(if active {
+                                ActionTone::Primary
+                            } else {
+                                ActionTone::Ghost
+                            })
+                            .compact()
+                            .label(kind.label())
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.load_corpus(kind, window, cx);
+                            }))
                     })),
             )
             .child(
@@ -891,24 +898,27 @@ impl Render for WorkbenchView {
                     .items_center()
                     .gap_2()
                     .child(
-                        Button::new("mode-all-source")
+                        UiButton::new("mode-all-source")
                             .ghost()
+                            .compact()
                             .label("全源码")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.set_all_view_mode(BlockViewMode::Source, cx);
                             })),
                     )
                     .child(
-                        Button::new("mode-all-preview")
+                        UiButton::new("mode-all-preview")
                             .ghost()
+                            .compact()
                             .label("全预览")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.set_all_view_mode(BlockViewMode::Preview, cx);
                             })),
                     )
                     .child(
-                        Button::new("toggle-vim")
+                        UiButton::new("toggle-vim")
                             .ghost()
+                            .compact()
                             .label(vim_badge)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 let next = !this.vim.enabled;
@@ -916,8 +926,9 @@ impl Render for WorkbenchView {
                             })),
                     )
                     .child(
-                        Button::new("evict-mermaid")
+                        UiButton::new("evict-mermaid")
                             .ghost()
+                            .compact()
                             .label(format!("卸载纹理 ({})", tex_stats.entry_count))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.evict_mermaid_textures(window, cx);

@@ -63,6 +63,8 @@ jobs:
           python3 scripts/check-context.py
           python3 scripts/check-architecture.py --selftest
           python3 scripts/check-architecture.py
+          ./evals/ux/run_ux_eval.sh --selftest
+          ./evals/ux/run_ux_eval.sh
           python3 -B -m unittest discover -s tests/plugins -p 'test_*.py' -v
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -79,10 +81,17 @@ jobs:
           node-version: "22"
           cache: "pnpm"
           cache-dependency-path: web/pnpm-lock.yaml
-      - name: Check AEL architecture boundaries and locked verifiers
+      - name: Check AEL v0.3.0 architecture boundaries and pinned verifiers
+        env:
+          AEL_VERSION: v0.3.0
+          AEL_LINUX_X64_SHA256: 77fb50379f891f3ae3923cd16dbd9d64b5da8dfcbc3b19fc58583ac9240c4b4c
         run: |
-          npm install --global @0xff-ai/ael@0.2.0
-          ael --no-daemon check --strict --depth
+          curl -fsSL "https://github.com/0xff-ai/ael/releases/download/${AEL_VERSION}/ael-x86_64-unknown-linux-gnu.tar.gz" -o /tmp/ael.tar.gz
+          echo "${AEL_LINUX_X64_SHA256}  /tmp/ael.tar.gz" | sha256sum -c -
+          mkdir -p "$HOME/.local/bin"
+          tar -xzf /tmp/ael.tar.gz -C "$HOME/.local/bin"
+          "$HOME/.local/bin/ael" --version
+          "$HOME/.local/bin/ael" --no-daemon check --allow-spec-edit --strict
       - name: Build Desktop & PWA WASM packages (with instantiation smoke check)
         run: ./scripts/build-wasm.sh
       - name: Install web dependencies
@@ -246,8 +255,9 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: ./scripts/verify-windows-release.ps1
-      - name: Verify wasm32-unknown-unknown compilation (core + desktop & pwa WASM features)
+      - name: Verify wasm32-unknown-unknown & minimal-feature compilation (core + desktop & pwa WASM features)
         run: |
+          cargo check -p mynote-core --no-default-features
           cargo check -p mynote-core --target wasm32-unknown-unknown
           cargo check -p mynote-wasm --target wasm32-unknown-unknown --no-default-features --features desktop
           cargo check -p mynote-wasm --target wasm32-unknown-unknown --no-default-features --features pwa

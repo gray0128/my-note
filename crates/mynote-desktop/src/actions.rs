@@ -44,6 +44,8 @@ actions!(
         SwitchThemeSystem,
         SwitchThemeLight,
         SwitchThemeDark,
+        SwitchPaletteWarm,
+        SwitchPaletteQuartz,
         ToggleLocale,
         ToggleVimMode,
         PrevBuffer,

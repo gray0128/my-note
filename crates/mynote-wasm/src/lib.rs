@@ -587,7 +587,7 @@ struct MobileBufferView {
     updated_at_ms: i64,
 }
 
-/// Mobile Read-Only PWA Sans-I/O sync & decryption bridge (`docs/interface-contracts.md`, D1).
+/// Mobile Read-Only PWA Sans-I/O sync & decryption bridge (`.ael/system.k`, D1).
 /// Strictly read-only: holds SMK generations in `Zeroizing<[u8; 32]>` and never generates write ops.
 #[cfg(feature = "pwa")]
 #[wasm_bindgen]
@@ -1258,7 +1258,7 @@ impl Drop for WasmSyncEngine {
 
 // ---------- Independent Clipboard MNC1 Codec (`WasmClipCodec`, Desktop & PWA) ----------
 
-/// Independent clipboard channel `MNC1` codec (`docs/interface-contracts.md`, D8).
+/// Independent clipboard channel `MNC1` codec (`.ael/system.k`, D8).
 /// Holds rotatable `ClipKey` strictly in Rust WASM linear memory (`Zeroizing<[u8; 32]>`).
 #[wasm_bindgen]
 pub struct WasmClipCodec {

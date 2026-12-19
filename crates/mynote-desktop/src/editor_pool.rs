@@ -26,7 +26,7 @@ struct PooledEditor {
     _change_sub: Subscription,
 }
 
-/// Two-tier editing state pool required by `docs/gpui-desktop.md`.
+/// Two-tier editing state pool required by `.ael/system.k`.
 ///
 /// - Tier 1 (always resident): lightweight `BlockRecord` text snapshots for every block.
 /// - Tier 2 (bounded LRU): heavy `Entity<EditorState>` instances retained only for

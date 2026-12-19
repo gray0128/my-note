@@ -389,7 +389,7 @@ pub const fn suppress_console_echo_mode(orig_mode: u32) -> u32 {
 }
 
 /// Read a secret passphrase interactively from `/dev/tty` on Unix or `CONIN$` on Windows,
-/// with terminal echo suppressed and guaranteed restoration on drop (`docs/interface-contracts.md`,
+/// with terminal echo suppressed and guaranteed restoration on drop (`.ael/system.k`,
 /// `docs/threat-model.md`, H15).
 pub(crate) fn read_tty_secret(prompt: &str) -> Result<Zeroizing<String>, CoreError> {
     #[cfg(unix)]
@@ -1665,7 +1665,7 @@ fn handle_block(
             decrypt,
         } => {
             if decrypt {
-                // `docs/interface-contracts.md`: --decrypt in non-TTY returns BLOCK_LOCKED (exit 5)
+                // `.ael/system.k`: --decrypt in non-TTY returns BLOCK_LOCKED (exit 5)
                 if non_interactive || !io::stdin().is_terminal() {
                     return Err(CoreError::new(
                         ErrorCode::BlockLocked,
@@ -1764,7 +1764,7 @@ fn handle_block(
 
             if raw {
                 if detail.is_locked {
-                    // `docs/interface-contracts.md` & G10: stdout MUST be empty, exit 5
+                    // `.ael/system.k` & G10: stdout MUST be empty, exit 5
                     if mode == OutputMode::Json {
                         return Err(CoreError::new(
                             ErrorCode::BlockLocked,

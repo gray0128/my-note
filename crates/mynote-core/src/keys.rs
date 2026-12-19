@@ -233,7 +233,7 @@ fn merge_mark(a: &ShredMarkRow, b: &ShredMarkRow) -> ShredMarkRow {
         },
         requested_at_ms: a.requested_at_ms.min(b.requested_at_ms),
         grace_ms: a.grace_ms.max(b.grace_ms),
-        // Per docs/data-structures.md & sync-protocol.md:
+        // Per .ael/system.k & .ael/system.k:
         // Scheduled marks converge by `min` over non-null `not_before_ms` (expedite moves deadline earlier).
         not_before_ms: opt_min_i64(a.not_before_ms, b.not_before_ms),
         state,

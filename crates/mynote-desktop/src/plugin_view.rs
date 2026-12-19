@@ -1,27 +1,27 @@
 //! Safe 6-primitive declarative plugin output renderer (`markdown`, `mermaid`, `diff`, `table`, `kv`, `code`)
 //! plus `gutter` capsule annotations and `toast` status banners.
 //!
-//! Aligned with `crates/mynote-core/src/plugin.rs` and `docs/gpui-desktop.md`:
+//! Aligned with `crates/mynote-core/src/plugin.rs` and `.ael/system.k`:
 //! - Never executes scripts or loads external network resources (`SEC-06` / `SEC-10`).
 //! - Mermaid views render via pure-Rust offline `oxmaid` + `resvg` into `MermaidTextureCache`,
 //!   which is evicted synchronously on Vault lock.
 
 use std::rc::Rc;
-use std::sync::Arc;
 
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::assets::IconName;
+use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::{ActiveTheme as _, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, ClipboardItem, FontFeatures, FontWeight, Hsla, InteractiveElement,
-    IntoElement, ParentElement, RenderOnce, SharedString, StatefulInteractiveElement, Styled,
-    Window, div, img, px,
+    AnyElement, App, ClipboardItem, FontWeight, InteractiveElement, IntoElement, ParentElement,
+    RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div, img, px,
 };
 use mynote_core::plugin::{DeclarativeView, PluginResult, ToastLevel};
 
 use crate::markdown::{MarkdownSecurityAudit, build_safe_markdown_view_localized};
 use crate::mermaid::MermaidTextureCache;
+use crate::theme::{EditorialPalette, tnum_features};
+use crate::ui::{UiButton, ui_close_button};
 use crate::word_diff::{DiffKind, InlineWordDiff, compute_inline_word_diff};
 
 pub type PluginApplyReplaceFn = Rc<dyn Fn(String, Option<String>, &mut Window, &mut App)>;
@@ -70,93 +70,6 @@ impl PluginActionCallbacks {
         self.on_copied = Some(Rc::new(handler));
         self
     }
-}
-
-#[derive(Clone)]
-struct PluginPalette {
-    bg_elev: Hsla,
-    bg_card: Hsla,
-    bg_inset: Hsla,
-    bg_hover: Hsla,
-    border: Hsla,
-    border_subtle: Hsla,
-    text: Hsla,
-    text_secondary: Hsla,
-    text_muted: Hsla,
-    green: Hsla,
-    green_soft: Hsla,
-    amber: Hsla,
-    amber_soft: Hsla,
-    red: Hsla,
-    red_soft: Hsla,
-    info: Hsla,
-    info_soft: Hsla,
-    image_outline: Hsla,
-    diff_add_bg: Hsla,
-    diff_add_fg: Hsla,
-    diff_del_bg: Hsla,
-    diff_del_fg: Hsla,
-    mono_font: SharedString,
-}
-
-impl PluginPalette {
-    fn from_cx(cx: &App) -> Self {
-        let theme = cx.theme();
-        let is_dark = theme.is_dark();
-        let soft_alpha = if is_dark { 0.16 } else { 0.10 };
-        let diff_alpha = if is_dark { 0.20 } else { 0.13 };
-
-        let green = if is_dark {
-            theme.green_light
-        } else {
-            theme.success
-        };
-        let red = if is_dark {
-            theme.red_light
-        } else {
-            theme.danger
-        };
-        let amber = if is_dark {
-            theme.yellow_light
-        } else {
-            theme.warning
-        };
-        let info = if is_dark {
-            theme.blue_light
-        } else {
-            theme.info
-        };
-
-        Self {
-            bg_elev: theme.muted,
-            bg_card: theme.background,
-            bg_inset: theme.secondary,
-            bg_hover: theme.secondary_hover,
-            border: theme.border,
-            border_subtle: theme.border.opacity(0.65),
-            text: theme.foreground,
-            text_secondary: theme.secondary_foreground,
-            text_muted: theme.muted_foreground,
-            green,
-            green_soft: theme.success.opacity(soft_alpha),
-            amber,
-            amber_soft: theme.warning.opacity(soft_alpha),
-            red,
-            red_soft: theme.danger.opacity(soft_alpha),
-            info,
-            info_soft: theme.info.opacity(soft_alpha),
-            image_outline: theme.foreground.opacity(0.10),
-            diff_add_bg: theme.success.opacity(diff_alpha),
-            diff_add_fg: green,
-            diff_del_bg: theme.danger.opacity(diff_alpha),
-            diff_del_fg: red,
-            mono_font: theme.mono_font_family.clone(),
-        }
-    }
-}
-
-fn tnum_features() -> FontFeatures {
-    FontFeatures(Arc::new(vec![("tnum".to_string(), 1)]))
 }
 
 fn copy_text(
@@ -264,7 +177,8 @@ struct DeclarativePluginResultElement {
 
 impl RenderOnce for DeclarativePluginResultElement {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let pal = PluginPalette::from_cx(cx);
+        let pal = EditorialPalette::from_cx(cx);
+        let mono_font = cx.theme().mono_font_family.clone();
         let id_seed = self.id_seed;
         let plugin_id = self.plugin_id;
         let callbacks = self.callbacks;
@@ -292,19 +206,17 @@ impl RenderOnce for DeclarativePluginResultElement {
                     ));
 
                 if let Some(on_dismiss) = callbacks.on_dismiss.clone() {
-                    row = row.child(
-                        Button::new(("plugin-noop-dismiss", id_seed))
-                            .ghost()
-                            .xsmall()
-                            .label(s.common_close)
-                            .on_click(move |_, window, cx| on_dismiss(window, cx)),
-                    );
+                    row = row.child(ui_close_button(
+                        ("plugin-noop-dismiss", id_seed),
+                        s.common_close,
+                        move |_, window, cx| on_dismiss(window, cx),
+                    ));
                 }
                 row.into_any_element()
             }
             PluginResult::Toast { level, message } => {
                 let (bg, fg, border_c) = match level {
-                    ToastLevel::Info => (pal.info_soft, pal.info, pal.info.opacity(0.35)),
+                    ToastLevel::Info => (pal.accent_soft, pal.accent, pal.accent.opacity(0.35)),
                     ToastLevel::Success => (pal.green_soft, pal.green, pal.green.opacity(0.35)),
                     ToastLevel::Warning => (pal.amber_soft, pal.amber, pal.amber.opacity(0.35)),
                     ToastLevel::Error => (pal.red_soft, pal.red, pal.red.opacity(0.35)),
@@ -325,13 +237,11 @@ impl RenderOnce for DeclarativePluginResultElement {
                     .child(format!("[{plugin_id}] {message}"));
 
                 if let Some(on_dismiss) = callbacks.on_dismiss.clone() {
-                    row = row.child(
-                        Button::new(("plugin-toast-dismiss", id_seed))
-                            .ghost()
-                            .xsmall()
-                            .label(s.common_close)
-                            .on_click(move |_, window, cx| on_dismiss(window, cx)),
-                    );
+                    row = row.child(ui_close_button(
+                        ("plugin-toast-dismiss", id_seed),
+                        s.common_close,
+                        move |_, window, cx| on_dismiss(window, cx),
+                    ));
                 }
                 row.into_any_element()
             }
@@ -359,9 +269,9 @@ impl RenderOnce for DeclarativePluginResultElement {
 
                 if let Some(on_dismiss) = callbacks.on_dismiss.clone() {
                     header = header.child(
-                        Button::new(("plugin-gutter-clear", id_seed))
+                        UiButton::new(("plugin-gutter-clear", id_seed))
                             .ghost()
-                            .xsmall()
+                            .compact()
                             .label(s.common_clear)
                             .on_click(move |_, window, cx| on_dismiss(window, cx)),
                     );
@@ -372,6 +282,9 @@ impl RenderOnce for DeclarativePluginResultElement {
                         let copy_payload = ann.copy.unwrap_or_else(|| ann.text.clone());
                         let on_copied = callbacks.on_copied.clone();
                         let pill_id = SharedString::from(format!("plugin-gutter-{id_seed}-{idx}"));
+                        let hover_bg = pal.accent_soft_hover;
+                        let active_bg = pal.accent_soft_active;
+                        let hover_border = pal.accent.alpha(0.48);
                         div()
                             .id(pill_id)
                             .cursor_pointer()
@@ -380,20 +293,22 @@ impl RenderOnce for DeclarativePluginResultElement {
                             .gap_1()
                             .px_2()
                             .py_0p5()
-                            .rounded(px(4.0))
-                            .bg(pal.info_soft)
+                            .rounded(px(6.0))
+                            .bg(pal.accent_soft)
                             .border_1()
-                            .border_color(pal.info.opacity(0.28))
-                            .hover(|s| s.bg(pal.bg_hover))
+                            .border_color(pal.accent.alpha(0.28))
+                            .hover(move |s| s.bg(hover_bg).border_color(hover_border))
+                            .active(move |a| a.bg(active_bg).border_color(hover_border))
                             .text_xs()
-                            .text_color(pal.info)
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(pal.accent)
                             .font_features(tnum_features())
                             .on_click(move |_, window, cx| {
                                 copy_text(copy_payload.clone(), &on_copied, window, cx);
                             })
                             .child(
                                 div()
-                                    .font_family(pal.mono_font.clone())
+                                    .font_family(mono_font.clone())
                                     .text_color(pal.text_muted)
                                     .child(format!("L{}", ann.line)),
                             )
@@ -425,9 +340,9 @@ impl RenderOnce for DeclarativePluginResultElement {
                     let apply_content = content.clone();
                     let apply_lang = lang.clone();
                     actions_row = actions_row.child(
-                        Button::new(("plugin-replace-apply", id_seed))
+                        UiButton::new(("plugin-replace-apply", id_seed))
                             .primary()
-                            .xsmall()
+                            .compact()
                             .label(s.plugins_result_apply_replace)
                             .on_click(move |_, window, cx| {
                                 on_apply(apply_content.clone(), apply_lang.clone(), window, cx);
@@ -435,13 +350,11 @@ impl RenderOnce for DeclarativePluginResultElement {
                     );
                 }
                 if let Some(on_dismiss) = callbacks.on_dismiss.clone() {
-                    actions_row = actions_row.child(
-                        Button::new(("plugin-replace-dismiss", id_seed))
-                            .ghost()
-                            .xsmall()
-                            .label(s.common_close)
-                            .on_click(move |_, window, cx| on_dismiss(window, cx)),
-                    );
+                    actions_row = actions_row.child(ui_close_button(
+                        ("plugin-replace-dismiss", id_seed),
+                        s.common_close,
+                        move |_, window, cx| on_dismiss(window, cx),
+                    ));
                 }
 
                 div()
@@ -482,11 +395,11 @@ impl RenderOnce for DeclarativePluginResultElement {
                         div()
                             .w_full()
                             .p_2()
-                            .rounded(px(4.0))
+                            .rounded(px(6.0))
                             .bg(pal.bg_card)
                             .border_1()
                             .border_color(pal.border_subtle)
-                            .font_family(pal.mono_font.clone())
+                            .font_family(mono_font.clone())
                             .text_xs()
                             .text_color(pal.text_secondary)
                             .child(preview),
@@ -509,9 +422,9 @@ impl RenderOnce for DeclarativePluginResultElement {
                     let ins_lang = lang.clone();
                     let ins_content = content.clone();
                     actions_row = actions_row.child(
-                        Button::new(("plugin-insert-apply", id_seed))
+                        UiButton::new(("plugin-insert-apply", id_seed))
                             .primary()
-                            .xsmall()
+                            .compact()
                             .label(s.plugins_result_insert_block)
                             .on_click(move |_, window, cx| {
                                 on_insert(
@@ -526,13 +439,11 @@ impl RenderOnce for DeclarativePluginResultElement {
                     );
                 }
                 if let Some(on_dismiss) = callbacks.on_dismiss.clone() {
-                    actions_row = actions_row.child(
-                        Button::new(("plugin-insert-dismiss", id_seed))
-                            .ghost()
-                            .xsmall()
-                            .label(s.common_close)
-                            .on_click(move |_, window, cx| on_dismiss(window, cx)),
-                    );
+                    actions_row = actions_row.child(ui_close_button(
+                        ("plugin-insert-dismiss", id_seed),
+                        s.common_close,
+                        move |_, window, cx| on_dismiss(window, cx),
+                    ));
                 }
 
                 let target_note = buffer
@@ -579,11 +490,11 @@ impl RenderOnce for DeclarativePluginResultElement {
                         div()
                             .w_full()
                             .p_2()
-                            .rounded(px(4.0))
+                            .rounded(px(6.0))
                             .bg(pal.bg_card)
                             .border_1()
                             .border_color(pal.border_subtle)
-                            .font_family(pal.mono_font.clone())
+                            .font_family(mono_font.clone())
                             .text_xs()
                             .text_color(pal.text_secondary)
                             .child(preview),
@@ -605,13 +516,11 @@ impl RenderOnce for DeclarativePluginResultElement {
                             .child(format!("{title} · {plugin_id}")),
                     );
                 if let Some(on_dismiss) = callbacks.on_dismiss.clone() {
-                    header = header.child(
-                        Button::new(("plugin-view-dismiss", id_seed))
-                            .ghost()
-                            .xsmall()
-                            .label(s.common_close)
-                            .on_click(move |_, window, cx| on_dismiss(window, cx)),
-                    );
+                    header = header.child(ui_close_button(
+                        ("plugin-view-dismiss", id_seed),
+                        s.common_close,
+                        move |_, window, cx| on_dismiss(window, cx),
+                    ));
                 }
 
                 div()
@@ -651,7 +560,8 @@ struct DeclarativeViewElement {
 
 impl RenderOnce for DeclarativeViewElement {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let pal = PluginPalette::from_cx(cx);
+        let pal = EditorialPalette::from_cx(cx);
+        let mono_font = cx.theme().mono_font_family.clone();
         let id_seed = self.id_seed;
         let s = crate::i18n::t(self.locale);
 
@@ -846,6 +756,7 @@ impl RenderOnce for DeclarativeViewElement {
                         .py_1p5()
                         .when_else(idx > 0, |d| d.border_t_1().border_color(pal.border_subtle), |d| d)
                         .hover(|s| s.bg(pal.bg_hover))
+                        .active(|a| a.bg(pal.bg_active))
                         .cursor_pointer()
                         .on_click(move |_, window, cx| {
                             copy_text(copy_val.clone(), &on_copied, window, cx);
@@ -853,7 +764,7 @@ impl RenderOnce for DeclarativeViewElement {
                         .child(
                             div()
                                 .min_w(px(100.0))
-                                .font_family(pal.mono_font.clone())
+                                .font_family(mono_font.clone())
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(pal.text_muted)
                                 .child(item.key.clone()),
@@ -899,16 +810,17 @@ impl RenderOnce for DeclarativeViewElement {
                             .border_color(pal.border_subtle)
                             .child(
                                 div()
-                                    .font_family(pal.mono_font.clone())
+                                    .font_family(mono_font.clone())
                                     .text_xs()
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(pal.text_muted)
                                     .child(display_lang),
                             )
                             .child(
-                                Button::new(("plugin-code-copy", id_seed))
+                                UiButton::new(("plugin-code-copy", id_seed))
                                     .ghost()
-                                    .xsmall()
+                                    .compact()
+                                    .icon(IconName::Copy)
                                     .label(s.common_copy)
                                     .on_click(move |_, window, cx| {
                                         copy_text(copy_code.clone(), &on_copied, window, cx);
@@ -920,7 +832,7 @@ impl RenderOnce for DeclarativeViewElement {
                             .w_full()
                             .px_2()
                             .py_1p5()
-                            .font_family(pal.mono_font.clone())
+                            .font_family(mono_font.clone())
                             .text_xs()
                             .text_color(pal.text)
                             .child(build_safe_markdown_view_localized(
@@ -954,7 +866,13 @@ pub fn render_inline_word_diff_lines(
     after_label: Option<&str>,
     cx: &App,
 ) -> AnyElement {
-    let pal = PluginPalette::from_cx(cx);
+    let pal = EditorialPalette::from_cx(cx);
+    let mono_font = cx.theme().mono_font_family.clone();
+    let diff_alpha = if pal.is_dark { 0.20 } else { 0.13 };
+    let diff_add_bg = pal.green.alpha(diff_alpha);
+    let diff_add_fg = pal.green;
+    let diff_del_bg = pal.red.alpha(diff_alpha);
+    let diff_del_fg = pal.red;
     let mut lines: Vec<DiffLine> = vec![DiffLine::default()];
 
     for seg in &diff.segments {
@@ -1003,9 +921,9 @@ pub fn render_inline_word_diff_lines(
                 .flex()
                 .items_center()
                 .gap_1p5()
-                .child(div().text_color(pal.diff_del_fg).child(before_lbl.to_string()))
+                .child(div().text_color(diff_del_fg).child(before_lbl.to_string()))
                 .child(div().text_color(pal.text_muted).child("→"))
-                .child(div().text_color(pal.diff_add_fg).child(after_lbl.to_string())),
+                .child(div().text_color(diff_add_fg).child(after_lbl.to_string())),
         )
         .child(
             div()
@@ -1015,12 +933,12 @@ pub fn render_inline_word_diff_lines(
                 .font_features(tnum_features())
                 .child(
                     div()
-                        .text_color(pal.diff_add_fg)
+                        .text_color(diff_add_fg)
                         .child(format!("+{}", diff.added_tokens)),
                 )
                 .child(
                     div()
-                        .text_color(pal.diff_del_fg)
+                        .text_color(diff_del_fg)
                         .child(format!("-{}", diff.removed_tokens)),
                 ),
         );
@@ -1028,13 +946,13 @@ pub fn render_inline_word_diff_lines(
     let line_rows = lines.into_iter().enumerate().map(|(line_idx, line)| {
         let marker = match (line.has_add, line.has_del) {
             (true, true) => ("±", pal.amber),
-            (true, false) => ("+", pal.diff_add_fg),
-            (false, true) => ("-", pal.diff_del_fg),
+            (true, false) => ("+", diff_add_fg),
+            (false, true) => ("-", diff_del_fg),
             (false, false) => (" ", pal.text_muted),
         };
         let row_bg = match (line.has_add, line.has_del) {
-            (true, false) => pal.diff_add_bg.opacity(0.35),
-            (false, true) => pal.diff_del_bg.opacity(0.35),
+            (true, false) => diff_add_bg.opacity(0.35),
+            (false, true) => diff_del_bg.opacity(0.35),
             _ => pal.bg_card,
         };
 
@@ -1053,15 +971,15 @@ pub fn render_inline_word_diff_lines(
                     DiffKind::Equal => div().text_color(pal.text).child(text).into_any_element(),
                     DiffKind::Removed => div()
                         .rounded(px(2.0))
-                        .bg(pal.diff_del_bg)
-                        .text_color(pal.diff_del_fg)
+                        .bg(diff_del_bg)
+                        .text_color(diff_del_fg)
                         .line_through()
                         .child(text)
                         .into_any_element(),
                     DiffKind::Added => div()
                         .rounded(px(2.0))
-                        .bg(pal.diff_add_bg)
-                        .text_color(pal.diff_add_fg)
+                        .bg(diff_add_bg)
+                        .text_color(diff_add_fg)
                         .child(text)
                         .into_any_element(),
                 }
@@ -1099,7 +1017,7 @@ pub fn render_inline_word_diff_lines(
         .w_full()
         .flex()
         .flex_col()
-        .rounded(px(6.0))
+        .rounded(px(8.0))
         .border_1()
         .border_color(pal.border)
         .bg(pal.bg_card)
@@ -1111,7 +1029,7 @@ pub fn render_inline_word_diff_lines(
                 .flex()
                 .flex_col()
                 .py_1()
-                .font_family(pal.mono_font.clone())
+                .font_family(mono_font)
                 .text_xs()
                 .children(line_rows),
         )

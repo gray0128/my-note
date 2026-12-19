@@ -1,6 +1,6 @@
 //! M6 controlled accountless multi-tenant routing identifiers, public space locators,
 //! client-side invite payload parsing, and desktop `ed25519-space-owner-v1` recovery signing
-//! (`docs/data-structures.md`, `docs/interface-contracts.md`, D11).
+//! (`.ael/system.k`, `.ael/system.k`, D11).
 //!
 //! Strictly Sans-I/O: zero filesystem, network, or wall-clock calls.
 //! The `space-owner` Cargo feature gates `ed25519-dalek` so Mobile PWA WASM (`--features pwa`)

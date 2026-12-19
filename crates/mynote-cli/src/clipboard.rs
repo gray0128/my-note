@@ -2,9 +2,9 @@
 //! `Linux Wayland` via `wl-clipboard-rs`, `Windows Win32` via `windows-sys`),
 //! bitmap normalization/thumbnailing, `EchoGuard`, `UndoClipboardSlot`, and OS notifications.
 //!
-//! Grounded in `docs/spikes/s-clip-3-macos-pasteboard.md`,
-//! `docs/spikes/s-clip-4-hyprland-wayland.md`, `docs/spikes/s-win-1-platform.md`,
-//! `docs/threat-model.md`, and `docs/sync-protocol.md`.
+//! Grounded in `.ael/system.k`,
+//! `.ael/system.k`, `.ael/system.k`,
+//! `docs/threat-model.md`, and `.ael/system.k`.
 
 use base64::Engine;
 use image::codecs::jpeg::JpegEncoder;
@@ -106,7 +106,7 @@ const MAX_RAW_TIFF_BYTES: usize = 64 * 1024 * 1024;
 /// PNG 8-byte signature.
 pub const PNG_MAGIC: [u8; 8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
 
-/// macOS pasteboard UTIs (`docs/spikes/s-clip-3-macos-pasteboard.md`).
+/// macOS pasteboard UTIs (`.ael/system.k`).
 pub const UTI_UTF8_PLAIN_TEXT: &str = "public.utf8-plain-text";
 pub const UTI_PNG: &str = "public.png";
 pub const UTI_JPEG: &str = "public.jpeg";
@@ -122,13 +122,13 @@ pub const UTI_REMOTE_CLIPBOARD: &str = "com.apple.is-remote-clipboard";
 pub const UTI_MYNOTE_SYNCED: &str = "dev.mynote.synced-clip";
 pub const UTI_MYNOTE_VAULT_SECRET: &str = "dev.mynote.vault-secret";
 
-/// Wayland clipboard marker MIMEs (`docs/spikes/s-clip-4-hyprland-wayland.md`).
+/// Wayland clipboard marker MIMEs (`.ael/system.k`).
 pub const MIME_KDE_PASSWORD_HINT: &str = "x-kde-passwordManagerHint";
 pub const MIME_MYNOTE_SYNCED: &str = "application/x-mynote-synced";
 pub const MIME_MYNOTE_VAULT_SECRET: &str = "application/x-mynote-vault-secret";
 
 /// Windows Win32 clipboard format names & standard format IDs
-/// (`docs/spikes/s-win-1-platform.md`).
+/// (`.ael/system.k`).
 pub const WIN_FMT_PNG: &str = "PNG";
 pub const WIN_FMT_IMAGE_PNG_MIME: &str = "image/png";
 pub const WIN_FMT_SVG_MIME: &str = "image/svg+xml";
@@ -887,7 +887,7 @@ pub enum WaylandOfferChoice {
     Empty,
 }
 
-/// Pure Wayland MIME offer classifier (`docs/spikes/s-clip-4-hyprland-wayland.md`).
+/// Pure Wayland MIME offer classifier (`.ael/system.k`).
 pub fn wayland_classify_mimes(mimes: &[String]) -> WaylandOfferChoice {
     if mimes.is_empty() {
         return WaylandOfferChoice::Empty;
@@ -1800,7 +1800,7 @@ mod linux_impl {
     }
 
     /// Spawn a detached `mynote clip __serve-wayland` helper so Wayland clipboard selection
-    /// survives after a short-lived standalone CLI invocation exits (`docs/spikes/s-clip-4-hyprland-wayland.md`).
+    /// survives after a short-lived standalone CLI invocation exits (`.ael/system.k`).
     pub fn write_detached_for_standalone_cli(
         payload: &ClipboardPayload,
         opts: ClipboardWriteOpts,

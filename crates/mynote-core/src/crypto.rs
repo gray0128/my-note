@@ -73,7 +73,7 @@ pub fn compress_zstd(raw: &[u8]) -> Vec<u8> {
     ruzstd::encoding::compress_to_vec(raw, ruzstd::encoding::CompressionLevel::Fastest)
 }
 
-/// Pure-Rust Zstandard decompression (`docs/spikes/s0-3-wasm-argon2.md`).
+/// Pure-Rust Zstandard decompression (`.ael/system.k`).
 pub fn decompress_zstd(compressed: &[u8]) -> Result<Vec<u8>, CoreError> {
     let mut decoder = ruzstd::decoding::StreamingDecoder::new(compressed)
         .map_err(|e| integrity_err(format!("zstd header error: {e}")))?;
@@ -377,7 +377,7 @@ pub fn decrypt_mnw1(
 // ---------- (5) Unified 24-Word Recovery Bundle, MNRS Sealed Box, RecoveryKeyringV1, VaultHeaderV1 ----------
 
 /// Default Argon2id parameters for `VaultHeaderV1`, calibrated on iPhone standalone PWA
-/// (`docs/spikes/s0-3-wasm-argon2.md`: 1553 ms median, 33.19 MiB peak linear memory).
+/// (`.ael/system.k`: 1553 ms median, 33.19 MiB peak linear memory).
 pub const DEFAULT_ARGON2_M_KIB: u32 = 32_768;
 pub const DEFAULT_ARGON2_T: u32 = 2;
 pub const DEFAULT_ARGON2_P: u32 = 1;

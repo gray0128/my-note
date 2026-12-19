@@ -2,7 +2,7 @@
 //! pipeline with strict timeout, zero-byte fuse, Windows minimal environment allowlist,
 //! `.bat`/`.cmd` refusal (CVE-2024-24576), and `CREATE_NO_WINDOW | CREATE_SUSPENDED` with
 //! Windows Job Object (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) process-tree teardown
-//! (`docs/interface-contracts.md`, `docs/threat-model.md`, `SEC-WIN-PIPE`).
+//! (`.ael/system.k`, `docs/threat-model.md`, `SEC-WIN-PIPE`).
 
 use mynote_core::error::{CoreError, ErrorCode};
 use mynote_core::format::format_snippet;

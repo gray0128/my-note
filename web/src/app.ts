@@ -66,7 +66,7 @@ import {
   SHORTCUT_SWITCH_BUFFER,
   type ShortcutKeyToken,
 } from "./shortcuts";
-import { initTheme } from "./theme";
+import { initTheme, setThemePalette } from "./theme";
 import type {
   AlertFrame,
   BlockDto,
@@ -155,8 +155,20 @@ export class MyNoteApp {
   private switcherBtnEl!: HTMLButtonElement;
   private switcherLabelEl!: HTMLSpanElement;
   private switcherCountEl!: HTMLSpanElement;
+  private newBlkWrapEl!: HTMLDivElement;
   private newBlkBtnEl!: HTMLButtonElement;
   private newBlkLabelEl!: HTMLSpanElement;
+  private newBlkMenuBtnEl!: HTMLButtonElement;
+  private newBlkMenuSrEl!: HTMLSpanElement;
+  private newBlkPopoverEl!: HTMLDivElement;
+  private newBlkMenuItems: Array<{
+    button: HTMLButtonElement;
+    titleEl: HTMLSpanElement;
+    descEl: HTMLSpanElement;
+    titleKey: "topbar.newBlockMarkdown" | "topbar.newBlockCode" | "topbar.newBlockVault";
+    descKey: "topbar.newBlockMarkdownDesc" | "topbar.newBlockCodeDesc" | "topbar.newBlockVaultDesc";
+  }> = [];
+  private destroyNewBlkMenu: (() => void) | null = null;
   private findBtnEl!: HTMLButtonElement;
   private findBtnLabelEl!: HTMLSpanElement;
   private cmdPaletteBtnEl!: HTMLButtonElement;
@@ -286,6 +298,8 @@ export class MyNoteApp {
   destroy(): void {
     this.unsubLocale?.();
     this.unsubLocale = null;
+    this.destroyNewBlkMenu?.();
+    this.destroyNewBlkMenu = null;
     this.themeMenu?.destroy();
     this.localeSwitch?.destroy();
     this.bufferTabs?.destroy();
@@ -398,6 +412,7 @@ export class MyNoteApp {
     const brand = document.createElement("span");
     brand.className = "brand";
     const brandText = document.createElement("span");
+    brandText.className = "brand-text";
     brandText.textContent = "my-note";
     brand.append(createIcon("brand-mark", "sm"), brandText);
 
@@ -432,18 +447,328 @@ export class MyNoteApp {
     const right = document.createElement("div");
     right.className = "topbar-right";
 
+    this.newBlkWrapEl = document.createElement("div");
+    this.newBlkWrapEl.className = "popover-anchor new-block-split";
+    this.newBlkWrapEl.dataset.testid = "new-block-split";
+
     this.newBlkBtnEl = document.createElement("button");
     this.newBlkBtnEl.type = "button";
-    this.newBlkBtnEl.className = "btn btn-ghost btn-icon-only";
+    this.newBlkBtnEl.className = "btn btn-primary new-block-main-btn";
     this.newBlkBtnEl.dataset.testid = "new-block-btn";
     this.newBlkLabelEl = document.createElement("span");
-    this.newBlkLabelEl.className = "sr-only";
+    this.newBlkLabelEl.className = "btn-label btn-label-collapsible";
     this.newBlkLabelEl.textContent = t("topbar.newBlock");
     this.newBlkBtnEl.append(createIcon("plus", "xs"), this.newBlkLabelEl);
     this.newBlkBtnEl.title = t("topbar.newBlockTitle");
     this.newBlkBtnEl.addEventListener("click", () =>
       void this.insertBlockAfter(this.stream.getActiveBlockId()),
     );
+
+    const newBlkMenuId = "new-block-popover";
+    this.newBlkMenuBtnEl = document.createElement("button");
+    this.newBlkMenuBtnEl.type = "button";
+    this.newBlkMenuBtnEl.className = "btn btn-primary new-block-caret-btn";
+    this.newBlkMenuBtnEl.dataset.testid = "new-block-menu-btn";
+    this.newBlkMenuBtnEl.setAttribute("aria-haspopup", "menu");
+    this.newBlkMenuBtnEl.setAttribute("aria-expanded", "false");
+    this.newBlkMenuBtnEl.setAttribute("commandfor", newBlkMenuId);
+    this.newBlkMenuBtnEl.setAttribute("command", "toggle-popover");
+    this.newBlkMenuBtnEl.title = t("topbar.newBlockMenu");
+    this.newBlkMenuSrEl = document.createElement("span");
+    this.newBlkMenuSrEl.className = "sr-only";
+    this.newBlkMenuSrEl.textContent = t("topbar.newBlockMenu");
+    this.newBlkMenuBtnEl.append(
+      createIcon("chevron-down", "xs", "new-block-caret-icon"),
+      this.newBlkMenuSrEl,
+    );
+
+    this.newBlkPopoverEl = document.createElement("div");
+    this.newBlkPopoverEl.id = newBlkMenuId;
+    this.newBlkPopoverEl.className = "new-block-popover";
+    this.newBlkPopoverEl.setAttribute("popover", "auto");
+    this.newBlkPopoverEl.dataset.testid = newBlkMenuId;
+
+    const newBlkList = document.createElement("div");
+    newBlkList.className = "menu-list";
+    newBlkList.setAttribute("role", "menu");
+    newBlkList.setAttribute("aria-label", t("topbar.newBlockMenu"));
+
+    const supportsPopover =
+      typeof HTMLElement !== "undefined" &&
+      "popover" in HTMLElement.prototype &&
+      typeof (this.newBlkPopoverEl as HTMLElement & { showPopover?: unknown }).showPopover === "function" &&
+      typeof (this.newBlkPopoverEl as HTMLElement & { hidePopover?: unknown }).hidePopover === "function";
+    const supportsInvoker =
+      typeof HTMLButtonElement !== "undefined" && "commandForElement" in HTMLButtonElement.prototype;
+    if (!supportsPopover) {
+      this.newBlkPopoverEl.classList.add("popover-fallback");
+    }
+
+    let nbFallbackOpen = false;
+    let nbEnterOnOpen = false;
+    let nbPointerTriggered = false;
+    let nbStyleSheet: CSSStyleSheet | null = null;
+    const ensureNbStyleSheet = (): CSSStyleSheet | null => {
+      if (nbStyleSheet) return nbStyleSheet;
+      if (
+        typeof CSSStyleSheet !== "function" ||
+        typeof document === "undefined" ||
+        !("adoptedStyleSheets" in document)
+      ) {
+        return null;
+      }
+      try {
+        const sheet = new CSSStyleSheet();
+        if (typeof sheet.replaceSync !== "function") return null;
+        const current = document.adoptedStyleSheets;
+        if (!current) return null;
+        document.adoptedStyleSheets = [...Array.from(current), sheet];
+        nbStyleSheet = sheet;
+        return sheet;
+      } catch {
+        return null;
+      }
+    };
+    const syncNbFallbackPosition = (): void => {
+      const sheet = ensureNbStyleSheet();
+      if (!sheet) return;
+      const vw = typeof window !== "undefined" ? window.innerWidth || 1280 : 1280;
+      const rect = this.newBlkWrapEl.getBoundingClientRect();
+      const x = Math.max(8, Math.min(vw - 256, Math.round(rect.right - 248)));
+      const y = Math.max(8, Math.round((rect.bottom || 42) + 6));
+      sheet.replaceSync(`.new-block-popover { --nb-pop-x: ${x}px; --nb-pop-y: ${y}px; }`);
+    };
+    const focusFirstNbItem = (): void => {
+      this.newBlkMenuItems[0]?.button.focus({ preventScroll: true });
+    };
+    const isNbOpen = (): boolean => {
+      if (supportsPopover) {
+        try {
+          return this.newBlkPopoverEl.matches(":popover-open");
+        } catch {
+          return this.newBlkMenuBtnEl.getAttribute("aria-expanded") === "true";
+        }
+      }
+      return nbFallbackOpen;
+    };
+    const closeNbPopover = (restoreFocus: boolean): void => {
+      if (supportsPopover) {
+        if (isNbOpen()) {
+          (this.newBlkPopoverEl as HTMLElement & { hidePopover(): void }).hidePopover();
+        }
+        this.newBlkMenuBtnEl.setAttribute("aria-expanded", "false");
+      } else if (nbFallbackOpen) {
+        nbFallbackOpen = false;
+        delete this.newBlkPopoverEl.dataset.open;
+        this.newBlkPopoverEl.classList.remove("is-open");
+        this.newBlkMenuBtnEl.setAttribute("aria-expanded", "false");
+      }
+      if (restoreFocus) {
+        this.newBlkMenuBtnEl.focus({ preventScroll: true });
+      }
+    };
+    const openNbPopover = (fromKeyboard: boolean): void => {
+      nbEnterOnOpen = fromKeyboard;
+      syncNbFallbackPosition();
+      if (supportsPopover) {
+        if (!isNbOpen()) {
+          try {
+            (
+              this.newBlkPopoverEl as HTMLElement & {
+                showPopover(opts?: { source?: HTMLElement }): void;
+              }
+            ).showPopover({ source: this.newBlkMenuBtnEl });
+          } catch {
+            (this.newBlkPopoverEl as HTMLElement & { showPopover(): void }).showPopover();
+          }
+          this.newBlkMenuBtnEl.setAttribute("aria-expanded", "true");
+        } else if (fromKeyboard) {
+          focusFirstNbItem();
+        }
+      } else {
+        nbFallbackOpen = true;
+        this.newBlkPopoverEl.dataset.open = "true";
+        this.newBlkPopoverEl.classList.add("is-open");
+        this.newBlkMenuBtnEl.setAttribute("aria-expanded", "true");
+        if (fromKeyboard) {
+          focusFirstNbItem();
+        }
+      }
+    };
+    const toggleNbPopover = (fromKeyboard: boolean): void => {
+      if (isNbOpen()) closeNbPopover(fromKeyboard);
+      else openNbPopover(fromKeyboard);
+    };
+
+    const optSpecs: ReadonlyArray<{
+      testId: string;
+      icon: IconName;
+      titleKey: "topbar.newBlockMarkdown" | "topbar.newBlockCode" | "topbar.newBlockVault";
+      descKey: "topbar.newBlockMarkdownDesc" | "topbar.newBlockCodeDesc" | "topbar.newBlockVaultDesc";
+      isVault?: boolean;
+      run: () => void;
+    }> = [
+      {
+        testId: "new-block-opt-markdown",
+        icon: "file-rich",
+        titleKey: "topbar.newBlockMarkdown",
+        descKey: "topbar.newBlockMarkdownDesc",
+        run: () => void this.insertBlockAfter(this.stream.getActiveBlockId(), "markdown"),
+      },
+      {
+        testId: "new-block-opt-code",
+        icon: "code-format",
+        titleKey: "topbar.newBlockCode",
+        descKey: "topbar.newBlockCodeDesc",
+        run: () => void this.insertBlockAfter(this.stream.getActiveBlockId(), "rust"),
+      },
+      {
+        testId: "new-block-opt-vault",
+        icon: "lock",
+        titleKey: "topbar.newBlockVault",
+        descKey: "topbar.newBlockVaultDesc",
+        isVault: true,
+        run: () => void this.createTier2BlockAfter(this.stream.getActiveBlockId()),
+      },
+    ];
+
+    this.newBlkMenuItems = [];
+    for (const spec of optSpecs) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = spec.isVault ? "menu-item new-block-opt is-vault" : "menu-item new-block-opt";
+      btn.setAttribute("role", "menuitem");
+      btn.dataset.testid = spec.testId;
+      const iconWrap = document.createElement("span");
+      iconWrap.className = "new-block-opt-icon";
+      iconWrap.setAttribute("aria-hidden", "true");
+      iconWrap.appendChild(createIcon(spec.icon, "sm"));
+      const copyWrap = document.createElement("span");
+      copyWrap.className = "new-block-opt-copy";
+      const titleEl = document.createElement("span");
+      titleEl.className = "new-block-opt-title";
+      titleEl.textContent = t(spec.titleKey);
+      const descEl = document.createElement("span");
+      descEl.className = "new-block-opt-desc";
+      descEl.textContent = t(spec.descKey);
+      copyWrap.append(titleEl, descEl);
+      btn.append(iconWrap, copyWrap);
+      btn.addEventListener("click", () => {
+        closeNbPopover(false);
+        spec.run();
+      });
+      this.newBlkMenuItems.push({
+        button: btn,
+        titleEl,
+        descEl,
+        titleKey: spec.titleKey,
+        descKey: spec.descKey,
+      });
+      newBlkList.appendChild(btn);
+    }
+    this.newBlkPopoverEl.appendChild(newBlkList);
+    this.newBlkWrapEl.append(this.newBlkBtnEl, this.newBlkMenuBtnEl, this.newBlkPopoverEl);
+
+    const onNbPointerDown = (): void => {
+      nbPointerTriggered = true;
+    };
+    const onNbClick = (): void => {
+      const fromKeyboard = !nbPointerTriggered;
+      nbPointerTriggered = false;
+      if (supportsPopover) {
+        nbEnterOnOpen = fromKeyboard;
+        syncNbFallbackPosition();
+        if (!supportsInvoker) {
+          toggleNbPopover(fromKeyboard);
+        }
+      } else {
+        toggleNbPopover(fromKeyboard);
+      }
+    };
+    const onNbKeyDown = (ev: KeyboardEvent): void => {
+      if (ev.key === "ArrowDown") {
+        ev.preventDefault();
+        openNbPopover(true);
+      } else if (ev.key === "Escape" && isNbOpen()) {
+        ev.preventDefault();
+        closeNbPopover(true);
+      }
+    };
+    const onNbToggle = (ev: Event): void => {
+      const newState = (ev as Event & { newState?: string }).newState;
+      const opened = newState === "open";
+      this.newBlkMenuBtnEl.setAttribute("aria-expanded", String(opened));
+      if (opened) {
+        syncNbFallbackPosition();
+        if (nbEnterOnOpen) {
+          nbEnterOnOpen = false;
+          focusFirstNbItem();
+        }
+      } else {
+        nbEnterOnOpen = false;
+      }
+    };
+    const onNbListKeyDown = (ev: KeyboardEvent): void => {
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        closeNbPopover(true);
+      } else if (ev.key === "Tab") {
+        closeNbPopover(false);
+      } else if (["ArrowDown", "ArrowUp", "Home", "End"].includes(ev.key)) {
+        const items = this.newBlkMenuItems.map((x) => x.button);
+        const curIdx = items.indexOf(document.activeElement as HTMLButtonElement);
+        const nextIdx =
+          ev.key === "Home"
+            ? 0
+            : ev.key === "End"
+              ? items.length - 1
+              : curIdx < 0
+                ? 0
+                : (curIdx + (ev.key === "ArrowUp" ? -1 : 1) + items.length) % items.length;
+        ev.preventDefault();
+        ev.stopPropagation();
+        items[nextIdx]?.focus({ preventScroll: true });
+      }
+    };
+    const onNbDocPointerDown = (ev: PointerEvent): void => {
+      if (!nbFallbackOpen) return;
+      if (ev.target instanceof Node && !this.newBlkWrapEl.contains(ev.target)) {
+        closeNbPopover(false);
+      }
+    };
+    const onNbDocFocusIn = (ev: FocusEvent): void => {
+      if (!isNbOpen()) return;
+      if (ev.target instanceof Node && !this.newBlkWrapEl.contains(ev.target)) {
+        closeNbPopover(false);
+      }
+    };
+    this.newBlkMenuBtnEl.addEventListener("pointerdown", onNbPointerDown);
+    this.newBlkMenuBtnEl.addEventListener("click", onNbClick);
+    this.newBlkMenuBtnEl.addEventListener("keydown", onNbKeyDown);
+    this.newBlkPopoverEl.addEventListener("toggle", onNbToggle);
+    newBlkList.addEventListener("keydown", onNbListKeyDown);
+    document.addEventListener("focusin", onNbDocFocusIn);
+    if (!supportsPopover) {
+      document.addEventListener("pointerdown", onNbDocPointerDown);
+    }
+    this.destroyNewBlkMenu = () => {
+      this.newBlkMenuBtnEl.removeEventListener("pointerdown", onNbPointerDown);
+      this.newBlkMenuBtnEl.removeEventListener("click", onNbClick);
+      this.newBlkMenuBtnEl.removeEventListener("keydown", onNbKeyDown);
+      this.newBlkPopoverEl.removeEventListener("toggle", onNbToggle);
+      newBlkList.removeEventListener("keydown", onNbListKeyDown);
+      document.removeEventListener("focusin", onNbDocFocusIn);
+      if (!supportsPopover) {
+        document.removeEventListener("pointerdown", onNbDocPointerDown);
+      }
+      if (nbStyleSheet && typeof document !== "undefined" && "adoptedStyleSheets" in document) {
+        document.adoptedStyleSheets = Array.from(document.adoptedStyleSheets).filter(
+          (s) => s !== nbStyleSheet,
+        );
+        nbStyleSheet = null;
+      }
+    };
 
     this.findBtnEl = document.createElement("button");
     this.findBtnEl.type = "button";
@@ -596,7 +921,7 @@ export class MyNoteApp {
     this.localeSwitch = createLocaleSwitch();
 
     right.append(
-      this.newBlkBtnEl,
+      this.newBlkWrapEl,
       this.findBtnEl,
       this.cmdPaletteBtnEl,
       this.pluginsBtnEl,
@@ -983,6 +1308,13 @@ export class MyNoteApp {
     this.switcherBtnEl.title = `${t("topbar.buffers")} (${formatShortcutTitle([{ kind: "mod" }, { kind: "char", label: "P" }])})`;
     this.newBlkLabelEl.textContent = t("topbar.newBlock");
     this.newBlkBtnEl.title = t("topbar.newBlockTitle");
+    this.newBlkMenuBtnEl.title = t("topbar.newBlockMenu");
+    this.newBlkMenuSrEl.textContent = t("topbar.newBlockMenu");
+    this.newBlkPopoverEl.querySelector(".menu-list")?.setAttribute("aria-label", t("topbar.newBlockMenu"));
+    for (const item of this.newBlkMenuItems) {
+      item.titleEl.textContent = t(item.titleKey);
+      item.descEl.textContent = t(item.descKey);
+    }
     this.findBtnLabelEl.textContent = t("topbar.find");
     this.findBtnEl.title = t("topbar.findTitle");
     this.cmdPaletteBtnEl.setAttribute("aria-label", t("topbar.commands"));
@@ -2087,12 +2419,12 @@ export class MyNoteApp {
     }
   }
 
-  private async insertBlockAfter(afterId: string | null): Promise<void> {
+  private async insertBlockAfter(afterId: string | null, lang = "markdown"): Promise<void> {
     if (!this.activeBufferId) return;
     try {
       const created = await this.api.createBlock({
         buffer_id: this.activeBufferId,
-        lang: "text",
+        lang,
         content: "",
         after_id: afterId,
         fast_sync: true,
@@ -2100,6 +2432,54 @@ export class MyNoteApp {
       this.stream.upsertBlocks([created], [], this.activeBufferId);
       this.syncActiveBufferBlockCount(this.activeBufferId, this.stream.getBlocks().length);
       this.stream.focusBlock(created.id, 0);
+    } catch (e) {
+      this.handleErr(e);
+    }
+  }
+
+  private async createTier2BlockAfter(afterId: string | null): Promise<void> {
+    const bufferId = this.activeBufferId;
+    if (!bufferId) return;
+    const session = this.vaultSession;
+    if (!session || session.isLocked()) {
+      this.pendingAfterUnlock = () => this.createTier2BlockAfter(afterId);
+      this.openVaultModal();
+      return;
+    }
+    const lockEpoch = this.stream.getVaultLockEpoch();
+    try {
+      const enc = session.encryptNewBlock(JSON.stringify({ buffer_id: bufferId }), "", "markdown");
+      const block_id = enc.blockId;
+      const op_id = enc.opId;
+      const key_id = enc.keyId;
+      const mnb1_b64 = bytesToB64(enc.mnb1);
+      const mnw1_b64 = enc.mnw1 ? bytesToB64(enc.mnw1) : undefined;
+      enc.free();
+      const created = await this.api.createBlock({
+        buffer_id: bufferId,
+        lang: "markdown",
+        after_id: afterId,
+        block_id,
+        op_id,
+        key_id,
+        mnb1_b64,
+        mnw1_b64,
+        fast_sync: true,
+      });
+      if (this.activeBufferId === bufferId) {
+        const keepUnlocked =
+          this.isVaultUnlocked() && !isPageHidden() && this.stream.getVaultLockEpoch() === lockEpoch;
+        if (keepUnlocked) {
+          this.resetVaultIdleTimer();
+          this.stream.setUnlockedPlaintext(created.id, "");
+        }
+        this.stream.upsertBlocks([created], [], bufferId);
+        this.syncActiveBufferBlockCount(bufferId, this.stream.getBlocks().length);
+        if (keepUnlocked) {
+          this.stream.focusBlock(created.id, 0);
+        }
+      }
+      this.showToast(t("topbar.newBlockVault"));
     } catch (e) {
       this.handleErr(e);
     }
@@ -3203,7 +3583,7 @@ export class MyNoteApp {
     chkLabel.className = "dialog-check";
     const chk = document.createElement("input");
     chk.type = "checkbox";
-    // Per docs/sync-protocol.md, default retains old Tier 2 key unless explicitly opted in.
+    // Per .ael/system.k, default retains old Tier 2 key unless explicitly opted in.
     chk.checked = false;
     const chkText = document.createElement("span");
     chkText.textContent = t("downgradeModal.shredOpt");
@@ -4918,6 +5298,22 @@ export class MyNoteApp {
         title: t("shortcuts.itemShowShortcuts"),
         shortcut: SHORTCUT_HELP,
         run: () => this.openShortcutsModal(),
+      },
+      {
+        id: "palette-warm",
+        icon: "sun",
+        title: t("cmd.paletteWarm"),
+        run: () => {
+          setThemePalette("editorial_warm");
+        },
+      },
+      {
+        id: "palette-quartz",
+        icon: "monitor",
+        title: t("cmd.paletteQuartz"),
+        run: () => {
+          setThemePalette("quartz_cool");
+        },
       },
     ];
 

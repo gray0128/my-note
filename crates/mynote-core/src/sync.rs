@@ -72,7 +72,7 @@ pub struct ShredResultDto {
 }
 
 /// Classification of an unpushed local op against current key table & remote entity state
-/// (`docs/sync-protocol.md` Update-Wins vs rekey vs shredded).
+/// (`.ael/system.k` Update-Wins vs rekey vs shredded).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OutboxKeyAction {
     /// Key is live and unshredded; push op normally.
@@ -407,7 +407,7 @@ impl EngineSnapshot {
 
     /// Returns true if the remote-confirmed (`server_seq.is_some()`) projection of `(entity_type, entity_id)`
     /// is `Trashed` AND `kid` was directly superseded by a remote `DELETE` leaf (not replaced earlier by
-    /// `LOCK` / `purge_history` prior to deletion, see `docs/sync-protocol.md`).
+    /// `LOCK` / `purge_history` prior to deletion, see `.ael/system.k`).
     pub fn is_remote_key_trashed_by_delete(
         &self,
         entity_type: EntityType,

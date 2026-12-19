@@ -1,5 +1,5 @@
 /**
- * IndexedDB ciphertext-only storage for Mobile PWA (`docs/data-structures.md`, `SEC-08`).
+ * IndexedDB ciphertext-only storage for Mobile PWA (`.ael/system.k`, `SEC-08`).
  *
  * Hard invariants:
  * - Database `mynote_pwa_v1` (Schema v2) with exact 7 stores:

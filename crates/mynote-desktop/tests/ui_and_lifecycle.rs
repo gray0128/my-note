@@ -1071,7 +1071,7 @@ async fn e2e_ux_walkthrough_popover_modals_floating_qc_reader_and_zh_plugins(
                             id: "buf-1".to_string(),
                             name: "notes".to_string(),
                             position: "a0".to_string(),
-                            block_count: Some(2),
+                            block_count: Some(3),
                             updated_at_ms: 1,
                         },
                         BufferDto {
@@ -1120,6 +1120,33 @@ async fn e2e_ux_walkthrough_popover_modals_floating_qc_reader_and_zh_plugins(
                         }],
                     },
                     BlockDto {
+                        id: "blk-md-2".to_string(),
+                        buffer_id: "buf-1".to_string(),
+                        buffer_name: Some("notes".to_string()),
+                        position: "a0z".to_string(),
+                        lang: "markdown".to_string(),
+                        is_locked: false,
+                        has_unlocked_concurrent_version: false,
+                        public_hint: None,
+                        head_op_ids: vec!["op-2".to_string()],
+                        display_op_id: Some("op-2".to_string()),
+                        has_conflict: false,
+                        content: Some("第二块独立内容".to_string()),
+                        updated_at_ms: 1,
+                        versions: vec![BlockVersionDto {
+                            op_id: "op-2".to_string(),
+                            hlc: String::new(),
+                            device_id: String::new(),
+                            actor: "human".to_string(),
+                            is_display: true,
+                            is_locked: false,
+                            key_id: None,
+                            content: Some("第二块独立内容".to_string()),
+                            mnb1_b64: None,
+                            mnw1_b64: None,
+                        }],
+                    },
+                    BlockDto {
                         id: "blk-vault-1".to_string(),
                         buffer_id: "buf-1".to_string(),
                         buffer_name: Some("notes".to_string()),
@@ -1163,23 +1190,33 @@ async fn e2e_ux_walkthrough_popover_modals_floating_qc_reader_and_zh_plugins(
     let save_btn = vcx
         .debug_bounds("prefs-default-buffer-save")
         .expect("prefs-default-buffer-save bounds");
+    let (hk_win_sel, hk_qc_sel, hk_qe_sel) =
+        if cfg!(any(target_os = "macos", target_os = "windows")) {
+            ("prefs-hk-rec-window", "prefs-hk-rec-qc", "prefs-hk-rec-qe")
+        } else {
+            (
+                "prefs-hk-copy-window",
+                "prefs-hk-copy-qc",
+                "prefs-hk-copy-qe",
+            )
+        };
     let hk_win = vcx
-        .debug_bounds("prefs-hk-rec-window")
-        .expect("prefs-hk-rec-window bounds");
+        .debug_bounds(hk_win_sel)
+        .unwrap_or_else(|| panic!("{hk_win_sel} bounds"));
     let hk_qc = vcx
-        .debug_bounds("prefs-hk-rec-qc")
-        .expect("prefs-hk-rec-qc bounds");
+        .debug_bounds(hk_qc_sel)
+        .unwrap_or_else(|| panic!("{hk_qc_sel} bounds"));
     let hk_qe = vcx
-        .debug_bounds("prefs-hk-rec-qe")
-        .expect("prefs-hk-rec-qe bounds");
+        .debug_bounds(hk_qe_sel)
+        .unwrap_or_else(|| panic!("{hk_qe_sel} bounds"));
 
     for (name, b) in [
         ("appearance-popover", pop),
         ("prefs-default-buffer-input", inp),
         ("prefs-default-buffer-save", save_btn),
-        ("prefs-hk-rec-window", hk_win),
-        ("prefs-hk-rec-qc", hk_qc),
-        ("prefs-hk-rec-qe", hk_qe),
+        (hk_win_sel, hk_win),
+        (hk_qc_sel, hk_qc),
+        (hk_qe_sel, hk_qe),
     ] {
         assert!(
             b.size.width > px(0.0) && b.size.height > px(0.0),
@@ -1235,7 +1272,8 @@ async fn e2e_ux_walkthrough_popover_modals_floating_qc_reader_and_zh_plugins(
     // 3. Parse every real workspace plugins/*/plugin.toml (+ ahub-routines) and inspect PluginsManager under ZhCn.
     let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let repo_root = manifest_dir.parent().unwrap().parent().unwrap();
-    let py_out = Command::new("python3")
+    let py_bin = if cfg!(windows) { "python" } else { "python3" };
+    let py_out = Command::new(py_bin)
         .arg("-c")
         .arg(
             r#"
@@ -1405,17 +1443,38 @@ print(json.dumps({"plugins_dir": str(root), "plugins": plugins, "errors": []}, e
     });
     vcx.run_until_parked();
 
-    // 4. Feature 2 (Reader Mode) & Feature 4 (Excerpt to default buffer).
+    // 4. Feature 2 (Single-Block Reader Mode) & Feature 4 (Excerpt to default buffer).
     vcx.update(|window, cx| {
         window.dispatch_action(Box::new(ToggleReaderMode), cx);
     });
     vcx.run_until_parked();
     draw_main(vcx);
+    vcx.update(|_, cx| {
+        assert_eq!(
+            view.read(cx).reader_block_id(),
+            Some("blk-md-1"),
+            "ToggleReaderMode must target a single standard block"
+        );
+    });
     vcx.update(|window, cx| {
         window.dispatch_action(Box::new(DismissTopOverlay), cx);
     });
     vcx.run_until_parked();
     draw_main(vcx);
+    vcx.update(|window, cx| {
+        assert_eq!(view.read(cx).reader_block_id(), None);
+        view.update(cx, |this, cx| {
+            this.open_reader_for_block("blk-vault-1", window, cx);
+        });
+    });
+    vcx.run_until_parked();
+    vcx.update(|_, cx| {
+        assert_eq!(
+            view.read(cx).reader_block_id(),
+            None,
+            "open_reader_for_block must refuse locked Tier 2 blocks"
+        );
+    });
 
     vcx.update(|window, cx| {
         view.update(cx, |this, cx| {

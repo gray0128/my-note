@@ -1,5 +1,5 @@
 //! Desktop local storage for the independent text & bitmap clipboard archive
-//! (`docs/data-structures.md`, `docs/sync-protocol.md`, `INV-CLIP-ISOLATION`, D8′).
+//! (`.ael/system.k`, `.ael/system.k`, `INV-CLIP-ISOLATION`, D8′).
 //!
 //! Hard invariants:
 //! - Strictly isolated from `sync_ops`, `blocks`, `buffers`, `block_keys`, `shred_marks`,

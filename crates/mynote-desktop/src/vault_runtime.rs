@@ -513,7 +513,7 @@ impl VaultRuntime {
         format_snippet(content, lang, action)
     }
 
-    // ---------- Complete Tier 2 Ciphertext Write Paths (aligned with docs/gpui-desktop.md) ----------
+    // ---------- Complete Tier 2 Ciphertext Write Paths (aligned with .ael/system.k) ----------
 
     /// Create a new Tier 2 block: mints fresh BDEK + `MNW1` + F-01 `MNB1`.
     pub fn seal_new_tier2_block(

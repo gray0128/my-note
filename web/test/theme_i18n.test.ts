@@ -11,12 +11,17 @@ import {
 } from "../src/i18n";
 import {
   getResolvedTheme,
+  getThemePalette,
   getThemePreference,
   initTheme,
+  PALETTE_STORAGE_KEY,
+  setThemePalette,
   setThemePreference,
   subscribeTheme,
   THEME_COLOR_DARK,
   THEME_COLOR_LIGHT,
+  THEME_COLOR_QUARTZ_DARK,
+  THEME_COLOR_QUARTZ_LIGHT,
   THEME_STORAGE_KEY,
 } from "../src/theme";
 import type { LocalApiClient } from "../src/api";
@@ -196,7 +201,15 @@ function makeSimpleDesktopApi(vaultHeader: { gen: number; blob_b64: string; upda
     last_local_backup_ms: 1000,
   };
 
-  const api: LocalApiClient = {
+    const createdBlocks: Array<{
+      buffer_id: string;
+      lang: string;
+      content?: string;
+      block_id?: string;
+      mnb1_b64?: string;
+      mnw1_b64?: string;
+    }> = [];
+    const api: LocalApiClient = {
     async bootstrap(): Promise<BootstrapResponse> {
       return {
         buffers: [buf],
@@ -213,8 +226,48 @@ function makeSimpleDesktopApi(vaultHeader: { gen: number; blob_b64: string; upda
     async listBlocks() {
       return [...blocks];
     },
-    async createBlock() {
-      throw new Error("not used");
+    async createBlock(input) {
+      createdBlocks.push({
+        buffer_id: input.buffer_id,
+        lang: input.lang,
+        content: input.content,
+        block_id: input.block_id,
+        mnb1_b64: input.mnb1_b64,
+        mnw1_b64: input.mnw1_b64,
+      });
+      const isLocked = Boolean(input.mnb1_b64);
+      const createdId = input.block_id ?? `01BLK_CREATED_${createdBlocks.length}`;
+      const opId = input.op_id ?? `01OP_CREATED_${createdBlocks.length}`;
+      const blk: BlockDto = {
+        id: createdId,
+        buffer_id: input.buffer_id,
+        position: `z${createdBlocks.length}`,
+        lang: input.lang,
+        is_locked: isLocked,
+        has_unlocked_concurrent_version: false,
+        public_hint: input.public_hint ?? null,
+        head_op_ids: [opId],
+        display_op_id: opId,
+        has_conflict: false,
+        content: isLocked ? null : (input.content ?? ""),
+        versions: [
+          {
+            op_id: opId,
+            hlc: `00000000000300${createdBlocks.length}-00000-dev_mac0000000001`,
+            device_id: "dev_mac0000000001",
+            actor: input.actor ?? "human",
+            is_display: true,
+            is_locked: isLocked,
+            key_id: input.key_id ?? "01KEY_CREATED",
+            content: isLocked ? null : (input.content ?? ""),
+            mnb1_b64: input.mnb1_b64 ?? null,
+            mnw1_b64: input.mnw1_b64 ?? null,
+          },
+        ],
+        updated_at_ms: 3000 + createdBlocks.length,
+      };
+      blocks.push(blk);
+      return blk;
     },
     async patchBlock(id, input) {
       const cur = blocks.find((b) => b.id === id)!;
@@ -258,7 +311,7 @@ function makeSimpleDesktopApi(vaultHeader: { gen: number; blob_b64: string; upda
       return () => {};
     },
   };
-  return { api };
+  return { api, createdBlocks };
 }
 
 describe("Theme controller, Bilingual i18n, CSP & Emoji Hygiene", () => {
@@ -819,6 +872,168 @@ describe("Theme controller, Bilingual i18n, CSP & Emoji Hygiene", () => {
     expect(pairBtn.disabled).toBe(false);
     expect(pairBtn.classList.contains("btn-primary")).toBe(true);
     expect(qrBtn.classList.contains("btn-primary")).toBe(false);
+    pwa.destroy();
+    pwaRoot.remove();
+  });
+
+  it("supports dual Color-Tone palettes (EditorialWarm / QuartzCool) across Theme controller, Desktop, PWA, Split New-Block CTA & theme-init.js", async () => {
+    const mm = installFakeMatchMedia(false);
+    const snap0 = initTheme();
+    expect(snap0.palette).toBe("editorial_warm");
+    expect(getThemePalette()).toBe("editorial_warm");
+    expect(document.documentElement.dataset.palette).toBe("warm");
+    expect(localStorage.getItem(PALETTE_STORAGE_KEY)).toBeNull();
+    expect(document.querySelector('meta[name="theme-color"]')?.getAttribute("content")).toBe(
+      THEME_COLOR_LIGHT,
+    );
+
+    setThemePalette("quartz_cool");
+    expect(getThemePalette()).toBe("quartz_cool");
+    expect(document.documentElement.dataset.palette).toBe("quartz");
+    expect(localStorage.getItem(PALETTE_STORAGE_KEY)).toBe("quartz_cool");
+    expect(document.querySelector('meta[name="theme-color"]')?.getAttribute("content")).toBe(
+      THEME_COLOR_QUARTZ_LIGHT,
+    );
+
+    mm.setDark(true);
+    expect(document.querySelector('meta[name="theme-color"]')?.getAttribute("content")).toBe(
+      THEME_COLOR_QUARTZ_DARK,
+    );
+
+    // Cross-tab storage sync back to warm default
+    localStorage.removeItem(PALETTE_STORAGE_KEY);
+    window.dispatchEvent(
+      new StorageEvent("storage", {
+        key: PALETTE_STORAGE_KEY,
+        newValue: null,
+      }),
+    );
+    expect(getThemePalette()).toBe("editorial_warm");
+    expect(document.documentElement.dataset.palette).toBe("warm");
+    expect(document.querySelector('meta[name="theme-color"]')?.getAttribute("content")).toBe(
+      THEME_COLOR_DARK,
+    );
+
+    // Bootstrap script handles quartz_cool in dark & light modes
+    const fsMod = (await import(/* @vite-ignore */ "node:" + "fs")) as {
+      readFileSync(p: string, enc?: string): string | Uint8Array;
+    };
+    const desktopInit = fsMod.readFileSync("public/theme-init.js", "utf8") as string;
+    const pwaInit = fsMod.readFileSync("public-pwa/theme-init.js", "utf8") as string;
+    expect(desktopInit).toBe(pwaInit);
+    localStorage.setItem(THEME_STORAGE_KEY, "dark");
+    localStorage.setItem(PALETTE_STORAGE_KEY, "quartz_cool");
+    new Function(desktopInit)();
+    expect(document.documentElement.dataset.palette).toBe("quartz");
+    expect(document.querySelector('meta[name="theme-color"]')?.getAttribute("content")).toBe(
+      THEME_COLOR_QUARTZ_DARK,
+    );
+    localStorage.setItem(THEME_STORAGE_KEY, "light");
+    new Function(desktopInit)();
+    expect(document.querySelector('meta[name="theme-color"]')?.getAttribute("content")).toBe(
+      THEME_COLOR_QUARTZ_LIGHT,
+    );
+
+    // Desktop live switch + split new-block CTA + Command Palette entries
+    localStorage.removeItem(THEME_STORAGE_KEY);
+    localStorage.removeItem(PALETTE_STORAGE_KEY);
+    mm.setDark(false);
+    const wasmBytes = fsMod.readFileSync("src/wasm/pkg/mynote_wasm_bg.wasm") as Uint8Array;
+    const { initDesktopWasmSync } = await import("../src/wasm/desktop");
+    initDesktopWasmSync(new Uint8Array(wasmBytes));
+
+    const { api, createdBlocks } = makeSimpleDesktopApi();
+    const root = document.getElementById("app")!;
+    const app = new MyNoteApp(root, api);
+    await app.start();
+
+    // Unlock Vault so the Vault new-block option creates an encrypted Tier 2 block directly
+    root.querySelector<HTMLButtonElement>('[data-testid="vault-btn"]')!.click();
+    root.querySelector<HTMLInputElement>('[data-testid="vault-passphrase-input"]')!.value =
+      "palette-split-pass";
+    root.querySelector<HTMLInputElement>('[data-testid="vault-passphrase-confirm"]')!.value =
+      "palette-split-pass";
+    root
+      .querySelector<HTMLFormElement>(".dialog-form")!
+      .dispatchEvent(new Event("submit", { cancelable: true }));
+    await new Promise((r) => setTimeout(r, 150));
+    expect(app.isVaultUnlocked()).toBe(true);
+
+    const blkId = "01BLK_THEME_MD_1";
+    const cmBefore = root.querySelector(`[data-block-id="${blkId}"] .cm-editor`)!;
+    root.querySelector<HTMLButtonElement>('[data-testid="theme-trigger"]')!.click();
+    root.querySelector<HTMLButtonElement>('[data-testid="palette-opt-quartz_cool"]')!.click();
+    expect(document.documentElement.dataset.palette).toBe("quartz");
+    expect(root.querySelector(`[data-block-id="${blkId}"] .cm-editor`)).toBe(cmBefore);
+    expect(app.isVaultUnlocked()).toBe(true);
+
+    // Command palette contains Color Tone entries
+    root.querySelector<HTMLButtonElement>('[data-testid="cmd-palette-btn"]')!.click();
+    expect(root.querySelector('[data-testid="cmd-item-builtin-palette-warm"]')).not.toBeNull();
+    expect(root.querySelector('[data-testid="cmd-item-builtin-palette-quartz"]')).not.toBeNull();
+    root.querySelector<HTMLButtonElement>('[data-testid="cmd-item-builtin-palette-warm"]')!.click();
+    expect(document.documentElement.dataset.palette).toBe("warm");
+
+    // Main split new-block CTA defaults to markdown (aligned with GPUI desktop)
+    root.querySelector<HTMLButtonElement>('[data-testid="new-block-btn"]')!.click();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(createdBlocks.at(-1)?.lang).toBe("markdown");
+
+    // Split new-block menu keyboard activation moves focus to the first option
+    const menuBtn = root.querySelector<HTMLButtonElement>('[data-testid="new-block-menu-btn"]')!;
+    const nbPopover = root.querySelector<HTMLElement>('[data-testid="new-block-popover"]')!;
+    menuBtn.click();
+    const toggleEv = new Event("toggle");
+    Object.defineProperty(toggleEv, "newState", { value: "open" });
+    nbPopover.dispatchEvent(toggleEv);
+    expect(document.activeElement).toBe(
+      root.querySelector('[data-testid="new-block-opt-markdown"]'),
+    );
+
+    // Zero inline styles in topbar (including split button + open popover)
+    for (const el of root.querySelectorAll(".topbar *")) {
+      expect(el.getAttribute("style"), `Unexpected inline style on <${el.tagName}>`).toBeNull();
+    }
+
+    // Split new-block menu creates Markdown, Rust code, and client-WASM-encrypted Vault blocks
+    root.querySelector<HTMLButtonElement>('[data-testid="new-block-opt-markdown"]')!.click();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(createdBlocks.at(-1)?.lang).toBe("markdown");
+    expect(createdBlocks.at(-1)?.mnb1_b64).toBeUndefined();
+
+    menuBtn.click();
+    root.querySelector<HTMLButtonElement>('[data-testid="new-block-opt-code"]')!.click();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(createdBlocks.at(-1)?.lang).toBe("rust");
+    expect(createdBlocks.at(-1)?.mnb1_b64).toBeUndefined();
+
+    menuBtn.click();
+    root.querySelector<HTMLButtonElement>('[data-testid="new-block-opt-vault"]')!.click();
+    await new Promise((r) => setTimeout(r, 40));
+    expect(createdBlocks.at(-1)?.lang).toBe("markdown");
+    expect(createdBlocks.at(-1)?.mnb1_b64).toBeTruthy();
+    expect(createdBlocks.at(-1)?.mnw1_b64).toBeTruthy();
+    expect(createdBlocks.at(-1)?.content).toBeUndefined();
+
+    // Zero inline styles in topbar after menu actions
+    for (const el of root.querySelectorAll(".topbar *")) {
+      expect(el.getAttribute("style"), `Unexpected inline style on <${el.tagName}>`).toBeNull();
+    }
+
+    app.destroy();
+
+    // PWA Color Tone switching works and stays inline-style-free
+    const pwaRoot = document.createElement("div");
+    pwaRoot.className = "pwa-shell";
+    document.body.appendChild(pwaRoot);
+    const pwa = new MobilePwaApp(pwaRoot);
+    (pwa as unknown as { render(): void }).render();
+    pwaRoot.querySelector<HTMLButtonElement>('[data-testid="pwa-theme-trigger"]')!.click();
+    pwaRoot.querySelector<HTMLButtonElement>('[data-testid="pwa-palette-opt-quartz_cool"]')!.click();
+    expect(document.documentElement.dataset.palette).toBe("quartz");
+    for (const el of pwaRoot.querySelectorAll("*")) {
+      expect(el.getAttribute("style"), `Unexpected inline style on PWA <${el.tagName}>`).toBeNull();
+    }
     pwa.destroy();
     pwaRoot.remove();
   });

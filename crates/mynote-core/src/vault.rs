@@ -883,7 +883,7 @@ pub fn rotate_vault_vkek(
 }
 
 /// Fast, zero-regex credential pattern scanner for paste-time lock nudge (`docs/threat-model.md`,
-/// `docs/interface-contracts.md`).
+/// `.ael/system.k`).
 ///
 /// Detects:
 /// - PEM private keys (`pem_private_key`)

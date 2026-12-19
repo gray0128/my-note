@@ -9,7 +9,7 @@
           "content_hash": "98d5f12656727a958549b488440f61dff2b98eb0998d068fce23d44dcc42473d"
         },
         "scripts/check-architecture.py": {
-          "content_hash": "782e13bded4d54616bfac0ec2419aae4b3b29afa0eeb2aa80b10348d5d5c4465"
+          "content_hash": "25d068e3d9a29c2bd5e906dd9ee86ae56f485d1a0cf20424066e048b203b25b0"
         }
       }
     },
@@ -39,14 +39,14 @@
     "invariant.cloud_cf_loc_budget": {
       "verifier_files": {
         "scripts/check-architecture.py": {
-          "content_hash": "782e13bded4d54616bfac0ec2419aae4b3b29afa0eeb2aa80b10348d5d5c4465"
+          "content_hash": "25d068e3d9a29c2bd5e906dd9ee86ae56f485d1a0cf20424066e048b203b25b0"
         }
       }
     },
     "invariant.daemon_zero_tier2_plaintext": {
       "verifier_files": {
         "crates/mynote-desktop/tests/stage_c.rs": {
-          "content_hash": "c20f6f05a03ffdaab5a2318d21298ef4be5cb5eb087c4553aaf248796a3a2ee2"
+          "content_hash": "a18540c80bfc1e32900a580ee3ad0c310c0a9ff1c652d2cf7ca51a8d0060d713"
         },
         "tests/e2e/test_m2_sec03_desktop_chromium.py": {
           "content_hash": "7756ebe26ab840d4f5bbc2997f3fce848a791bd812eb4734112c559246882c84"
@@ -72,6 +72,9 @@
         },
         "cloud-cf/test/version.test.ts": {
           "content_hash": "2839a10287c964f924e585ea41b4ff16e608f4ceb05e35b578ba6ecb37e55432"
+        },
+        "scripts/check-architecture.py": {
+          "content_hash": "25d068e3d9a29c2bd5e906dd9ee86ae56f485d1a0cf20424066e048b203b25b0"
         }
       }
     },
@@ -108,6 +111,16 @@
         }
       }
     },
+    "invariant.gpui_two_process_isolation": {
+      "verifier_files": {
+        "crates/mynote-desktop/tests/stage_b.rs": {
+          "content_hash": "eca338e43a373b7e46afea17d7b52fd27674c18678c091eed48ccbc85fa6562c"
+        },
+        "scripts/check-architecture.py": {
+          "content_hash": "25d068e3d9a29c2bd5e906dd9ee86ae56f485d1a0cf20424066e048b203b25b0"
+        }
+      }
+    },
     "invariant.immutable_author_aad_and_compile_time_write_guard": {
       "verifier_symbols": {
         "crates::mynote-core::src::crypto::tests::unified_24_word_recovery_unseals_all_smk_generations_across_rotations_and_archives": {
@@ -136,7 +149,10 @@
           "content_hash": "d37a72f575430363702d4d729c3a8e78de86ae0dd91f0eb96a263aba43f6ac1d"
         },
         "crates/mynote-desktop/tests/stage_b.rs": {
-          "content_hash": "edcc3ac0c04a03278910a87943009787729f3eea26c2864f07a2d414278d9275"
+          "content_hash": "eca338e43a373b7e46afea17d7b52fd27674c18678c091eed48ccbc85fa6562c"
+        },
+        "scripts/check-architecture.py": {
+          "content_hash": "25d068e3d9a29c2bd5e906dd9ee86ae56f485d1a0cf20424066e048b203b25b0"
         }
       }
     },
@@ -159,7 +175,7 @@
     "invariant.sanitized_declarative_rendering_and_csp": {
       "verifier_files": {
         "scripts/check-architecture.py": {
-          "content_hash": "782e13bded4d54616bfac0ec2419aae4b3b29afa0eeb2aa80b10348d5d5c4465"
+          "content_hash": "25d068e3d9a29c2bd5e906dd9ee86ae56f485d1a0cf20424066e048b203b25b0"
         },
         "tests/e2e/test_m3_sec06_pele_history.py": {
           "content_hash": "74af24486c6eefbd9570082fec0ef3f1ad01bfb07e1193b41f445303c62f7524"
@@ -191,7 +207,26 @@
     "invariant.sync_core_loc_budget": {
       "verifier_files": {
         "scripts/check-architecture.py": {
-          "content_hash": "782e13bded4d54616bfac0ec2419aae4b3b29afa0eeb2aa80b10348d5d5c4465"
+          "content_hash": "25d068e3d9a29c2bd5e906dd9ee86ae56f485d1a0cf20424066e048b203b25b0"
+        }
+      }
+    },
+    "invariant.ux_design_system_and_accessibility_parity": {
+      "verifier_files": {
+        "crates/mynote-desktop/tests/ux_contract.rs": {
+          "content_hash": "93eed21edd71bb06e42e76c6e9ef337c31581a43feb3868355a4eb24069ecfb6"
+        },
+        "evals/ux/run_ux_eval.py": {
+          "content_hash": "15a153f1e57d6693776a377941c145ed30f810c7aee1b8c26c1077fdc9f32844"
+        },
+        "scripts/check-architecture.py": {
+          "content_hash": "25d068e3d9a29c2bd5e906dd9ee86ae56f485d1a0cf20424066e048b203b25b0"
+        },
+        "tests/e2e/test_ui_cdp_equivalence.py": {
+          "content_hash": "48751dc1439b6f9ab02a916c934aa4b4e6be8505f59b4deb1b00f6668f80297c"
+        },
+        "web/test/theme_i18n.test.ts": {
+          "content_hash": "0a478a54d901b019a5aabaab46cb51debfada7dded48cd493c69b15835179d8e"
         }
       }
     },
@@ -204,7 +239,10 @@
           "content_hash": "e1a44904664993a022d10171ece9500feac5ead0f042345e38d00a4a5b812d31"
         },
         "crates/mynote-desktop/tests/stage_c.rs": {
-          "content_hash": "c20f6f05a03ffdaab5a2318d21298ef4be5cb5eb087c4553aaf248796a3a2ee2"
+          "content_hash": "a18540c80bfc1e32900a580ee3ad0c310c0a9ff1c652d2cf7ca51a8d0060d713"
+        },
+        "scripts/check-architecture.py": {
+          "content_hash": "25d068e3d9a29c2bd5e906dd9ee86ae56f485d1a0cf20424066e048b203b25b0"
         },
         "tests/e2e/test_m5_sec10_plugins.py": {
           "content_hash": "49ce6ffe5a5c4e0cf8bc851bcebbf23d67a1c661da0c2ff926b790270dd2ed07"
@@ -226,14 +264,14 @@
     "measure.cloud_cf_lines": {
       "verifier_files": {
         "scripts/check-architecture.py": {
-          "content_hash": "782e13bded4d54616bfac0ec2419aae4b3b29afa0eeb2aa80b10348d5d5c4465"
+          "content_hash": "25d068e3d9a29c2bd5e906dd9ee86ae56f485d1a0cf20424066e048b203b25b0"
         }
       }
     },
     "measure.sync_core_lines": {
       "verifier_files": {
         "scripts/check-architecture.py": {
-          "content_hash": "782e13bded4d54616bfac0ec2419aae4b3b29afa0eeb2aa80b10348d5d5c4465"
+          "content_hash": "25d068e3d9a29c2bd5e906dd9ee86ae56f485d1a0cf20424066e048b203b25b0"
         }
       }
     },
@@ -327,9 +365,17 @@
           "file": "crates/mynote-desktop/src/sync_engine.rs",
           "signature_hash": "e61216891b553dea0ac1c7846cd088f234947548edaa1c54b3f6c69c569e5b44"
         },
+        "crates::mynote-desktop::src::theme::EditorialPalette": {
+          "file": "crates/mynote-desktop/src/theme.rs",
+          "signature_hash": "9883a21db72f6bd35e9f255a977408cd8dee34546c40c7788d4d6d43aeac83e0"
+        },
         "crates::mynote-desktop::src::tier2_plugin_host::Tier2PluginWorker": {
           "file": "crates/mynote-desktop/src/tier2_plugin_host.rs",
           "signature_hash": "ddad354b54c29f6bc3460f743b24adea8c089119e969ab96baf594d8c36b2cd9"
+        },
+        "crates::mynote-desktop::src::ui::UiButton": {
+          "file": "crates/mynote-desktop/src/ui.rs",
+          "signature_hash": "2ed051bbd7ed4869a9d33d98aee4058d56f60a1a821dcd5c320b1157a783b53c"
         },
         "crates::mynote-desktop::src::vault_runtime::VaultRuntime": {
           "file": "crates/mynote-desktop/src/vault_runtime.rs",

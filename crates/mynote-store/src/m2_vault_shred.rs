@@ -265,7 +265,7 @@ impl LocalStore {
     }
 
     /// Decrypt a specific concurrent Tier 1 (`tier == 1`) live leaf on a locked block on demand
-    /// after the Desktop UI has unlocked the Vault (`docs/sync-protocol.md`, H17).
+    /// after the Desktop UI has unlocked the Vault (`.ael/system.k`, H17).
     pub fn get_tier1_leaf_plaintext(&self, block_id_str: &str, op_id_str: &str) -> Result<String, CoreError> {
         let blk_id = BlockId::parse(block_id_str)?;
         let op_id = OpId::parse(op_id_str)?;
