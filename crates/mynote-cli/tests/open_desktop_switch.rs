@@ -1,4 +1,4 @@
-use mynote_cli::daemon::{start_daemon, DaemonConfig};
+use mynote_cli::daemon::{start_daemon_with_plugins_dir, DaemonConfig};
 use std::fs;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -19,27 +19,39 @@ fn temp_dir(tag: &str) -> PathBuf {
 async fn mynote_open_launches_mynote_desktop_and_rejects_retired_web_flag() {
     let data_dir = temp_dir("switch");
     let home = data_dir.join("home");
+    let plugins_dir = data_dir.join("plugins");
     fs::create_dir_all(&home).unwrap();
+    fs::create_dir_all(&plugins_dir).unwrap();
 
-    let daemon = start_daemon(DaemonConfig {
-        data_dir: data_dir.clone(),
-        port: 0,
-        enable_cloud_sync: false,
-    })
+    let daemon = start_daemon_with_plugins_dir(
+        DaemonConfig {
+            data_dir: data_dir.clone(),
+            port: 0,
+            enable_cloud_sync: false,
+        },
+        plugins_dir,
+    )
     .await
     .expect("start isolated daemon");
 
     let mynote_bin = env!("CARGO_BIN_EXE_mynote");
 
-    // Create a cross-platform stub launcher recording invocation arguments.
+    // Create a cross-platform stub launcher recording invocation arguments atomically
+    // (write to `.tmp` then rename so the reader never observes a truncated `O_CREAT` file).
     let stamp_file = data_dir.join("launched_args.txt");
+    let stamp_tmp = data_dir.join("launched_args.tmp");
     #[cfg(unix)]
     let stub_bin = {
         use std::os::unix::fs::PermissionsExt;
         let p = data_dir.join("fake-mynote-desktop.sh");
         fs::write(
             &p,
-            format!("#!/bin/sh\nprintf '%s\n' \"$@\" > \"{}\"\n", stamp_file.display()),
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"{}\" && mv \"{}\" \"{}\"\n",
+                stamp_tmp.display(),
+                stamp_tmp.display(),
+                stamp_file.display()
+            ),
         )
         .unwrap();
         fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
@@ -48,7 +60,16 @@ async fn mynote_open_launches_mynote_desktop_and_rejects_retired_web_flag() {
     #[cfg(windows)]
     let stub_bin = {
         let p = data_dir.join("fake-mynote-desktop.cmd");
-        fs::write(&p, format!("@echo %* > \"{}\"\r\n", stamp_file.display())).unwrap();
+        fs::write(
+            &p,
+            format!(
+                "@echo %* > \"{}\" && move /Y \"{}\" \"{}\" >NUL\r\n",
+                stamp_tmp.display(),
+                stamp_tmp.display(),
+                stamp_file.display()
+            ),
+        )
+        .unwrap();
         p
     };
 
@@ -94,9 +115,9 @@ async fn mynote_open_launches_mynote_desktop_and_rejects_retired_web_flag() {
         "mynote open human failed: {}",
         String::from_utf8_lossy(&out_human.stderr)
     );
-    // Wait briefly for detached child script to finish writing stamp file.
-    for _ in 0..40 {
-        if stamp_file.is_file() {
+    // Wait briefly for detached child script to finish writing and renaming stamp file.
+    for _ in 0..200 {
+        if fs::read_to_string(&stamp_file).is_ok_and(|s| !s.trim().is_empty()) {
             break;
         }
         tokio::time::sleep(Duration::from_millis(25)).await;
