@@ -16,7 +16,7 @@ fn temp_dir(tag: &str) -> PathBuf {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn mynote_open_defaults_to_mynote_desktop_and_supports_explicit_web_fallback() {
+async fn mynote_open_launches_mynote_desktop_and_rejects_retired_web_flag() {
     let data_dir = temp_dir("switch");
     let home = data_dir.join("home");
     fs::create_dir_all(&home).unwrap();
@@ -115,28 +115,50 @@ async fn mynote_open_defaults_to_mynote_desktop_and_supports_explicit_web_fallba
         "missing --activate in {recorded:?}"
     );
 
-    // 3. Explicit `mynote open --web` MUST bypass `mynote-desktop` and report `mode = "web"`.
+    // 3. Retired `--web` flag MUST be rejected by CLI parser.
     let _ = fs::remove_file(&stamp_file);
     let out_web = Command::new(mynote_bin)
         .args(["open", "--web", "--json"])
         .env("MYNOTE_DATA_DIR", &data_dir)
         .env("MYNOTE_DESKTOP_BIN", &stub_bin)
-        .env("MYNOTE_NO_BROWSER", "1")
         .env("MYNOTE_KEYCHAIN", "file")
         .env("HOME", &home)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .output()
         .unwrap();
-    assert!(out_web.status.success());
-    let parsed_web: serde_json::Value = serde_json::from_slice(&out_web.stdout).unwrap();
-    assert_eq!(parsed_web["data"]["mode"], "web");
-    assert!(parsed_web["data"]["desktop_bin"].is_null());
-    assert!(!stamp_file.exists(), "--web must NEVER spawn desktop binary");
+    assert!(
+        !out_web.status.success(),
+        "--web must be rejected after retiring desktop web UI"
+    );
+    assert!(
+        !stamp_file.exists(),
+        "rejected --web must NEVER spawn desktop binary"
+    );
 
-    // 4. When desktop binary is unavailable, `mynote open --json` degrades cleanly to `web_fallback`.
+    // 4. When desktop binary is unavailable and MYNOTE_NO_BROWSER is unset, `mynote open --json` fails cleanly.
     let missing_bin = data_dir.join("does-not-exist-desktop");
     let out_fb = Command::new(mynote_bin)
+        .args(["open", "--json"])
+        .env("MYNOTE_DATA_DIR", &data_dir)
+        .env("MYNOTE_DESKTOP_BIN", &missing_bin)
+        .env_remove("MYNOTE_NO_BROWSER")
+        .env("MYNOTE_KEYCHAIN", "file")
+        .env("HOME", &home)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .unwrap();
+    assert!(
+        !out_fb.status.success(),
+        "missing mynote-desktop must return error without web fallback"
+    );
+    let parsed_fb: serde_json::Value = serde_json::from_slice(&out_fb.stdout).unwrap();
+    assert_eq!(parsed_fb["ok"], false);
+    assert_eq!(parsed_fb["error"]["code"], "NOT_FOUND");
+
+    // 5. With MYNOTE_NO_BROWSER=1 (automation/test ticket mode), `mynote open --json` reports `ticket_only`.
+    let out_ticket = Command::new(mynote_bin)
         .args(["open", "--json"])
         .env("MYNOTE_DATA_DIR", &data_dir)
         .env("MYNOTE_DESKTOP_BIN", &missing_bin)
@@ -147,9 +169,9 @@ async fn mynote_open_defaults_to_mynote_desktop_and_supports_explicit_web_fallba
         .stderr(Stdio::piped())
         .output()
         .unwrap();
-    assert!(out_fb.status.success());
-    let parsed_fb: serde_json::Value = serde_json::from_slice(&out_fb.stdout).unwrap();
-    assert_eq!(parsed_fb["data"]["mode"], "web_fallback");
+    assert!(out_ticket.status.success());
+    let parsed_ticket: serde_json::Value = serde_json::from_slice(&out_ticket.stdout).unwrap();
+    assert_eq!(parsed_ticket["data"]["mode"], "ticket_only");
 
     daemon.shutdown();
     let _ = fs::remove_dir_all(&data_dir);

@@ -2097,9 +2097,7 @@ mod tests {
     fn has_emoji(s: &str) -> bool {
         s.chars().any(|c| {
             let code = c as u32;
-            (0x1F300..=0x1FAFF).contains(&code)
-                || (0x2600..=0x27BF).contains(&code)
-                || code == 0xFE0F
+            (0x1F300..=0x1FAFF).contains(&code) || (0x2600..=0x27BF).contains(&code) || code == 0xFE0F
         })
     }
 
@@ -2725,16 +2723,7 @@ mod tests {
     #[test]
     fn catalogs_have_zero_emojis_zero_dev_jargon_and_non_empty_strings() {
         let banned_jargon = [
-            "Tier 1",
-            "Tier 2",
-            "WASM",
-            "OpLog",
-            "Argon2id",
-            "BIP-39",
-            "BIP39",
-            "daemon",
-            "R2",
-            "SMK",
+            "Tier 1", "Tier 2", "WASM", "OpLog", "Argon2id", "BIP-39", "BIP39", "daemon", "R2", "SMK",
         ];
 
         for locale in [Locale::En, Locale::ZhCn] {
@@ -2763,17 +2752,9 @@ mod tests {
 
     #[test]
     fn formatting_helpers_handle_placeholders_devices_and_times() {
-        assert_eq!(
-            format_count(t(Locale::En).topbar_trash_count, 3),
-            "Trash (3)"
-        );
-        assert_eq!(
-            format_placeholders(
-                t(Locale::ZhCn).sync_upgrade_body,
-                &[("min", "0.8.0")],
-            )
-            .contains(">= v0.8.0"),
-            true
+        assert_eq!(format_count(t(Locale::En).topbar_trash_count, 3), "Trash (3)");
+        assert!(
+            format_placeholders(t(Locale::ZhCn).sync_upgrade_body, &[("min", "0.8.0")]).contains(">= v0.8.0")
         );
         assert_eq!(format_device_name("dev_macmini0001"), "macmini");
         assert_eq!(

@@ -16,17 +16,17 @@ use mynote_core::plugin::PluginSlot;
 
 use mynote_desktop::daemon_workbench::DaemonWorkbenchView;
 use mynote_desktop::local_ipc_client;
+#[cfg(unix)]
+use mynote_desktop::platform_shell::SingleInstanceActivator;
 use mynote_desktop::platform_shell::{
     DesktopOs, DesktopPlatformPolicy, HotkeyCapability, LifecycleDecision, evaluate_window_close,
     render_linux_desktop_entry, render_macos_activation_spec, windows_activation_pipe_name,
 };
-#[cfg(unix)]
-use mynote_desktop::platform_shell::SingleInstanceActivator;
 use mynote_desktop::protocol::{
     ClipDeleteScope, ClipItemDto, ClipListResponse, ClipPruneRequest, CreateBlockRequest,
     DeviceActionPrepareRequest, InvokeTier1PluginRequest, PatchBlockRequest, PatchClipWatchRequest,
-    PostClipRequest, PromoteClipRequest, PutPluginOptionsRequest, RevertBlockRequest,
-    SpaceCreateRequest, TrashActionCommitRequest, TrashActionPrepareRequest,
+    PostClipRequest, PromoteClipRequest, PutPluginOptionsRequest, RevertBlockRequest, SpaceCreateRequest,
+    TrashActionCommitRequest, TrashActionPrepareRequest,
 };
 use mynote_desktop::sync_engine::ExitGuard;
 use mynote_desktop::transport::{LocalDaemonClient, TransportError};
@@ -36,11 +36,10 @@ use mynote_desktop::workbench_panels::{ActiveDrawer, ClipboardDrawerState, Histo
 
 // Valid 1x1 transparent PNG bytes.
 const TINY_PNG_BYTES: &[u8] = &[
-    0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
-    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4,
-    0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0x00, 0x01, 0x00, 0x00,
-    0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE,
-    0x42, 0x60, 0x82,
+    0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52, 0x00,
+    0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4, 0x89, 0x00,
+    0x00, 0x00, 0x0A, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0x00, 0x01, 0x00, 0x00, 0x05, 0x00, 0x01,
+    0x0D, 0x0A, 0x2D, 0xB4, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
 ];
 
 fn repo_root() -> PathBuf {
@@ -112,7 +111,7 @@ impl TempDaemon {
         fs::create_dir_all(&plugins_dir).unwrap();
         install_calc_plugin(&plugins_dir);
 
-        let child = Command::new(bin)
+        let mut child = Command::new(bin)
             .args(["daemon", "--port", "0", "--no-cloud-sync"])
             .env("MYNOTE_DATA_DIR", &data_dir)
             .env("MYNOTE_PLUGINS_DIR", &plugins_dir)
@@ -134,6 +133,8 @@ impl TempDaemon {
             }
             std::thread::sleep(Duration::from_millis(80));
         }
+        let _ = child.kill();
+        let _ = child.wait();
         panic!("isolated mynote daemon failed to start within 25s");
     }
 }
@@ -367,10 +368,7 @@ async fn stage_d_clipboard_drawer_pagination_search_svg_rejection_promote_and_wa
         .expect("list images after prune");
     assert_eq!(after_prune_imgs.items.len(), 0);
 
-    let cleared = client
-        .clear_clips("local")
-        .await
-        .expect("clear local clips");
+    let cleared = client.clear_clips("local").await.expect("clear local clips");
     assert_eq!(cleared.scope, "local");
 
     let after_clear = client
@@ -423,19 +421,18 @@ async fn stage_d_block_history_inline_word_diff_and_revert_for_tier1_and_tier2()
     let snap = client.block_history_op(&blk.id, &v1_op).await.unwrap();
     assert_eq!(snap.content.as_deref(), Some("hello world 初始版本"));
 
-    let diff = compute_inline_word_diff(
-        snap.content.as_deref().unwrap(),
-        blk2.content.as_deref().unwrap(),
-    );
+    let diff = compute_inline_word_diff(snap.content.as_deref().unwrap(), blk2.content.as_deref().unwrap());
     assert!(diff.removed_tokens > 0 && diff.added_tokens > 0);
-    assert!(diff
-        .segments
-        .iter()
-        .any(|s| s.kind == DiffKind::Removed && s.text.contains("world")));
-    assert!(diff
-        .segments
-        .iter()
-        .any(|s| s.kind == DiffKind::Added && s.text.contains("rust")));
+    assert!(
+        diff.segments
+            .iter()
+            .any(|s| s.kind == DiffKind::Removed && s.text.contains("world"))
+    );
+    assert!(
+        diff.segments
+            .iter()
+            .any(|s| s.kind == DiffKind::Added && s.text.contains("rust"))
+    );
 
     let reverted = client
         .revert_block(
@@ -502,7 +499,11 @@ async fn stage_d_block_history_inline_word_diff_and_revert_for_tier1_and_tier2()
         is_locked_block: true,
         ..Default::default()
     };
-    panel.load_comparison(t2_op1.clone(), decrypted_old.as_str().to_string(), t2_v2.to_string());
+    panel.load_comparison(
+        t2_op1.clone(),
+        decrypted_old.as_str().to_string(),
+        t2_v2.to_string(),
+    );
     assert!(panel.contains_canary("vault_canary_v1"));
 
     // Encrypted Tier 2 revert back to `t2_v1` using shared `VaultRuntime`.
@@ -852,11 +853,7 @@ fn stage_d_platform_single_instance_activation_wayland_fallback_and_exit_guard()
         })
         .expect("bind single-instance activation socket");
 
-        let mode = fs::metadata(server.socket_path())
-            .unwrap()
-            .permissions()
-            .mode()
-            & 0o777;
+        let mode = fs::metadata(server.socket_path()).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600, "activation socket MUST have strict 0600 permissions");
 
         assert!(SingleInstanceActivator::try_activate_existing(&dir).unwrap());

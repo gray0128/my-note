@@ -1,0 +1,739 @@
+use super::*;
+
+impl DaemonWorkbenchView {
+    pub(super) fn target_block_for_palette(&self) -> Option<&BlockSyncEntry> {
+        self.blocks
+            .focused_block_id
+            .as_deref()
+            .and_then(|id| self.sync.block(id))
+            .or_else(|| self.sync.ordered_blocks().first().copied())
+    }
+
+    pub(super) fn open_command_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.note_activity();
+        self.overlays.recording_hotkey_slot = None;
+        self.clear_overflow_menu_state();
+        self.menus.sidebar_menu_buffer_id = None;
+        let target_entry = self.target_block_for_palette();
+        let focused_lang = target_entry.map(|e| e.confirmed.lang.as_str());
+        let focused_locked = target_entry.is_some_and(|e| e.is_locked());
+        self.overlays.command_palette.entries = build_command_palette_entries(
+            self.prefs.locale,
+            focused_lang,
+            focused_locked,
+            !self.vault.is_locked(),
+            &self.drawers.plugin_manager.catalog,
+        );
+        self.overlays.command_palette.query.clear();
+        self.overlays.command_palette.selected_index = 0;
+        self.overlays.command_palette.clamp_selection();
+        self.inputs.cmd_palette_input.update(cx, |state, cx| {
+            state.set_value("", window, cx);
+            state.focus(window, cx);
+        });
+        self.overlays.active_modal = ActiveModal::CommandPalette;
+        cx.notify();
+    }
+
+    pub(super) fn open_buffer_switcher(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.note_activity();
+        self.overlays.recording_hotkey_slot = None;
+        self.clear_overflow_menu_state();
+        self.menus.sidebar_menu_buffer_id = None;
+        self.overlays.buffer_switcher.query.clear();
+        let active_id = self.sync.active_buffer_id().map(str::to_string);
+        let ranked = self.overlays.buffer_switcher.rank_buffers(self.sync.buffers());
+        self.overlays.buffer_switcher.selected_index = active_id
+            .as_deref()
+            .and_then(|aid| ranked.iter().position(|(_, b)| b.id == aid))
+            .unwrap_or(0);
+        self.inputs.buffer_switcher_input.update(cx, |state, cx| {
+            state.set_value("", window, cx);
+            state.focus(window, cx);
+        });
+        self.overlays.active_modal = ActiveModal::BufferSwitcher;
+        cx.notify();
+    }
+
+    pub(super) fn restore_editor_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(bid) = self.blocks.focused_block_id.clone() {
+            if self
+                .sync
+                .block(&bid)
+                .is_some_and(|e| self.effective_view_mode(e) == BlockViewMode::Preview)
+            {
+                self.focus_handle.focus(window, cx);
+                return;
+            }
+            if let Some(&lid) = self.blocks.id_map.get(&bid)
+                && let Some(ed) = self.blocks.editor_pool.get(lid).cloned()
+            {
+                ed.update(cx, |st, cx| st.focus(window, cx));
+                return;
+            }
+        }
+        self.focus_handle.focus(window, cx);
+    }
+
+    pub(super) fn sync_plugin_option_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.inputs.plugin_option_inputs.clear();
+        self.inputs.plugin_secret_inputs.clear();
+        let Some(item) = self.drawers.plugin_manager.selected_plugin().cloned() else {
+            return;
+        };
+        let is_zh = matches!(self.prefs.locale, Locale::ZhCn);
+        for opt in &item.options {
+            match opt.kind {
+                crate::workbench_panels::PluginOptionKind::String
+                | crate::workbench_panels::PluginOptionKind::Number => {
+                    let initial = self
+                        .drawers
+                        .plugin_manager
+                        .draft_values
+                        .get(&opt.key)
+                        .or_else(|| item.effective_values.get(&opt.key))
+                        .or(opt.default_value.as_ref())
+                        .map(|v| match v {
+                            serde_json::Value::String(s) => s.clone(),
+                            serde_json::Value::Null => String::new(),
+                            other => other.to_string(),
+                        })
+                        .unwrap_or_default();
+                    let (_, _, placeholder) =
+                        crate::workbench_panels::localized_plugin_option_meta(&item.summary.id, opt, is_zh);
+                    let inp = cx.new(|cx| {
+                        let mut st = InputState::new(window, cx).placeholder(placeholder);
+                        if !initial.is_empty() {
+                            st.set_value(initial, window, cx);
+                        }
+                        st
+                    });
+                    self.inputs.plugin_option_inputs.insert(opt.key.clone(), inp);
+                }
+                crate::workbench_panels::PluginOptionKind::Secret => {
+                    let placeholder = t(self.prefs.locale).plugins_secret_placeholder;
+                    let inp = cx.new(|cx| InputState::new(window, cx).masked(true).placeholder(placeholder));
+                    self.inputs.plugin_secret_inputs.insert(opt.key.clone(), inp);
+                }
+                crate::workbench_panels::PluginOptionKind::Boolean => {}
+            }
+        }
+    }
+
+    pub(super) fn execute_command_palette_action(
+        &mut self,
+        act: CommandPaletteAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.overlays.active_modal = ActiveModal::None;
+        match act {
+            CommandPaletteAction::NewBlock => self.create_new_block(cx),
+            CommandPaletteAction::NewBuffer => self.open_new_buffer_modal(window, cx),
+            CommandPaletteAction::OpenBufferSwitcher => self.open_buffer_switcher(window, cx),
+            CommandPaletteAction::ToggleFindBar => self.toggle_find_bar_action(window, cx),
+            CommandPaletteAction::ToggleSidebar => {
+                self.sidebar_open = !self.sidebar_open;
+                self.prefs.sidebar_collapsed = !self.sidebar_open;
+                self.prefs.save();
+            }
+            CommandPaletteAction::ToggleClipboard => self.open_drawer(ActiveDrawer::Clipboard, cx),
+            CommandPaletteAction::OpenHistory => self.open_drawer(ActiveDrawer::History, cx),
+            CommandPaletteAction::OpenTrash => self.open_drawer(ActiveDrawer::Trash, cx),
+            CommandPaletteAction::OpenDevices => self.open_drawer(ActiveDrawer::DevicesAndSpace, cx),
+            CommandPaletteAction::OpenPlugins => self.open_plugins_modal(cx),
+            CommandPaletteAction::OpenShortcuts => {
+                self.overlays.active_modal = ActiveModal::Shortcuts;
+            }
+            CommandPaletteAction::ToggleVault => {
+                if !self.vault.is_locked() {
+                    let _ = self.hide_or_lock_atomic(window, cx);
+                } else {
+                    self.open_vault_panel(window, cx);
+                }
+            }
+            CommandPaletteAction::FormatFocusedBlock => {
+                if let Some(bid) = self.blocks.focused_block_id.clone() {
+                    self.format_any_block_in_memory(&bid, window, cx);
+                }
+            }
+            CommandPaletteAction::CopyFocusedBlock => {
+                if let Some(bid) = self.blocks.focused_block_id.clone()
+                    && let Some(entry) = self.sync.block(&bid)
+                    && !(entry.is_locked() && self.vault.is_locked())
+                {
+                    cx.write_to_clipboard(ClipboardItem::new_string(entry.draft_text.clone()));
+                    self.push_toast(t(self.prefs.locale).block_toast_copied, window, cx);
+                }
+            }
+            CommandPaletteAction::CycleViewMode => {
+                self.set_or_cycle_focused_block_view_mode(None, false, window, cx);
+            }
+            CommandPaletteAction::ToggleBlockSplitMode => {
+                self.set_or_cycle_focused_block_view_mode(None, true, window, cx);
+            }
+            CommandPaletteAction::SetBlockModeSource => {
+                self.set_or_cycle_focused_block_view_mode(Some(BlockViewMode::Source), false, window, cx);
+            }
+            CommandPaletteAction::SetBlockModeSplit => {
+                self.set_or_cycle_focused_block_view_mode(Some(BlockViewMode::Split), false, window, cx);
+            }
+            CommandPaletteAction::SetBlockModePreview => {
+                self.set_or_cycle_focused_block_view_mode(Some(BlockViewMode::Preview), false, window, cx);
+            }
+            CommandPaletteAction::ToggleReaderMode => {
+                self.toggle_reader_mode(window, cx);
+            }
+            CommandPaletteAction::ToggleQuickCapture => {
+                if let Some(ref tx) = self.shell_cmd_tx {
+                    let _ = tx.send(ShellCommand::ToggleQuickCapture);
+                } else {
+                    self.open_quick_capture_from_shell(false, window, cx);
+                }
+            }
+            CommandPaletteAction::AddSelectionToDefaultBuffer => {
+                self.add_selection_to_default_buffer(window, cx);
+            }
+            CommandPaletteAction::OpenLanguagePicker => {
+                if let Some(bid) = self.blocks.focused_block_id.clone() {
+                    self.overlays.active_modal = ActiveModal::LanguagePicker { block_id: bid };
+                }
+            }
+            CommandPaletteAction::TriggerSyncNow => {
+                self.bridge.send(BgCommand::SyncNow);
+            }
+            CommandPaletteAction::SwitchTheme(pref) => {
+                self.apply_theme_pref(pref, window, cx);
+            }
+            CommandPaletteAction::SwitchPalette(palette) => {
+                self.apply_palette_pref(palette, window, cx);
+            }
+            CommandPaletteAction::ToggleLocale => {
+                let next = match self.prefs.locale {
+                    Locale::ZhCn => Locale::En,
+                    Locale::En => Locale::ZhCn,
+                };
+                self.apply_locale_pref(next, window, cx);
+            }
+            CommandPaletteAction::ToggleVimMode => {
+                let next = !self.prefs.vim_enabled;
+                self.prefs.vim_enabled = next;
+                self.prefs.save();
+                self.blocks.vim.set_enabled(next);
+            }
+            CommandPaletteAction::InvokePlugin {
+                plugin_id,
+                slot,
+                action_id,
+                requires_vault,
+            } => {
+                let target_bid = self.target_block_for_palette().map(|e| e.confirmed.id.clone());
+                if let Some(bid) = target_bid {
+                    self.invoke_plugin_for_block(
+                        &bid,
+                        &plugin_id,
+                        slot,
+                        &action_id,
+                        requires_vault,
+                        window,
+                        cx,
+                    );
+                } else if slot == PluginSlot::Command && !requires_vault {
+                    self.bridge.send(BgCommand::InvokeTier1Plugin {
+                        plugin_id,
+                        block_id: None,
+                        slot,
+                        action: action_id,
+                        content: None,
+                        lang: None,
+                        expected_heads: Vec::new(),
+                    });
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn invoke_plugin_for_block(
+        &mut self,
+        block_id: &str,
+        plugin_id: &str,
+        slot: PluginSlot,
+        action_id: &str,
+        _requires_vault: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(entry) = self.sync.block(block_id).cloned() else {
+            return;
+        };
+        if entry.is_locked() {
+            if self.vault.is_locked() {
+                self.open_vault_panel(window, cx);
+                return;
+            }
+            let _ = self.run_tier2_plugin_on_block(block_id, plugin_id, slot, action_id, cx);
+        } else {
+            if entry.is_dirty() && entry.in_flight.is_none() {
+                self.blocks.pending_debounces.remove(block_id);
+                self.dispatch_save_for_block(block_id);
+            }
+            let after_flush = self.sync.block(block_id).cloned().unwrap_or(entry);
+            if after_flush.in_flight.is_some() {
+                self.plugins.pending_plugin_invoke = Some(PendingPluginInvoke {
+                    block_id: block_id.to_string(),
+                    plugin_id: plugin_id.to_string(),
+                    slot,
+                    action_id: action_id.to_string(),
+                });
+                return;
+            }
+            self.bridge.send(BgCommand::InvokeTier1Plugin {
+                plugin_id: plugin_id.to_string(),
+                block_id: Some(block_id.to_string()),
+                slot,
+                action: action_id.to_string(),
+                content: Some(after_flush.draft_text),
+                lang: Some(after_flush.confirmed.lang),
+                expected_heads: after_flush.confirmed.head_op_ids,
+            });
+        }
+    }
+
+    pub(super) fn apply_theme_pref(
+        &mut self,
+        pref: ThemePreference,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.prefs.theme = pref;
+        self.prefs.save();
+        apply_desktop_theme(pref, self.prefs.palette, Some(window), cx);
+        cx.notify();
+    }
+
+    pub(super) fn apply_palette_pref(
+        &mut self,
+        palette: ThemePalette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.prefs.palette = palette;
+        self.prefs.save();
+        apply_desktop_theme(self.prefs.theme, palette, Some(window), cx);
+        cx.notify();
+    }
+
+    pub(super) fn apply_locale_pref(&mut self, locale: Locale, window: &mut Window, cx: &mut Context<Self>) {
+        self.prefs.locale = locale;
+        self.prefs.save();
+        self.bridge.set_locale(locale);
+        #[cfg(target_os = "macos")]
+        crate::macos_shell::set_tray_locale(locale);
+        self.drawers.clipboard_drawer.locale = locale;
+        self.drawers.history_panel.locale = locale;
+        self.drawers.trash_panel.locale = locale;
+        self.drawers.devices_panel.locale = locale;
+        self.drawers.plugin_manager.locale = locale;
+        let s = t(locale);
+        self.bridge.vault_passphrase_input.update(cx, |st, cx| {
+            st.set_placeholder(s.vault_pass_placeholder, window, cx)
+        });
+        self.inputs.cmd_palette_input.update(cx, |st, cx| {
+            st.set_placeholder(s.cmd_filter_placeholder, window, cx)
+        });
+        self.inputs.quick_capture_input.update(cx, |st, cx| {
+            st.set_placeholder(s.quick_capture_placeholder, window, cx)
+        });
+        self.inputs.default_buffer_pref_input.update(cx, |st, cx| {
+            st.set_placeholder(s.prefs_default_buffer_placeholder, window, cx)
+        });
+        self.inputs.buffer_switcher_input.update(cx, |st, cx| {
+            st.set_placeholder(s.sidebar_filter_placeholder, window, cx)
+        });
+        self.inputs.buffer_name_input.update(cx, |st, cx| {
+            st.set_placeholder(s.sidebar_new_placeholder, window, cx)
+        });
+        self.inputs
+            .find_input
+            .update(cx, |st, cx| st.set_placeholder(s.find_placeholder, window, cx));
+        self.inputs.replace_input.update(cx, |st, cx| {
+            st.set_placeholder(s.find_replace_placeholder, window, cx)
+        });
+        self.inputs.clip_search_input.update(cx, |st, cx| {
+            st.set_placeholder(s.clip_search_placeholder, window, cx)
+        });
+        self.inputs.vault_new_pass_input.update(cx, |st, cx| {
+            st.set_placeholder(s.vault_new_pass_label, window, cx)
+        });
+        self.inputs.vault_confirm_pass_input.update(cx, |st, cx| {
+            st.set_placeholder(s.vault_confirm_pass_label, window, cx)
+        });
+        self.inputs.vault_recovery_input.update(cx, |st, cx| {
+            st.set_placeholder(s.vault_words_placeholder, window, cx)
+        });
+        self.inputs.device_invite_input.update(cx, |st, cx| {
+            st.set_placeholder(s.onboard_invite_placeholder, window, cx)
+        });
+        self.inputs.device_name_input.update(cx, |st, cx| {
+            st.set_placeholder(s.devices_name_placeholder, window, cx)
+        });
+        self.inputs.device_pairing_input.update(cx, |st, cx| {
+            st.set_placeholder(s.onboard_pair_placeholder, window, cx)
+        });
+        self.inputs.device_locator_input.update(cx, |st, cx| {
+            st.set_placeholder(s.onboard_locator_placeholder, window, cx)
+        });
+        self.inputs.device_recovery_input.update(cx, |st, cx| {
+            st.set_placeholder(s.onboard_words_placeholder, window, cx)
+        });
+        self.inputs.plugin_search_input.update(cx, |st, cx| {
+            st.set_placeholder(s.plugins_filter_placeholder, window, cx)
+        });
+        self.inputs.overflow_plugin_filter_input.update(cx, |st, cx| {
+            st.set_placeholder(s.block_plugins_filter_placeholder, window, cx)
+        });
+        self.sync_plugin_option_inputs(window, cx);
+        self.blocks
+            .editor_pool
+            .set_all_placeholders(block_editor_placeholder(locale), window, cx);
+        cx.notify();
+    }
+
+    pub(super) fn toggle_find_bar_action(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.clear_overflow_menu_state();
+        self.menus.sidebar_menu_buffer_id = None;
+        if !self.overlays.find_bar.open {
+            self.overlays.find_bar.open = true;
+            self.recompute_find_matches();
+        }
+        self.inputs.find_input.update(cx, |state, cx| {
+            state.focus(window, cx);
+            let len = state.value().len();
+            if len > 0 {
+                state.set_selections(vec![(0..len, false)], cx);
+            }
+        });
+        cx.notify();
+    }
+
+    pub(super) fn open_new_buffer_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.clear_overflow_menu_state();
+        self.menus.sidebar_menu_buffer_id = None;
+        self.inputs.buffer_name_input.update(cx, |state, cx| {
+            state.set_value("", window, cx);
+            state.focus(window, cx);
+        });
+        self.overlays.active_modal = ActiveModal::NewBuffer;
+        cx.notify();
+    }
+
+    pub(super) fn submit_buffer_name_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let val = self.inputs.buffer_name_input.read(cx).value().trim().to_string();
+        if val.is_empty() {
+            return;
+        }
+        match &self.overlays.active_modal {
+            ActiveModal::NewBuffer => {
+                self.bridge.send(BgCommand::CreateBuffer { name: val });
+            }
+            ActiveModal::RenameBuffer { buffer_id, .. } => {
+                self.bridge.send(BgCommand::PatchBuffer {
+                    buffer_id: buffer_id.clone(),
+                    request: PatchBufferRequest {
+                        name: Some(val),
+                        before_id: None,
+                        after_id: None,
+                    },
+                });
+            }
+            _ => {}
+        }
+        self.overlays.active_modal = ActiveModal::None;
+        let _ = window;
+        cx.notify();
+    }
+
+    pub(super) fn open_plugins_modal(&mut self, cx: &mut Context<Self>) {
+        self.overlays.recording_hotkey_slot = None;
+        self.clear_overflow_menu_state();
+        self.menus.sidebar_menu_buffer_id = None;
+        self.overlays.active_modal = ActiveModal::PluginsManager;
+        self.bridge.send(BgCommand::LoadPluginCatalog);
+        cx.notify();
+    }
+
+    pub fn recording_hotkey_slot(&self) -> Option<GlobalHotkeySlot> {
+        self.overlays.recording_hotkey_slot
+    }
+
+    pub fn begin_or_toggle_hotkey_recording(
+        &mut self,
+        slot: GlobalHotkeySlot,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.note_activity();
+        if self.overlays.recording_hotkey_slot == Some(slot) {
+            self.overlays.recording_hotkey_slot = None;
+        } else {
+            self.overlays.recording_hotkey_slot = Some(slot);
+            self.focus_handle.focus(window, cx);
+        }
+        cx.notify();
+    }
+
+    pub fn set_global_hotkey_binding(
+        &mut self,
+        slot: GlobalHotkeySlot,
+        binding: GlobalHotkeyBinding,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), GlobalHotkeyError> {
+        let s = t(self.prefs.locale);
+        for other_slot in GlobalHotkeySlot::all() {
+            if other_slot != slot
+                && !binding.is_disabled()
+                && self.prefs.effective_hotkey(other_slot) == binding
+            {
+                self.push_toast(s.prefs_hotkey_duplicate_toast.to_string(), window, cx);
+                cx.notify();
+                return Err(GlobalHotkeyError::DuplicateInApp(other_slot));
+            }
+        }
+
+        if let Err(err) = apply_os_global_hotkey(slot, binding) {
+            let label = binding.display_label(crate::platform_shell::DesktopOs::current(), self.prefs.locale);
+            let msg = match err {
+                GlobalHotkeyError::InvalidChord => s.prefs_hotkey_needs_modifier_toast.to_string(),
+                GlobalHotkeyError::DuplicateInApp(_) => s.prefs_hotkey_duplicate_toast.to_string(),
+                GlobalHotkeyError::OsConflictOrRejected { .. } => {
+                    format_placeholders(s.prefs_hotkey_conflict_toast, &[("chord", &label)])
+                }
+            };
+            self.push_toast(msg, window, cx);
+            cx.notify();
+            return Err(err);
+        }
+
+        self.prefs.set_hotkey(slot, binding);
+        self.prefs.save();
+        self.overlays.recording_hotkey_slot = None;
+        let toast = if binding.is_disabled() {
+            s.prefs_hotkey_disabled_toast.to_string()
+        } else {
+            let label = binding.display_label(crate::platform_shell::DesktopOs::current(), self.prefs.locale);
+            format_placeholders(s.prefs_hotkey_saved_toast, &[("chord", &label)])
+        };
+        self.push_toast(toast, window, cx);
+        cx.notify();
+        Ok(())
+    }
+
+    pub fn handle_hotkey_recorder_keystroke(
+        &mut self,
+        ks: &gpui_kit::Keystroke,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(slot) = self.overlays.recording_hotkey_slot else {
+            return;
+        };
+        let s = t(self.prefs.locale);
+        match record_hotkey_from_keystroke(ks) {
+            RecordKeyOutcome::IgnoreModifierOnly => {}
+            RecordKeyOutcome::Cancel => {
+                self.overlays.recording_hotkey_slot = None;
+                cx.notify();
+            }
+            RecordKeyOutcome::RejectedNeedsModifier => {
+                self.push_toast(s.prefs_hotkey_needs_modifier_toast.to_string(), window, cx);
+                cx.notify();
+            }
+            RecordKeyOutcome::UnsupportedKey => {
+                self.push_toast(s.prefs_hotkey_unsupported_key_toast.to_string(), window, cx);
+                cx.notify();
+            }
+            RecordKeyOutcome::ClearToDisabled => {
+                let _ = self.set_global_hotkey_binding(slot, GlobalHotkeyBinding::Disabled, window, cx);
+            }
+            RecordKeyOutcome::Recorded(binding) => {
+                let _ = self.set_global_hotkey_binding(slot, binding, window, cx);
+            }
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Features 1-4: Tier-1 View Modes, Focus Reader, Quick Capture & Excerpt
+    // -----------------------------------------------------------------------
+
+    pub(super) fn set_or_cycle_focused_block_view_mode(
+        &mut self,
+        explicit_mode: Option<BlockViewMode>,
+        toggle_split: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let dismissed = self.dismiss_menus();
+        let Some(bid) = self.blocks.focused_block_id.clone().or_else(|| {
+            let first = self
+                .sync
+                .ordered_blocks()
+                .into_iter()
+                .find(|e| !e.is_locked() && supports_rich_view_mode(&e.confirmed.lang))
+                .map(|e| e.confirmed.id.clone());
+            if let Some(ref id) = first {
+                self.blocks.focused_block_id = Some(id.clone());
+            }
+            first
+        }) else {
+            if dismissed {
+                cx.notify();
+            }
+            return;
+        };
+
+        // Guard active IME preedit composition so switching view modes never corrupts CJK input.
+        if let Some(&lid) = self.blocks.id_map.get(&bid)
+            && let Some(editor) = self.blocks.editor_pool.get(lid)
+            && editor.read(cx).is_composing()
+        {
+            return;
+        }
+
+        let Some(entry) = self.sync.block(&bid) else {
+            if dismissed {
+                cx.notify();
+            }
+            return;
+        };
+
+        // Hard Tier-1-only constraint: refuse Vault blocks (locked or unlocked in memory).
+        if entry.is_locked() {
+            self.push_toast(t(self.prefs.locale).block_mode_standard_only_toast, window, cx);
+            cx.notify();
+            return;
+        }
+
+        if !supports_rich_view_mode(&entry.confirmed.lang) {
+            if explicit_mode.is_some() || toggle_split {
+                self.push_toast(t(self.prefs.locale).block_mode_rich_only_toast, window, cx);
+            }
+            if dismissed {
+                cx.notify();
+            }
+            return;
+        }
+
+        let cur = *self.blocks.view_modes.get(&bid).unwrap_or(&BlockViewMode::Source);
+        let next = if let Some(mode) = explicit_mode {
+            mode
+        } else if toggle_split {
+            match cur {
+                BlockViewMode::Split => BlockViewMode::Source,
+                BlockViewMode::Source | BlockViewMode::Preview => BlockViewMode::Split,
+            }
+        } else {
+            cur.next()
+        };
+
+        if self.blocks.pending_debounces.remove(&bid).is_some() {
+            self.dispatch_save_for_block(&bid);
+        }
+
+        self.blocks.view_modes.insert(bid.clone(), next);
+        match next {
+            BlockViewMode::Preview => {
+                // Keep focused_block_id intact while moving keyboard focus to root shell so
+                // pressing Cmd/Ctrl+E again immediately returns to Split/Source!
+                self.focus_handle.focus(window, cx);
+            }
+            BlockViewMode::Source | BlockViewMode::Split => {
+                let _ = self.focus_block(&bid, window, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn reader_block_id(&self) -> Option<&str> {
+        self.overlays.reader_block_id.as_deref()
+    }
+
+    pub(super) fn is_reader_open(&self) -> bool {
+        self.overlays.reader_block_id.is_some()
+    }
+
+    pub(super) fn close_reader_mode(&mut self) {
+        self.overlays.reader_block_id = None;
+        self.overlays.reader_anchor_idx = 0;
+        self.overlays.reader_plugin_output = None;
+    }
+
+    pub fn open_reader_for_block(&mut self, block_id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.dismiss_menus();
+        let Some(entry) = self.sync.block(block_id) else {
+            return;
+        };
+        if entry.is_locked() {
+            self.push_toast(t(self.prefs.locale).reader_vault_redacted_card, window, cx);
+            return;
+        }
+        self.flush_dirty_blocks();
+        self.overlays.find_bar.open = false;
+        self.blocks.focused_block_id = Some(block_id.to_string());
+        self.overlays.reader_block_id = Some(block_id.to_string());
+        self.overlays.reader_anchor_idx = 0;
+        self.overlays.reader_plugin_output = None;
+        self.focus_handle.focus(window, cx);
+        cx.notify();
+    }
+
+    pub fn toggle_reader_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.dismiss_menus();
+        if let Some(prev_bid) = self.overlays.reader_block_id.take() {
+            self.overlays.reader_anchor_idx = 0;
+            self.overlays.reader_plugin_output = None;
+            self.blocks.focused_block_id = Some(prev_bid);
+            self.restore_editor_focus(window, cx);
+            cx.notify();
+            return;
+        }
+        if let Some(bid) = self.blocks.focused_block_id.clone()
+            && let Some(entry) = self.sync.block(&bid)
+        {
+            if entry.is_locked() {
+                self.push_toast(t(self.prefs.locale).reader_vault_redacted_card, window, cx);
+                return;
+            }
+            self.open_reader_for_block(&bid, window, cx);
+            return;
+        }
+        let fallback_bid = self
+            .sync
+            .ordered_blocks()
+            .into_iter()
+            .find(|e| !e.is_locked())
+            .map(|e| e.confirmed.id.clone());
+        if let Some(bid) = fallback_bid {
+            self.open_reader_for_block(&bid, window, cx);
+        } else {
+            self.push_toast(t(self.prefs.locale).reader_empty_standard, window, cx);
+        }
+    }
+
+    pub(super) fn exit_reader_and_edit_block(
+        &mut self,
+        block_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_reader_mode();
+        if self.blocks.view_modes.get(block_id) == Some(&BlockViewMode::Preview) {
+            self.blocks.view_modes.remove(block_id);
+        }
+        self.scroll_to_block(block_id);
+        let _ = self.focus_block(block_id, window, cx);
+        cx.notify();
+    }
+}

@@ -155,7 +155,7 @@ async fn sec05_host_origin_cookie_and_ticket_enforcement() {
         .unwrap();
     assert_eq!(replay_res.status(), StatusCode::UNAUTHORIZED);
 
-    // 5. Embedded HTML served with strict CSP (no 'unsafe-inline')
+    // 5. Legacy embedded desktop Web UI is retired: `GET /` returns 404 while keeping SEC-05 response headers.
     let html_res = client
         .get(format!("{base_ip}/"))
         .header(HOST, format!("localhost:{port}"))
@@ -163,20 +163,21 @@ async fn sec05_host_origin_cookie_and_ticket_enforcement() {
         .send()
         .await
         .unwrap();
-    assert_eq!(html_res.status(), StatusCode::OK);
-    let csp = html_res
-        .headers()
-        .get("content-security-policy")
-        .and_then(|v| v.to_str().ok())
-        .expect("CSP header")
-        .to_string();
-    assert!(csp.contains("default-src 'none'"));
-    assert!(csp.contains("script-src 'self' 'wasm-unsafe-eval'"));
-    assert!(csp.contains("worker-src 'self'"));
-    assert!(csp.contains("frame-ancestors 'none'"));
-    assert!(!csp.contains("'unsafe-inline'"));
-    let html_body = html_res.text().await.unwrap();
-    assert!(html_body.contains("id=\"app\""));
+    assert_eq!(html_res.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        html_res
+            .headers()
+            .get("x-content-type-options")
+            .and_then(|v| v.to_str().ok()),
+        Some("nosniff")
+    );
+    assert_eq!(
+        html_res
+            .headers()
+            .get("referrer-policy")
+            .and_then(|v| v.to_str().ok()),
+        Some("no-referrer")
+    );
 
     // 6. Valid cookie -> bootstrap succeeds
     let boot_res = client

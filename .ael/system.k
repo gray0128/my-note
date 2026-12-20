@@ -21,8 +21,6 @@ ael.Component("core") {
         ael.Forbid(ref.component("desktop_gpui")) { reason = "Domain kernel never depends on native GUI crates." }
         ael.Forbid(ref.component("wasm_bridge")) { reason = "wasm-bindgen wrappers sit above the pure Rust domain kernel." }
         ael.Forbid(ref.component("web_shared")) { reason = "Rust domain kernel has no TypeScript dependencies." }
-        ael.Forbid(ref.component("plugin_worker_sandbox")) { reason = "Rust domain kernel is independent of browser Worker harnesses." }
-        ael.Forbid(ref.component("desktop_web")) { reason = "Rust domain kernel never depends on UI code." }
         ael.Forbid(ref.component("mobile_pwa")) { reason = "Rust domain kernel never depends on PWA code." }
         ael.Forbid(ref.component("cloud_relay")) { reason = "Rust domain kernel never imports Cloudflare Worker modules." }
         ael.Forbid(ref.component("cloud_admin")) { reason = "Rust domain kernel never imports operator invite scripts." }
@@ -63,7 +61,6 @@ ael.Component("ipc_client") {
         ael.Forbid(ref.component("cli_daemon")) { reason = "Client transport sits below the CLI and daemon server." }
         ael.Forbid(ref.component("desktop_gpui")) { reason = "Minimal IPC client carries zero GUI dependencies." }
         ael.Forbid(ref.component("wasm_bridge")) { reason = "Native IPC transport never links wasm-bindgen bindings." }
-        ael.Forbid(ref.component("desktop_web")) { reason = "Rust IPC client never depends on web assets." }
         ael.Forbid(ref.component("mobile_pwa")) { reason = "Native IPC client never depends on Mobile PWA code." }
         ael.Forbid(ref.component("cloud_relay")) { reason = "Local IPC client stays independent of Cloudflare Worker modules." }
     ]
@@ -93,7 +90,6 @@ ael.Component("store") {
         ael.Forbid(ref.component("cli_daemon")) { reason = "Storage layer sits below CLI dispatch, localhost HTTP handlers, and IPC servers." }
         ael.Forbid(ref.component("desktop_gpui")) { reason = "Storage layer never links GUI crates and mynote-desktop must never open SQLite directly." }
         ael.Forbid(ref.component("wasm_bridge")) { reason = "Native desktop storage never links wasm-bindgen bindings." }
-        ael.Forbid(ref.component("desktop_web")) { reason = "Rust storage never depends on frontend bundles." }
         ael.Forbid(ref.component("mobile_pwa")) { reason = "Desktop SQLite storage never depends on Mobile PWA code." }
         ael.Forbid(ref.component("cloud_relay")) { reason = "Local storage communicates with the relay strictly over HTTPS wire DTOs in cli_daemon." }
         ael.Forbid(ref.component("wasm_plugins")) { reason = "Storage layer never links guest WASM plugins." }
@@ -135,7 +131,6 @@ ael.Component("cli_daemon") {
     forbids = [
         ael.Forbid(ref.component("desktop_gpui")) { reason = "Headless CLI and resident Daemon stay permanently isolated in a separate process with zero GUI dependencies and zero VKEK exposure." }
         ael.Forbid(ref.component("wasm_bridge")) { reason = "Daemon never embeds WasmVaultSession or holds Tier 2 VKEK in native process memory." }
-        ael.Forbid(ref.component("desktop_web")) { reason = "Daemon embeds built static assets only and never imports TypeScript sources." }
         ael.Forbid(ref.component("mobile_pwa")) { reason = "Desktop binary never depends on Mobile PWA sources." }
         ael.Forbid(ref.component("cloud_relay")) { reason = "Desktop client talks to Cloudflare Worker strictly over anti-302 HTTPS/WSS." }
         ael.Forbid(ref.component("wasm_plugins")) { reason = "Host loads compiled zero-import .wasm bytes dynamically rather than linking plugin crates." }
@@ -176,7 +171,6 @@ ael.Component("desktop_gpui") {
         ael.Forbid(ref.component("store")) { reason = "mynote-desktop must never open SQLite directly or share address space with LocalStore." }
         ael.Forbid(ref.component("cli_daemon")) { reason = "mynote-desktop stays permanently isolated from Daemon HTTP server and exec plugin host." }
         ael.Forbid(ref.component("wasm_bridge")) { reason = "Native GPUI binary uses mynote-core directly rather than browser wasm-bindgen wrappers." }
-        ael.Forbid(ref.component("desktop_web")) { reason = "Native GPUI workbench has zero TypeScript or CodeMirror dependencies." }
         ael.Forbid(ref.component("mobile_pwa")) { reason = "Native desktop workbench stays independent of Mobile PWA bundles." }
         ael.Forbid(ref.component("cloud_relay")) { reason = "Desktop UI communicates exclusively with local Daemon and never starts a second cloud sync loop." }
         ael.Forbid(ref.component("wasm_plugins")) { reason = "Desktop client fetches verified .wasm bytes from Daemon and runs them inside bounded wasmi rather than linking guest crates." }
@@ -205,11 +199,11 @@ impl.Bind(ref.component("desktop_gpui")) {
 
 ael.Component("wasm_bridge") {
     runtime = "wasm32_bindgen_linear_memory"
-    title = "Opaque Rust WASM cryptographic and sync boundary"
-    statement = "wasm-bindgen boundary encapsulating WasmVaultSession, WasmSyncEngine, and WasmClipCodec so unlocked VKEK, SMK, and ClipKey bytes stay inside Zeroizing Rust linear memory."
+    title = "Opaque Rust WASM cryptographic and sync boundary (Mobile Read-Only PWA)"
+    statement = "Minimal PWA-only wasm-bindgen boundary encapsulating read-only WasmVaultSession, WasmSyncEngine, and WasmClipCodec so unlocked VKEK, SMK, and ClipKey bytes stay inside Zeroizing Rust linear memory (legacy desktop feature retired)."
     consumes = [ref.interface("aead_wire_envelopes")]
     uses = [
-        ael.Use(ref.component("core")) { purpose = "Execute AEAD envelope codecs, Argon2id/recovery unsealing, Layer 1 formatting, and mobile snapshot projection." }
+        ael.Use(ref.component("core")) { purpose = "Execute AEAD envelope codecs, Argon2id passphrase unsealing, clipboard codecs, and mobile snapshot projection." }
     ]
     forbids = [
         ael.Forbid(ref.component("store")) { reason = "Browser WASM cannot link native rusqlite or OS credential APIs." }
@@ -237,8 +231,6 @@ ael.Component("web_shared") {
     title = "Shared sanitized rendering, DTO, and theme foundation"
     statement = "Leaf frontend foundation providing shared DTOs, DOMPurify Markdown and zero-foreignObject Pele SVG renderers, bitmap clipboard helpers, SemVer upgrade commands, and theme/i18n primitives."
     forbids = [
-        ael.Forbid(ref.component("plugin_worker_sandbox")) { reason = "Shared UI primitives stay below the dedicated plugin Worker sandbox." }
-        ael.Forbid(ref.component("desktop_web")) { reason = "Shared primitives must remain reusable in Mobile PWA without pulling in CM6 or desktop write clients." }
         ael.Forbid(ref.component("mobile_pwa")) { reason = "Shared primitives must not depend on PWA IndexedDB or Service Worker state." }
         ael.Forbid(ref.component("cloud_relay")) { reason = "Browser modules never import Cloudflare Worker server code." }
     ]
@@ -256,90 +248,15 @@ impl.Bind(ref.component("web_shared")) {
         impl.glob("web/src/i18n.ts")
         impl.glob("web/src/icons.ts")
         impl.glob("web/src/theme.ts")
-        impl.glob("web/src/cmTheme.ts")
         impl.glob("web/src/cmStreamLangs.ts")
-        impl.glob("web/src/langs.ts")
-        impl.glob("web/src/shortcuts.ts")
         impl.glob("web/src/render/**")
         impl.glob("web/src/components/bufferMatch.ts")
         impl.glob("web/src/components/themeMenu.ts")
-        impl.glob("web/public/**")
     ]
     code = [
         impl.symbol("renderSafeMarkdown")
         impl.symbol("sanitizeRenderedSvg")
         impl.symbol("getPlatformUpgradeCommand")
-    ]
-}
-
-ael.Component("plugin_worker_sandbox") {
-    runtime = "browser_dedicated_web_worker"
-    title = "Tier 2 isolated Web Worker zero-import WASM sandbox"
-    statement = "Dedicated same-origin Web Worker inspecting WASM binary sections before compilation, rejecting non-empty imports, clamping linear memory to 256 pages (16 MiB), and executing single-block Tier 2 plugins without VKEK or network access."
-    consumes = [ref.interface("core_wasm_plugin_abi")]
-    uses = [
-        ael.Use(ref.component("web_shared")) { purpose = "Import pure PluginResult and PluginSlot DTO types." }
-    ]
-    forbids = [
-        ael.Forbid(ref.component("desktop_web")) { reason = "Tier 2 plugin Worker must never access WasmVaultSession, LocalApiClient, or main-thread DOM." }
-        ael.Forbid(ref.component("mobile_pwa")) { reason = "Desktop plugin Worker never runs on or imports Mobile PWA modules." }
-        ael.Forbid(ref.component("cloud_relay")) { reason = "Browser Worker has no dependency on Cloudflare relay code." }
-    ]
-    preserves = [
-        ref.invariant("daemon_zero_tier2_plaintext")
-        ref.invariant("zero_import_wasm_and_tier2_exec_ban")
-    ]
-}
-impl.Bind(ref.component("plugin_worker_sandbox")) {
-    owns = [
-        impl.glob("web/src/plugins/sandbox.ts")
-        impl.glob("web/src/plugins/worker.ts")
-    ]
-    code = [
-        impl.symbol("compileZeroImportPluginModule")
-        impl.symbol("invokeCompiledWasmPlugin")
-    ]
-}
-
-ael.Component("desktop_web") {
-    runtime = "browser_localhost_app"
-    title = "Desktop CodeMirror 6 workbench and declarative plugin UI"
-    statement = "Embedded localhost desktop web application managing per-block CM6 editors, RAM-only Tier 2 Vault sessions, confirm_nonce trash/device workflows, and 6-primitive declarative plugin views."
-    consumes = [ref.interface("local_daemon_http_ws_ipc")]
-    uses = [
-        ael.Use(ref.component("web_shared")) { purpose = "Render sanitized Markdown, Pele SVG diagrams, diffs, themes, and localized copy." }
-        ael.Use(ref.component("plugin_worker_sandbox")) { purpose = "Validate and dispatch unlocked Tier 2 block transforms to the dedicated Web Worker sandbox." }
-    ]
-    forbids = [
-        ael.Forbid(ref.component("mobile_pwa")) { reason = "Desktop UI communicates through localhost Daemon rather than PWA IndexedDB stores." }
-        ael.Forbid(ref.component("cloud_relay")) { reason = "Desktop UI never imports Cloudflare Worker internals." }
-    ]
-    preserves = [
-        ref.invariant("daemon_zero_tier2_plaintext")
-        ref.invariant("sanitized_declarative_rendering_and_csp")
-        ref.invariant("ux_design_system_and_accessibility_parity")
-    ]
-}
-impl.Bind(ref.component("desktop_web")) {
-    owns = [
-        impl.glob("web/src/main.ts")
-        impl.glob("web/src/app.ts")
-        impl.glob("web/src/editor.ts")
-        impl.glob("web/src/api.ts")
-        impl.glob("web/src/wasm/desktop.ts")
-        impl.glob("web/src/components/bufferSwitcher.ts")
-        impl.glob("web/src/components/bufferTabs.ts")
-        impl.glob("web/src/components/clipDrawer.ts")
-        impl.glob("web/src/components/devicesModal.ts")
-        impl.glob("web/src/components/pluginsModal.ts")
-        impl.glob("web/src/plugins/catalog.ts")
-        impl.glob("web/src/plugins/host.ts")
-        impl.glob("web/src/plugins/renderer.ts")
-        impl.glob("web/src/plugins/storyboard.ts")
-    ]
-    code = [
-        impl.symbol("LocalApiClient")
-        impl.symbol("BlockStreamController")
     ]
 }
 
@@ -352,8 +269,6 @@ ael.Component("mobile_pwa") {
         ael.Use(ref.component("web_shared")) { purpose = "Reuse sanitized Markdown/Pele renderers, bitmap thumbnail helpers, and i18n/theme primitives." }
     ]
     forbids = [
-        ael.Forbid(ref.component("desktop_web")) { reason = "Mobile PWA must preserve zero note-write code, zero CM6 bundle bloat, and 0 B pkg-pwa plugin growth." }
-        ael.Forbid(ref.component("plugin_worker_sandbox")) { reason = "Mobile PWA never executes desktop plugins." }
         ael.Forbid(ref.component("cloud_relay")) { reason = "Mobile client talks to Worker strictly over HTTPS/WSS." }
     ]
     preserves = [
@@ -383,7 +298,6 @@ ael.Component("cloud_relay") {
     implements = [ref.interface("cloud_blind_relay_api")]
     forbids = [
         ael.Forbid(ref.component("cloud_admin")) { reason = "Production Worker bundle must never import operator-only CLI invite scripts or Node process helpers." }
-        ael.Forbid(ref.component("desktop_web")) { reason = "Cloud relay serves static PWA assets without importing frontend sources." }
         ael.Forbid(ref.component("mobile_pwa")) { reason = "Cloud relay never imports client IndexedDB or DOM modules." }
         ael.Forbid(ref.component("web_shared")) { reason = "Cloud relay stays self-contained within its <= 1,250 LOC TypeScript budget." }
     ]
@@ -413,7 +327,6 @@ ael.Component("cloud_admin") {
         ael.Use(ref.component("cloud_relay")) { purpose = "Reuse canonical HKDF invite signing and SpaceId minting primitives in space.ts." }
     ]
     forbids = [
-        ael.Forbid(ref.component("desktop_web")) { reason = "Offline operator CLI has no UI dependencies." }
         ael.Forbid(ref.component("mobile_pwa")) { reason = "Offline operator CLI has no PWA dependencies." }
     ]
 }
@@ -430,7 +343,6 @@ ael.Component("ios_shortcuts") {
     consumes = [ref.interface("cloud_blind_relay_api")]
     forbids = [
         ael.Forbid(ref.component("web_shared")) { reason = "iOS Shortcuts script must remain a single standalone file with zero bundler imports." }
-        ael.Forbid(ref.component("desktop_web")) { reason = "Standalone iOS script has zero browser app dependencies." }
         ael.Forbid(ref.component("mobile_pwa")) { reason = "Standalone iOS script has zero PWA dependencies." }
         ael.Forbid(ref.component("cloud_relay")) { reason = "Standalone iOS script has zero Worker dependencies." }
     ]
@@ -444,7 +356,7 @@ impl.Bind(ref.component("ios_shortcuts")) {
 ael.Component("wasm_plugins") {
     runtime = "no_std_core_wasm32"
     title = "Official zero-import Core WASM plugins"
-    statement = "Self-contained no_std Core WASM 3-Export ABI v1 guests under 50 KiB (calc, json-inspect, dev-toolkit) with zero host imports, runnable in both wasmi and Tier 2 browser Web Workers."
+    statement = "Self-contained no_std Core WASM 3-Export ABI v1 guests under 50 KiB (calc, json-inspect, dev-toolkit) with zero host imports, runnable in both daemon Tier 1 wasmi and desktop_gpui dedicated-thread Tier 2 wasmi."
     implements = [ref.interface("core_wasm_plugin_abi")]
     forbids = [
         ael.Forbid(ref.component("core")) { reason = "Guest WASM plugins must stay under 50 KiB with zero host crate dependencies." }
@@ -529,7 +441,7 @@ ael.Interface("core_wasm_plugin_abi") {
     mechanism = "plugin"
     compatibility = "Core WASM 3-Export ABI v1 (mynote_abi_version == 1, mynote_alloc, mynote_invoke, optional mynote_dealloc) with module.imports().is_empty() and <= 16 MiB linear memory."
     title = "Zero-import Core WASM 3-Export ABI v1 and 6-primitive PluginResult"
-    statement = "Dual-host plugin binary and JSON envelope contract allowing identical .wasm guests to execute inside native wasmi (Tier 1) and dedicated browser Web Workers (Tier 2) while emitting only 6 declarative PluginResult primitives."
+    statement = "Process-isolated dual-wasmi plugin binary and JSON envelope contract allowing identical .wasm guests to execute inside daemon wasmi (Tier 1) and desktop_gpui dedicated-thread wasmi (Tier 2) while emitting only 6 declarative PluginResult primitives."
     preserves = [
         ref.invariant("zero_import_wasm_and_tier2_exec_ban")
         ref.invariant("sanitized_declarative_rendering_and_csp")
@@ -539,12 +451,12 @@ impl.Bind(ref.interface("core_wasm_plugin_abi")) {
     code = [
         impl.symbol("PluginResult", file="crates/mynote-core/src/plugin.rs")
         impl.symbol("WasmPluginHost::compile_and_verify_zero_import", file="crates/mynote-cli/src/wasm_host.rs")
-        impl.symbol("compileZeroImportPluginModule", file="web/src/plugins/sandbox.ts")
+        impl.symbol("execute_tier2_wasm_sync", file="crates/mynote-desktop/src/tier2_plugin_host.rs")
     ]
     verified_by = [
         impl.symbol("all_six_plugin_results_and_declarative_views_roundtrip_and_enforce_slot_fuses")
         impl.file("crates/mynote-cli/tests/m5_p2_wasm_plugins.rs")
-        impl.file("web/test/m5_plugins.test.ts")
+        impl.file("crates/mynote-desktop/tests/stage_c.rs")
     ]
 }
 
@@ -583,7 +495,7 @@ impl.Bind(ref.interface("local_daemon_http_ws_ipc")) {
         impl.symbol("sec05_security_middleware", file="crates/mynote-cli/src/daemon.rs")
         impl.symbol("dispatch_ipc_request", file="crates/mynote-cli/src/daemon.rs")
         impl.symbol("BlockSavedPayload::from_block_detail", file="crates/mynote-cli/src/local_ipc.rs")
-        impl.symbol("LocalApiClient", file="web/src/api.ts")
+        impl.symbol("LocalDaemonClient", file="crates/mynote-desktop/src/transport.rs")
     ]
     verified_by = [
         impl.file("crates/mynote-cli/tests/daemon_and_sync.rs")
@@ -667,9 +579,9 @@ ael.State(ref.component("store"), "client_sync_gate") {
 }
 impl.Bind(ref.component("store").state("client_sync_gate")) {
     code = [
-        impl.symbol("LocalStore::is_unclaimed_fresh", file="crates/mynote-store/src/store.rs")
-        impl.symbol("LocalStore::mark_upgrade_required", file="crates/mynote-store/src/store.rs")
-        impl.symbol("LocalStore::mark_device_revoked", file="crates/mynote-store/src/store.rs")
+        impl.symbol("LocalStore::is_unclaimed_fresh", file="crates/mynote-store/src/store/version_and_state.rs")
+        impl.symbol("LocalStore::mark_upgrade_required", file="crates/mynote-store/src/store/version_and_state.rs")
+        impl.symbol("LocalStore::mark_device_revoked", file="crates/mynote-store/src/store/version_and_state.rs")
     ]
 }
 
@@ -763,9 +675,9 @@ ael.Operation(ref.component("store"), "onboard_or_swap_space") {
 }
 impl.Bind(ref.component("store").operation("onboard_or_swap_space")) {
     code = [
-        impl.symbol("LocalStore::bind_invited_space", file="crates/mynote-store/src/store.rs")
-        impl.symbol("LocalStore::replace_unclaimed_for_claim", file="crates/mynote-store/src/store.rs")
-        impl.symbol("LocalStore::replace_unclaimed_for_space_recovery", file="crates/mynote-store/src/store.rs")
+        impl.symbol("LocalStore::bind_invited_space", file="crates/mynote-store/src/store/onboarding_space.rs")
+        impl.symbol("LocalStore::replace_unclaimed_for_claim", file="crates/mynote-store/src/store/onboarding_space.rs")
+        impl.symbol("LocalStore::replace_unclaimed_for_space_recovery", file="crates/mynote-store/src/store/onboarding_space.rs")
     ]
     verified_by = [
         impl.symbol("f_mt_01_unclaimed_fresh_backup_and_in_process_claim_refuses_dirty_store")
@@ -782,9 +694,9 @@ ael.Operation(ref.component("store"), "apply_sync_gate") {
 }
 impl.Bind(ref.component("store").operation("apply_sync_gate")) {
     code = [
-        impl.symbol("LocalStore::clear_satisfied_upgrade_gate", file="crates/mynote-store/src/store.rs")
-        impl.symbol("LocalStore::mark_upgrade_required", file="crates/mynote-store/src/store.rs")
-        impl.symbol("LocalStore::mark_device_revoked", file="crates/mynote-store/src/store.rs")
+        impl.symbol("LocalStore::clear_satisfied_upgrade_gate", file="crates/mynote-store/src/store/version_and_state.rs")
+        impl.symbol("LocalStore::mark_upgrade_required", file="crates/mynote-store/src/store/version_and_state.rs")
+        impl.symbol("LocalStore::mark_device_revoked", file="crates/mynote-store/src/store/version_and_state.rs")
     ]
     verified_by = [
         impl.symbol("d13_upgrade_gate_preserves_device_token_self_heals_and_keeps_offline_sync_status_identical")
@@ -931,7 +843,7 @@ impl.Bind(ref.invariant("full_dag_leaves_before_keys")) {
 ael.Invariant("immutable_author_aad_and_compile_time_write_guard") {
     category = "safety"
     title = "Original author AAD binding, pre-generated op_id, and WritablePlaintext type guard"
-    statement = "op_id is minted by the encrypting mynote-core/WasmVaultSession instance and preserved verbatim with original author op.device_id across PITR rescues; non-plaintext states (Locked, KeyUnavailable, DecryptFailed) cannot construct WritablePlaintext."
+    statement = "op_id is minted by the encrypting mynote-core VaultSession instance and preserved verbatim with original author op.device_id across PITR rescues; PWA WasmVaultSession is read-only; non-plaintext states (Locked, KeyUnavailable, DecryptFailed) cannot construct WritablePlaintext."
     scope = [ref.component("core"), ref.component("wasm_bridge")]
 }
 impl.Bind(ref.invariant("immutable_author_aad_and_compile_time_write_guard")) {
@@ -959,22 +871,19 @@ impl.Bind(ref.invariant("epoch_union_and_pull_only_watermark")) {
 ael.Invariant("daemon_zero_tier2_plaintext") {
     category = "security"
     title = "Zero VKEK or Tier 2 plaintext in daemon, SQLite, FTS5, mirror, or external processes (SEC-03)"
-    statement = "Resident daemon and SQLite store never hold VKEK or unlocked Tier 2 plaintext; unlocked Vault blocks format strictly in-memory inside the client process (mynote-desktop or browser WASM Layer 1) and run Tier 2 WASM plugins exclusively inside the dedicated client-side zero-import wasmi thread or browser Web Worker."
+    statement = "Resident daemon and SQLite store never hold VKEK or unlocked Tier 2 plaintext; unlocked Vault blocks format strictly in-memory inside the client process (mynote-desktop) and run Tier 2 WASM plugins exclusively inside the dedicated client-side zero-import wasmi thread."
     scope = [
         ref.component("store")
         ref.component("cli_daemon")
         ref.component("desktop_gpui")
         ref.component("wasm_bridge")
-        ref.component("plugin_worker_sandbox")
-        ref.component("desktop_web")
     ]
 }
 impl.Bind(ref.invariant("daemon_zero_tier2_plaintext")) {
     verified_by = [
         impl.symbol("locked_block_has_zero_plaintext_in_fts_and_mirror_and_multi_leaf_merge_works")
-        impl.symbol("wasm_vault_session_roundtrip_passwd_recovery_and_zeroize")
+        impl.symbol("wasm_vault_session_pwa_readonly_unlock_decrypt_and_zeroize")
         impl.file("crates/mynote-desktop/tests/stage_c.rs")
-        impl.file("tests/e2e/test_m2_sec03_desktop_chromium.py")
     ]
 }
 
@@ -1040,18 +949,18 @@ impl.Bind(ref.invariant("clipboard_physical_isolation")) {
         impl.file("crates/mynote-cli/tests/clip_m4b_watch.rs")
         impl.file("crates/mynote-cli/tests/sec_win_clip.rs")
         impl.file("cloud-cf/test/clip.test.ts")
+        impl.file("tests/e2e/test_m4_pwa_clip_sec08_sec09.py")
     ]
 }
 
 ael.Invariant("zero_import_wasm_and_tier2_exec_ban") {
     category = "security"
-    title = "Zero-import WASM dual-host verification, locked-block exec refusal, and no cloud plugin sync (SEC-10)"
-    statement = "Both wasmi (daemon Tier 1 and desktop_gpui dedicated Tier 2 thread) and browser Web Worker reject WASM modules with any import and cap memory at 16 MiB; PluginRuntime::Exec cannot represent tier2_capable=true and returns 423/exit 5 with 0 spawns on locked blocks; .bat/.cmd launchers and cloud-synced executable plugins are forbidden."
+    title = "Zero-import WASM dual-wasmi verification, locked-block exec refusal, and no cloud plugin sync (SEC-10)"
+    statement = "Both wasmi hosts (daemon Tier 1 and desktop_gpui dedicated Tier 2 thread) reject WASM modules with any import and cap memory at 16 MiB; PluginRuntime::Exec cannot represent tier2_capable=true and returns 423/exit 5 with 0 spawns on locked blocks; .bat/.cmd launchers and cloud-synced executable plugins are forbidden."
     scope = [
         ref.component("core")
         ref.component("cli_daemon")
         ref.component("desktop_gpui")
-        ref.component("plugin_worker_sandbox")
         ref.component("wasm_plugins")
         ref.component("exec_plugins")
     ]
@@ -1064,7 +973,6 @@ impl.Bind(ref.invariant("zero_import_wasm_and_tier2_exec_ban")) {
         impl.file("crates/mynote-cli/tests/m5_p2_wasm_plugins.rs")
         impl.file("crates/mynote-cli/tests/m5_p4_exec_and_reactor.rs")
         impl.file("crates/mynote-desktop/tests/stage_c.rs")
-        impl.file("tests/e2e/test_m5_sec10_plugins.py")
     ]
 }
 
@@ -1072,13 +980,13 @@ ael.Invariant("sanitized_declarative_rendering_and_csp") {
     category = "security"
     title = "DOMPurify HTML/SVG whitelist, zero-foreignObject Pele diagrams, and strict CSP (SEC-06)"
     statement = "Markdown and plugin views forbid raw DOM/script injection and external image auto-fetch, Pele diagrams strip foreignObject before SVG DOMPurify scrubbing, and HTML entrypoints forbid inline scripts."
-    scope = [ref.component("web_shared"), ref.component("desktop_web"), ref.component("mobile_pwa")]
+    scope = [ref.component("web_shared"), ref.component("mobile_pwa")]
 }
 impl.Bind(ref.invariant("sanitized_declarative_rendering_and_csp")) {
     verified_by = [
         impl.file("scripts/check-architecture.py")
         impl.file("web/test/m3_render.test.ts")
-        impl.file("tests/e2e/test_m3_sec06_pele_history.py")
+        impl.file("tests/e2e/test_m3_pwa_sec06_pele_webkit.py")
     ]
 }
 
@@ -1120,7 +1028,8 @@ impl.Bind(ref.invariant("non_destructive_revocation_and_upgrade_gate")) {
         impl.file("crates/mynote-cli/tests/d13_version_negotiation.rs")
         impl.file("crates/mynote-cli/tests/m6_device_lifecycle.rs")
         impl.file("web/test/m6_devices.test.ts")
-        impl.file("tests/e2e/test_m6_sec_mt04_space_and_devices.py")
+        impl.file("tests/e2e/test_m6_pwa_devices_revocation.py")
+        impl.file("tests/e2e/test_m6_pwa_multitenant_sec_mt04.py")
     ]
 }
 
@@ -1131,7 +1040,6 @@ ael.Invariant("ux_design_system_and_accessibility_parity") {
     scope = [
         ref.component("desktop_gpui")
         ref.component("web_shared")
-        ref.component("desktop_web")
         ref.component("mobile_pwa")
     ]
 }
@@ -1141,7 +1049,7 @@ impl.Bind(ref.invariant("ux_design_system_and_accessibility_parity")) {
         impl.file("crates/mynote-desktop/tests/ux_contract.rs")
         impl.file("evals/ux/run_ux_eval.py")
         impl.file("web/test/theme_i18n.test.ts")
-        impl.file("tests/e2e/test_ui_cdp_equivalence.py")
+        impl.file("tests/e2e/test_ui_pwa_webkit_geometry.py")
     ]
 }
 
@@ -1193,7 +1101,7 @@ ael.Decision("d5_d9_single_binary_localhost_and_windows_parity") {
         "tauri_shell_or_127_0_0_1_host" = "Tauri custom origins bifurcate SEC-05 cookie/CSP auth, and allowing 127.0.0.1 splits cookies while weakening DNS-rebinding defenses."
         "windows_cmd_bat_wrappers" = "Launching .bat/.cmd via cmd.exe enables CVE-2024-24576 argument injection and orphans grandchild processes."
     }
-    governs = [ref.component("cli_daemon"), ref.component("store"), ref.component("desktop_web")]
+    governs = [ref.component("cli_daemon"), ref.component("store")]
 }
 
 ael.Decision("d6_d13_deterministic_gates_and_out_of_process_upgrades") {
@@ -1210,16 +1118,16 @@ ael.Decision("d6_d13_deterministic_gates_and_out_of_process_upgrades") {
 
 ael.Decision("d10_d12_dual_host_zero_import_plugins") {
     title = "Zero-import Core WASM + Tier-1-only exec plugins with declarative views (D10, D12)"
-    statement = "Pure compute plugins compile to zero-import Core WASM running in wasmi (Tier 1) and an isolated Web Worker (Tier 2), external tooling plugins run as Tier-1-only OS subprocesses via MYNOTE_BIN, UI renders only 6 sanitized PluginResult primitives, and plugin secrets live exclusively in OS credential stores."
-    rationale = "Preserves zero Tier 2 plaintext in the daemon, 0 LOC cloud relay churn, 0 B Mobile PWA WASM growth, and strict CSP without bundling Node/Python or allowing arbitrary DOM/JS execution."
+    statement = "Pure compute plugins compile to zero-import Core WASM running in daemon wasmi (Tier 1) and desktop_gpui dedicated-thread wasmi (Tier 2), external tooling plugins run as Tier-1-only OS subprocesses via MYNOTE_BIN, UI renders only 6 sanitized PluginResult primitives, and plugin secrets live exclusively in OS credential stores."
+    rationale = "Preserves zero Tier 2 plaintext in the daemon, 0 LOC cloud relay churn, 0 B Mobile PWA WASM growth, and strict process isolation without bundling Node/Python or allowing arbitrary DOM/JS execution."
     rejected_alternatives = {
-        "obsidian_dom_js_injection_or_cloud_plugin_sync" = "Main-thread JS injection defeats CSP/SEC-03, and syncing executable plugins turns single-device or relay compromise into cross-desktop RCE."
-        "wasi_preview2_wit_or_exec_on_locked_blocks" = "WASI Preview 2 breaks zero-shim browser Worker execution, and passing unlocked Vault blocks to exec subprocesses leaks Tier 2 plaintext outside WASM RAM."
+        "obsidian_dom_js_injection_or_cloud_plugin_sync" = "Arbitrary script injection defeats SEC-03 isolation, and syncing executable plugins turns single-device or relay compromise into cross-desktop RCE."
+        "wasi_preview2_wit_or_exec_on_locked_blocks" = "WASI Preview 2 pulls ambient host capability tables into zero-import compute sandboxes, and passing unlocked Vault blocks to exec subprocesses leaks Tier 2 plaintext outside client RAM."
     }
     governs = [
         ref.component("core")
         ref.component("cli_daemon")
-        ref.component("plugin_worker_sandbox")
+        ref.component("desktop_gpui")
         ref.component("wasm_plugins")
         ref.component("exec_plugins")
     ]
@@ -1238,12 +1146,12 @@ ael.Decision("d11_controlled_accountless_multitenancy") {
 }
 
 ael.Decision("d14_gpui_desktop_two_process_isolation_and_parallel_rollout") {
-    title = "Two-process GPUI desktop workbench with shared core VaultSession and parallel --web fallback (D14)"
-    statement = "mynote-desktop runs as an independent native GPUI binary physically isolated from the headless mynote CLI/Daemon process, sharing mynote-core::vault::VaultSession and mynote-ipc-client, executing the 4-step synchronous hide/lock atomic sequence and dedicated-thread zero-import wasmi Tier 2 plugins; mynote open defaults to mynote-desktop while retaining mynote open --web during the parallel observation release cycle."
+    title = "Two-process GPUI desktop workbench with shared core VaultSession after desktop_web retirement (D14)"
+    statement = "mynote-desktop runs as an independent native GPUI binary physically isolated from the headless mynote CLI/Daemon process, sharing mynote-core::vault::VaultSession and mynote-ipc-client, executing the 4-step synchronous hide/lock atomic sequence and dedicated-thread zero-import wasmi Tier 2 plugins; legacy desktop_web, EmbeddedWebAssets, and mynote open --web have been retired after the parallel observation release cycle."
     rationale = "Eliminates WebContent browser memory overhead and unifies macOS/Windows/Linux desktop UX without merging GUI dependencies into the headless CLI, without exposing VKEK to Daemon/exec hosts, and without impacting Mobile Read-Only PWA."
     rejected_alternatives = {
         "merge_gui_into_cli_single_binary" = "Merging GPUI into mynote-cli would pull graphics toolchains into headless CLI installs and place unlocked VKEK in the same address space as SQLite and exec plugin parents."
-        "delete_desktop_web_before_observation_cycle" = "Removing desktop_web and EmbeddedWebAssets before one stable parallel release cycle removes the zero-migration mynote open --web fallback path."
+        "retain_legacy_embedded_desktop_web_indefinitely" = "Keeping EmbeddedWebAssets, rust-embed, and desktop_web after the v0.7.13 parallel rollout duplicates UI maintenance and bloats headless mynote binaries."
     }
     governs = [ref.component("core"), ref.component("ipc_client"), ref.component("cli_daemon"), ref.component("desktop_gpui")]
 }
@@ -1262,7 +1170,6 @@ ael.Decision("d15_editorial_paper_and_optical_chrome_ux") {
     governs = [
         ref.component("desktop_gpui")
         ref.component("web_shared")
-        ref.component("desktop_web")
         ref.component("mobile_pwa")
     ]
 }

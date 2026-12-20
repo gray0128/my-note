@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Tier 0 static architecture, complexity budget, and security/UX boundary guard for my-note (`ARCH-01`..`ARCH-15`).
+"""Tier 0 static architecture, complexity budget, and security/UX boundary guard for my-note (`ARCH-01`..`ARCH-16`).
 
 Zero external dependencies (Python 3.10+ standard library).
-Includes `--selftest` mutant verification (`ARCH-01`..`ARCH-15`) per `eval-harness` Law 3.
+Includes `--selftest` mutant verification (`ARCH-01`..`ARCH-16`) per `eval-harness` Law 3.
 """
 
 from __future__ import annotations
@@ -72,6 +72,39 @@ SYNC_CORE_MAX_LOC = 3000
 DO_SQL_MAX_BIND_PARAMS = 100
 WASM_PLUGIN_MAX_BYTES = 50 * 1024
 
+# ARCH-16: Monotonic shrink-only production source LOC ratchet (excludes `#[cfg(test)] mod tests`,
+# dedicated test files, simulation harnesses, WASM generated bindings, and `i18n` string tables).
+SOURCE_LOC_HARD_CAP = 1200
+SOURCE_LOC_BASELINES: dict[str, int] = {
+    "crates/mynote-cli/src/runner.rs": 3965,
+    "crates/mynote-cli/src/daemon.rs": 3831,
+    "crates/mynote-store/src/m2_vault_shred.rs": 3391,
+    "crates/mynote-cli/src/sync_client.rs": 3352,
+    "web/src/pwa/pwaApp.ts": 2957,
+    "crates/mynote-cli/src/clipboard.rs": 2830,
+    "crates/mynote-cli/src/daemon_clip.rs": 2144,
+    "crates/mynote-cli/src/wasm_host.rs": 1985,
+    "crates/mynote-desktop/src/platform_shell.rs": 1920,
+    "crates/mynote-cli/src/exec_host.rs": 1893,
+    "crates/mynote-desktop/src/daemon_workbench/render_cards.rs": 1729,
+    "crates/mynote-desktop/src/workbench_overlays/palette.rs": 1546,
+    "crates/mynote-desktop/src/daemon_workbench/input_and_capture.rs": 1527,
+    "crates/mynote-desktop/src/daemon_workbench/render_chrome.rs": 1515,
+    "crates/mynote-core/src/sync.rs": 1506,
+    "web/src/render/diagram.ts": 1459,
+    "crates/mynote-cli/src/runner_clip.rs": 1429,
+    "crates/mynote-desktop/src/macos_shell.rs": 1396,
+    "crates/mynote-desktop/src/theme.rs": 1389,
+    "crates/mynote-cli/src/daemon_piclist.rs": 1346,
+    "crates/mynote-cli/src/daemon_devices.rs": 1321,
+    "crates/mynote-desktop/src/workbench_panels/plugins.rs": 1305,
+    "crates/mynote-core/src/snapshot.rs": 1270,
+    "crates/mynote-desktop/src/main.rs": 1268,
+    "crates/mynote-cli/src/clip_watch.rs": 1265,
+    "crates/mynote-store/src/credentials.rs": 1239,
+    "crates/mynote-desktop/src/ui.rs": 1219,
+}
+
 HEADLESS_WORKSPACE_CRATES = (
     "mynote-core",
     "mynote-store",
@@ -105,9 +138,14 @@ def iter_source_files(base: Path) -> list[Path]:
 
 
 def strip_rust_cfg_test_tail(source: str) -> str:
-    """Return production prefix before a top-level `#[cfg(test)]` module."""
-    m = re.search(r"(?m)^#\[cfg\(test\)\]", source)
-    return source[: m.start()] if m else source
+    """Return production prefix before a trailing top-level `#[cfg(test)]` / `#[cfg(all(test, ...))]` module."""
+    m = re.search(
+        r"(?m)^#\[cfg\((?:test|all\([^)]*\btest\b[^)]*\))\)\]\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w*tests\b",
+        source,
+    )
+    if m:
+        return source[: m.start()]
+    return source
 
 
 def parse_cargo_workspace_version(cargo_toml: str) -> str | None:
@@ -347,21 +385,27 @@ def audit_repo(repo: Path) -> list[tuple[str, str]]:
                 )
             )
 
-    # ARCH-06: Web CSP (zero inline <script> body, identical theme-init.js) & zero forbidden UI emojis
-    for html_name in ("index.html", "pwa.html"):
+    # ARCH-06: Web CSP (zero inline <script> body, synchronous PWA anti-FOUC bootstrap) & zero forbidden UI emojis
+    for html_name in ("pwa.html",):
         hp = repo / "web" / html_name
         if not hp.is_file():
             failures.append(("ARCH-06", f"missing web/{html_name}"))
             continue
         htxt = hp.read_text(encoding="utf-8")
+        if '<script src="/theme-init.js"></script>' not in htxt:
+            failures.append(("ARCH-06", f"web/{html_name} missing external `/theme-init.js` anti-FOUC bootstrap"))
         for m in re.finditer(r"<script\b([^>]*)>([\s\S]*?)</script>", htxt, re.I):
             attrs, body = m.group(1), m.group(2)
             if "src=" not in attrs.lower() or body.strip():
                 failures.append(("ARCH-06", f"web/{html_name} contains inline <script> violating CSP"))
-    t_desk = repo / "web" / "public" / "theme-init.js"
     t_pwa = repo / "web" / "public-pwa" / "theme-init.js"
-    if not t_desk.is_file() or not t_pwa.is_file() or t_desk.read_bytes() != t_pwa.read_bytes():
-        failures.append(("ARCH-06", "web/public/theme-init.js and web/public-pwa/theme-init.js diverged"))
+    if not t_pwa.is_file():
+        failures.append(("ARCH-06", "missing web/public-pwa/theme-init.js"))
+    else:
+        t_pwa_txt = t_pwa.read_text(encoding="utf-8")
+        for req_tok in ("mynote.palette", "quartz_cool", "#FAF8F4", "#171614", "#FAFBFD", "#15181E"):
+            if req_tok not in t_pwa_txt:
+                failures.append(("ARCH-06", f"web/public-pwa/theme-init.js missing anti-FOUC token `{req_tok}`"))
 
     web_src = repo / "web" / "src"
     if web_src.is_dir():
@@ -554,7 +598,7 @@ def audit_repo(repo: Path) -> list[tuple[str, str]]:
                     )
                 )
 
-    # ARCH-11: Dual-host plugin guard (`wasmi` portable-dispatch, pre-compile WASM import check, official manifests & release parity, no `vault exec`)
+    # ARCH-11: Native WASM plugin guard (`wasmi` portable-dispatch, desktop Tier 2 zero-import & 16 MiB cap, official manifests & release parity, no `vault exec`)
     for toml_p in (root_toml, *(repo / "crates").glob("*/Cargo.toml")):
         if not toml_p.is_file():
             continue
@@ -569,16 +613,20 @@ def audit_repo(repo: Path) -> list[tuple[str, str]]:
                     )
                 )
 
-    sandbox_ts = repo / "web" / "src" / "plugins" / "sandbox.ts"
-    if not sandbox_ts.is_file():
-        failures.append(("ARCH-11", "missing web/src/plugins/sandbox.ts"))
+    tier2_host_rs = repo / "crates" / "mynote-desktop" / "src" / "tier2_plugin_host.rs"
+    if not tier2_host_rs.is_file():
+        failures.append(("ARCH-11", "missing crates/mynote-desktop/src/tier2_plugin_host.rs"))
     else:
-        sb_txt = sandbox_ts.read_text(encoding="utf-8")
-        if "secId === 2" not in sb_txt or "INV-PLUGIN-ZERO-IMPORT" not in sb_txt:
+        t2_prod = re.sub(
+            r"(?m)^\s*//.*$",
+            "",
+            strip_rust_cfg_test_tail(tier2_host_rs.read_text(encoding="utf-8")),
+        )
+        if "module.imports().next()" not in t2_prod or "TIER2_MAX_MEMORY_BYTES" not in t2_prod:
             failures.append(
                 (
                     "ARCH-11",
-                    "web/src/plugins/sandbox.ts must reject WASM import section (`secId === 2`) before WebAssembly.compile",
+                    "crates/mynote-desktop/src/tier2_plugin_host.rs must reject WASM imports (`module.imports().next()`) and enforce `TIER2_MAX_MEMORY_BYTES`",
                 )
             )
 
@@ -780,7 +828,6 @@ def audit_repo(repo: Path) -> list[tuple[str, str]]:
                     failures.append(("ARCH-15", f"{rel} contains forbidden UI emoji {emo}; use vector `IconName`"))
 
     for web_asset in (
-        repo / "web" / "index.html",
         repo / "web" / "pwa.html",
         *(p for p in iter_source_files(repo / "web" / "src") if p.suffix == ".css"),
     ):
@@ -792,6 +839,36 @@ def audit_repo(repo: Path) -> list[tuple[str, str]]:
                         "ARCH-15",
                         f"{web_asset.relative_to(repo).as_posix()} references external font/style CDN; keep typography offline-first",
                     )
+                )
+
+    # ARCH-16: Monotonic shrink-only production source LOC ratchet (hard cap for new files, baseline ceiling for legacy)
+    for base_rel in ("crates", "web/src", "cloud-cf/src"):
+        base_dir = repo / base_rel
+        if not base_dir.is_dir():
+            continue
+        for sp in iter_source_files(base_dir):
+            if sp.suffix not in {".rs", ".ts", ".tsx"}:
+                continue
+            rel = sp.relative_to(repo).as_posix()
+            if (
+                rel.endswith("/tests.rs")
+                or "/tests/" in rel
+                or rel.endswith(".test.ts")
+                or rel.endswith("/i18n.rs")
+                or rel.endswith("/i18n.ts")
+                or "/sim/" in rel
+                or "/pkg/" in rel
+                or "/pkg-pwa/" in rel
+            ):
+                continue
+            raw_txt = sp.read_text(encoding="utf-8", errors="ignore")
+            prod_txt = strip_rust_cfg_test_tail(raw_txt) if sp.suffix == ".rs" else raw_txt
+            loc = len(prod_txt.splitlines())
+            cap = SOURCE_LOC_BASELINES.get(rel, SOURCE_LOC_HARD_CAP)
+            if loc > cap:
+                kind = "legacy baseline ceiling" if rel in SOURCE_LOC_BASELINES else "new-file hard cap"
+                failures.append(
+                    ("ARCH-16", f"{rel} production LOC={loc} exceeds {kind} {cap}; split into cohesive submodules")
                 )
 
     return failures
@@ -822,18 +899,16 @@ def copy_minimal_fixture(src_repo: Path, dst: Path) -> None:
         "crates/mynote-desktop/rust-toolchain.toml",
         "crates/mynote-desktop/src/lib.rs",
         "crates/mynote-desktop/src/theme.rs",
+        "crates/mynote-desktop/src/tier2_plugin_host.rs",
         "crates/mynote-desktop/src/transport.rs",
         "crates/mynote-desktop/src/ui.rs",
         "cloud-cf/package.json",
         "cloud-cf/wrangler.jsonc",
         "deploy/ios-shortcuts/mynote-clip-push.js",
         "web/package.json",
-        "web/index.html",
         "web/pwa.html",
-        "web/public/theme-init.js",
         "web/public-pwa/theme-init.js",
         "web/src/pwa/cloudApi.ts",
-        "web/src/plugins/sandbox.ts",
         "web/src/tokens.css",
         "web/src/version.ts",
         "web/src/i18n.ts",
@@ -876,7 +951,7 @@ def copy_minimal_fixture(src_repo: Path, dst: Path) -> None:
 
 
 def run_selftest(src_repo: Path) -> int:
-    """Mutant-first verification: construct 22 broken repo states and prove ARCH-01..ARCH-15 all fail."""
+    """Mutant-first verification: construct broken repo states and prove ARCH-01..ARCH-16 all fail."""
     base_tmp = Path(tempfile.mkdtemp(prefix="mynote-arch-selftest-"))
     try:
         clean = base_tmp / "clean"
@@ -926,7 +1001,7 @@ def run_selftest(src_repo: Path) -> int:
             ),
             (
                 "ARCH-06",
-                lambda r: (r / "web/index.html").write_text(
+                lambda r: (r / "web/pwa.html").write_text(
                     "<html><body><script>window.evil=1;</script></body></html>",
                     encoding="utf-8",
                 ),
@@ -992,6 +1067,15 @@ def run_selftest(src_repo: Path) -> int:
             ),
             (
                 "ARCH-11",
+                lambda r: (r / "crates/mynote-desktop/src/tier2_plugin_host.rs").write_text(
+                    (r / "crates/mynote-desktop/src/tier2_plugin_host.rs")
+                    .read_text(encoding="utf-8")
+                    .replace("module.imports().next()", "None::<wasmi::ImportType>"),
+                    encoding="utf-8",
+                ),
+            ),
+            (
+                "ARCH-11",
                 lambda r: (r / "plugins/bi-translate/plugin.toml").write_text(
                     (r / "plugins/bi-translate/plugin.toml")
                     .read_text(encoding="utf-8")
@@ -1051,6 +1135,20 @@ def run_selftest(src_repo: Path) -> int:
                     encoding="utf-8",
                 ),
             ),
+            (
+                "ARCH-16",
+                lambda r: (r / "crates/mynote-core/src/bloat_new.rs").write_text(
+                    "pub fn x() {}\n" * (SOURCE_LOC_HARD_CAP + 1),
+                    encoding="utf-8",
+                ),
+            ),
+            (
+                "ARCH-16",
+                lambda r: (r / "crates/mynote-core/src/sync.rs").write_text(
+                    "pub fn x() {}\n" * (SOURCE_LOC_BASELINES["crates/mynote-core/src/sync.rs"] + 1),
+                    encoding="utf-8",
+                ),
+            ),
         ]
 
         for idx, (expected_code, mutate) in enumerate(mutants, start=1):
@@ -1065,7 +1163,7 @@ def run_selftest(src_repo: Path) -> int:
                 )
                 return 1
 
-        print("[arch] selftest: ARCH-01..ARCH-15 planted mutants 100% caught PASS")
+        print("[arch] selftest: ARCH-01..ARCH-16 planted mutants 100% caught PASS")
         return 0
     finally:
         shutil.rmtree(base_tmp, ignore_errors=True)
@@ -1098,8 +1196,9 @@ def main() -> int:
     )
     plugin_cnt = sum(1 for p in (repo / "plugins").iterdir() if p.is_dir() and (p / "plugin.toml").is_file())
     print(
-        f"[arch] PASS ARCH-01..ARCH-15 (cloud-cf/src={cf_loc}/{CLOUD_CF_MAX_LOC} LOC, "
-        f"mynote-core sync={sync_loc}/{SYNC_CORE_MAX_LOC} non-test LOC, {plugin_cnt} plugins)"
+        f"[arch] PASS ARCH-01..ARCH-16 (cloud-cf/src={cf_loc}/{CLOUD_CF_MAX_LOC} LOC, "
+        f"mynote-core sync={sync_loc}/{SYNC_CORE_MAX_LOC} non-test LOC, {plugin_cnt} plugins, "
+        f"LOC ratchet cap={SOURCE_LOC_HARD_CAP}, {len(SOURCE_LOC_BASELINES)} legacy baselines)"
     )
     return 0
 

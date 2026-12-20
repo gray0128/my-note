@@ -1030,44 +1030,39 @@ fn spawn_desktop_client(desktop_bin: &Path, data_dir: &Path) -> Result<(), CoreE
                 "failed launching native desktop binary '{}': {e}",
                 desktop_bin.display()
             ),
-            "Retry with 'mynote open --web' or verify mynote-desktop installation",
+            "Verify mynote-desktop installation or set MYNOTE_DESKTOP_BIN",
         )
     })
 }
 
 fn handle_open(
-    args: &crate::cli::OpenArgs,
+    _args: &crate::cli::OpenArgs,
     data_dir: &Path,
     mode: OutputMode,
     started: Instant,
     quiet: bool,
 ) -> i32 {
-    let force_web = args.web
-        || std::env::var("MYNOTE_OPEN_WEB")
-            .map(|v| matches!(v.trim(), "1" | "true" | "TRUE" | "yes"))
-            .unwrap_or(false);
-
     match try_send_ipc(data_dir, &LocalIpcRequest::OpenTicket, Duration::from_secs(3)) {
         Ok(Some(resp)) if resp.ok => {
             let url = resp.url.unwrap_or_default();
             let port = resp.port.unwrap_or(19876);
-            let desktop_bin = if force_web { None } else { resolve_desktop_binary() };
-            let launch_mode = if desktop_bin.is_some() {
-                "desktop"
-            } else if force_web {
-                "web"
-            } else {
-                "web_fallback"
-            };
-
+            let desktop_bin = resolve_desktop_binary();
             let no_browser = std::env::var("MYNOTE_NO_BROWSER").is_ok();
+
+            if desktop_bin.is_none() && !no_browser {
+                let err = CoreError::new(
+                    ErrorCode::NotFound,
+                    "mynote-desktop binary not found",
+                    "Install mynote-desktop (or set MYNOTE_DESKTOP_BIN); legacy desktop Web UI has been retired",
+                );
+                return emit_error(&err, mode, empty_meta(started), quiet);
+            }
+
             if mode == OutputMode::Human && !no_browser {
                 if let Some(bin) = &desktop_bin {
                     if let Err(err) = spawn_desktop_client(bin, data_dir) {
                         return emit_error(&err, mode, empty_meta(started), quiet);
                     }
-                } else {
-                    let _ = open_local_browser_url(&url);
                 }
             }
 
@@ -1075,7 +1070,7 @@ fn handle_open(
                 OutputMode::Json | OutputMode::Jsonl => emit_json(
                     serde_json::json!({
                         "status": "opened",
-                        "mode": launch_mode,
+                        "mode": if desktop_bin.is_some() { "desktop" } else { "ticket_only" },
                         "desktop_bin": desktop_bin.as_ref().map(|p| p.display().to_string()),
                         "url": url,
                         "port": port,
@@ -1087,8 +1082,6 @@ fn handle_open(
                         println!("{url}");
                     } else if let Some(bin) = &desktop_bin {
                         println!("mynote-desktop ({})", bin.display());
-                    } else {
-                        println!("{url}");
                     }
                 }
             }
@@ -1153,9 +1146,9 @@ fn handle_watch(args: &WatchArgs, data_dir: &Path, mode: OutputMode, started: In
 }
 
 /// Validate a `mynote open` ticket URL (`http://localhost:<port>...`, `SEC-05`) and encode it as
-/// NUL-terminated UTF-16LE for Win32 `ShellExecuteW`. Rejects non-localhost hosts, non-`http`
-/// schemes (`file:`, `cmd:`, UNC paths), NULs, and control characters so query parameters (`&`)
-/// are passed literally to the registered HTTP handler without shell expansion.
+/// NUL-terminated UTF-16LE (retained for `sec_win_clip` contract checks after `open_browser_win32`
+/// retirement). Rejects non-localhost hosts, non-`http` schemes (`file:`, `cmd:`, UNC paths), NULs,
+/// and control characters so query parameters (`&`) are passed literally without shell expansion.
 pub fn validate_local_open_url(url: &str) -> Result<Vec<u16>, CoreError> {
     if url.is_empty() || url.chars().any(|c| c == '\0' || c.is_control()) {
         return Err(CoreError::new(
@@ -1179,55 +1172,6 @@ pub fn validate_local_open_url(url: &str) -> Result<Vec<u16>, CoreError> {
         ));
     }
     Ok(url.encode_utf16().chain(std::iter::once(0)).collect())
-}
-
-#[cfg(target_os = "windows")]
-pub fn open_browser_win32(url: &str) -> Result<(), CoreError> {
-    let url_utf16 = validate_local_open_url(url)?;
-    let verb_open: [u16; 5] = [b'o' as u16, b'p' as u16, b'e' as u16, b'n' as u16, 0];
-    let ret = unsafe {
-        windows_sys::Win32::UI::Shell::ShellExecuteW(
-            std::ptr::null_mut(),
-            verb_open.as_ptr(),
-            url_utf16.as_ptr(),
-            std::ptr::null(),
-            std::ptr::null(),
-            windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL,
-        )
-    };
-    if (ret as isize) <= 32 {
-        return Err(CoreError::new(
-            ErrorCode::IntegrityError,
-            format!(
-                "ShellExecuteW failed to launch default browser (code={})",
-                ret as isize
-            ),
-            "Open the printed http://localhost:<port> URL manually in your browser",
-        ));
-    }
-    Ok(())
-}
-
-fn open_local_browser_url(url: &str) -> Result<(), CoreError> {
-    let _ = validate_local_open_url(url)?;
-    #[cfg(target_os = "macos")]
-    {
-        let _ = std::process::Command::new("open").arg(url).spawn();
-        Ok(())
-    }
-    #[cfg(target_os = "linux")]
-    {
-        let _ = std::process::Command::new("xdg-open").arg(url).spawn();
-        Ok(())
-    }
-    #[cfg(target_os = "windows")]
-    {
-        open_browser_win32(url)
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
-    {
-        Ok(())
-    }
 }
 
 fn handle_device_bootstrap(

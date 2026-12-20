@@ -98,19 +98,11 @@ pub fn register_default_keybindings(cx: &mut App) {
 
 /// Platform-appropriate modifier prefix (`⌘` on macOS, `Ctrl+` on Windows/Linux).
 pub fn mod_label() -> &'static str {
-    if cfg!(target_os = "macos") {
-        "⌘"
-    } else {
-        "Ctrl+"
-    }
+    if cfg!(target_os = "macos") { "⌘" } else { "Ctrl+" }
 }
 
 pub fn alt_label() -> &'static str {
-    if cfg!(target_os = "macos") {
-        "⌥"
-    } else {
-        "Alt+"
-    }
+    if cfg!(target_os = "macos") { "⌥" } else { "Alt+" }
 }
 
 pub fn shift_label() -> &'static str {

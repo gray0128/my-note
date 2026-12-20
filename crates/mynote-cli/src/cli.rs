@@ -145,14 +145,14 @@ pub enum Commands {
         action: ClipCommand,
     },
 
-    /// Run the local desktop HTTP/WS/UDS daemon with embedded Web UI and background sync
+    /// Run the local desktop HTTP/WS/UDS daemon and background sync
     Daemon(DaemonArgs),
 
     /// Run a local stdio JSON-RPC 2.0 MCP server for notebook read/write tools
     #[command(after_help = MCP_AFTER_HELP)]
     Mcp,
 
-    /// Open the local desktop UI (native GPUI workbench by default; pass `--web` for browser fallback)
+    /// Open the native GPUI desktop UI
     Open(OpenArgs),
 
     /// Inspect CLI, running daemon, and cloud relay version status
@@ -166,11 +166,7 @@ pub enum Commands {
 }
 
 #[derive(Debug, Default, Args)]
-pub struct OpenArgs {
-    /// Open the legacy localhost browser Web UI instead of the native GPUI desktop client
-    #[arg(long)]
-    pub web: bool,
-}
+pub struct OpenArgs {}
 
 #[derive(Debug, Args)]
 pub struct DaemonArgs {

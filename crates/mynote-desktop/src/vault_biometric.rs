@@ -91,14 +91,10 @@ impl BiometricAvailability {
             (crate::prefs::Locale::En, false, _) => "Touch ID Unavailable",
             (crate::prefs::Locale::ZhCn, true, BiometryKind::TouchId) => "触控 ID 解锁",
             (crate::prefs::Locale::En, true, BiometryKind::TouchId) => "Touch ID",
-            (
-                crate::prefs::Locale::ZhCn,
-                true,
-                BiometryKind::FaceId | BiometryKind::OpticId,
-            ) => "生物识别解锁",
-            (crate::prefs::Locale::En, true, BiometryKind::FaceId | BiometryKind::OpticId) => {
-                "Biometrics"
+            (crate::prefs::Locale::ZhCn, true, BiometryKind::FaceId | BiometryKind::OpticId) => {
+                "生物识别解锁"
             }
+            (crate::prefs::Locale::En, true, BiometryKind::FaceId | BiometryKind::OpticId) => "Biometrics",
             (crate::prefs::Locale::ZhCn, true, _) => "系统认证解锁",
             (crate::prefs::Locale::En, true, _) => "System Auth",
         }
@@ -152,11 +148,7 @@ impl std::error::Error for BiometricAuthError {}
 pub trait BiometricBackend: Send + Sync {
     fn availability(&self) -> BiometricAvailability;
     fn is_enrolled(&self, data_dir: &Path) -> bool;
-    fn enroll(
-        &self,
-        data_dir: &Path,
-        record: &BiometricPassKeyRecord,
-    ) -> Result<(), BiometricAuthError>;
+    fn enroll(&self, data_dir: &Path, record: &BiometricPassKeyRecord) -> Result<(), BiometricAuthError>;
     fn unenroll(&self, data_dir: &Path) -> Result<(), BiometricAuthError>;
     fn authenticate_and_load(
         &self,
@@ -221,11 +213,7 @@ impl BiometricBackend for UnsupportedBiometricBackend {
         false
     }
 
-    fn enroll(
-        &self,
-        _data_dir: &Path,
-        _record: &BiometricPassKeyRecord,
-    ) -> Result<(), BiometricAuthError> {
+    fn enroll(&self, _data_dir: &Path, _record: &BiometricPassKeyRecord) -> Result<(), BiometricAuthError> {
         Err(BiometricAuthError::Unavailable(
             "Touch ID unlock is only supported on macOS".to_string(),
         ))
@@ -338,17 +326,14 @@ pub mod macos {
                         available: false,
                         biometry: BiometryKind::None,
                         unlock_label: "Touch ID Unavailable",
-                        unavailable_reason: Some(
-                            "LocalAuthentication framework not loaded".to_string(),
-                        ),
+                        unavailable_reason: Some("LocalAuthentication framework not loaded".to_string()),
                     };
                 };
 
                 // Query biometrics policy first so `biometryType` is populated per Apple docs.
                 let mut bio_err: *mut NSError = std::ptr::null_mut();
-                let bio_ok: Bool = unsafe {
-                    msg_send![&*ctx, canEvaluatePolicy: LA_POLICY_BIOMETRICS, error: &mut bio_err]
-                };
+                let bio_ok: Bool =
+                    unsafe { msg_send![&*ctx, canEvaluatePolicy: LA_POLICY_BIOMETRICS, error: &mut bio_err] };
                 let biometry_raw: isize = unsafe { msg_send![&*ctx, biometryType] };
                 let detected_biometry = match biometry_raw {
                     LA_BIOMETRY_TOUCH_ID => BiometryKind::TouchId,
@@ -365,8 +350,8 @@ pub mod macos {
                         error: &mut owner_err
                     ]
                 };
-                let owner_err_desc = unsafe { owner_err.as_ref() }
-                    .map(|e| e.localizedDescription().to_string());
+                let owner_err_desc =
+                    unsafe { owner_err.as_ref() }.map(|e| e.localizedDescription().to_string());
                 let _: () = unsafe { msg_send![&*ctx, invalidate] };
 
                 if owner_ok.as_bool() {
@@ -448,11 +433,7 @@ pub mod macos {
             status == errSecSuccess
         }
 
-        fn enroll(
-            &self,
-            data_dir: &Path,
-            record: &BiometricPassKeyRecord,
-        ) -> Result<(), BiometricAuthError> {
+        fn enroll(&self, data_dir: &Path, record: &BiometricPassKeyRecord) -> Result<(), BiometricAuthError> {
             if !should_use_macos_keychain(data_dir) {
                 return Err(BiometricAuthError::Unavailable(
                     "System Keychain is disabled for ephemeral or CI data directories".to_string(),
@@ -463,8 +444,7 @@ pub mod macos {
             match set_generic_password(KEYCHAIN_SERVICE, &account, &*encoded) {
                 Ok(()) => Ok(()),
                 Err(err)
-                    if err.code() == errSecAuthFailed
-                        || err.code() == ERR_SEC_INTERACTION_NOT_ALLOWED =>
+                    if err.code() == errSecAuthFailed || err.code() == ERR_SEC_INTERACTION_NOT_ALLOWED =>
                 {
                     // Self-heal if an older ad-hoc binary signature owns the existing item.
                     let _ = delete_generic_password(KEYCHAIN_SERVICE, &account);
@@ -552,10 +532,10 @@ pub mod macos {
                             "System authentication rejected".to_string(),
                         ))
                     };
-                    if let Ok(mut guard) = tx_slot.lock() {
-                        if let Some(sender) = guard.take() {
-                            let _ = sender.send(outcome);
-                        }
+                    if let Ok(mut guard) = tx_slot.lock()
+                        && let Some(sender) = guard.take()
+                    {
+                        let _ = sender.send(outcome);
                     }
                 });
 
@@ -581,27 +561,23 @@ pub mod macos {
             auth_res?;
 
             let account = keychain_account_for(data_dir);
-            let raw = Zeroizing::new(
-                get_generic_password(KEYCHAIN_SERVICE, &account).map_err(|err| {
-                    if err.code() == errSecItemNotFound {
-                        BiometricAuthError::NotEnrolled
-                    } else if err.code() == ERR_SEC_USER_CANCELED {
-                        BiometricAuthError::Cancelled
-                    } else if err.code() == errSecAuthFailed
-                        || err.code() == ERR_SEC_INTERACTION_NOT_ALLOWED
-                    {
-                        BiometricAuthError::KeychainAccessDenied(format!(
-                            "Keychain access restricted (OSStatus {})",
-                            err.code()
-                        ))
-                    } else {
-                        BiometricAuthError::KeychainAccessDenied(format!(
-                            "Failed reading login Keychain (OSStatus {})",
-                            err.code()
-                        ))
-                    }
-                })?,
-            );
+            let raw = Zeroizing::new(get_generic_password(KEYCHAIN_SERVICE, &account).map_err(|err| {
+                if err.code() == errSecItemNotFound {
+                    BiometricAuthError::NotEnrolled
+                } else if err.code() == ERR_SEC_USER_CANCELED {
+                    BiometricAuthError::Cancelled
+                } else if err.code() == errSecAuthFailed || err.code() == ERR_SEC_INTERACTION_NOT_ALLOWED {
+                    BiometricAuthError::KeychainAccessDenied(format!(
+                        "Keychain access restricted (OSStatus {})",
+                        err.code()
+                    ))
+                } else {
+                    BiometricAuthError::KeychainAccessDenied(format!(
+                        "Failed reading login Keychain (OSStatus {})",
+                        err.code()
+                    ))
+                }
+            })?);
             BiometricPassKeyRecord::decode(&raw)
         }
     }

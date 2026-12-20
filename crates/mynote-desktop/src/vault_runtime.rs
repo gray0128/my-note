@@ -165,14 +165,13 @@ impl VaultRuntime {
         if let Some(h) = header {
             self.vault_header = Some(h);
         }
-        if let Some(b64) = recovery_pk_b64 {
-            if let Ok(raw) = B64.decode(b64) {
-                if raw.len() == 32 {
-                    let mut pk = [0u8; 32];
-                    pk.copy_from_slice(&raw);
-                    self.recovery_pk = Some(pk);
-                }
-            }
+        if let Some(b64) = recovery_pk_b64
+            && let Ok(raw) = B64.decode(b64)
+            && raw.len() == 32
+        {
+            let mut pk = [0u8; 32];
+            pk.copy_from_slice(&raw);
+            self.recovery_pk = Some(pk);
         }
     }
 
@@ -280,36 +279,24 @@ impl VaultRuntime {
 
     /// Verify `passphrase` against the current `VaultHeaderV1` and derive a `BiometricPassKeyRecord`
     /// without altering the unlocked session state.
-    pub fn derive_verified_pass_key(
-        &self,
-        passphrase: &str,
-    ) -> Result<BiometricPassKeyRecord, CoreError> {
+    pub fn derive_verified_pass_key(&self, passphrase: &str) -> Result<BiometricPassKeyRecord, CoreError> {
         let header_bytes = self.decode_current_header_bytes()?;
-        let (pass_key, salt) = VaultSession::derive_verified_pass_key_for_header_bytes(
-            passphrase.as_bytes(),
-            &header_bytes,
-        )?;
+        let (pass_key, salt) =
+            VaultSession::derive_verified_pass_key_for_header_bytes(passphrase.as_bytes(), &header_bytes)?;
         Ok(BiometricPassKeyRecord::new(salt, pass_key))
     }
 
     /// Unlock the session using a Keychain-stored `BiometricPassKeyRecord` bound to `kdf_salt`.
-    pub fn unlock_with_pass_key(
-        &mut self,
-        record: &BiometricPassKeyRecord,
-    ) -> Result<u64, CoreError> {
+    pub fn unlock_with_pass_key(&mut self, record: &BiometricPassKeyRecord) -> Result<u64, CoreError> {
         let header_bytes = self.decode_current_header_bytes()?;
-        self.session.unlock_with_pass_key_bytes(
-            &record.pass_key,
-            &record.kdf_salt,
-            &header_bytes,
-        )
+        self.session
+            .unlock_with_pass_key_bytes(&record.pass_key, &record.kdf_salt, &header_bytes)
     }
 
     /// Unlock the session offline using the 24-word unified recovery bundle.
     pub fn unlock_with_recovery_words(&mut self, words: &str) -> Result<u64, CoreError> {
         let header_bytes = self.decode_current_header_bytes()?;
-        self.session
-            .unlock_with_recovery_bytes(words, &header_bytes)
+        self.session.unlock_with_recovery_bytes(words, &header_bytes)
     }
 
     fn decode_current_header_bytes(&self) -> Result<Vec<u8>, CoreError> {
@@ -553,6 +540,7 @@ impl VaultRuntime {
 
     /// Regular same-key Tier 2 update: unwraps BDEK from existing `mnw1` and submits ONLY
     /// `expected_heads`, `op_id`, `key_id`, `mnb1_b64` (`mnw1_b64: None`).
+    #[allow(clippy::too_many_arguments)]
     pub fn seal_same_key_update(
         &mut self,
         block_id: &str,
@@ -759,11 +747,7 @@ impl VaultRuntime {
     }
 
     pub fn ack_sealed_commit(&mut self, commit_id: u64) -> bool {
-        if let Some(pos) = self
-            .sealed_outbox
-            .iter()
-            .position(|c| c.commit_id == commit_id)
-        {
+        if let Some(pos) = self.sealed_outbox.iter().position(|c| c.commit_id == commit_id) {
             self.sealed_outbox.remove(pos);
             true
         } else {
@@ -795,10 +779,10 @@ impl VaultRuntime {
         }) {
             return true;
         }
-        if let Some(hdr) = &self.vault_header {
-            if hdr.blob_b64.contains(canary) {
-                return true;
-            }
+        if let Some(hdr) = &self.vault_header
+            && hdr.blob_b64.contains(canary)
+        {
+            return true;
         }
         false
     }
@@ -812,14 +796,13 @@ impl Drop for VaultRuntime {
 
 /// Extract the primary locked `BlockVersionDto` for display / same-key editing.
 pub fn select_locked_display_version(block: &BlockDto) -> Option<&BlockVersionDto> {
-    if let Some(disp) = block.display_op_id.as_deref() {
-        if let Some(v) = block
+    if let Some(disp) = block.display_op_id.as_deref()
+        && let Some(v) = block
             .versions
             .iter()
             .find(|v| v.op_id == disp && v.is_locked && v.mnb1_b64.is_some())
-        {
-            return Some(v);
-        }
+    {
+        return Some(v);
     }
     block
         .versions

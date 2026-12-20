@@ -8,20 +8,17 @@ use gpui_kit::component::TitleBar;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::dialog::AlertDialog;
 use gpui_kit::{
-    ActivationPolicy, AnyWindowHandle, App, AppContext, Bounds, Entity, Menu, MenuItem, OsAction,
-    QuitMode, Styled, SystemMenuType, TaskExt, Window, WindowBackgroundAppearance, WindowBounds,
-    WindowDecorations, WindowKind, WindowOptions, point, px, size,
+    ActivationPolicy, AnyWindowHandle, App, AppContext, Bounds, Entity, Menu, MenuItem, OsAction, QuitMode,
+    Styled, SystemMenuType, Window, WindowBackgroundAppearance, WindowBounds, WindowDecorations, WindowKind,
+    WindowOptions, point, px, size,
 };
 use mynote_desktop::actions::{
     HideWindow, NewBlockBelow, NewBuffer, RequestQuit, SwitchPaletteQuartz, SwitchPaletteWarm,
-    ToggleClipboardDrawer, ToggleCommandPalette, ToggleQuickCapture, ToggleReaderMode,
-    ToggleSidebar, register_default_keybindings,
+    ToggleClipboardDrawer, ToggleCommandPalette, ToggleQuickCapture, ToggleReaderMode, ToggleSidebar,
+    register_default_keybindings,
 };
 use mynote_desktop::bench::{print_report, run_headless_bench};
-use mynote_desktop::corpus::CorpusKind;
-use mynote_desktop::daemon_workbench::{
-    DaemonWorkbenchView, QuickCaptureFloatingView, QuickExcerptHudView,
-};
+use mynote_desktop::daemon_workbench::{DaemonWorkbenchView, QuickCaptureFloatingView, QuickExcerptHudView};
 #[cfg(target_os = "macos")]
 use mynote_desktop::macos_shell;
 #[cfg(unix)]
@@ -32,7 +29,6 @@ use mynote_desktop::platform_shell::{
 };
 use mynote_desktop::prefs::{DesktopPrefs, ThemePalette, ThemePreference};
 use mynote_desktop::transport::LocalDaemonClient;
-use mynote_desktop::workbench::WorkbenchView;
 
 #[cfg(windows)]
 fn attach_parent_console_if_present() {
@@ -48,30 +44,22 @@ fn build_app_menus(locale: mynote_desktop::prefs::Locale) -> Vec<Menu> {
         Menu::new("my-note").items([
             MenuItem::os_submenu("Services", SystemMenuType::Services),
             MenuItem::separator(),
-            MenuItem::action(
-                if is_zh { "隐藏窗口" } else { "Hide Window" },
-                HideWindow,
-            ),
+            MenuItem::action(if is_zh { "隐藏窗口" } else { "Hide Window" }, HideWindow),
             MenuItem::separator(),
-            MenuItem::action(
-                if is_zh { "退出 my-note" } else { "Quit my-note" },
-                RequestQuit,
-            ),
+            MenuItem::action(if is_zh { "退出 my-note" } else { "Quit my-note" }, RequestQuit),
         ]),
         Menu::new(if is_zh { "文件" } else { "File" }).items([
             MenuItem::action(
-                if is_zh { "快速速记 / 检索" } else { "Quick Capture & Search" },
+                if is_zh {
+                    "快速速记 / 检索"
+                } else {
+                    "Quick Capture & Search"
+                },
                 ToggleQuickCapture,
             ),
             MenuItem::separator(),
-            MenuItem::action(
-                if is_zh { "新建笔记块" } else { "New Block" },
-                NewBlockBelow,
-            ),
-            MenuItem::action(
-                if is_zh { "新建笔记本" } else { "New Notebook" },
-                NewBuffer,
-            ),
+            MenuItem::action(if is_zh { "新建笔记块" } else { "New Block" }, NewBlockBelow),
+            MenuItem::action(if is_zh { "新建笔记本" } else { "New Notebook" }, NewBuffer),
             MenuItem::separator(),
             MenuItem::action(
                 if is_zh {
@@ -121,15 +109,27 @@ fn build_app_menus(locale: mynote_desktop::prefs::Locale) -> Vec<Menu> {
                 ToggleCommandPalette,
             ),
             MenuItem::action(
-                if is_zh { "专注阅读模式" } else { "Focus Reader Mode" },
+                if is_zh {
+                    "专注阅读模式"
+                } else {
+                    "Focus Reader Mode"
+                },
                 ToggleReaderMode,
             ),
             MenuItem::action(
-                if is_zh { "切换侧边栏" } else { "Toggle Sidebar" },
+                if is_zh {
+                    "切换侧边栏"
+                } else {
+                    "Toggle Sidebar"
+                },
                 ToggleSidebar,
             ),
             MenuItem::action(
-                if is_zh { "剪贴板抽屉" } else { "Clipboard Drawer" },
+                if is_zh {
+                    "剪贴板抽屉"
+                } else {
+                    "Clipboard Drawer"
+                },
                 ToggleClipboardDrawer,
             ),
             MenuItem::separator(),
@@ -169,11 +169,7 @@ fn hide_main_window(window: &mut Window, view: &Entity<DaemonWorkbenchView>, cx:
     }
 }
 
-fn show_and_activate_main_window(
-    window: &mut Window,
-    view: &Entity<DaemonWorkbenchView>,
-    cx: &mut App,
-) {
+fn show_and_activate_main_window(window: &mut Window, view: &Entity<DaemonWorkbenchView>, cx: &mut App) {
     #[cfg(target_os = "macos")]
     macos_shell::capture_previous_frontmost_app();
 
@@ -237,10 +233,7 @@ fn run_self_test(data_dir: &Path) -> i32 {
         }
     };
 
-    let rt = match tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-    {
+    let rt = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
         Ok(r) => r,
         Err(e) => {
             eprintln!("self-test tokio runtime failed: {e}");
@@ -280,14 +273,14 @@ fn run_self_test(data_dir: &Path) -> i32 {
             let guard = SingleInstanceActivator::bind(&probe_dir, move || {
                 hit_cb.store(true, std::sync::atomic::Ordering::SeqCst);
             });
-            let ok = match guard {
+
+            match guard {
                 Ok(_g) => {
                     SingleInstanceActivator::try_activate_existing(&probe_dir).unwrap_or(false)
                         && hit.load(std::sync::atomic::Ordering::SeqCst)
                 }
                 Err(_) => false,
-            };
-            ok
+            }
         }
         #[cfg(not(unix))]
         {
@@ -326,12 +319,7 @@ fn run_self_test(data_dir: &Path) -> i32 {
     0
 }
 
-fn apply_theme_preference(
-    pref: ThemePreference,
-    palette: ThemePalette,
-    window: &mut Window,
-    cx: &mut App,
-) {
+fn apply_theme_preference(pref: ThemePreference, palette: ThemePalette, window: &mut Window, cx: &mut App) {
     mynote_desktop::theme::apply_desktop_theme(pref, palette, Some(window), cx);
 }
 
@@ -343,8 +331,6 @@ fn main() {
     let mut quick_capture_launch = false;
     let mut quick_excerpt_launch = false;
     let mut bench_samples = 7usize;
-    let mut use_synthetic_corpus = false;
-    let mut initial_corpus = CorpusKind::MixedWrap;
     let mut daemon_dir: Option<PathBuf> = None;
 
     let mut i = 0;
@@ -372,19 +358,6 @@ fn main() {
                 i += 1;
                 bench_samples = args[i].parse().unwrap_or(7);
             }
-            "--corpus" if i + 1 < args.len() => {
-                i += 1;
-                if let Some(kind) = CorpusKind::parse_cli(&args[i]) {
-                    use_synthetic_corpus = true;
-                    initial_corpus = kind;
-                } else {
-                    eprintln!(
-                        "Unknown corpus `{}`; valid values: empty | 1000 | 1mib | mixed",
-                        args[i]
-                    );
-                    std::process::exit(2);
-                }
-            }
             "--daemon-dir" | "--data-dir" if i + 1 < args.len() => {
                 i += 1;
                 daemon_dir = Some(PathBuf::from(&args[i]));
@@ -396,7 +369,6 @@ fn main() {
                     "mynote-desktop — Native GPUI desktop workbench for my-note\n\
                      Usage:\n\
                        mynote-desktop [--data-dir <PATH>] [--activate] [--quick-capture] [--quick-excerpt]\n\
-                       mynote-desktop --corpus empty|1000|1mib|mixed\n\
                        mynote-desktop --bench [--samples N]\n\
                        mynote-desktop --self-test [--data-dir <PATH>]"
                 );
@@ -428,21 +400,19 @@ fn main() {
         std::process::exit(run_self_test(&resolved_data_dir));
     }
 
-    if !use_synthetic_corpus {
-        let act_cmd = if quick_excerpt_launch {
-            ActivationCommand::QuickExcerpt
-        } else if quick_capture_launch {
-            ActivationCommand::QuickCapture
-        } else {
-            ActivationCommand::Activate
-        };
-        if let Ok(true) = try_send_activation_command_any(&resolved_data_dir, act_cmd) {
-            return;
-        }
+    let act_cmd = if quick_excerpt_launch {
+        ActivationCommand::QuickExcerpt
+    } else if quick_capture_launch {
+        ActivationCommand::QuickCapture
+    } else {
+        ActivationCommand::Activate
+    };
+    if let Ok(true) = try_send_activation_command_any(&resolved_data_dir, act_cmd) {
+        return;
     }
 
     let (shell_tx, shell_rx) = tokio::sync::mpsc::unbounded_channel::<ShellCommand>();
-    let _single_instance_guard = if !use_synthetic_corpus {
+    let _single_instance_guard = {
         let tx_ipc = shell_tx.clone();
         bind_single_instance_command(&resolved_data_dir, move |cmd| {
             let shell_cmd = match cmd {
@@ -453,8 +423,6 @@ fn main() {
             let _ = tx_ipc.send(shell_cmd);
         })
         .ok()
-    } else {
-        None
     };
 
     let prefs = DesktopPrefs::load();
@@ -529,15 +497,6 @@ fn main() {
             ..TitleBar::window_options()
         };
 
-        if use_synthetic_corpus {
-            gpui_kit::open_window(options, cx, move |window, cx| {
-                apply_theme_preference(prefs.theme, prefs.palette, window, cx);
-                cx.new(|cx| WorkbenchView::with_default_pool(initial_corpus, window, cx))
-            })
-            .detach_and_log_err(cx);
-            return;
-        }
-
         struct QcPanelState {
             handle: AnyWindowHandle,
             view: Entity<QuickCaptureFloatingView>,
@@ -552,8 +511,7 @@ fn main() {
         }
 
         let main_window_slot: Rc<RefCell<Option<AnyWindowHandle>>> = Rc::new(RefCell::new(None));
-        let main_view_slot: Rc<RefCell<Option<Entity<DaemonWorkbenchView>>>> =
-            Rc::new(RefCell::new(None));
+        let main_view_slot: Rc<RefCell<Option<Entity<DaemonWorkbenchView>>>> = Rc::new(RefCell::new(None));
         let qc_panel_slot: Rc<RefCell<Option<QcPanelState>>> = Rc::new(RefCell::new(None));
         let hud_panel_slot: Rc<RefCell<Option<HudPanelState>>> = Rc::new(RefCell::new(None));
         let hud_opening: Rc<std::cell::Cell<bool>> = Rc::new(std::cell::Cell::new(false));
@@ -619,7 +577,7 @@ fn main() {
                 *win_slot_open.borrow_mut() = Some(win_handle);
                 *view_slot_pump.borrow_mut() = Some(view.clone());
                 if open_quick_capture_on_boot || run_quick_excerpt_on_boot {
-                    let _ = cx.update(|app| {
+                    cx.update(|app| {
                         let _ = win_handle.update(app, |_, window, _app| {
                             #[cfg(target_os = "macos")]
                             {
@@ -638,7 +596,7 @@ fn main() {
                         }
                     });
                 } else if !initial_hide_dock {
-                    let _ = cx.update(|app| {
+                    cx.update(|app| {
                         let _ = win_handle.update(app, |_, window, app| {
                             app.activate(true);
                             window.activate_window();
@@ -718,7 +676,7 @@ fn main() {
                 let (Some(win_handle), Some(view)) = (win_opt, view_opt) else {
                     continue;
                 };
-                let _ = cx.update(|app| {
+                cx.update(|app| {
                     if matches!(cmd, ShellCommand::ToggleQuickCapture) {
                         if hide_qc_if_open(
                             &qc_slot_pump,
@@ -732,10 +690,10 @@ fn main() {
                             qc_focus_close_pump.set(None);
                             return;
                         }
-                        if let Some(t0) = qc_focus_close_pump.take() {
-                            if t0.elapsed() < std::time::Duration::from_millis(300) {
-                                return;
-                            }
+                        if let Some(t0) = qc_focus_close_pump.take()
+                            && t0.elapsed() < std::time::Duration::from_millis(300)
+                        {
+                            return;
                         }
                         let (was_main_active, is_main_visible) = win_handle
                             .update(app, |_, window, _| {
@@ -785,18 +743,14 @@ fn main() {
                             return;
                         }
 
-                        let display_bounds = app
-                            .primary_display()
-                            .map(|d| d.bounds())
-                            .unwrap_or_else(|| {
-                                Bounds::new(point(px(0.0), px(0.0)), size(px(1440.0), px(900.0)))
-                            });
+                        let display_bounds = app.primary_display().map(|d| d.bounds()).unwrap_or_else(|| {
+                            Bounds::new(point(px(0.0), px(0.0)), size(px(1440.0), px(900.0)))
+                        });
                         let qc_w = px(652.0);
                         let qc_h = px(420.0);
-                        let qc_x =
-                            display_bounds.origin.x + (display_bounds.size.width - qc_w) * 0.5;
-                        let qc_y = display_bounds.origin.y
-                            + (display_bounds.size.height * 0.18).max(px(72.0));
+                        let qc_x = display_bounds.origin.x + (display_bounds.size.width - qc_w) * 0.5;
+                        let qc_y =
+                            display_bounds.origin.y + (display_bounds.size.height * 0.18).max(px(72.0));
                         let qc_bounds = Bounds::new(point(qc_x, qc_y), size(qc_w, qc_h));
                         let qc_opts = WindowOptions {
                             window_bounds: Some(WindowBounds::Windowed(qc_bounds)),
@@ -842,15 +796,9 @@ fn main() {
 
                             if let Some((buf_id, blk_id)) = jump {
                                 let _ = main_win_for_finish.update(app, |_, main_win, app| {
-                                    show_and_activate_main_window(
-                                        main_win,
-                                        &main_view_for_finish,
-                                        app,
-                                    );
+                                    show_and_activate_main_window(main_win, &main_view_for_finish, app);
                                     main_view_for_finish.update(app, |v, cx| {
-                                        v.jump_from_quick_capture_public(
-                                            &buf_id, &blk_id, main_win, cx,
-                                        );
+                                        v.jump_from_quick_capture_public(&buf_id, &blk_id, main_win, cx);
                                     });
                                 });
                             } else if was_hidden {
@@ -894,8 +842,7 @@ fn main() {
                             });
                             *qv_built_in.borrow_mut() = Some(qv.clone());
                             cx.new(|cx| {
-                                gpui_kit::base::Root::new(qv, qc_win, cx)
-                                    .bg(gpui_kit::transparent_black())
+                                gpui_kit::base::Root::new(qv, qc_win, cx).bg(gpui_kit::transparent_black())
                             })
                         });
                         app.spawn(async move |async_cx| {
@@ -910,7 +857,7 @@ fn main() {
                                     is_open: !cancelled,
                                     summoned_hidden,
                                 });
-                                let _ = async_cx.update(|app| {
+                                async_cx.update(|app| {
                                     let _ = qh.update(app, |_, w, app| {
                                         if cancelled {
                                             qv.update(app, |v, cx| {
@@ -963,11 +910,9 @@ fn main() {
                                     .background_executor()
                                     .timer(std::time::Duration::from_millis(hold_ms))
                                     .await;
-                                let _ = async_cx.update(|app| {
-                                    let should_hide = hud_slot_hide
-                                        .borrow()
-                                        .as_ref()
-                                        .is_some_and(|st| st.seq == my_seq);
+                                async_cx.update(|app| {
+                                    let should_hide =
+                                        hud_slot_hide.borrow().as_ref().is_some_and(|st| st.seq == my_seq);
                                     if should_hide {
                                         let _ = hh.update(app, |_, w, _| {
                                             #[cfg(target_os = "macos")]
@@ -986,16 +931,12 @@ fn main() {
                             return;
                         }
                         hud_opening_pump.set(true);
-                        let display_bounds = app
-                            .primary_display()
-                            .map(|d| d.bounds())
-                            .unwrap_or_else(|| {
-                                Bounds::new(point(px(0.0), px(0.0)), size(px(1440.0), px(900.0)))
-                            });
+                        let display_bounds = app.primary_display().map(|d| d.bounds()).unwrap_or_else(|| {
+                            Bounds::new(point(px(0.0), px(0.0)), size(px(1440.0), px(900.0)))
+                        });
                         let hud_w = px(460.0);
                         let hud_h = px(84.0);
-                        let hud_x =
-                            display_bounds.origin.x + (display_bounds.size.width - hud_w) * 0.5;
+                        let hud_x = display_bounds.origin.x + (display_bounds.size.width - hud_w) * 0.5;
                         let hud_y = display_bounds.origin.y + px(56.0);
                         let hud_bounds = Bounds::new(point(hud_x, hud_y), size(hud_w, hud_h));
                         let hud_opts = WindowOptions {
@@ -1023,8 +964,7 @@ fn main() {
                             let hv = cx.new(|_| QuickExcerptHudView::new(tone, msg));
                             *hv_built_in.borrow_mut() = Some(hv.clone());
                             cx.new(|cx| {
-                                gpui_kit::base::Root::new(hv, hud_win, cx)
-                                    .bg(gpui_kit::transparent_black())
+                                gpui_kit::base::Root::new(hv, hud_win, cx).bg(gpui_kit::transparent_black())
                             })
                         });
                         let hud_slot_store = hud_panel_slot.clone();
@@ -1033,18 +973,18 @@ fn main() {
                         app.spawn(async move |async_cx| {
                             let res = hud_open_task.await;
                             hud_opening_done.set(false);
-                            if let (Ok(win_h), Some(hv)) = (res, hv_built.borrow_mut().take()) {
+                            let built_view = hv_built.borrow_mut().take();
+                            if let (Ok(win_h), Some(hv)) = (res, built_view) {
                                 let hh: AnyWindowHandle = win_h.into();
                                 let my_seq = 1u64;
                                 let pending_update = hud_pending_done.borrow_mut().take();
-                                let effective_tone =
-                                    pending_update.as_ref().map(|(t, _)| *t).unwrap_or(tone);
+                                let effective_tone = pending_update.as_ref().map(|(t, _)| *t).unwrap_or(tone);
                                 *hud_slot_store.borrow_mut() = Some(HudPanelState {
                                     handle: hh,
                                     view: hv.clone(),
                                     seq: my_seq,
                                 });
-                                let _ = async_cx.update(|app| {
+                                async_cx.update(|app| {
                                     if let Some((latest_tone, latest_msg)) = pending_update {
                                         let _ = hh.update(app, |_, _, app| {
                                             hv.update(app, |v, cx| {
@@ -1059,11 +999,9 @@ fn main() {
                                 });
                                 async_cx
                                     .background_executor()
-                                    .timer(std::time::Duration::from_millis(hold_ms_for(
-                                        effective_tone,
-                                    )))
+                                    .timer(std::time::Duration::from_millis(hold_ms_for(effective_tone)))
                                     .await;
-                                let _ = async_cx.update(|app| {
+                                async_cx.update(|app| {
                                     let should_hide = hud_slot_store
                                         .borrow()
                                         .as_ref()
@@ -1149,18 +1087,14 @@ fn main() {
                                                 .timer(std::time::Duration::from_millis(8))
                                                 .await;
                                             if let Some(text) =
-                                                macos_shell::finish_synthetic_copy_and_restore(
-                                                    &snapshot,
-                                                )
+                                                macos_shell::finish_synthetic_copy_and_restore(&snapshot)
                                             {
-                                                let _ = tx_done
-                                                    .send(ShellCommand::QuickExcerpt(text));
+                                                let _ = tx_done.send(ShellCommand::QuickExcerpt(text));
                                             } else {
-                                                let _ =
-                                                    tx_done.send(ShellCommand::ShowFloatingHud {
-                                                        tone: HudTone::Warning,
-                                                        message: empty_msg,
-                                                    });
+                                                let _ = tx_done.send(ShellCommand::ShowFloatingHud {
+                                                    tone: HudTone::Warning,
+                                                    message: empty_msg,
+                                                });
                                             }
                                         } else {
                                             let _ = tx_done.send(ShellCommand::ShowFloatingHud {
@@ -1227,14 +1161,14 @@ fn main() {
                         return;
                     }
 
-                    if matches!(cmd, ShellCommand::RequestQuit) {
-                        if let Some(st) = hud_slot_pump.borrow_mut().take() {
-                            let _ = st.handle.update(app, |_, w, _| {
-                                #[cfg(target_os = "macos")]
-                                macos_shell::hide_quick_capture_panel(w);
-                                w.remove_window();
-                            });
-                        }
+                    if matches!(cmd, ShellCommand::RequestQuit)
+                        && let Some(st) = hud_slot_pump.borrow_mut().take()
+                    {
+                        let _ = st.handle.update(app, |_, w, _| {
+                            #[cfg(target_os = "macos")]
+                            macos_shell::hide_quick_capture_panel(w);
+                            w.remove_window();
+                        });
                     }
 
                     if matches!(
@@ -1257,75 +1191,73 @@ fn main() {
                         );
                     }
 
-                    let _ = win_handle.update(app, |_, window, app| {
-                        match cmd {
-                            ShellCommand::ActivateWindow => {
-                                show_and_activate_main_window(window, &view, app);
-                            }
-                            ShellCommand::ToggleWindow => {
-                                #[cfg(target_os = "macos")]
-                                let should_hide = macos_shell::is_ns_window_visible_and_active(window);
-                                #[cfg(not(target_os = "macos"))]
-                                let should_hide = window.is_window_active();
+                    let _ = win_handle.update(app, |_, window, app| match cmd {
+                        ShellCommand::ActivateWindow => {
+                            show_and_activate_main_window(window, &view, app);
+                        }
+                        ShellCommand::ToggleWindow => {
+                            #[cfg(target_os = "macos")]
+                            let should_hide = macos_shell::is_ns_window_visible_and_active(window);
+                            #[cfg(not(target_os = "macos"))]
+                            let should_hide = window.is_window_active();
 
-                                if should_hide {
-                                    hide_main_window(window, &view, app);
-                                } else {
-                                    show_and_activate_main_window(window, &view, app);
-                                }
-                            }
-                            ShellCommand::ToggleQuickCapture
-                            | ShellCommand::TriggerGlobalQuickExcerpt
-                            | ShellCommand::ShowFloatingHud { .. } => unreachable!(),
-                            ShellCommand::QuickExcerpt(ref _text) => {
-                                view.update(app, |v, cx| {
-                                    v.apply_shell_command_from_bus(cmd.clone(), window, cx);
-                                });
-                            }
-                            ShellCommand::NewBlock | ShellCommand::OpenClipboard => {
+                            if should_hide {
+                                hide_main_window(window, &view, app);
+                            } else {
                                 show_and_activate_main_window(window, &view, app);
-                                view.update(app, |v, cx| {
-                                    v.apply_shell_command_from_bus(cmd.clone(), window, cx);
-                                });
                             }
-                            ShellCommand::LockVault => {
-                                view.update(app, |v, cx| {
-                                    v.apply_shell_command_from_bus(ShellCommand::LockVault, window, cx);
-                                });
+                        }
+                        ShellCommand::ToggleQuickCapture
+                        | ShellCommand::TriggerGlobalQuickExcerpt
+                        | ShellCommand::ShowFloatingHud { .. } => unreachable!(),
+                        ShellCommand::QuickExcerpt(ref _text) => {
+                            view.update(app, |v, cx| {
+                                v.apply_shell_command_from_bus(cmd.clone(), window, cx);
+                            });
+                        }
+                        ShellCommand::NewBlock | ShellCommand::OpenClipboard => {
+                            show_and_activate_main_window(window, &view, app);
+                            view.update(app, |v, cx| {
+                                v.apply_shell_command_from_bus(cmd.clone(), window, cx);
+                            });
+                        }
+                        ShellCommand::LockVault => {
+                            view.update(app, |v, cx| {
+                                v.apply_shell_command_from_bus(ShellCommand::LockVault, window, cx);
+                            });
+                        }
+                        ShellCommand::SetHotkeyPreset(preset) => {
+                            view.update(app, |v, cx| {
+                                let _ = v.set_global_hotkey_binding(
+                                    GlobalHotkeySlot::ToggleWindow,
+                                    GlobalHotkeyBinding::from_preset(preset),
+                                    window,
+                                    cx,
+                                );
+                            });
+                        }
+                        ShellCommand::SetGlobalHotkey { slot, binding } => {
+                            view.update(app, |v, cx| {
+                                let _ = v.set_global_hotkey_binding(slot, binding, window, cx);
+                            });
+                        }
+                        ShellCommand::SetHideDockIcon(hide) => {
+                            let mut p = DesktopPrefs::load();
+                            p.hide_dock_icon = hide;
+                            p.save();
+                            app.set_activation_policy(if hide {
+                                ActivationPolicy::Accessory
+                            } else {
+                                ActivationPolicy::Regular
+                            });
+                            #[cfg(target_os = "macos")]
+                            macos_shell::sync_menu_state(true, hide);
+                            if !hide {
+                                show_and_activate_main_window(window, &view, app);
                             }
-                            ShellCommand::SetHotkeyPreset(preset) => {
-                                view.update(app, |v, cx| {
-                                    let _ = v.set_global_hotkey_binding(
-                                        GlobalHotkeySlot::ToggleWindow,
-                                        GlobalHotkeyBinding::from_preset(preset),
-                                        window,
-                                        cx,
-                                    );
-                                });
-                            }
-                            ShellCommand::SetGlobalHotkey { slot, binding } => {
-                                view.update(app, |v, cx| {
-                                    let _ = v.set_global_hotkey_binding(slot, binding, window, cx);
-                                });
-                            }
-                            ShellCommand::SetHideDockIcon(hide) => {
-                                let mut p = DesktopPrefs::load();
-                                p.hide_dock_icon = hide;
-                                p.save();
-                                app.set_activation_policy(if hide {
-                                    ActivationPolicy::Accessory
-                                } else {
-                                    ActivationPolicy::Regular
-                                });
-                                #[cfg(target_os = "macos")]
-                                macos_shell::sync_menu_state(true, hide);
-                                if !hide {
-                                    show_and_activate_main_window(window, &view, app);
-                                }
-                            }
-                            ShellCommand::RequestQuit => {
-                                handle_quit_request(window, &view, app);
-                            }
+                        }
+                        ShellCommand::RequestQuit => {
+                            handle_quit_request(window, &view, app);
                         }
                     });
                 });

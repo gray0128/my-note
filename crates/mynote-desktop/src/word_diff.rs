@@ -83,11 +83,7 @@ fn is_word_char(ch: char) -> bool {
     (ch.is_alphanumeric() && !is_cjk(ch)) || ch == '_'
 }
 
-fn lcs_diff_slices<'a>(
-    a: &[&'a str],
-    b: &[&'a str],
-    max_matrix_cells: usize,
-) -> Vec<(DiffKind, &'a str)> {
+fn lcs_diff_slices<'a>(a: &[&'a str], b: &[&'a str], max_matrix_cells: usize) -> Vec<(DiffKind, &'a str)> {
     let mut prefix = 0;
     while prefix < a.len() && prefix < b.len() && a[prefix] == b[prefix] {
         prefix += 1;
@@ -243,11 +239,11 @@ pub fn compute_inline_word_diff(before: &str, after: &str) -> InlineWordDiff {
     // Merge consecutive segments of the same kind for clean rendering.
     let mut segments: Vec<DiffSegment> = Vec::new();
     for (kind, text) in raw {
-        if let Some(last) = segments.last_mut() {
-            if last.kind == kind {
-                last.text.push_str(text);
-                continue;
-            }
+        if let Some(last) = segments.last_mut()
+            && last.kind == kind
+        {
+            last.text.push_str(text);
+            continue;
         }
         segments.push(DiffSegment {
             kind,
@@ -271,7 +267,19 @@ mod tests {
         let tokens = tokenize_words("café naïve привет 中文笔记!");
         assert_eq!(
             tokens,
-            vec!["café", " ", "naïve", " ", "привет", " ", "中", "文", "笔", "记", "!"]
+            vec![
+                "café",
+                " ",
+                "naïve",
+                " ",
+                "привет",
+                " ",
+                "中",
+                "文",
+                "笔",
+                "记",
+                "!"
+            ]
         );
     }
 

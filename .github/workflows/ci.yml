@@ -32,11 +32,35 @@ jobs:
         run: |
           CHANGED=$(git -c core.quotePath=false diff --name-only "$BASE_SHA...$HEAD_SHA")
           if printf '%s\n' "$PR_TITLE" | grep -q '^\[eval-only\]'; then
-            DISALLOWED=$(printf '%s\n' "$CHANGED" | grep -vE '^(evals/|docs/eval-framework\.md$)' || true)
+            DISALLOWED=$(printf '%s\n' "$CHANGED" | grep -vE '^(evals/|docs/eval-framework\.md$|\.ael/ael\.pins$)' || true)
             if [ -n "$DISALLOWED" ]; then
-              echo "ERROR: [eval-only] PR may only touch evals/ and docs/eval-framework.md:"
+              echo "ERROR: [eval-only] PR may only touch evals/, docs/eval-framework.md, and evals/ hashes in .ael/ael.pins:"
               echo "$DISALLOWED"
               exit 1
+            fi
+            if printf '%s\n' "$CHANGED" | grep -qx '\.ael/ael\.pins'; then
+              python3 - "$BASE_SHA" "$HEAD_SHA" <<'PY'
+          import copy, json, subprocess, sys
+          base_sha, head_sha = sys.argv[1], sys.argv[2]
+          def strip_eval_pins(raw: str) -> dict:
+              obj = json.loads(raw)
+              out = copy.deepcopy(obj)
+              for ent in (out.get("entities") or {}).values():
+                  vf = ent.get("verifier_files")
+                  if isinstance(vf, dict):
+                      for k in [k for k in vf if k.startswith("evals/")]:
+                          del vf[k]
+                  vs = ent.get("verifier_symbols")
+                  if isinstance(vs, dict):
+                      for k in [k for k, v in vs.items() if isinstance(v, dict) and str(v.get("file", "")).startswith("evals/")]:
+                          del vs[k]
+              return out
+          b = strip_eval_pins(subprocess.check_output(["git", "show", f"{base_sha}:.ael/ael.pins"], text=True))
+          h = strip_eval_pins(subprocess.check_output(["git", "show", f"{head_sha}:.ael/ael.pins"], text=True))
+          if b != h:
+              print("ERROR: [eval-only] PR modified non-evals/ entries inside .ael/ael.pins", file=sys.stderr)
+              sys.exit(1)
+          PY
             fi
           else
             if printf '%s\n' "$CHANGED" | grep -q '^evals/'; then
@@ -46,7 +70,7 @@ jobs:
           fi
 
   web-checks:
-    name: WASM + Desktop Web UI + Mobile Read-Only PWA
+    name: PWA WASM + Web Shared + Mobile Read-Only PWA
     needs: [immutable-verifier-guard]
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -92,22 +116,16 @@ jobs:
           tar -xzf /tmp/ael.tar.gz -C "$HOME/.local/bin"
           "$HOME/.local/bin/ael" --version
           "$HOME/.local/bin/ael" --no-daemon check --allow-spec-edit --strict
-      - name: Build Desktop & PWA WASM packages (with instantiation smoke check)
+      - name: Build PWA WASM package (with instantiation smoke check)
         run: ./scripts/build-wasm.sh
       - name: Install web dependencies
         run: pnpm --dir web install --frozen-lockfile
       - name: Typecheck web UI & Mobile PWA
         run: pnpm --dir web typecheck
-      - name: Test web UI (including real WASM M2 Vault & SEC-03 unit audit)
+      - name: Test web & Mobile PWA unit suites (including real WASM M2 Vault & SEC-03 unit audit)
         run: pnpm --dir web test
-      - name: Build Desktop Web UI (web/dist) and Mobile Read-Only PWA (web/dist-pwa)
-        run: pnpm --dir web build && pnpm --dir web build:pwa
-      - name: Upload Desktop Web UI dist artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: web-dist
-          path: web/dist
-          retention-days: 1
+      - name: Build Mobile Read-Only PWA (web/dist-pwa)
+        run: pnpm --dir web build:pwa
       - name: Upload Mobile Read-Only PWA dist-pwa artifact
         uses: actions/upload-artifact@v4
         with:
@@ -200,11 +218,6 @@ jobs:
         if: github.event_name == 'pull_request' && !startsWith(github.event.pull_request.title, '[eval-only]')
         shell: bash
         run: rm -rf evals/ && git checkout "${{ github.event.pull_request.base.sha }}" -- evals/
-      - name: Download embedded Desktop Web UI assets
-        uses: actions/download-artifact@v4
-        with:
-          name: web-dist
-          path: web/dist
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -240,11 +253,11 @@ jobs:
             libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
             libwayland-dev libx11-dev libvulkan-dev
       - name: Install Rust 1.100.1 toolchain for mynote-desktop (GPUI / Edition 2024)
-        run: rustup toolchain install 1.100.1 --profile minimal
-      - name: Test GPUI desktop crate (mynote-desktop)
+        run: rustup toolchain install 1.100.1 --profile minimal --component rustfmt,clippy
+      - name: Check formatting, clippy, and tests for GPUI desktop crate (mynote-desktop)
         run: |
           cargo build --bin mynote
-          (cd crates/mynote-desktop && cargo test --locked)
+          (cd crates/mynote-desktop && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test --locked)
       - name: Build & verify GPUI macOS app (apps/macos)
         if: runner.os == 'macOS'
         run: |
@@ -255,15 +268,14 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: ./scripts/verify-windows-release.ps1
-      - name: Verify wasm32-unknown-unknown & minimal-feature compilation (core + desktop & pwa WASM features)
+      - name: Verify wasm32-unknown-unknown & minimal-feature compilation (core + pwa WASM feature)
         run: |
           cargo check -p mynote-core --no-default-features
           cargo check -p mynote-core --target wasm32-unknown-unknown
-          cargo check -p mynote-wasm --target wasm32-unknown-unknown --no-default-features --features desktop
           cargo check -p mynote-wasm --target wasm32-unknown-unknown --no-default-features --features pwa
 
   m2-e2e-security:
-    name: M2-M6 Security & Render Audits (PTY Vault + Chromium/WebKit SEC-03/06/08/09/10 + SEC-MT-04 + Pele + History + Clip + Plugins)
+    name: M2-M6 Mobile PWA WebKit & CLI Security Audits (PTY Vault + HTML Capsule + SEC-06/08/09 + SEC-MT-04 + Geometry)
     needs: [web-checks]
     runs-on: ubuntu-latest
     timeout-minutes: 25
@@ -274,12 +286,8 @@ jobs:
       - name: Pin evals/ to PR base commit on non-[eval-only] PRs
         if: github.event_name == 'pull_request' && !startsWith(github.event.pull_request.title, '[eval-only]')
         run: rm -rf evals/ && git checkout "${{ github.event.pull_request.base.sha }}" -- evals/
-      - name: Download embedded Desktop Web UI & Mobile PWA assets
+      - name: Download Mobile PWA assets
         uses: actions/download-artifact@v4
-        with:
-          name: web-dist
-          path: web/dist
-      - uses: actions/download-artifact@v4
         with:
           name: web-dist-pwa
           path: web/dist-pwa
@@ -306,19 +314,17 @@ jobs:
           python3 -m playwright install --with-deps chromium webkit
       - name: Run CLI PTY Vault & Shred Guard E2E
         run: python3 tests/e2e/test_m2_cli_pty_vault_shred.py
-      - name: Run SEC-03 Desktop Daemon + Chromium WASM Audit
-        run: python3 tests/e2e/test_m2_sec03_desktop_chromium.py
+      - name: Run D12 HTML Capsule Chromium & WebKit E2E
+        run: python3 tests/e2e/test_d12_html_capsule.py
       - name: Run SEC-08 Mobile Read-Only PWA + wrangler dev + WebKit Audit
         run: python3 tests/e2e/test_m2_sec08_mobile_webkit.py
-      - name: Run M3 SEC-06 / Pele Copy PNG (Chromium & WebKit) / Time Travel E2E
-        run: python3 tests/e2e/test_m3_sec06_pele_history.py
-      - name: Run UI CDP Viewport Geometry, Console Error & SQLite Equivalence Gate
-        run: python3 tests/e2e/test_ui_cdp_equivalence.py
-      - name: Run M4 Clipboard Chromium & WebKit SEC-08 / SEC-09 E2E Audit
-        run: python3 tests/e2e/test_m4_clip_sec08_sec09.py
-      - name: Run M5 Desktop Plugin Worker & Declarative View SEC-10 Audit (Chromium & WebKit)
-        run: python3 tests/e2e/test_m5_sec10_plugins.py
-      - name: Run M6-1 Device Lifecycle UI, SVG QR CSP & Revocation Convergence Audit (Chromium & WebKit)
-        run: python3 tests/e2e/test_m6_devices_and_revocation.py
-      - name: Run SEC-MT-04 Space Invite, 24-Word Ed25519 Recovery, UnclaimedFresh Onboarding & Multi-Device Revocation E2E
-        run: python3 tests/e2e/test_m6_sec_mt04_space_and_devices.py
+      - name: Run M3 Mobile PWA SEC-06 & Pele Copy PNG WebKit Audit
+        run: python3 tests/e2e/test_m3_pwa_sec06_pele_webkit.py
+      - name: Run M4 Mobile PWA Clipboard SEC-08/09 & clip-write Isolation Audit
+        run: python3 tests/e2e/test_m4_pwa_clip_sec08_sec09.py
+      - name: Run M6 Mobile PWA Devices & Revocation 7-Store Wipe Audit
+        run: python3 tests/e2e/test_m6_pwa_devices_revocation.py
+      - name: Run M6-4 SEC-MT-04 Multi-Tenant Space & Mobile PWA Audit
+        run: python3 tests/e2e/test_m6_pwa_multitenant_sec_mt04.py
+      - name: Run Mobile PWA 390x844 WebKit Geometry & Picker Audit
+        run: python3 tests/e2e/test_ui_pwa_webkit_geometry.py

@@ -14,7 +14,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\deploy\windows\install-dae
 ```
 
 2. 按 [根目录说明](../../README.md) 完成首次空间初始化、配对认领或离线建库。
-3. 再次执行 `%LOCALAPPDATA%\mynote-task\install-daemon-task.ps1` 拉起后台守护，通过开始菜单 **MyNote** 或 `mynote-desktop.exe` 打开界面（浏览器回退可执行 `mynote open --web`）。
+3. 再次执行 `%LOCALAPPDATA%\mynote-task\install-daemon-task.ps1` 拉起后台守护，通过开始菜单 **MyNote** 或 `mynote-desktop.exe` 打开界面。
 
 ## 进程外升级、离线回退与卸载
 

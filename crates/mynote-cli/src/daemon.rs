@@ -1,5 +1,5 @@
 //! Local desktop Daemon (`#8 [M1-7]`): axum HTTP/WS (`localhost:<port>`), `SEC-05` security
-//! middleware, `rust-embed` Web UI assets, `0600` UDS NDJSON IPC, and Single-Flight cloud sync.
+//! middleware, `0600` UDS NDJSON IPC, and Single-Flight cloud sync.
 
 use crate::clip_watch::{load_persisted_watch_config, spawn_clip_watch_supervisor, ClipWatchFilter};
 use crate::clipboard::{default_system_clipboard, EchoGuard, SystemClipboard, UndoClipboardSlot};
@@ -12,8 +12,7 @@ use crate::sync_client::{hex_encode, run_cloud_ws_loop, PushOutcome, RelayClient
 use axum::extract::ws::{Message as AxumWsMessage, WebSocket, WebSocketUpgrade};
 use axum::extract::{DefaultBodyLimit, Path as AxumPath, Query, Request, State};
 use axum::http::header::{
-    CACHE_CONTROL, CONTENT_SECURITY_POLICY, CONTENT_TYPE, COOKIE, HOST, LOCATION, ORIGIN, REFERRER_POLICY,
-    SET_COOKIE, X_CONTENT_TYPE_OPTIONS,
+    CACHE_CONTROL, COOKIE, HOST, LOCATION, ORIGIN, REFERRER_POLICY, SET_COOKIE, X_CONTENT_TYPE_OPTIONS,
 };
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode};
 use axum::middleware::{self, Next};
@@ -42,7 +41,6 @@ use mynote_core::model::{KeyMaterialKind, KeyRecordRow, ShredMarkRow, ShredMarkS
 use mynote_core::sync::StoreMutation;
 use mynote_core::vault::{T_GRACE_DEFAULT_MS, T_GRACE_MIN_MS};
 use mynote_store::{LocalStore, Tier2OpInput};
-use rust_embed::RustEmbed;
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
 use std::fs::{File, OpenOptions};
@@ -53,10 +51,6 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
 use tokio::sync::{broadcast, watch, Notify};
-
-#[derive(RustEmbed)]
-#[folder = "../../web/dist"]
-struct EmbeddedWebAssets;
 
 const SESSION_COOKIE_NAME: &str = "mynote_local_session";
 const TICKET_TTL: Duration = Duration::from_secs(10);
@@ -1520,7 +1514,6 @@ fn build_router(state: Arc<DaemonState>) -> Router {
             post(daemon_clip::handle_promote_clip),
         )
         .route("/v1/local/ws", get(handle_local_ws))
-        .fallback(get(handle_static_asset))
         .layer(middleware::from_fn_with_state(
             state.clone(),
             sec05_security_middleware,
@@ -1674,63 +1667,6 @@ async fn handle_auth_exchange(
     res.headers_mut().insert(LOCATION, HeaderValue::from_static("/"));
     if let Ok(hv) = HeaderValue::from_str(&cookie) {
         res.headers_mut().insert(SET_COOKIE, hv);
-    }
-    res
-}
-
-async fn handle_static_asset(State(state): State<Arc<DaemonState>>, req: Request) -> Response {
-    let raw_path = req.uri().path().trim_start_matches('/');
-    let asset_path = if raw_path.is_empty() {
-        "index.html"
-    } else {
-        raw_path
-    };
-    let (resolved_path, file) = match EmbeddedWebAssets::get(asset_path) {
-        Some(f) => (asset_path, Some(f)),
-        None => ("index.html", EmbeddedWebAssets::get("index.html")),
-    };
-    let Some(content) = file else {
-        return (StatusCode::NOT_FOUND, "Embedded Web UI assets not built").into_response();
-    };
-    let mime = mime_guess::from_path(resolved_path).first_or_octet_stream();
-    let (body_bytes, style_src) = if resolved_path == "index.html" {
-        let mut nonce_raw = [0u8; 16];
-        if let Err(e) = getrandom::fill(&mut nonce_raw) {
-            return api_err_response(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                &CoreError::new(
-                    ErrorCode::IntegrityError,
-                    format!("OS CSPRNG failure generating CSP nonce: {e}"),
-                    "Check OS entropy source",
-                ),
-            );
-        }
-        let nonce = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(nonce_raw);
-        let html = String::from_utf8_lossy(&content.data);
-        let meta = format!("<meta name=\"csp-nonce\" content=\"{nonce}\" />");
-        let injected = if html.contains("</head>") {
-            html.replacen("</head>", &format!("    {meta}\n  </head>"), 1)
-        } else {
-            format!("{meta}{html}")
-        };
-        (injected.into_bytes(), format!("'self' 'nonce-{nonce}'"))
-    } else {
-        (content.data.into_owned(), "'self'".to_string())
-    };
-    let csp = format!(
-        "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src {style_src}; img-src 'self' data: blob:; font-src 'self'; connect-src 'self' ws://localhost:{}; frame-ancestors 'none'; base-uri 'none'; form-action 'none';",
-        state.port
-    );
-    let mut res = (StatusCode::OK, body_bytes).into_response();
-    if let Ok(hv) = HeaderValue::from_str(mime.as_ref()) {
-        res.headers_mut().insert(CONTENT_TYPE, hv);
-    }
-    if let Ok(hv) = HeaderValue::from_str(&csp) {
-        res.headers_mut().insert(CONTENT_SECURITY_POLICY, hv);
-    }
-    if resolved_path == "index.html" {
-        res.headers_mut()
-            .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
     }
     res
 }

@@ -8,27 +8,24 @@ use reqwest::header::{COOKIE, HOST, HeaderMap, HeaderValue, ORIGIN, SET_COOKIE};
 use reqwest::{Method, StatusCode, redirect};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
 use crate::local_ipc_client::{self, IpcError};
 use crate::protocol::{
-    ApiEnvelope, ApiErrorBody, ApplyClipResponse, BlockDto, BlockHistoryContentDto,
-    BlockSearchHitDto,
-    BlockedTier2OpDto, BootstrapResponse, BufferDto, ClipClearResponse, ClipListResponse,
-    ClipPruneRequest, ClipPruneResponse, ClipWatchConfigDto, CreateBlockRequest,
-    CreateBufferRequest, DeleteBlockRequest, DeleteBufferResponse, DeviceActionCommitRequest,
-    DeviceActionPrepareRequest, DeviceActionPrepareResponse, DevicesListResponse, HistoryEntryDto,
-    InvokeTier1PluginRequest, LocalWsFrame, LockBlockRequest, PatchBlockRequest,
-    PatchBufferRequest, PatchClipWatchRequest, PiclistConfigViewDto, PiclistUploadRequest,
-    PiclistUploadResponse, PluginDiscoveryReportDto, PluginOptionsResponse,
-    PluginUninstallResponse, PostClipRequest, PromoteClipRequest, PromoteClipResponse,
-    PurgeHistoryRequest, PurgeHistoryResponse, PutPluginOptionsRequest, PutVaultHeaderRequest,
-    RekeyBlockedOpRequest, ResolveBlockRequest, RevertBlockRequest, SessionCookie,
-    SpaceClaimRequest, SpaceCreateRequest, SpaceRecoverRequest, SyncNowResponse, Tier2RekeyPayload,
-    TrashActionCommitRequest, TrashActionPrepareRequest, TrashActionPrepareResponse, TrashItemDto,
-    TrashTier2BlobDto, UndoClipResponse, UnlockBlockRequest, VaultHeaderDto, VaultHeaderResponse,
-    extract_session_cookie,
+    ApiEnvelope, ApiErrorBody, ApplyClipResponse, BlockDto, BlockHistoryContentDto, BlockSearchHitDto,
+    BlockedTier2OpDto, BootstrapResponse, BufferDto, ClipClearResponse, ClipListResponse, ClipPruneRequest,
+    ClipPruneResponse, ClipWatchConfigDto, CreateBlockRequest, CreateBufferRequest, DeleteBlockRequest,
+    DeleteBufferResponse, DeviceActionCommitRequest, DeviceActionPrepareRequest, DeviceActionPrepareResponse,
+    DevicesListResponse, HistoryEntryDto, InvokeTier1PluginRequest, LocalWsFrame, LockBlockRequest,
+    PatchBlockRequest, PatchBufferRequest, PatchClipWatchRequest, PiclistConfigViewDto, PiclistUploadRequest,
+    PiclistUploadResponse, PluginDiscoveryReportDto, PluginOptionsResponse, PluginUninstallResponse,
+    PostClipRequest, PromoteClipRequest, PromoteClipResponse, PurgeHistoryRequest, PurgeHistoryResponse,
+    PutPluginOptionsRequest, PutVaultHeaderRequest, RekeyBlockedOpRequest, ResolveBlockRequest,
+    RevertBlockRequest, SessionCookie, SpaceClaimRequest, SpaceCreateRequest, SpaceRecoverRequest,
+    SyncNowResponse, Tier2RekeyPayload, TrashActionCommitRequest, TrashActionPrepareRequest,
+    TrashActionPrepareResponse, TrashItemDto, TrashTier2BlobDto, UndoClipResponse, UnlockBlockRequest,
+    VaultHeaderDto, VaultHeaderResponse, extract_session_cookie,
 };
 
 #[derive(Debug, Clone)]
@@ -51,9 +48,7 @@ impl TransportError {
 
     pub fn api_error(&self) -> Option<&ApiErrorBody> {
         match self {
-            Self::UpgradeRequired(body) | Self::HeadMismatch(body) | Self::Api { body, .. } => {
-                Some(body)
-            }
+            Self::UpgradeRequired(body) | Self::HeadMismatch(body) | Self::Api { body, .. } => Some(body),
             _ => None,
         }
     }
@@ -69,11 +64,19 @@ impl fmt::Display for TransportError {
             Self::Unauthorized => write!(f, "Local session expired (HTTP 401); re-authenticating via IPC"),
             Self::Forbidden { code, message } => write!(f, "SEC-05 access denied [{code}]: {message}"),
             Self::UpgradeRequired(body) => {
-                write!(f, "Client upgrade required (HTTP 426 [{}]): {}", body.code, body.message)
+                write!(
+                    f,
+                    "Client upgrade required (HTTP 426 [{}]): {}",
+                    body.code, body.message
+                )
             }
             Self::HeadMismatch(body) => write!(f, "Version conflict [{}]: {}", body.code, body.message),
             Self::Api { status, body } => {
-                write!(f, "Local service API error HTTP {status} [{}]: {}", body.code, body.message)
+                write!(
+                    f,
+                    "Local service API error HTTP {status} [{}]: {}",
+                    body.code, body.message
+                )
             }
             Self::Network(msg) => write!(f, "Local transport failed: {msg}"),
             Self::Protocol(msg) => write!(f, "Protocol parse error: {msg}"),
@@ -179,7 +182,9 @@ impl LocalDaemonClient {
             .header(HOST, host_hv)
             .send()
             .await
-            .map_err(|_| TransportError::Network("Failed connecting to ticket exchange endpoint".to_string()))?;
+            .map_err(|_| {
+                TransportError::Network("Failed connecting to ticket exchange endpoint".to_string())
+            })?;
 
         if resp.status() != StatusCode::SEE_OTHER {
             return Err(TransportError::Protocol(format!(
@@ -195,7 +200,9 @@ impl LocalDaemonClient {
                 .filter_map(|v| v.to_str().ok()),
         )
         .ok_or_else(|| {
-            TransportError::Protocol("Ticket exchange 303 response missing mynote_local_session Cookie".to_string())
+            TransportError::Protocol(
+                "Ticket exchange 303 response missing mynote_local_session Cookie".to_string(),
+            )
         })?;
 
         *self.session.lock().unwrap() = Some(SessionState { port, cookie });
@@ -304,8 +311,9 @@ impl LocalDaemonClient {
                 body: err_body,
             });
         }
-        env.data
-            .ok_or_else(|| TransportError::Protocol("Local service returned ok=true without data".to_string()))
+        env.data.ok_or_else(|| {
+            TransportError::Protocol("Local service returned ok=true without data".to_string())
+        })
     }
 
     /// Execute an idempotent GET with automatic one-shot IPC re-auth on HTTP 401.
@@ -372,12 +380,8 @@ impl LocalDaemonClient {
             // PATCH carries `expected_heads` (CAS), so re-authenticating once on 401 is safe.
             Err(TransportError::Unauthorized) => {
                 self.authenticate().await?;
-                self.request_json_once(
-                    Method::PATCH,
-                    &format!("/v1/local/blocks/{encoded}"),
-                    Some(req),
-                )
-                .await
+                self.request_json_once(Method::PATCH, &format!("/v1/local/blocks/{encoded}"), Some(req))
+                    .await
             }
             other => other,
         }
@@ -397,27 +401,16 @@ impl LocalDaemonClient {
         .await
     }
 
-    pub async fn patch_block_lang(
-        &self,
-        block_id: &str,
-        lang: &str,
-    ) -> Result<BlockDto, TransportError> {
+    pub async fn patch_block_lang(&self, block_id: &str, lang: &str) -> Result<BlockDto, TransportError> {
         #[derive(serde::Serialize)]
         struct LangBody<'a> {
             lang: &'a str,
             actor: &'static str,
         }
         let encoded = url::form_urlencoded::byte_serialize(block_id.as_bytes()).collect::<String>();
-        let body = LangBody {
-            lang,
-            actor: "human",
-        };
-        self.request_json_once(
-            Method::PATCH,
-            &format!("/v1/local/blocks/{encoded}"),
-            Some(&body),
-        )
-        .await
+        let body = LangBody { lang, actor: "human" };
+        self.request_json_once(Method::PATCH, &format!("/v1/local/blocks/{encoded}"), Some(&body))
+            .await
     }
 
     pub async fn move_block(
@@ -440,12 +433,8 @@ impl LocalDaemonClient {
             before_id,
             actor: "human",
         };
-        self.request_json_once(
-            Method::PATCH,
-            &format!("/v1/local/blocks/{encoded}"),
-            Some(&body),
-        )
-        .await
+        self.request_json_once(Method::PATCH, &format!("/v1/local/blocks/{encoded}"), Some(&body))
+            .await
     }
 
     pub async fn delete_block(
@@ -477,18 +466,11 @@ impl LocalDaemonClient {
         req: &PatchBufferRequest,
     ) -> Result<BufferDto, TransportError> {
         let encoded = url::form_urlencoded::byte_serialize(buffer_id.as_bytes()).collect::<String>();
-        self.request_json_once(
-            Method::PATCH,
-            &format!("/v1/local/buffers/{encoded}"),
-            Some(req),
-        )
-        .await
+        self.request_json_once(Method::PATCH, &format!("/v1/local/buffers/{encoded}"), Some(req))
+            .await
     }
 
-    pub async fn delete_buffer(
-        &self,
-        buffer_id: &str,
-    ) -> Result<DeleteBufferResponse, TransportError> {
+    pub async fn delete_buffer(&self, buffer_id: &str) -> Result<DeleteBufferResponse, TransportError> {
         let encoded = url::form_urlencoded::byte_serialize(buffer_id.as_bytes()).collect::<String>();
         self.request_json_once::<(), DeleteBufferResponse>(
             Method::DELETE,
@@ -543,10 +525,7 @@ impl LocalDaemonClient {
         .await
     }
 
-    pub async fn get_trash_tier2_blob(
-        &self,
-        block_id: &str,
-    ) -> Result<TrashTier2BlobDto, TransportError> {
+    pub async fn get_trash_tier2_blob(&self, block_id: &str) -> Result<TrashTier2BlobDto, TransportError> {
         let encoded = url::form_urlencoded::byte_serialize(block_id.as_bytes()).collect::<String>();
         self.get_json(&format!("/v1/local/trash/{encoded}/tier2-blob"))
             .await
@@ -604,12 +583,8 @@ impl LocalDaemonClient {
         self.get_json("/v1/local/plugins").await
     }
 
-    pub async fn get_plugin_options(
-        &self,
-        plugin_id: &str,
-    ) -> Result<serde_json::Value, TransportError> {
-        let encoded =
-            url::form_urlencoded::byte_serialize(plugin_id.as_bytes()).collect::<String>();
+    pub async fn get_plugin_options(&self, plugin_id: &str) -> Result<serde_json::Value, TransportError> {
+        let encoded = url::form_urlencoded::byte_serialize(plugin_id.as_bytes()).collect::<String>();
         self.get_json(&format!("/v1/local/plugins/{encoded}/options"))
             .await
     }
@@ -618,8 +593,7 @@ impl LocalDaemonClient {
         &self,
         plugin_id: &str,
     ) -> Result<PluginOptionsResponse, TransportError> {
-        let encoded =
-            url::form_urlencoded::byte_serialize(plugin_id.as_bytes()).collect::<String>();
+        let encoded = url::form_urlencoded::byte_serialize(plugin_id.as_bytes()).collect::<String>();
         self.get_json(&format!("/v1/local/plugins/{encoded}/options"))
             .await
     }
@@ -629,8 +603,7 @@ impl LocalDaemonClient {
         plugin_id: &str,
         req: &PutPluginOptionsRequest,
     ) -> Result<serde_json::Value, TransportError> {
-        let encoded =
-            url::form_urlencoded::byte_serialize(plugin_id.as_bytes()).collect::<String>();
+        let encoded = url::form_urlencoded::byte_serialize(plugin_id.as_bytes()).collect::<String>();
         self.request_json_once(
             Method::PUT,
             &format!("/v1/local/plugins/{encoded}/options"),
@@ -644,8 +617,7 @@ impl LocalDaemonClient {
         plugin_id: &str,
         req: &PutPluginOptionsRequest,
     ) -> Result<PluginOptionsResponse, TransportError> {
-        let encoded =
-            url::form_urlencoded::byte_serialize(plugin_id.as_bytes()).collect::<String>();
+        let encoded = url::form_urlencoded::byte_serialize(plugin_id.as_bytes()).collect::<String>();
         self.request_json_once(
             Method::PUT,
             &format!("/v1/local/plugins/{encoded}/options"),
@@ -654,10 +626,7 @@ impl LocalDaemonClient {
         .await
     }
 
-    pub async fn uninstall_plugin(
-        &self,
-        id: &str,
-    ) -> Result<PluginUninstallResponse, TransportError> {
+    pub async fn uninstall_plugin(&self, id: &str) -> Result<PluginUninstallResponse, TransportError> {
         self.uninstall_plugin_with_purge(id, false).await
     }
 
@@ -681,8 +650,7 @@ impl LocalDaemonClient {
         plugin_id: &str,
         req: &InvokeTier1PluginRequest,
     ) -> Result<serde_json::Value, TransportError> {
-        let encoded =
-            url::form_urlencoded::byte_serialize(plugin_id.as_bytes()).collect::<String>();
+        let encoded = url::form_urlencoded::byte_serialize(plugin_id.as_bytes()).collect::<String>();
         self.request_json_once(
             Method::POST,
             &format!("/v1/local/plugins/{encoded}/invoke"),
@@ -724,10 +692,7 @@ impl LocalDaemonClient {
         self.get_json(&path).await
     }
 
-    pub async fn post_clip(
-        &self,
-        req: &PostClipRequest,
-    ) -> Result<serde_json::Value, TransportError> {
+    pub async fn post_clip(&self, req: &PostClipRequest) -> Result<serde_json::Value, TransportError> {
         if req.kind == "image" {
             let mime = req.mime.as_deref().unwrap_or("");
             mynote_core::clip::validate_clip_image_mime(mime).map_err(|e| TransportError::Api {
@@ -784,10 +749,7 @@ impl LocalDaemonClient {
             .await
     }
 
-    pub async fn prune_clips(
-        &self,
-        req: &ClipPruneRequest,
-    ) -> Result<ClipPruneResponse, TransportError> {
+    pub async fn prune_clips(&self, req: &ClipPruneRequest) -> Result<ClipPruneResponse, TransportError> {
         self.request_json_once(Method::POST, "/v1/local/clip/prune", Some(req))
             .await
     }
@@ -849,8 +811,7 @@ impl LocalDaemonClient {
     ) -> Result<BlockHistoryContentDto, TransportError> {
         let b = url::form_urlencoded::byte_serialize(block_id.as_bytes()).collect::<String>();
         let o = url::form_urlencoded::byte_serialize(op_id.as_bytes()).collect::<String>();
-        self.get_json(&format!("/v1/local/blocks/{b}/history/{o}"))
-            .await
+        self.get_json(&format!("/v1/local/blocks/{b}/history/{o}")).await
     }
 
     pub async fn revert_block(
@@ -924,18 +885,12 @@ impl LocalDaemonClient {
             .await
     }
 
-    pub async fn space_create(
-        &self,
-        req: &SpaceCreateRequest,
-    ) -> Result<serde_json::Value, TransportError> {
+    pub async fn space_create(&self, req: &SpaceCreateRequest) -> Result<serde_json::Value, TransportError> {
         self.request_json_once(Method::POST, "/v1/local/space/create", Some(req))
             .await
     }
 
-    pub async fn space_claim(
-        &self,
-        req: &SpaceClaimRequest,
-    ) -> Result<serde_json::Value, TransportError> {
+    pub async fn space_claim(&self, req: &SpaceClaimRequest) -> Result<serde_json::Value, TransportError> {
         self.request_json_once(Method::POST, "/v1/local/space/claim", Some(req))
             .await
     }
@@ -1063,9 +1018,7 @@ impl LocalDaemonClient {
     pub async fn connect_ws(
         &self,
     ) -> Result<
-        tokio_tungstenite::WebSocketStream<
-            tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
-        >,
+        tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>,
         TransportError,
     > {
         let sess = self.require_session()?;
@@ -1106,9 +1059,8 @@ impl LocalDaemonClient {
             match msg_res {
                 Ok(Message::Text(txt)) => {
                     return Some(
-                        serde_json::from_str::<LocalWsFrame>(txt.as_ref()).map_err(|e| {
-                            TransportError::Protocol(format!("Failed parsing WS frame: {e}"))
-                        }),
+                        serde_json::from_str::<LocalWsFrame>(txt.as_ref())
+                            .map_err(|e| TransportError::Protocol(format!("Failed parsing WS frame: {e}"))),
                     );
                 }
                 Ok(Message::Close(_)) => return None,

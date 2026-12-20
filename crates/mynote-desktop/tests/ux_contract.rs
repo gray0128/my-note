@@ -18,8 +18,8 @@ use mynote_desktop::theme::{EditorialPalette, apply_desktop_theme};
 use mynote_desktop::ui::{
     ControlSize, R_CARD, R_CTRL_LG, R_CTRL_MD, R_CTRL_SM, R_INSET, R_MODAL, R_PILL, R_POPOVER,
     shadow_card_focus, shadow_card_hover, shadow_card_rest, shadow_control, shadow_control_active,
-    shadow_control_hover, shadow_modal, shadow_popover, shadow_primary_cta,
-    shadow_primary_cta_active, shadow_primary_cta_hover, shadow_segmented_lens, shadow_vault_card,
+    shadow_control_hover, shadow_modal, shadow_popover, shadow_primary_cta, shadow_primary_cta_active,
+    shadow_primary_cta_hover, shadow_segmented_lens, shadow_vault_card,
 };
 use mynote_desktop::vim::{VimCommand, VimState};
 
@@ -59,14 +59,7 @@ fn contrast_ratio(fg: Hsla, bg: Hsla) -> f32 {
     (hi + 0.05) / (lo + 0.05)
 }
 
-fn assert_contrast(
-    style: ThemePalette,
-    is_dark: bool,
-    label: &str,
-    fg: Hsla,
-    bg: Hsla,
-    min_ratio: f32,
-) {
+fn assert_contrast(style: ThemePalette, is_dark: bool, label: &str, fg: Hsla, bg: Hsla, min_ratio: f32) {
     let ratio = contrast_ratio(fg, bg);
     assert!(
         ratio >= min_ratio,
@@ -84,14 +77,7 @@ fn wcag_aa_and_aaa_contrast_hold_across_all_four_palettes_and_action_tones() {
             assert_contrast(style, is_dark, "text/bg", p.text, p.bg, 7.0);
             assert_contrast(style, is_dark, "text/bg_card", p.text, p.bg_card, 7.0);
             assert_contrast(style, is_dark, "text/bg_control", p.text, p.bg_control, 7.0);
-            assert_contrast(
-                style,
-                is_dark,
-                "text/glass_surface",
-                p.text,
-                p.glass_surface,
-                7.0,
-            );
+            assert_contrast(style, is_dark, "text/glass_surface", p.text, p.glass_surface, 7.0);
 
             // Secondary & muted hierarchy ink must stay WCAG AA (>= 4.5:1).
             assert_contrast(
@@ -110,14 +96,7 @@ fn wcag_aa_and_aaa_contrast_hold_across_all_four_palettes_and_action_tones() {
                 p.bg_elev,
                 4.5,
             );
-            assert_contrast(
-                style,
-                is_dark,
-                "text_muted/bg_card",
-                p.text_muted,
-                p.bg_card,
-                4.5,
-            );
+            assert_contrast(style, is_dark, "text_muted/bg_card", p.text_muted, p.bg_card, 4.5);
             assert_contrast(style, is_dark, "text_muted/bg", p.text_muted, p.bg, 4.5);
 
             // Primary & DangerSolid CTAs (both top/bottom gradient stops across rest, hover, active) >= 4.5:1.
@@ -162,14 +141,7 @@ fn wcag_aa_and_aaa_contrast_hold_across_all_four_palettes_and_action_tones() {
                 4.5,
             );
 
-            assert_contrast(
-                style,
-                is_dark,
-                "red_fg/red_solid",
-                p.red_fg,
-                p.red_solid,
-                4.5,
-            );
+            assert_contrast(style, is_dark, "red_fg/red_solid", p.red_fg, p.red_solid, 4.5);
             assert_contrast(
                 style,
                 is_dark,
@@ -351,13 +323,15 @@ fn gpui_optical_elevation_physics_and_tactile_state_separation_hold() {
 
 #[test]
 fn concentric_radius_ladder_and_rem_independent_hit_targets_hold() {
-    assert!(R_PILL > R_MODAL);
-    assert!(R_MODAL > R_CARD);
-    assert!(R_CARD > R_POPOVER);
-    assert!(R_POPOVER > R_INSET);
-    assert!(R_INSET > R_CTRL_LG);
-    assert!(R_CTRL_LG > R_CTRL_MD);
-    assert!(R_CTRL_MD > R_CTRL_SM);
+    const {
+        assert!(R_PILL > R_MODAL);
+        assert!(R_MODAL > R_CARD);
+        assert!(R_CARD > R_POPOVER);
+        assert!(R_POPOVER > R_INSET);
+        assert!(R_INSET > R_CTRL_LG);
+        assert!(R_CTRL_LG > R_CTRL_MD);
+        assert!(R_CTRL_MD > R_CTRL_SM);
+    }
 
     assert!(ControlSize::Compact.height() >= 26.0);
     assert!(ControlSize::Medium.height() >= 28.0);
@@ -370,10 +344,7 @@ fn concentric_radius_ladder_and_rem_independent_hit_targets_hold() {
 fn desktop_theme_wiring_preserves_elevated_controls_and_airy_scrim(cx: &mut TestAppContext) {
     cx.update(|cx| {
         for style in ALL_STYLES {
-            for (pref, is_dark) in [
-                (ThemePreference::Light, false),
-                (ThemePreference::Dark, true),
-            ] {
+            for (pref, is_dark) in [(ThemePreference::Light, false), (ThemePreference::Dark, true)] {
                 apply_desktop_theme(pref, style, None, cx);
                 let pal = EditorialPalette::from_cx(cx);
                 let tc = &cx.theme().colors;

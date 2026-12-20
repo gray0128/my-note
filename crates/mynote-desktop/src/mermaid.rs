@@ -82,10 +82,9 @@ fn parse_rgb_fn(token: &str) -> Option<(u8, u8, u8, Option<String>)> {
     let lower = token.trim().to_ascii_lowercase();
     let (is_rgba, inner) = if let Some(rest) = lower.strip_prefix("rgba(") {
         (true, rest.strip_suffix(')')?)
-    } else if let Some(rest) = lower.strip_prefix("rgb(") {
-        (false, rest.strip_suffix(')')?)
     } else {
-        return None;
+        let rest = lower.strip_prefix("rgb(")?;
+        (false, rest.strip_suffix(')')?)
     };
     let parts: Vec<&str> = inner.split(',').map(|s| s.trim()).collect();
     if (is_rgba && parts.len() != 4) || (!is_rgba && parts.len() != 3) {
@@ -94,11 +93,7 @@ fn parse_rgb_fn(token: &str) -> Option<(u8, u8, u8, Option<String>)> {
     let r = parts[0].parse::<u8>().ok()?;
     let g = parts[1].parse::<u8>().ok()?;
     let b = parts[2].parse::<u8>().ok()?;
-    let alpha = if is_rgba {
-        Some(parts[3].to_string())
-    } else {
-        None
-    };
+    let alpha = if is_rgba { Some(parts[3].to_string()) } else { None };
     Some((r, g, b, alpha))
 }
 
@@ -115,8 +110,7 @@ fn remap_rgb_for_dark(r: u8, g: u8, b: u8, is_bg_prop: bool) -> Option<&'static 
             let max_c = r.max(g).max(b);
             let min_c = r.min(g).min(b);
             let chroma = max_c - min_c;
-            let lum =
-                (0.2126 * r as f32 + 0.7152 * g as f32 + 0.0722 * b as f32) / 255.0;
+            let lum = (0.2126 * r as f32 + 0.7152 * g as f32 + 0.0722 * b as f32) / 255.0;
             if chroma < 48 && lum < 0.25 {
                 if lum < 0.05 {
                     Some("#E8E4DC")
@@ -164,12 +158,12 @@ fn remap_css_value_colors(val: &str, is_bg_prop: bool) -> String {
                 j += 1;
             }
             let token = &val[i..j];
-            if let Some((r, g, b)) = parse_hex_color(token) {
-                if let Some(mapped) = remap_rgb_for_dark(r, g, b, is_bg_prop) {
-                    out.push_str(mapped);
-                    i = j;
-                    continue;
-                }
+            if let Some((r, g, b)) = parse_hex_color(token)
+                && let Some(mapped) = remap_rgb_for_dark(r, g, b, is_bg_prop)
+            {
+                out.push_str(mapped);
+                i = j;
+                continue;
             }
             out.push_str(token);
             i = j;
@@ -179,41 +173,38 @@ fn remap_css_value_colors(val: &str, is_bg_prop: bool) -> String {
         // rgb(...) or rgba(...)
         if bytes[i].is_ascii_alphabetic() {
             let rest = &val[i..];
-            let lower_prefix = rest
-                .get(..5)
-                .map(|s| s.to_ascii_lowercase())
-                .unwrap_or_default();
-            if lower_prefix.starts_with("rgb(") || lower_prefix.starts_with("rgba(") {
-                if let Some(close_rel) = rest.find(')') {
-                    let token = &rest[..=close_rel];
-                    if let Some((r, g, b, alpha)) = parse_rgb_fn(token) {
-                        if let Some(mapped_hex) = remap_rgb_for_dark(r, g, b, is_bg_prop) {
-                            if let Some(a) = alpha {
-                                if let Some((mr, mg, mb)) = parse_hex_color(mapped_hex) {
-                                    out.push_str(&format!("rgba({mr}, {mg}, {mb}, {a})"));
-                                    i += close_rel + 1;
-                                    continue;
-                                }
-                            } else {
-                                out.push_str(mapped_hex);
-                                i += close_rel + 1;
-                                continue;
-                            }
+            let lower_prefix = rest.get(..5).map(|s| s.to_ascii_lowercase()).unwrap_or_default();
+            if (lower_prefix.starts_with("rgb(") || lower_prefix.starts_with("rgba("))
+                && let Some(close_rel) = rest.find(')')
+            {
+                let token = &rest[..=close_rel];
+                if let Some((r, g, b, alpha)) = parse_rgb_fn(token)
+                    && let Some(mapped_hex) = remap_rgb_for_dark(r, g, b, is_bg_prop)
+                {
+                    if let Some(a) = alpha {
+                        if let Some((mr, mg, mb)) = parse_hex_color(mapped_hex) {
+                            out.push_str(&format!("rgba({mr}, {mg}, {mb}, {a})"));
+                            i += close_rel + 1;
+                            continue;
                         }
+                    } else {
+                        out.push_str(mapped_hex);
+                        i += close_rel + 1;
+                        continue;
                     }
                 }
             }
 
             // Identifier token (check exact standalone named colors `black` / `white`).
             let mut j = i + 1;
-            while j < bytes.len() && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'-' || bytes[j] == b'_') {
+            while j < bytes.len()
+                && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'-' || bytes[j] == b'_')
+            {
                 j += 1;
             }
             let ident = &val[i..j];
             let prev_is_ident = i > 0
-                && (bytes[i - 1].is_ascii_alphanumeric()
-                    || bytes[i - 1] == b'-'
-                    || bytes[i - 1] == b'_');
+                && (bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'-' || bytes[i - 1] == b'_');
             if !prev_is_ident && ident.eq_ignore_ascii_case("black") {
                 out.push_str("#E8E4DC");
             } else if !prev_is_ident && ident.eq_ignore_ascii_case("white") {
@@ -297,20 +288,20 @@ fn remap_svg_for_dark_mode(svg: &str) -> String {
 
     while i < bytes.len() {
         // Handle `<style>...</style>` blocks explicitly.
-        if svg[i..].starts_with("<style") {
-            if let Some(tag_end_rel) = svg[i..].find('>') {
-                let style_start = i + tag_end_rel + 1;
-                out.push_str(&svg[i..style_start]);
-                if let Some(close_rel) = svg[style_start..].find("</style>") {
-                    let css = &svg[style_start..style_start + close_rel];
-                    out.push_str(&remap_stylesheet_block(css));
-                    out.push_str("</style>");
-                    i = style_start + close_rel + "</style>".len();
-                    continue;
-                }
-                i = style_start;
+        if svg[i..].starts_with("<style")
+            && let Some(tag_end_rel) = svg[i..].find('>')
+        {
+            let style_start = i + tag_end_rel + 1;
+            out.push_str(&svg[i..style_start]);
+            if let Some(close_rel) = svg[style_start..].find("</style>") {
+                let css = &svg[style_start..style_start + close_rel];
+                out.push_str(&remap_stylesheet_block(css));
+                out.push_str("</style>");
+                i = style_start + close_rel + "</style>".len();
                 continue;
             }
+            i = style_start;
+            continue;
         }
 
         // Only rewrite attributes inside XML tags `<...>`.
@@ -337,9 +328,7 @@ fn remap_svg_for_dark_mode(svg: &str) -> String {
                 ]
                 .into_iter()
                 .find(|(prefix, _, _, _)| {
-                    let prev_ok = t == 0
-                        || tbytes[t - 1].is_ascii_whitespace()
-                        || tbytes[t - 1] == b'<';
+                    let prev_ok = t == 0 || tbytes[t - 1].is_ascii_whitespace() || tbytes[t - 1] == b'<';
                     prev_ok && tag[t..].starts_with(prefix)
                 });
 
@@ -384,10 +373,7 @@ fn remap_svg_for_dark_mode(svg: &str) -> String {
 ///
 /// Explicitly disables external resource loading (`image_href` resolvers return `None`)
 /// so SVG payloads can never trigger network or filesystem reads.
-pub fn rasterize_svg_to_render_image(
-    svg: &str,
-    max_width_px: u32,
-) -> Result<RenderedMermaid, String> {
+pub fn rasterize_svg_to_render_image(svg: &str, max_width_px: u32) -> Result<RenderedMermaid, String> {
     rasterize_svg_to_render_image_themed(svg, max_width_px, false)
 }
 
@@ -408,8 +394,10 @@ pub fn rasterize_svg_to_render_image_themed(
         svg
     };
 
-    let mut opt = usvg::Options::default();
-    opt.resources_dir = None;
+    let opt = usvg::Options {
+        resources_dir: None,
+        ..Default::default()
+    };
     let resolvers = usvg::Resolvers {
         image_href: usvg::ImageHrefResolver {
             resolve_data: Box::new(|_, _, _, _| None),
@@ -418,16 +406,14 @@ pub fn rasterize_svg_to_render_image_themed(
         font: shared_font_resolver(),
     };
 
-    let tree = usvg::Tree::from_str(svg_src, &opt, &resolvers)
-        .map_err(|err| format!("SVG parse failed: {err}"))?;
+    let tree =
+        usvg::Tree::from_str(svg_src, &opt, &resolvers).map_err(|err| format!("SVG parse failed: {err}"))?;
     let size = tree.size();
     let src_w = size.width().max(1.0);
     let src_h = size.height().max(1.0);
 
     // Render at up to 2x when small for crisp HiDPI text, preserving aspect ratio.
-    let desired_scale = (max_width_px as f32 / src_w)
-        .min(2048.0 / src_h)
-        .clamp(0.5, 2.0);
+    let desired_scale = (max_width_px as f32 / src_w).min(2048.0 / src_h).clamp(0.5, 2.0);
     let out_w = ((src_w * desired_scale).ceil() as u32).clamp(1, max_width_px.max(64));
     let out_h = ((src_h * desired_scale).ceil() as u32).clamp(1, 2048);
     let scale_factor = (out_w as f32 / src_w).min(out_h as f32 / src_h).max(0.5);
@@ -449,7 +435,7 @@ pub fn rasterize_svg_to_render_image_themed(
     // GPUI RenderImage stores BGRA bytes; unpremultiply RGBA and swap R <-> B.
     let raw = pixmap.data();
     let mut bgra = Vec::with_capacity(raw.len());
-    for chunk in raw.chunks_exact(4) {
+    for chunk in raw.as_chunks::<4>().0 {
         let a = chunk[3];
         let (r, g, b) = if a == 0 || a == 255 {
             (chunk[0], chunk[1], chunk[2])
@@ -507,11 +493,7 @@ impl MermaidTextureCache {
         hasher.finish()
     }
 
-    pub fn render_or_cached(
-        &self,
-        source: &str,
-        max_width_px: u32,
-    ) -> Result<RenderedMermaid, String> {
+    pub fn render_or_cached(&self, source: &str, max_width_px: u32) -> Result<RenderedMermaid, String> {
         self.render_or_cached_themed(source, max_width_px, false)
     }
 
@@ -527,11 +509,7 @@ impl MermaidTextureCache {
         }
         let result = render_mermaid_svg(source)
             .and_then(|svg| rasterize_svg_to_render_image_themed(&svg, max_width_px, is_dark));
-        self.inner
-            .lock()
-            .unwrap()
-            .entries
-            .insert(key, result.clone());
+        self.inner.lock().unwrap().entries.insert(key, result.clone());
         result
     }
 
@@ -570,11 +548,9 @@ impl MermaidTextureCache {
         let guard = self.inner.lock().unwrap();
         let mut entry_count = 0;
         let mut total_pixel_bytes = 0;
-        for res in guard.entries.values() {
-            if let Ok(rendered) = res {
-                entry_count += 1;
-                total_pixel_bytes += rendered.pixel_bytes;
-            }
+        for rendered in guard.entries.values().flatten() {
+            entry_count += 1;
+            total_pixel_bytes += rendered.pixel_bytes;
         }
         TextureCacheStats {
             entry_count,

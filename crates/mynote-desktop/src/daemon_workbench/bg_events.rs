@@ -1,0 +1,978 @@
+use super::*;
+
+impl DaemonWorkbenchView {
+    pub(super) fn handle_bg_event(&mut self, evt: BgEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match evt {
+            BgEvent::BootstrapOk { conn_gen, port, resp } => {
+                let vh = resp.vault_header.clone();
+                let rpk = resp.recovery_pk_b64.clone();
+                self.conn.blocked_ops = resp.blocked_tier2_ops.clone();
+                if let Ok(effects) = self.sync.apply_bootstrap(conn_gen, resp) {
+                    self.vault.update_bootstrap_vault_meta(vh, rpk.as_deref());
+                    self.conn.connected_port = Some(port);
+                    self.conn.offline_guidance = None;
+                    self.conn.fresh_onboarding = false;
+                    self.refresh_pending_offline_grace(true);
+                    self.conn.status_note = SharedString::new_static("");
+                    if !self.vault.is_locked() {
+                        self.decrypt_all_loaded_locked_blocks(window, cx);
+                    }
+                    self.flush_pending_sealed_commits();
+                    self.apply_sync_effects(effects, window, cx);
+                    self.bridge.send(BgCommand::LoadPiclistConfig);
+                    if self.drawers.plugin_manager.catalog.is_empty() {
+                        self.bridge.send(BgCommand::LoadPluginCatalog);
+                    }
+                }
+            }
+            BgEvent::ConnectFailed { conn_gen, message } => {
+                if conn_gen == self.sync.generation() {
+                    self.sync.on_daemon_disconnected();
+                    self.conn.connected_port = None;
+                    self.conn.fresh_onboarding = false;
+                    self.refresh_pending_offline_grace(true);
+                    self.conn.offline_guidance = Some(SharedString::from(message));
+                    self.conn.status_note = SharedString::from(t(self.prefs.locale).sync_offline);
+                }
+            }
+            BgEvent::FreshOnboarding { conn_gen } => {
+                if conn_gen == self.sync.generation() {
+                    self.sync.on_daemon_disconnected();
+                    self.conn.connected_port = None;
+                    self.conn.fresh_onboarding = true;
+                    self.conn.offline_guidance = None;
+                    self.conn.status_note = SharedString::from(t(self.prefs.locale).onboard_title);
+                }
+            }
+            BgEvent::UpgradeRequired { min_version } => {
+                self.sync.mark_upgrade_required(min_version);
+                self.conn.status_note = SharedString::from(t(self.prefs.locale).sync_upgrade_required);
+            }
+            BgEvent::BufferBlocksOk {
+                conn_gen,
+                buffer_id,
+                req_seq,
+                blocks,
+            } => {
+                if let Ok(effects) = self
+                    .sync
+                    .apply_buffer_blocks(conn_gen, &buffer_id, req_seq, blocks)
+                {
+                    self.measure.measured_card_heights.borrow_mut().clear();
+                    self.measure.pending_measured_updates.borrow_mut().clear();
+                    if self.blocks.pending_scroll_reset_buffer_id.as_deref() == Some(buffer_id.as_str()) {
+                        self.blocks.pending_scroll_reset_buffer_id = None;
+                        self.blocks.scroll_handle.set_offset(point(px(0.0), px(0.0)));
+                        if !self.sync.ordered_blocks().is_empty() {
+                            self.blocks.scroll_handle.scroll_to_item(0, ScrollStrategy::Top);
+                        }
+                    }
+                    if !self.vault.is_locked() {
+                        self.decrypt_all_loaded_locked_blocks(window, cx);
+                    }
+                    self.apply_sync_effects(effects, window, cx);
+                    if let Some(jump_bid) = self.overlays.pending_jump_after_buffer_load.take() {
+                        self.blocks.pending_scroll_reset_buffer_id = None;
+                        self.blocks.pending_focus_block_id = Some(jump_bid);
+                    }
+                }
+            }
+            BgEvent::BufferCreatedQuiet { buffer } => {
+                let fx = self.sync.on_ws_frame(
+                    self.sync.generation(),
+                    crate::protocol::LocalWsFrame::BuffersChanged {
+                        upserted: vec![buffer],
+                        deleted_ids: vec![],
+                    },
+                );
+                self.apply_sync_effects(fx, window, cx);
+            }
+            BgEvent::BlockCreatedInBuffer {
+                dto,
+                switch_and_focus,
+            } => {
+                let bid = dto.id.clone();
+                let target_buf_id = dto.buffer_id.clone();
+                let in_active = self.sync.active_buffer_id() == Some(target_buf_id.as_str());
+                if in_active {
+                    let fx = self.sync.on_ws_frame(
+                        self.sync.generation(),
+                        crate::protocol::LocalWsFrame::BlocksChanged {
+                            upserted: vec![dto],
+                            deleted_ids: vec![],
+                        },
+                    );
+                    self.apply_sync_effects(fx, window, cx);
+                    if switch_and_focus {
+                        self.blocks.pending_focus_block_id = Some(bid);
+                    }
+                } else if switch_and_focus {
+                    self.overlays.pending_jump_after_buffer_load = Some(bid);
+                    self.switch_buffer(target_buf_id, cx);
+                }
+            }
+            BgEvent::SearchBlocksOk { req_seq, hits } => {
+                if self.overlays.active_modal == ActiveModal::QuickCapture
+                    && req_seq == self.overlays.quick_capture.search_req_seq
+                {
+                    self.overlays.quick_capture.remote_hits = hits
+                        .into_iter()
+                        .filter(|h| !h.is_locked)
+                        .map(|h| {
+                            let preview = h
+                                .preview
+                                .unwrap_or_default()
+                                .lines()
+                                .map(str::trim)
+                                .find(|l| !l.is_empty())
+                                .unwrap_or("(empty)")
+                                .chars()
+                                .take(96)
+                                .collect::<String>();
+                            QuickCaptureHit {
+                                block_id: h.id,
+                                buffer_id: h.buffer_id,
+                                buffer_name: h.buffer_name,
+                                lang: h.lang,
+                                preview,
+                            }
+                        })
+                        .collect();
+                    let total = self.overlays.quick_capture.merged_hits().len()
+                        + usize::from(
+                            crate::reader_capture::parse_quick_capture_input(
+                                &self.overlays.quick_capture.query,
+                            )
+                            .is_some(),
+                        );
+                    if total == 0 {
+                        self.overlays.quick_capture.selected_index = 0;
+                    } else if self.overlays.quick_capture.selected_index >= total {
+                        self.overlays.quick_capture.selected_index = total - 1;
+                    }
+                }
+            }
+            BgEvent::BufferCreated { buffer } => {
+                let bid = buffer.id.clone();
+                let fx = self.sync.on_ws_frame(
+                    self.sync.generation(),
+                    crate::protocol::LocalWsFrame::BuffersChanged {
+                        upserted: vec![buffer],
+                        deleted_ids: vec![],
+                    },
+                );
+                self.apply_sync_effects(fx, window, cx);
+                self.switch_buffer(bid, cx);
+            }
+            BgEvent::BufferUpdated { buffer } => {
+                let fx = self.sync.on_ws_frame(
+                    self.sync.generation(),
+                    crate::protocol::LocalWsFrame::BuffersChanged {
+                        upserted: vec![buffer],
+                        deleted_ids: vec![],
+                    },
+                );
+                self.apply_sync_effects(fx, window, cx);
+            }
+            BgEvent::BufferDeleted { buffer_id } => {
+                if self.menus.sidebar_menu_buffer_id.as_deref() == Some(buffer_id.as_str()) {
+                    self.menus.sidebar_menu_buffer_id = None;
+                }
+                self.menus.sidebar_anchor_bounds.borrow_mut().remove(&buffer_id);
+                let fx = self.sync.on_ws_frame(
+                    self.sync.generation(),
+                    crate::protocol::LocalWsFrame::BuffersChanged {
+                        upserted: vec![],
+                        deleted_ids: vec![buffer_id.clone()],
+                    },
+                );
+                self.apply_sync_effects(fx, window, cx);
+                if self.sync.active_buffer_id() == Some(buffer_id.as_str())
+                    && let Some(first) = self.sync.buffers().first().map(|b| b.id.clone())
+                {
+                    self.switch_buffer(first, cx);
+                }
+            }
+            BgEvent::BlockCreated { dto, focus_after } => {
+                let bid = dto.id.clone();
+                let fx = self.sync.on_ws_frame(
+                    self.sync.generation(),
+                    crate::protocol::LocalWsFrame::BlocksChanged {
+                        upserted: vec![dto],
+                        deleted_ids: vec![],
+                    },
+                );
+                self.apply_sync_effects(fx, window, cx);
+                if focus_after {
+                    self.blocks.pending_focus_block_id = Some(bid);
+                }
+            }
+            BgEvent::BlockUpdated { dto } => {
+                let bid = dto.id.clone();
+                if !supports_rich_view_mode(&dto.lang) {
+                    self.blocks.view_modes.remove(&bid);
+                }
+                let fx = self.sync.on_ws_frame(
+                    self.sync.generation(),
+                    crate::protocol::LocalWsFrame::BlocksChanged {
+                        upserted: vec![dto],
+                        deleted_ids: vec![],
+                    },
+                );
+                // Re-sync EditorState if language changed so line numbers update dynamically.
+                if let Some(&lid) = self.blocks.id_map.get(&bid) {
+                    self.blocks.editor_pool.remove_and_scrub(lid, window, cx);
+                }
+                self.apply_sync_effects(fx, window, cx);
+                if self.blocks.focused_block_id.as_deref() == Some(bid.as_str()) {
+                    let _ = self.focus_block(&bid, window, cx);
+                }
+            }
+            BgEvent::BlockDeleted { block_id } => {
+                if let Some(&lid) = self.blocks.id_map.get(&block_id) {
+                    self.blocks.editor_pool.remove_and_scrub(lid, window, cx);
+                }
+                if self.blocks.focused_block_id.as_deref() == Some(block_id.as_str()) {
+                    self.blocks.focused_block_id = None;
+                }
+                if self.menus.overflow_menu_block_id.as_deref() == Some(block_id.as_str()) {
+                    self.clear_overflow_menu_state();
+                }
+                if self
+                    .plugins
+                    .pending_plugin_invoke
+                    .as_ref()
+                    .is_some_and(|p| p.block_id == block_id)
+                {
+                    self.plugins.pending_plugin_invoke = None;
+                }
+                self.menus.overflow_anchor_bounds.borrow_mut().remove(&block_id);
+                self.blocks.view_modes.remove(&block_id);
+                self.measure.measured_card_heights.borrow_mut().remove(&block_id);
+                self.measure
+                    .pending_measured_updates
+                    .borrow_mut()
+                    .remove(&block_id);
+                self.plugins.plugin_output_revs.remove(&block_id);
+                let fx = self.sync.on_ws_frame(
+                    self.sync.generation(),
+                    crate::protocol::LocalWsFrame::BlocksChanged {
+                        upserted: vec![],
+                        deleted_ids: vec![block_id],
+                    },
+                );
+                self.apply_sync_effects(fx, window, cx);
+            }
+            BgEvent::SaveOk {
+                conn_gen,
+                request_id,
+                updated,
+            } => {
+                let updated_id = updated.id.clone();
+                let updated_content = updated.content.clone();
+                let updated_lang = updated.lang.clone();
+                let updated_heads = updated.head_op_ids.clone();
+                let fx = self.sync.on_save_ok(conn_gen, request_id, updated);
+                self.conn.status_note = SharedString::new_static("");
+                self.apply_sync_effects(fx, window, cx);
+                if self
+                    .plugins
+                    .pending_plugin_invoke
+                    .as_ref()
+                    .is_some_and(|p| p.block_id == updated_id)
+                    && let Some(pending) = self.plugins.pending_plugin_invoke.take()
+                {
+                    let content = self
+                        .sync
+                        .block(&updated_id)
+                        .map(|e| e.draft_text.clone())
+                        .or(updated_content);
+                    let heads = self
+                        .sync
+                        .block(&updated_id)
+                        .map(|e| e.confirmed.head_op_ids.clone())
+                        .unwrap_or(updated_heads);
+                    self.bridge.send(BgCommand::InvokeTier1Plugin {
+                        plugin_id: pending.plugin_id,
+                        block_id: Some(pending.block_id),
+                        slot: pending.slot,
+                        action: pending.action_id,
+                        content,
+                        lang: Some(updated_lang),
+                        expected_heads: heads,
+                    });
+                }
+            }
+            BgEvent::SaveHeadMismatch {
+                conn_gen,
+                request_id,
+                block_id,
+            } => {
+                if self
+                    .plugins
+                    .pending_plugin_invoke
+                    .as_ref()
+                    .is_some_and(|p| p.block_id == block_id)
+                {
+                    self.plugins.pending_plugin_invoke = None;
+                }
+                if let Some(buf_id) = self.sync.active_buffer_id().map(ToOwned::to_owned) {
+                    self.bridge.send(BgCommand::RefreshBlockForMismatch {
+                        conn_gen,
+                        request_id,
+                        buffer_id: buf_id,
+                        block_id,
+                    });
+                }
+            }
+            BgEvent::MismatchLatestBlock {
+                conn_gen,
+                request_id,
+                latest,
+            } => {
+                let fx = self.sync.on_save_head_mismatch(conn_gen, request_id, latest);
+                self.apply_sync_effects(fx, window, cx);
+            }
+            BgEvent::SaveUnknownOutcome {
+                conn_gen,
+                request_id,
+                block_id,
+                message,
+            } => {
+                if self
+                    .plugins
+                    .pending_plugin_invoke
+                    .as_ref()
+                    .is_some_and(|p| p.block_id == block_id)
+                {
+                    self.plugins.pending_plugin_invoke = None;
+                }
+                let fx = self
+                    .sync
+                    .on_save_timeout_or_unknown(conn_gen, request_id, &block_id);
+                self.conn.status_note = SharedString::from(message);
+                self.apply_sync_effects(fx, window, cx);
+            }
+            BgEvent::SealedCommitOk { commit_id, updated } => {
+                self.vault.ack_sealed_commit(commit_id);
+                let _ = self.sync.on_ws_frame(
+                    self.sync.generation(),
+                    crate::protocol::LocalWsFrame::BlocksChanged {
+                        upserted: vec![updated],
+                        deleted_ids: vec![],
+                    },
+                );
+            }
+            BgEvent::SealedCommitFailed {
+                commit_id,
+                block_id,
+                message,
+            } => {
+                self.conn.status_note = SharedString::from(if self.prefs.locale == Locale::ZhCn {
+                    format!("密文草稿 #{commit_id} ({block_id}) 暂未送达：{message}")
+                } else {
+                    format!("Encrypted draft #{commit_id} ({block_id}) pending delivery: {message}")
+                });
+            }
+            BgEvent::VaultHeaderPutOk { header } => {
+                self.vault.update_vault_header(header);
+                if let Some(record) = self.bridge.vault_panel.pending_rekey.take() {
+                    self.bridge.send(BgCommand::BiometricEnroll { record });
+                }
+                self.conn.status_note = SharedString::from(t(self.prefs.locale).vault_toast_pass_updated);
+            }
+            BgEvent::Tier2PluginDone { outcome } => {
+                let accepted = self.deliver_async_plugin_outcome(outcome, cx);
+                if !accepted {
+                    self.conn.status_note =
+                        SharedString::from(t(self.prefs.locale).plugins_toast_stale_result);
+                }
+            }
+            BgEvent::Tier2PluginErr {
+                vault_gen,
+                block_id,
+                plugin_id,
+                message,
+            } => {
+                if !self.vault.is_locked() && vault_gen == self.vault.generation() {
+                    self.conn.status_note = SharedString::from(if self.prefs.locale == Locale::ZhCn {
+                        format!("插件 {plugin_id} ({block_id}) 失败：{message}")
+                    } else {
+                        format!("Plugin {plugin_id} ({block_id}) failed: {message}")
+                    });
+                }
+            }
+            BgEvent::Tier1PluginDone {
+                block_id,
+                plugin_id,
+                result,
+            } => {
+                if let Some(bid) = block_id {
+                    self.bump_plugin_output_rev(&bid);
+                    self.plugins.tier1_plugin_outputs.insert(bid, (plugin_id, result));
+                } else {
+                    let msg = match &result {
+                        PluginResult::Toast { message, .. } => message.clone(),
+                        PluginResult::View { title, .. } => title.clone(),
+                        _ => {
+                            if self.prefs.locale == Locale::ZhCn {
+                                format!("插件 {plugin_id} 执行完成")
+                            } else {
+                                format!("Plugin {plugin_id} finished")
+                            }
+                        }
+                    };
+                    if self.is_reader_open() && matches!(result, PluginResult::View { .. }) {
+                        self.overlays.reader_plugin_output = Some((plugin_id.clone(), result));
+                    }
+                    self.conn.status_note = SharedString::from(msg);
+                }
+            }
+            BgEvent::QuickExcerptFinished {
+                tone,
+                message,
+                from_background,
+            } => {
+                self.deliver_excerpt_feedback(tone, message, from_background, window, cx);
+            }
+            BgEvent::ClipboardPageOk { page, append } => {
+                self.drawers.clipboard_drawer.apply_page(page, append);
+            }
+            BgEvent::ClipBlobOk {
+                clip_id,
+                image,
+                width,
+                height,
+            } => {
+                self.drawers
+                    .clipboard_drawer
+                    .full_image_cache
+                    .insert(clip_id.clone(), image, width, height);
+                if self.drawers.clipboard_drawer.lightbox_clip_id.as_deref() == Some(clip_id.as_str()) {
+                    self.drawers.clipboard_drawer.lightbox_loading = false;
+                    self.drawers.clipboard_drawer.lightbox_error = None;
+                }
+            }
+            BgEvent::ClipBlobErr { clip_id, message } => {
+                if self.drawers.clipboard_drawer.lightbox_clip_id.as_deref() == Some(clip_id.as_str()) {
+                    self.drawers.clipboard_drawer.lightbox_loading = false;
+                    self.drawers.clipboard_drawer.lightbox_error = Some(message);
+                }
+            }
+            BgEvent::ClipboardMutated { notice } => {
+                self.push_toast(notice, window, cx);
+                self.bridge.send(BgCommand::LoadClipboard {
+                    before_id: None,
+                    kind: self.drawers.clipboard_drawer.filter_kind.clone(),
+                    query: (!self.drawers.clipboard_drawer.search_query.is_empty())
+                        .then(|| self.drawers.clipboard_drawer.search_query.clone()),
+                    append: false,
+                });
+            }
+            BgEvent::ClipboardWatchUpdated { watch } => {
+                self.drawers.clipboard_drawer.watch = watch;
+            }
+            BgEvent::ClipPrunePreviewOk { resp } => {
+                self.drawers.clipboard_drawer.cleanup_busy = false;
+                self.drawers.clipboard_drawer.cleanup_error = None;
+                if resp.cloud_quota.is_some() {
+                    self.drawers.clipboard_drawer.cloud_quota = resp.cloud_quota;
+                }
+                let s = t(self.prefs.locale);
+                let preview = if resp.matched_count > 0 {
+                    format_placeholders(
+                        s.clip_cleanup_preview_result,
+                        &[
+                            ("count", &resp.matched_count.to_string()),
+                            ("bytes", &format_bytes(resp.freed_bytes)),
+                        ],
+                    )
+                } else {
+                    s.clip_cleanup_preview_none.to_string()
+                };
+                self.drawers.clipboard_drawer.cleanup_preview_text = Some(preview);
+            }
+            BgEvent::ClipCleanupDone {
+                deleted_count,
+                freed_bytes,
+                cloud_quota,
+                cleared_local,
+            } => {
+                self.drawers.clipboard_drawer.cleanup_busy = false;
+                self.drawers.clipboard_drawer.cleanup_preview_text = None;
+                self.drawers.clipboard_drawer.cleanup_error = None;
+                if cloud_quota.is_some() {
+                    self.drawers.clipboard_drawer.cloud_quota = cloud_quota;
+                }
+                if cleared_local {
+                    self.drawers.clipboard_drawer.items.clear();
+                    self.drawers.clipboard_drawer.total_count = 0;
+                    self.drawers.clipboard_drawer.has_more = false;
+                    self.drawers.clipboard_drawer.local_blob_bytes = 0;
+                    self.drawers.clipboard_drawer.local_blob_files = 0;
+                    self.drawers.clipboard_drawer.uncached_blob_items = 0;
+                    self.drawers.clipboard_drawer.lightbox_clip_id = None;
+                    self.drawers.clipboard_drawer.lightbox_loading = false;
+                    self.drawers.clipboard_drawer.lightbox_error = None;
+                    self.drawers.clipboard_drawer.thumb_cache.clear();
+                    self.drawers.clipboard_drawer.full_image_cache.clear();
+                }
+                let s = t(self.prefs.locale);
+                let toast = if cleared_local && deleted_count == 0 && freed_bytes == 0 {
+                    s.clip_toast_cleared.to_string()
+                } else {
+                    format_placeholders(
+                        s.clip_toast_pruned,
+                        &[
+                            ("count", &deleted_count.to_string()),
+                            ("bytes", &format_bytes(freed_bytes)),
+                        ],
+                    )
+                };
+                self.push_toast(toast, window, cx);
+                self.bridge.send(BgCommand::LoadClipboard {
+                    before_id: None,
+                    kind: self.drawers.clipboard_drawer.filter_kind.clone(),
+                    query: (!self.drawers.clipboard_drawer.search_query.is_empty())
+                        .then(|| self.drawers.clipboard_drawer.search_query.clone()),
+                    append: false,
+                });
+            }
+            BgEvent::ClipCleanupErr { message } => {
+                self.drawers.clipboard_drawer.cleanup_busy = false;
+                self.drawers.clipboard_drawer.cleanup_error = Some(message.clone());
+                self.push_toast(message, window, cx);
+            }
+            BgEvent::BlockHistoryOk {
+                block_id,
+                is_locked,
+                entries,
+            } => {
+                self.drawers.history_panel.block_id = Some(block_id.clone());
+                self.drawers.history_panel.is_locked_block = is_locked;
+                self.drawers.history_panel.entries = entries.clone();
+                if let Some(first) = entries.first() {
+                    self.bridge.send(BgCommand::LoadBlockHistoryOp {
+                        block_id,
+                        op_id: first.op_id.clone(),
+                        is_locked,
+                    });
+                }
+            }
+            BgEvent::BlockHistoryOpOk { content, is_locked } => {
+                if is_locked && self.vault.is_locked() {
+                    return;
+                }
+                let current_text = self
+                    .sync
+                    .block(&content.block_id)
+                    .map(|b| b.draft_text.clone())
+                    .unwrap_or_default();
+                let historical_text = if content.is_locked {
+                    match (content.mnb1_b64.as_deref(), content.mnw1_b64.as_deref()) {
+                        (Some(mnb), Some(mnw)) => self
+                            .vault
+                            .decrypt_raw_b64(&content.block_id, &content.op_id, &content.key_id, mnb, mnw)
+                            .map(|z| z.as_str().to_string())
+                            .unwrap_or_else(|_| t(self.prefs.locale).history_shredded.to_string()),
+                        _ => t(self.prefs.locale).history_shredded.to_string(),
+                    }
+                } else {
+                    content.content.unwrap_or_default()
+                };
+                self.drawers
+                    .history_panel
+                    .load_comparison(content.op_id, historical_text, current_text);
+            }
+            BgEvent::BlockReverted { dto } => {
+                let bid = dto.id.clone();
+                let fx = self.sync.on_ws_frame(
+                    self.sync.generation(),
+                    crate::protocol::LocalWsFrame::BlocksChanged {
+                        upserted: vec![dto],
+                        deleted_ids: vec![],
+                    },
+                );
+                self.apply_sync_effects(fx, window, cx);
+                if !self.vault.is_locked() {
+                    self.decrypt_all_loaded_locked_blocks(window, cx);
+                }
+                self.push_toast(t(self.prefs.locale).history_toast_reverted, window, cx);
+                if self.drawers.active_drawer == ActiveDrawer::History {
+                    let is_locked = self.sync.block(&bid).map(|b| b.is_locked()).unwrap_or(false);
+                    self.bridge.send(BgCommand::LoadBlockHistory {
+                        block_id: bid,
+                        is_locked,
+                    });
+                }
+            }
+            BgEvent::TrashListOk { items } => {
+                self.drawers.trash_panel.items = items;
+            }
+            BgEvent::TrashPrepared {
+                resp,
+                target_block_ids,
+            } => {
+                self.drawers.trash_panel.set_prepared(resp, target_block_ids);
+                if window.root::<gpui_kit::base::Root>().is_some()
+                    && let Some(confirm) = self.drawers.trash_panel.pending_confirm.clone()
+                {
+                    let actions = self.build_trash_panel_actions(cx);
+                    let locale = self.prefs.locale;
+                    window.open_alert_dialog(cx, move |_, _, cx| {
+                        build_trash_confirm_alert_dialog(confirm.clone(), locale, actions.clone(), cx)
+                    });
+                }
+            }
+            BgEvent::TrashMutated { notice } => {
+                self.push_toast(notice, window, cx);
+                self.bridge.send(BgCommand::LoadTrash);
+            }
+            BgEvent::DevicesListOk { resp, raw } => {
+                self.drawers.devices_panel.loading = false;
+                self.drawers.devices_panel.load_error = None;
+                self.drawers.devices_panel.devices_json = Some(raw);
+                self.drawers.devices_panel.unclaimed_fresh = resp.unclaimed_fresh;
+                self.drawers.devices_panel.space_id = (!resp.space_id.is_empty()).then_some(resp.space_id);
+                self.drawers.devices_panel.space_locator = resp.space_locator;
+                self.drawers.devices_panel.sync_url = resp.sync_url;
+                self.drawers.devices_panel.space_quota = resp.space_quota;
+            }
+            BgEvent::DevicePrepared { action, resp } => {
+                self.drawers.devices_panel.set_prepared(action, resp);
+                if window.root::<gpui_kit::base::Root>().is_some()
+                    && let Some(confirm) = self.drawers.devices_panel.pending_confirm.clone()
+                {
+                    let actions = self.build_devices_panel_actions(cx);
+                    let locale = self.prefs.locale;
+                    window.open_alert_dialog(cx, move |_, _, cx| {
+                        build_device_confirm_alert_dialog(confirm.clone(), locale, actions.clone(), cx)
+                    });
+                }
+            }
+            BgEvent::DeviceMutated { notice } => {
+                self.push_toast(notice, window, cx);
+                self.bridge.send(BgCommand::LoadDevices);
+                self.retry_connect(cx);
+            }
+            BgEvent::SyncNowOk { resp } => {
+                self.sync.on_ws_frame(
+                    self.sync.generation(),
+                    crate::protocol::LocalWsFrame::SyncStatus {
+                        state: resp.sync_state.clone(),
+                        last_seq: resp.last_seq,
+                        pending_ops: Some(resp.pending_ops),
+                        latest_client_version: None,
+                        min_client_version: None,
+                        update_available: None,
+                        upgrade_required: None,
+                    },
+                );
+                self.push_toast(t(self.prefs.locale).sync_synced, window, cx);
+            }
+            BgEvent::PluginCatalogOk { report } => {
+                let has_piclist = report.plugins.iter().any(|p| p.id == "piclist");
+                let first_id = report.plugins.first().map(|p| p.id.clone());
+                self.drawers.plugin_manager.apply_discovery_report(&report);
+                self.sync_plugin_option_inputs(window, cx);
+                if let Some(pid) = self
+                    .drawers
+                    .plugin_manager
+                    .selected_plugin_id
+                    .clone()
+                    .or(first_id)
+                {
+                    self.bridge.send(BgCommand::LoadPluginOptions { plugin_id: pid });
+                }
+                if has_piclist {
+                    self.bridge.send(BgCommand::LoadPiclistConfig);
+                } else if self.bridge.piclist.clear() {
+                    self.measure.measured_card_heights.borrow_mut().clear();
+                }
+            }
+            BgEvent::PluginOptionsOk { plugin_id, raw } => {
+                self.drawers.plugin_manager.apply_options_json(&plugin_id, &raw);
+                self.sync_plugin_option_inputs(window, cx);
+            }
+            BgEvent::PluginMutated {
+                notice,
+                reload_catalog,
+            } => {
+                self.drawers.plugin_manager.saving_options = false;
+                self.push_toast(notice, window, cx);
+                if reload_catalog {
+                    self.bridge.send(BgCommand::LoadPluginCatalog);
+                } else if self
+                    .drawers
+                    .plugin_manager
+                    .catalog
+                    .iter()
+                    .any(|c| c.summary.id == "piclist")
+                {
+                    self.bridge.send(BgCommand::LoadPiclistConfig);
+                }
+            }
+            BgEvent::PiclistConfigOk { config } => {
+                if self.bridge.piclist.apply_config(config) {
+                    self.measure.measured_card_heights.borrow_mut().clear();
+                }
+            }
+            BgEvent::PiclistImageLoaded {
+                url,
+                image,
+                width,
+                height,
+            } => {
+                self.bridge.piclist.store_loaded_image(url, image, width, height);
+                self.measure.measured_card_heights.borrow_mut().clear();
+            }
+            BgEvent::PiclistImageFailed { url, message } => {
+                self.bridge.piclist.store_failed_image(url, message);
+                self.measure.measured_card_heights.borrow_mut().clear();
+            }
+            BgEvent::PiclistUploadFinished {
+                block_id,
+                placeholder,
+                result,
+            } => {
+                self.apply_piclist_upload_outcome(&block_id, &placeholder, result, window, cx);
+            }
+            BgEvent::BlockedOpsOk { ops } => {
+                self.conn.blocked_ops = ops;
+            }
+            BgEvent::ResolveOk { conn_gen, resolved } => {
+                let id = resolved.id.clone();
+                let pt = self
+                    .blocks
+                    .pending_resolve_plaintexts
+                    .remove(&id)
+                    .map(|z| z.as_str().to_string());
+                let fx = self
+                    .sync
+                    .on_resolve_ok_with_plaintext(conn_gen, resolved, pt.clone());
+                if let (Some(text), Some(&lid)) = (pt, self.blocks.id_map.get(&id))
+                    && let Some(editor) = self.blocks.editor_pool.get(lid).cloned()
+                {
+                    editor.update(cx, |state, cx| {
+                        state.set_value(text, window, cx);
+                    });
+                }
+                self.push_toast(t(self.prefs.locale).block_toast_conflict_resolved, window, cx);
+                self.apply_sync_effects(fx, window, cx);
+            }
+            BgEvent::WsFrame { conn_gen, frame } => {
+                let should_reload_clip = self.drawers.active_drawer == ActiveDrawer::Clipboard
+                    && matches!(frame, crate::protocol::LocalWsFrame::ClipChanged { .. });
+                if conn_gen == self.sync.generation()
+                    && let crate::protocol::LocalWsFrame::BlocksChanged { deleted_ids, .. } = &frame
+                    && !deleted_ids.is_empty()
+                {
+                    let mut measured = self.measure.measured_card_heights.borrow_mut();
+                    let mut pending = self.measure.pending_measured_updates.borrow_mut();
+                    for id in deleted_ids {
+                        measured.remove(id);
+                        pending.remove(id);
+                        self.plugins.plugin_output_revs.remove(id);
+                    }
+                }
+                let fx = self.sync.on_ws_frame(conn_gen, frame);
+                self.refresh_pending_offline_grace(false);
+                self.apply_sync_effects(fx, window, cx);
+                if should_reload_clip {
+                    self.bridge.send(BgCommand::LoadClipboard {
+                        before_id: None,
+                        kind: self.drawers.clipboard_drawer.filter_kind.clone(),
+                        query: (!self.drawers.clipboard_drawer.search_query.is_empty())
+                            .then(|| self.drawers.clipboard_drawer.search_query.clone()),
+                        append: false,
+                    });
+                }
+            }
+            BgEvent::WsDisconnected { conn_gen, reason } => {
+                if conn_gen == self.sync.generation() {
+                    self.sync.on_daemon_disconnected();
+                    self.conn.connected_port = None;
+                    self.conn.offline_guidance = Some(SharedString::from(reason));
+                    self.conn.status_note = SharedString::from(t(self.prefs.locale).sync_disconnected);
+                }
+            }
+            BgEvent::BiometricStatus {
+                availability,
+                enrolled,
+            } => {
+                self.bridge.vault_panel.availability = availability;
+                self.bridge.vault_panel.enrolled = enrolled;
+                if self.bridge.vault_panel.availability.available && !enrolled {
+                    self.bridge.vault_panel.enroll_on_passphrase_unlock = true;
+                }
+            }
+            BgEvent::BiometricUnlockResult { auth_req_id, result } => {
+                if self.bridge.vault_panel.auth_in_flight != Some(auth_req_id) || !self.vault.is_locked() {
+                    return;
+                }
+                self.bridge.vault_panel.auth_in_flight = None;
+                match result {
+                    Ok(record) => match self.vault.unlock_with_pass_key(&record) {
+                        Ok(_vault_gen) => {
+                            self.sync.set_vault_unlocked(true);
+                            self.decrypt_all_loaded_locked_blocks(window, cx);
+                            self.bridge.vault_panel.open = false;
+                            if self.overlays.active_modal == ActiveModal::VaultDialog {
+                                self.overlays.active_modal = ActiveModal::None;
+                            }
+                            self.bridge.vault_panel.error_message = None;
+                            self.bridge.vault_panel.info_message = None;
+                            self.clear_vault_passphrase_input(window, cx);
+                            self.conn.status_note =
+                                SharedString::from(t(self.prefs.locale).vault_toast_unlocked);
+                            self.run_pending_after_vault_unlock(window, cx);
+                        }
+                        Err(err) if err.code() == ErrorCode::AuthRequired => {
+                            self.bridge.send(BgCommand::BiometricUnenroll);
+                            self.bridge.vault_panel.enrolled = false;
+                            self.bridge.vault_panel.open = true;
+                            self.overlays.active_modal = ActiveModal::VaultDialog;
+                            self.bridge.vault_panel.info_message = None;
+                            self.bridge.vault_panel.error_message =
+                                Some(t(self.prefs.locale).vault_passphrase_changed.to_string());
+                        }
+                        Err(err) => {
+                            self.bridge.vault_panel.open = true;
+                            self.overlays.active_modal = ActiveModal::VaultDialog;
+                            self.bridge.vault_panel.info_message = None;
+                            self.bridge.vault_panel.error_message = Some(err.message().to_string());
+                        }
+                    },
+                    Err(err) => {
+                        match &err {
+                            crate::vault_biometric::BiometricAuthError::CorruptRecord
+                            | crate::vault_biometric::BiometricAuthError::NotEnrolled => {
+                                self.bridge.send(BgCommand::BiometricUnenroll);
+                                self.bridge.vault_panel.enrolled = false;
+                            }
+                            _ => {}
+                        }
+                        self.bridge.vault_panel.open = true;
+                        self.overlays.active_modal = ActiveModal::VaultDialog;
+                        self.bridge.vault_panel.info_message = None;
+                        self.bridge.vault_panel.error_message =
+                            Some(err.localized_message(self.prefs.locale));
+                    }
+                }
+            }
+            BgEvent::BiometricEnrollResult { result } => match result {
+                Ok(()) => {
+                    self.bridge.vault_panel.enrolled = true;
+                    self.bridge.vault_panel.error_message = None;
+                    self.bridge.vault_panel.info_message =
+                        Some(t(self.prefs.locale).vault_touch_id_enabled.to_string());
+                }
+                Err(err) => {
+                    self.bridge.vault_panel.info_message = None;
+                    self.bridge.vault_panel.error_message = Some(err.localized_message(self.prefs.locale));
+                }
+            },
+            BgEvent::BiometricUnenrollResult { result } => match result {
+                Ok(()) => {
+                    self.bridge.vault_panel.enrolled = false;
+                    self.bridge.vault_panel.info_message = None;
+                }
+                Err(err) => {
+                    self.bridge.vault_panel.info_message = None;
+                    self.bridge.vault_panel.error_message = Some(err.localized_message(self.prefs.locale));
+                }
+            },
+            BgEvent::StatusNotice(msg) => {
+                if self.drawers.devices_panel.loading
+                    && (msg.contains("拉取设备列表失败") || msg.contains("Failed loading devices"))
+                {
+                    self.drawers.devices_panel.loading = false;
+                    self.drawers.devices_panel.load_error = Some(msg.clone());
+                }
+                self.conn.status_note = SharedString::from(msg);
+            }
+        }
+    }
+
+    pub(super) fn apply_sync_effects(
+        &mut self,
+        effects: Vec<crate::sync_engine::SyncEffect>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use crate::sync_engine::SyncEffect;
+        for effect in effects {
+            match effect {
+                SyncEffect::UpdateCleanEditor { block_id, content } => {
+                    if let Some(&lid) = self.blocks.id_map.get(&block_id)
+                        && let Some(editor) = self.blocks.editor_pool.get(lid).cloned()
+                    {
+                        editor.update(cx, |state, cx| {
+                            state.set_value(content, window, cx);
+                        });
+                    }
+                }
+                SyncEffect::LockedBlockUpdated { block_id } => {
+                    if !self.vault.is_locked()
+                        && let Some(dto) = self.sync.block(&block_id).map(|e| e.confirmed.clone())
+                        && let Ok(pt) = self.vault.decrypt_block_dto(&dto)
+                    {
+                        let text = pt.as_str().to_string();
+                        if self.sync.set_unlocked_tier2_plaintext(&block_id, text.clone())
+                            && let Some(&lid) = self.blocks.id_map.get(&block_id)
+                            && let Some(editor) = self.blocks.editor_pool.get(lid).cloned()
+                        {
+                            editor.update(cx, |state, cx| {
+                                state.set_value(text, window, cx);
+                            });
+                        }
+                    }
+                }
+                SyncEffect::VaultHeaderUpdated { header } => {
+                    self.vault.update_vault_header(header);
+                }
+                SyncEffect::ConflictDetected { block_id: _ } => {
+                    self.conn.status_note = SharedString::from(t(self.prefs.locale).conflict_title);
+                }
+                SyncEffect::FetchBlockSnapshot { block_id: _ } => {
+                    if let Some(buf_id) = self.sync.active_buffer_id().map(ToOwned::to_owned) {
+                        let (conn_gen, req_seq) = self.sync.begin_buffer_load(buf_id.clone());
+                        self.bridge.send(BgCommand::LoadBuffer {
+                            conn_gen,
+                            buffer_id: buf_id,
+                            req_seq,
+                        });
+                    }
+                }
+                SyncEffect::RefreshActiveBuffer { buffer_id } => {
+                    let (conn_gen, req_seq) = self.sync.begin_buffer_load(buffer_id.clone());
+                    self.bridge.send(BgCommand::LoadBuffer {
+                        conn_gen,
+                        buffer_id,
+                        req_seq,
+                    });
+                }
+                SyncEffect::ReadyToSave { block_id } => {
+                    self.dispatch_save_for_block(&block_id);
+                }
+                SyncEffect::AlertBanner {
+                    code,
+                    message,
+                    details,
+                } => {
+                    if code == "CLIENT_UPGRADE_REQUIRED" {
+                        self.sync.mark_upgrade_required(None);
+                    }
+                    if let Some(banner) =
+                        AlertBannerState::from_effect(code, message, details, self.prefs.locale)
+                    {
+                        self.conn.alert_banner = Some(banner);
+                    }
+                }
+            }
+        }
+        if self.overlays.find_bar.open && !self.overlays.find_bar.query.is_empty() {
+            self.recompute_find_matches();
+        }
+    }
+}

@@ -13,9 +13,7 @@ use mynote_desktop::protocol::{
     PatchBlockRequest, ResolveBlockRequest, SessionCookie, SyncStatusDto, ValidatedTicketUrl,
     extract_session_cookie,
 };
-use mynote_desktop::sync_engine::{
-    ConflictState, ConnectionGen, ExitGuard, SyncEffect, SyncEngine,
-};
+use mynote_desktop::sync_engine::{ConflictState, ConnectionGen, ExitGuard, SyncEffect, SyncEngine};
 use mynote_desktop::transport::{LocalDaemonClient, TransportError};
 
 fn sample_block(id: &str, buf: &str, heads: &[&str], content: &str, has_conflict: bool) -> BlockDto {
@@ -85,10 +83,9 @@ fn sample_bootstrap(blocks: Vec<BlockDto>) -> BootstrapResponse {
 
 #[test]
 fn sec05_ticket_validation_and_secret_redaction_enforce_strict_localhost_contract() {
-    let ok = ValidatedTicketUrl::parse(
-        "http://localhost:43120/v1/local/auth/exchange?ticket=secret-token-xyz",
-    )
-    .expect("valid localhost ticket URL");
+    let ok =
+        ValidatedTicketUrl::parse("http://localhost:43120/v1/local/auth/exchange?ticket=secret-token-xyz")
+            .expect("valid localhost ticket URL");
     assert_eq!(ok.port(), 43120);
     assert_eq!(ok.host_header(), "localhost:43120");
     assert_eq!(ok.origin_header(), "http://localhost:43120");
@@ -134,7 +131,10 @@ fn mandatory_out_of_order_save_and_ws_interleaving_keeps_ab_and_surfaces_concurr
         let mut engine = SyncEngine::new();
         let conn_gen = engine.generation();
         engine
-            .apply_bootstrap(conn_gen, sample_bootstrap(vec![sample_block("blk-1", "buf-1", &["op-0"], "", false)]))
+            .apply_bootstrap(
+                conn_gen,
+                sample_bootstrap(vec![sample_block("blk-1", "buf-1", &["op-0"], "", false)]),
+            )
             .unwrap();
 
         // User types A and dispatches save.
@@ -187,7 +187,10 @@ fn mandatory_out_of_order_save_and_ws_interleaving_keeps_ab_and_surfaces_concurr
         let mut engine = SyncEngine::new();
         let conn_gen = engine.generation();
         engine
-            .apply_bootstrap(conn_gen, sample_bootstrap(vec![sample_block("blk-1", "buf-1", &["op-0"], "", false)]))
+            .apply_bootstrap(
+                conn_gen,
+                sample_bootstrap(vec![sample_block("blk-1", "buf-1", &["op-0"], "", false)]),
+            )
             .unwrap();
 
         engine.on_local_edit("blk-1", "A".to_string());
@@ -279,15 +282,21 @@ fn stale_generation_and_buffer_responses_are_discarded_and_disconnect_preserves_
     // Begin switching to buf-2, then verify stale response for buf-1 or older req_seq is dropped.
     let (g_req, seq_old) = engine.begin_buffer_load("buf-2".to_string());
     let (_, seq_new) = engine.begin_buffer_load("buf-2".to_string());
-    assert!(engine
-        .apply_buffer_blocks(g_req, "buf-2", seq_old, vec![])
-        .is_err());
-    assert!(engine
-        .apply_buffer_blocks(g_req, "buf-1", seq_new, vec![])
-        .is_err());
-    assert!(engine
-        .apply_buffer_blocks(ConnectionGen(gen1.0 + 99), "buf-2", seq_new, vec![])
-        .is_err());
+    assert!(
+        engine
+            .apply_buffer_blocks(g_req, "buf-2", seq_old, vec![])
+            .is_err()
+    );
+    assert!(
+        engine
+            .apply_buffer_blocks(g_req, "buf-1", seq_new, vec![])
+            .is_err()
+    );
+    assert!(
+        engine
+            .apply_buffer_blocks(ConnectionGen(gen1.0 + 99), "buf-2", seq_new, vec![])
+            .is_err()
+    );
 
     // Switch back to buf-1 with unsaved draft, then simulate Daemon disconnect & reconnect.
     let (g_back, seq_back) = engine.begin_buffer_load("buf-1".to_string());
@@ -315,13 +324,15 @@ fn stale_generation_and_buffer_responses_are_discarded_and_disconnect_preserves_
         }
     );
     // Late HTTP response from dead generation is ignored.
-    assert!(engine
-        .on_save_ok(
-            gen1,
-            in_flight.request_id,
-            sample_block("blk-1", "buf-1", &["op-2"], "local-draft-offline", false)
-        )
-        .is_empty());
+    assert!(
+        engine
+            .on_save_ok(
+                gen1,
+                in_flight.request_id,
+                sample_block("blk-1", "buf-1", &["op-2"], "local-draft-offline", false)
+            )
+            .is_empty()
+    );
 
     // Reconnect bumps generation and asks for snapshot reconciliation.
     let (gen2, reconnect_effects) = engine.on_daemon_reconnected();
@@ -366,7 +377,11 @@ fn stale_generation_and_buffer_responses_are_discarded_and_disconnect_preserves_
         },
     );
     assert!(engine.upgrade_required());
-    assert!(upgrade_fx.iter().any(|e| matches!(e, SyncEffect::AlertBanner { code, .. } if code == "CLIENT_UPGRADE_REQUIRED")));
+    assert!(
+        upgrade_fx
+            .iter()
+            .any(|e| matches!(e, SyncEffect::AlertBanner { code, .. } if code == "CLIENT_UPGRADE_REQUIRED"))
+    );
 
     let revoked_fx = engine.on_ws_frame(
         gen2,
@@ -381,7 +396,11 @@ fn stale_generation_and_buffer_responses_are_discarded_and_disconnect_preserves_
         },
     );
     assert!(engine.device_revoked());
-    assert!(revoked_fx.iter().any(|e| matches!(e, SyncEffect::AlertBanner { code, .. } if code == "DEVICE_REVOKED")));
+    assert!(
+        revoked_fx
+            .iter()
+            .any(|e| matches!(e, SyncEffect::AlertBanner { code, .. } if code == "DEVICE_REVOKED"))
+    );
 }
 
 // ---------- Live Isolated Daemon End-to-End Verification ----------
@@ -492,10 +511,7 @@ fn offline_daemon_returns_startup_guidance_and_never_creates_database() {
     } else {
         PathBuf::from("/tmp")
     };
-    let empty_dir = tmp_root.join(format!(
-        "mn-gpui-no-daemon-{}",
-        std::process::id()
-    ));
+    let empty_dir = tmp_root.join(format!("mn-gpui-no-daemon-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&empty_dir);
     std::fs::create_dir_all(&empty_dir).unwrap();
 
@@ -592,9 +608,11 @@ async fn live_isolated_daemon_sec05_handshake_ws_delta_and_concurrent_conflict_r
     let mut saw_created_delta = false;
     let deadline = Instant::now() + Duration::from_secs(4);
     while Instant::now() < deadline {
-        if let Ok(Some(Ok(frame))) =
-            tokio::time::timeout(Duration::from_millis(400), LocalDaemonClient::next_ws_frame(&mut ws))
-                .await
+        if let Ok(Some(Ok(frame))) = tokio::time::timeout(
+            Duration::from_millis(400),
+            LocalDaemonClient::next_ws_frame(&mut ws),
+        )
+        .await
         {
             engine.on_ws_frame(conn_gen, frame);
             if engine.block(&created.id).is_some() {
@@ -603,7 +621,10 @@ async fn live_isolated_daemon_sec05_handshake_ws_delta_and_concurrent_conflict_r
             }
         }
     }
-    assert!(saw_created_delta, "expected live WS blocks_changed delta for created block");
+    assert!(
+        saw_created_delta,
+        "expected live WS blocks_changed delta for created block"
+    );
     // In-place WS delta merge MUST NOT trigger any full-list refetch.
     assert_eq!(engine.full_refetch_count(), initial_refetches);
     assert!(engine.ws_delta_merges() >= 1);
@@ -732,17 +753,21 @@ async fn live_isolated_daemon_sec05_handshake_ws_delta_and_concurrent_conflict_r
         .await
         .expect("re-auth after Daemon restart");
     let (gen2, reconnect_fx) = engine.on_daemon_reconnected();
-    assert!(reconnect_fx
-        .iter()
-        .any(|e| matches!(e, SyncEffect::RefreshActiveBuffer { buffer_id } if buffer_id == &active_buf)));
+    assert!(
+        reconnect_fx
+            .iter()
+            .any(|e| matches!(e, SyncEffect::RefreshActiveBuffer { buffer_id } if buffer_id == &active_buf))
+    );
     let (_, reconcile_seq) = engine.begin_buffer_load(active_buf.clone());
     let fresh_blocks = gpui_client.list_blocks(&active_buf).await.unwrap();
     let reconcile_fx = engine
         .apply_buffer_blocks(gen2, &active_buf, reconcile_seq, fresh_blocks)
         .unwrap();
-    assert!(reconcile_fx
-        .iter()
-        .any(|e| matches!(e, SyncEffect::ReadyToSave { block_id } if block_id == &created.id)));
+    assert!(
+        reconcile_fx
+            .iter()
+            .any(|e| matches!(e, SyncEffect::ReadyToSave { block_id } if block_id == &created.id))
+    );
 
     let post_reconnect_save = engine
         .take_next_save(&created.id)
@@ -829,7 +854,10 @@ fn gpui_daemon_workbench_view_connects_edits_and_receives_live_ws_delta(cx: &mut
         if ready {
             break;
         }
-        assert!(Instant::now() < deadline, "DaemonWorkbenchView did not bootstrap in time");
+        assert!(
+            Instant::now() < deadline,
+            "DaemonWorkbenchView did not bootstrap in time"
+        );
         std::thread::sleep(Duration::from_millis(40));
     }
 
@@ -865,7 +893,10 @@ fn gpui_daemon_workbench_view_connects_edits_and_receives_live_ws_delta(cx: &mut
         if clean {
             break;
         }
-        assert!(Instant::now() < save_deadline, "GPUI edit did not persist to Daemon in time");
+        assert!(
+            Instant::now() < save_deadline,
+            "GPUI edit did not persist to Daemon in time"
+        );
         std::thread::sleep(Duration::from_millis(40));
     }
 
@@ -904,7 +935,10 @@ fn gpui_daemon_workbench_view_connects_edits_and_receives_live_ws_delta(cx: &mut
         if got_delta {
             break;
         }
-        assert!(Instant::now() < ws_deadline, "GPUI view did not receive peer WS delta in time");
+        assert!(
+            Instant::now() < ws_deadline,
+            "GPUI view did not receive peer WS delta in time"
+        );
         std::thread::sleep(Duration::from_millis(40));
     }
 

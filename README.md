@@ -23,7 +23,7 @@
    - macOS：`launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.mynote.daemon.plist`（模板见 `deploy/launchd/com.mynote.daemon.plist`）
    - Linux：`systemctl --user daemon-reload && systemctl --user enable --now mynote-daemon.service`（模板见 `deploy/systemd/mynote-daemon.service`）
    - Windows：再次运行 `%LOCALAPPDATA%\mynote-task\install-daemon-task.ps1`
-   - 打开界面：启动 `/Applications/MyNote.app`、应用启动器 **MyNote** 或运行 `mynote-desktop`（亦支持 `mynote open` 与 `--web` 浏览器回退）。
+   - 打开界面：启动 `/Applications/MyNote.app`、应用启动器 **MyNote** 或运行 `mynote-desktop`（亦支持 `mynote open`）。
 
 ## 按需查阅
 

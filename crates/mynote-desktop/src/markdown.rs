@@ -9,8 +9,8 @@ use gpui_kit::base::text::{
 };
 use gpui_kit::component::theme::{Theme, ThemeColor};
 use gpui_kit::{
-    App, ElementId, ImageSource, IntoElement, ParentElement, RenderImage, SharedString, Styled,
-    Window, div, hsla, img, px, rgb,
+    App, ElementId, ImageSource, IntoElement, ParentElement, RenderImage, SharedString, Styled, Window, div,
+    hsla, img, px, rgb,
 };
 use image::{Frame, RgbaImage};
 
@@ -34,8 +34,7 @@ impl MarkdownSecurityAudit {
     }
 
     pub fn record_fallback_hit(&self) {
-        self.blocked_image_fallback_hits
-            .fetch_add(1, Ordering::Relaxed);
+        self.blocked_image_fallback_hits.fetch_add(1, Ordering::Relaxed);
     }
 
     pub fn blocked_external_images(&self) -> u64 {
@@ -109,7 +108,7 @@ pub fn decode_inline_data_image(uri: &str) -> Option<Arc<RenderImage>> {
         return None;
     }
     // GPUI RenderImage expects BGRA byte order.
-    for pixel in rgba.chunks_exact_mut(4) {
+    for pixel in rgba.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
     }
     Some(Arc::new(RenderImage::new(vec![Frame::new(rgba)])))
@@ -135,14 +134,14 @@ pub fn toggle_nth_task_checkbox(markdown: &str, index: usize) -> Option<String> 
             continue;
         }
 
-        if let Some(first) = trimmed_start.chars().next() {
-            if first == '`' || first == '~' {
-                let fence_len = trimmed_start.chars().take_while(|&c| c == first).count();
-                if fence_len >= 3 {
-                    in_fence = Some((first, fence_len));
-                    offset += line.len();
-                    continue;
-                }
+        if let Some(first) = trimmed_start.chars().next()
+            && (first == '`' || first == '~')
+        {
+            let fence_len = trimmed_start.chars().take_while(|&c| c == first).count();
+            if fence_len >= 3 {
+                in_fence = Some((first, fence_len));
+                offset += line.len();
+                continue;
             }
         }
 
@@ -225,9 +224,7 @@ fn find_task_checkbox_state_offset(line: &str) -> Option<usize> {
 fn truncate_chars(text: &str, max_chars: usize) -> String {
     let mut chars = text.chars();
     let prefix: String = chars.by_ref().take(max_chars).collect();
-    if chars.next().is_none() {
-        prefix
-    } else if max_chars <= 3 {
+    if chars.next().is_none() || max_chars <= 3 {
         prefix
     } else {
         let mut trimmed: String = text.chars().take(max_chars - 3).collect();
@@ -302,12 +299,7 @@ impl MarkdownPlugin for BlockedImagePlugin {
         )
     }
 
-    fn render(
-        &self,
-        node: &MarkdownNode,
-        _window: &mut Window,
-        cx: &mut App,
-    ) -> impl IntoElement {
+    fn render(&self, node: &MarkdownNode, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let (is_dark, colors) = resolve_theme(self.forced_dark, cx);
         let s = crate::i18n::t(self.locale);
         let text = if let Some(payload) = node.data::<BlockedImagePayload>() {
@@ -357,18 +349,10 @@ impl MarkdownPlugin for MermaidBlockPlugin {
         if !lang.eq_ignore_ascii_case("mermaid") {
             return None;
         }
-        Some(
-            MarkdownNode::new(self.name(), SharedString::from(code.value.clone()))
-                .text(code.value.clone()),
-        )
+        Some(MarkdownNode::new(self.name(), SharedString::from(code.value.clone())).text(code.value.clone()))
     }
 
-    fn render(
-        &self,
-        node: &MarkdownNode,
-        _window: &mut Window,
-        cx: &mut App,
-    ) -> impl IntoElement {
+    fn render(&self, node: &MarkdownNode, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let (is_dark, colors) = resolve_theme(self.forced_dark, cx);
         let outline = if is_dark {
             hsla(0., 0., 1., 0.1)
@@ -390,11 +374,7 @@ impl MarkdownPlugin for MermaidBlockPlugin {
                 let fit = (680.0 / nat_w).min(520.0 / nat_h).min(1.0);
                 let logical_w = (nat_w * fit).max(1.0);
                 let logical_h = (nat_h * fit).max(1.0);
-                let card_bg = if is_dark {
-                    rgb(0x131210)
-                } else {
-                    rgb(0xfaf8f4)
-                };
+                let card_bg = if is_dark { rgb(0x131210) } else { rgb(0xfaf8f4) };
                 div()
                     .flex()
                     .flex_col()
@@ -478,12 +458,7 @@ impl MarkdownPlugin for PiclistImagePlugin {
         )
     }
 
-    fn render(
-        &self,
-        node: &MarkdownNode,
-        _window: &mut Window,
-        cx: &mut App,
-    ) -> impl IntoElement {
+    fn render(&self, node: &MarkdownNode, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let (is_dark, colors) = resolve_theme(self.forced_dark, cx);
         let outline = if is_dark {
             hsla(0.0, 0.0, 1.0, 0.12)
@@ -495,21 +470,13 @@ impl MarkdownPlugin for PiclistImagePlugin {
         };
 
         match self.resolver.resolve(payload.url.as_ref()) {
-            PiclistImageLookup::TrustedReady {
-                image,
-                width,
-                height,
-            } => {
+            PiclistImageLookup::TrustedReady { image, width, height } => {
                 let nat_w = (width.max(1)) as f32;
                 let nat_h = (height.max(1)) as f32;
                 let fit = (680.0 / nat_w).min(520.0 / nat_h).min(1.0);
                 let logical_w = (nat_w * fit).max(1.0);
                 let logical_h = (nat_h * fit).max(1.0);
-                let card_bg = if is_dark {
-                    rgb(0x131210)
-                } else {
-                    rgb(0xfaf8f4)
-                };
+                let card_bg = if is_dark { rgb(0x131210) } else { rgb(0xfaf8f4) };
                 div()
                     .my_1()
                     .p_1p5()
@@ -517,11 +484,7 @@ impl MarkdownPlugin for PiclistImagePlugin {
                     .bg(card_bg)
                     .border_1()
                     .border_color(outline)
-                    .child(
-                        img(ImageSource::Render(image))
-                            .w(px(logical_w))
-                            .h(px(logical_h)),
-                    )
+                    .child(img(ImageSource::Render(image)).w(px(logical_w)).h(px(logical_h)))
                     .into_any_element()
             }
             PiclistImageLookup::TrustedLoading => {
@@ -727,15 +690,7 @@ pub fn build_safe_markdown_view_with_piclist(
     locale: crate::prefs::Locale,
     piclist: Option<PiclistMarkdownResolver>,
 ) -> TextView {
-    build_safe_markdown_view_inner(
-        id,
-        markdown,
-        mermaid_cache,
-        audit,
-        Some(is_dark),
-        locale,
-        piclist,
-    )
+    build_safe_markdown_view_inner(id, markdown, mermaid_cache, audit, Some(is_dark), locale, piclist)
 }
 
 #[cfg(test)]
@@ -744,11 +699,10 @@ mod tests {
 
     // Valid 1x1 transparent PNG bytes.
     const TINY_PNG_BYTES: &[u8] = &[
-        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44,
-        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F,
-        0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0x00,
-        0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00, 0x00, 0x00, 0x00, 0x49,
-        0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52, 0x00,
+        0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4, 0x89, 0x00,
+        0x00, 0x00, 0x0A, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0x00, 0x01, 0x00, 0x00, 0x05, 0x00, 0x01,
+        0x0D, 0x0A, 0x2D, 0xB4, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
     ];
 
     #[test]

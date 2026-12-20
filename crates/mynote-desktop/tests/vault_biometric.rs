@@ -13,8 +13,7 @@ use mynote_desktop::daemon_workbench::DaemonWorkbenchView;
 use mynote_desktop::local_ipc_client;
 use mynote_desktop::transport::LocalDaemonClient;
 use mynote_desktop::vault_biometric::{
-    BiometricAuthError, BiometricAvailability, BiometricBackend, BiometricPassKeyRecord,
-    BiometryKind,
+    BiometricAuthError, BiometricAvailability, BiometricBackend, BiometricPassKeyRecord, BiometryKind,
 };
 use mynote_desktop::vault_runtime::VaultRuntime;
 
@@ -88,7 +87,7 @@ impl TempDaemon {
             .unwrap();
         let log_err = log_file.try_clone().unwrap();
 
-        let child = Command::new(bin)
+        let mut child = Command::new(bin)
             .args(["daemon", "--port", "0", "--no-cloud-sync"])
             .env("MYNOTE_DATA_DIR", &data_dir)
             .env("MYNOTE_PLUGINS_DIR", &plugins_dir)
@@ -112,6 +111,8 @@ impl TempDaemon {
             }
             std::thread::sleep(Duration::from_millis(80));
         }
+        let _ = child.kill();
+        let _ = child.wait();
         let log_tail = fs::read_to_string(&log_path).unwrap_or_default();
         panic!(
             "isolated mynote daemon failed to answer IPC Ping within 25s at {}: {log_tail}",
@@ -137,10 +138,10 @@ impl Drop for TempDaemon {
             let _ = c.kill();
             let _ = c.wait();
         }
-        if !self.keep_data_on_drop {
-            if let Some(parent) = self.data_dir.parent() {
-                let _ = fs::remove_dir_all(parent);
-            }
+        if !self.keep_data_on_drop
+            && let Some(parent) = self.data_dir.parent()
+        {
+            let _ = fs::remove_dir_all(parent);
         }
     }
 }
@@ -244,11 +245,7 @@ impl BiometricBackend for MockBiometricBackend {
         self.state.lock().unwrap().stored.is_some()
     }
 
-    fn enroll(
-        &self,
-        _data_dir: &Path,
-        record: &BiometricPassKeyRecord,
-    ) -> Result<(), BiometricAuthError> {
+    fn enroll(&self, _data_dir: &Path, record: &BiometricPassKeyRecord) -> Result<(), BiometricAuthError> {
         let mut st = self.state.lock().unwrap();
         st.enroll_calls += 1;
         st.stored = Some(record.clone());
@@ -290,9 +287,7 @@ impl BiometricBackend for MockBiometricBackend {
 
 fn scan_bytes_for_needle(haystack: &[u8], needle: &str) -> bool {
     let bytes = needle.as_bytes();
-    !bytes.is_empty()
-        && haystack.len() >= bytes.len()
-        && haystack.windows(bytes.len()).any(|w| w == bytes)
+    !bytes.is_empty() && haystack.len() >= bytes.len() && haystack.windows(bytes.len()).any(|w| w == bytes)
 }
 
 fn scan_dir_recursively_for_needle(dir: &Path, needle: &str) -> Vec<PathBuf> {
@@ -304,12 +299,11 @@ fn scan_dir_recursively_for_needle(dir: &Path, needle: &str) -> Vec<PathBuf> {
         let path = entry.path();
         if path.is_dir() {
             hits.extend(scan_dir_recursively_for_needle(&path, needle));
-        } else if path.is_file() {
-            if let Ok(bytes) = fs::read(&path) {
-                if scan_bytes_for_needle(&bytes, needle) {
-                    hits.push(path);
-                }
-            }
+        } else if path.is_file()
+            && let Ok(bytes) = fs::read(&path)
+            && scan_bytes_for_needle(&bytes, needle)
+        {
+            hits.push(path);
         }
     }
     hits
@@ -345,9 +339,7 @@ fn drain_until<F>(
 }
 
 #[gpui_kit::test]
-fn gpui_vault_biometric_enroll_unlock_cancel_rekey_race_and_canary_audit(
-    cx: &mut TestAppContext,
-) {
+fn gpui_vault_biometric_enroll_unlock_cancel_rekey_race_and_canary_audit(cx: &mut TestAppContext) {
     let mynote_bin = find_mynote_binary()
         .expect("expected built mynote binary at target/debug/mynote or target/release/mynote");
     let daemon = TempDaemon::start(&mynote_bin, "vault-e2e");
@@ -426,10 +418,7 @@ fn gpui_vault_biometric_enroll_unlock_cancel_rekey_race_and_canary_audit(
                 .unlock_vault_with_passphrase_and_biometric(PASSPHRASE_V1, true, window, cx)
                 .unwrap();
             assert_eq!(gen1, 1);
-            assert_eq!(
-                this.sync_engine().block(&t2_blk_id).unwrap().draft_text,
-                CANARY
-            );
+            assert_eq!(this.sync_engine().block(&t2_blk_id).unwrap().draft_text, CANARY);
         });
     })
     .unwrap();
@@ -498,12 +487,7 @@ fn gpui_vault_biometric_enroll_unlock_cancel_rekey_race_and_canary_audit(
         &view,
         Duration::from_secs(4),
         "local passphrase rekey persisted to keychain",
-        |_| {
-            backend.enroll_calls() == 2
-                && backend
-                    .stored_record()
-                    .is_some_and(|r| r.kdf_salt != old_salt)
-        },
+        |_| backend.enroll_calls() == 2 && backend.stored_record().is_some_and(|r| r.kdf_salt != old_salt),
     );
 
     // Lock and unlock with the rekeyed biometric record.
