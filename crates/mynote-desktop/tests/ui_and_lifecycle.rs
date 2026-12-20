@@ -1536,6 +1536,27 @@ print(json.dumps({"plugins_dir": str(root), "plugins": plugins, "errors": []}, e
         "empty floating Quick Capture card must be compact (<140px), got {:?}",
         compact_card.size
     );
+    let leading_icon = qc_vcx
+        .debug_bounds("qc-flt-leading-icon")
+        .expect("qc-flt-leading-icon bounds");
+    let input_wrap = qc_vcx
+        .debug_bounds("qc-flt-input-wrap")
+        .expect("qc-flt-input-wrap bounds");
+    let trailing_meta = qc_vcx
+        .debug_bounds("qc-flt-trailing-meta")
+        .expect("qc-flt-trailing-meta bounds");
+    assert!(
+        (leading_icon.center().y - input_wrap.center().y).abs() <= px(1.5),
+        "leading icon center y ({:?}) must align with single-line textarea center y ({:?})",
+        leading_icon,
+        input_wrap
+    );
+    assert!(
+        (trailing_meta.center().y - input_wrap.center().y).abs() <= px(1.5),
+        "trailing meta center y ({:?}) must align with single-line textarea center y ({:?})",
+        trailing_meta,
+        input_wrap
+    );
 
     // Query matching seeded Tier-1 block expands the card downward.
     qc_vcx.update(|_window, cx| {

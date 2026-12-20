@@ -109,28 +109,41 @@ pub fn render_quick_capture_modal(
             .items_start()
             .gap_2()
             .px_3()
-            .py_2p5()
+            .py(px(10.0))
             .border_b_1()
             .border_color(pal.border_subtle)
             .child(
                 div()
-                    .pt(px(5.0))
+                    .h(px(24.0))
                     .flex_shrink_0()
-                    .text_sm()
-                    .text_color(pal.accent)
-                    .child(IconName::Plus),
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        gpui_kit::component::Icon::new(IconName::Plus)
+                            .with_size(px(15.0))
+                            .text_color(pal.accent),
+                    ),
             )
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .when_some(actions.input.clone(), |el, input| {
-                        el.child(Textarea::new(&input).appearance(false).bordered(false))
+                        el.child(
+                            Textarea::new(&input)
+                                .small()
+                                .appearance(false)
+                                .bordered(false)
+                                .line_height(px(20.0)),
+                        )
                     })
                     .when(actions.input.is_none(), |el| {
                         el.child(
                             div()
-                                .py(px(3.0))
+                                .h(px(24.0))
+                                .flex()
+                                .items_center()
                                 .text_sm()
                                 .text_color(pal.text_muted)
                                 .child(s.quick_capture_placeholder),
@@ -139,7 +152,7 @@ pub fn render_quick_capture_modal(
             )
             .child(
                 div()
-                    .pt(px(2.0))
+                    .h(px(24.0))
                     .flex_shrink_0()
                     .flex()
                     .items_center()
@@ -157,11 +170,13 @@ pub fn render_quick_capture_modal(
                     })
                     .child(
                         div()
+                            .h(px(22.0))
                             .flex_shrink_0()
                             .px_2()
-                            .py(px(2.0))
                             .rounded(px(4.0))
                             .bg(pal.bg_inset)
+                            .flex()
+                            .items_center()
                             .text_xs()
                             .text_color(pal.text_secondary)
                             .child(target_chip),
@@ -372,33 +387,48 @@ pub fn render_quick_capture_floating_card(
             .items_start()
             .gap_2p5()
             .px_4()
-            .py(px(11.0))
+            .py(px(12.0))
             .when(show_dropdown, |el| {
                 el.border_b_1().border_color(pal.border_subtle)
             })
             .child(
                 div()
-                    .pt(px(4.0))
+                    .debug_selector(|| "qc-flt-leading-icon".to_string())
+                    .h(px(24.0))
                     .flex_shrink_0()
-                    .text_base()
-                    .text_color(pal.accent)
-                    .child(if force_capture {
-                        IconName::Plus
-                    } else {
-                        IconName::Search
-                    }),
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        gpui_kit::component::Icon::new(if force_capture {
+                            IconName::Plus
+                        } else {
+                            IconName::Search
+                        })
+                        .with_size(px(15.0))
+                        .text_color(pal.accent),
+                    ),
             )
             .child(
                 div()
+                    .debug_selector(|| "qc-flt-input-wrap".to_string())
                     .flex_1()
                     .min_w_0()
                     .when_some(actions.input.clone(), |el, input| {
-                        el.child(Textarea::new(&input).appearance(false).bordered(false))
+                        el.child(
+                            Textarea::new(&input)
+                                .small()
+                                .appearance(false)
+                                .bordered(false)
+                                .line_height(px(20.0)),
+                        )
                     })
                     .when(actions.input.is_none(), |el| {
                         el.child(
                             div()
-                                .py(px(3.0))
+                                .h(px(24.0))
+                                .flex()
+                                .items_center()
                                 .text_sm()
                                 .text_color(pal.text_muted)
                                 .child(s.quick_capture_placeholder),
@@ -407,7 +437,8 @@ pub fn render_quick_capture_floating_card(
             )
             .child(
                 div()
-                    .pt(px(2.0))
+                    .debug_selector(|| "qc-flt-trailing-meta".to_string())
+                    .h(px(24.0))
                     .flex_shrink_0()
                     .flex()
                     .items_center()
@@ -425,11 +456,13 @@ pub fn render_quick_capture_floating_card(
                     })
                     .child(
                         div()
+                            .h(px(22.0))
                             .flex_shrink_0()
                             .px_2()
-                            .py(px(2.0))
                             .rounded(px(5.0))
                             .bg(pal.bg_inset)
+                            .flex()
+                            .items_center()
                             .text_xs()
                             .text_color(pal.text_secondary)
                             .child(target_chip),
