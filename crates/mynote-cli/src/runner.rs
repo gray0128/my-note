@@ -1049,20 +1049,17 @@ fn handle_open(
             let desktop_bin = resolve_desktop_binary();
             let no_browser = std::env::var("MYNOTE_NO_BROWSER").is_ok();
 
-            if desktop_bin.is_none() && !no_browser {
-                let err = CoreError::new(
-                    ErrorCode::NotFound,
-                    "mynote-desktop binary not found",
-                    "Install mynote-desktop (or set MYNOTE_DESKTOP_BIN); legacy desktop Web UI has been retired",
-                );
-                return emit_error(&err, mode, empty_meta(started), quiet);
-            }
-
             if mode == OutputMode::Human && !no_browser {
-                if let Some(bin) = &desktop_bin {
-                    if let Err(err) = spawn_desktop_client(bin, data_dir) {
-                        return emit_error(&err, mode, empty_meta(started), quiet);
-                    }
+                let Some(bin) = &desktop_bin else {
+                    let err = CoreError::new(
+                        ErrorCode::NotFound,
+                        "mynote-desktop binary not found",
+                        "Install mynote-desktop (or set MYNOTE_DESKTOP_BIN); legacy desktop Web UI has been retired",
+                    );
+                    return emit_error(&err, mode, empty_meta(started), quiet);
+                };
+                if let Err(err) = spawn_desktop_client(bin, data_dir) {
+                    return emit_error(&err, mode, empty_meta(started), quiet);
                 }
             }
 
