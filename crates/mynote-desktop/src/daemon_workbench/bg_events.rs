@@ -913,18 +913,25 @@ impl DaemonWorkbenchView {
                     }
                 }
                 SyncEffect::LockedBlockUpdated { block_id } => {
-                    if !self.vault.is_locked()
-                        && let Some(dto) = self.sync.block(&block_id).map(|e| e.confirmed.clone())
-                        && let Ok(pt) = self.vault.decrypt_block_dto(&dto)
-                    {
-                        let text = pt.as_str().to_string();
-                        if self.sync.set_unlocked_tier2_plaintext(&block_id, text.clone())
-                            && let Some(&lid) = self.blocks.id_map.get(&block_id)
+                    if !self.vault.is_locked() {
+                        if let Some(&lid) = self.blocks.id_map.get(&block_id)
                             && let Some(editor) = self.blocks.editor_pool.get(lid).cloned()
                         {
-                            editor.update(cx, |state, cx| {
-                                state.set_value(text, window, cx);
-                            });
+                            let live_text = editor.read(cx).value().to_string();
+                            let _ = self.sync.on_local_edit(&block_id, live_text);
+                        }
+                        if let Some(dto) = self.sync.block(&block_id).map(|e| e.confirmed.clone())
+                            && let Ok(pt) = self.vault.decrypt_block_dto(&dto)
+                        {
+                            let text = pt.as_str().to_string();
+                            if self.sync.set_unlocked_tier2_plaintext(&block_id, text.clone())
+                                && let Some(&lid) = self.blocks.id_map.get(&block_id)
+                                && let Some(editor) = self.blocks.editor_pool.get(lid).cloned()
+                            {
+                                editor.update(cx, |state, cx| {
+                                    state.set_value(text, window, cx);
+                                });
+                            }
                         }
                     }
                 }

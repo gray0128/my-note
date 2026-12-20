@@ -1115,7 +1115,7 @@ fn main() {
                                     .background_executor()
                                     .timer(std::time::Duration::from_millis(90))
                                     .await;
-                                let _ = async_cx.update(|app| {
+                                async_cx.update(|app| {
                                     let copied = app
                                         .read_from_clipboard()
                                         .and_then(|c| c.text())

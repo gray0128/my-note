@@ -250,8 +250,10 @@ impl SyncEngine {
         if entry.draft_text != plaintext {
             entry.draft_text = plaintext;
             entry.bump_draft_rev();
+            true
+        } else {
+            false
         }
-        true
     }
 
     /// Collect all dirty unlocked Tier 2 blocks synchronously for step ② of hide/lock atomic sealing.
@@ -890,13 +892,16 @@ impl SyncEngine {
                         // Case 2: No in-flight save, block is clean -> update snapshot in-place.
                         if !entry.is_dirty() {
                             if dto.is_locked {
+                                let remote_changed = dto.head_op_ids != entry.confirmed.head_op_ids
+                                    || dto.versions != entry.confirmed.versions
+                                    || dto.has_conflict != entry.confirmed.has_conflict;
                                 entry.confirmed = dto.clone();
                                 entry.conflict = if dto.has_conflict || dto.head_op_ids.len() > 1 {
                                     Some(classify_conflict(&dto))
                                 } else {
                                     None
                                 };
-                                if self.vault_unlocked {
+                                if self.vault_unlocked && remote_changed {
                                     effects.push(SyncEffect::LockedBlockUpdated { block_id: id });
                                 }
                             } else {
