@@ -133,9 +133,13 @@ impl DaemonWorkbenchView {
             CommandPaletteAction::OpenBufferSwitcher => self.open_buffer_switcher(window, cx),
             CommandPaletteAction::ToggleFindBar => self.toggle_find_bar_action(window, cx),
             CommandPaletteAction::ToggleSidebar => {
-                self.sidebar_open = !self.sidebar_open;
-                self.prefs.sidebar_collapsed = !self.sidebar_open;
-                self.prefs.save();
+                if self.is_reader_open() {
+                    self.toggle_reader_toc(cx);
+                } else {
+                    self.sidebar_open = !self.sidebar_open;
+                    self.prefs.sidebar_collapsed = !self.sidebar_open;
+                    self.prefs.save();
+                }
             }
             CommandPaletteAction::ToggleClipboard => self.open_drawer(ActiveDrawer::Clipboard, cx),
             CommandPaletteAction::OpenHistory => self.open_drawer(ActiveDrawer::History, cx),
@@ -657,17 +661,31 @@ impl DaemonWorkbenchView {
     }
 
     pub fn reader_block_id(&self) -> Option<&str> {
-        self.overlays.reader_block_id.as_deref()
+        self.overlays.reader.block_id.as_deref()
+    }
+
+    pub fn reader_active_section(&self) -> usize {
+        self.overlays.reader.active_section
+    }
+
+    pub fn reader_toc_collapsed(&self) -> bool {
+        self.overlays.reader.toc_collapsed
+    }
+
+    pub fn reader_toc_popover_open(&self) -> bool {
+        self.overlays.reader.toc_popover_open
+    }
+
+    pub fn reader_scroll_offset_y(&self) -> f32 {
+        f32::from(self.overlays.reader.article_scroll_handle.offset().y)
     }
 
     pub(super) fn is_reader_open(&self) -> bool {
-        self.overlays.reader_block_id.is_some()
+        self.overlays.reader.block_id.is_some()
     }
 
     pub(super) fn close_reader_mode(&mut self) {
-        self.overlays.reader_block_id = None;
-        self.overlays.reader_anchor_idx = 0;
-        self.overlays.reader_plugin_output = None;
+        let _ = self.overlays.reader.close();
     }
 
     pub fn open_reader_for_block(&mut self, block_id: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -682,18 +700,14 @@ impl DaemonWorkbenchView {
         self.flush_dirty_blocks();
         self.overlays.find_bar.open = false;
         self.blocks.focused_block_id = Some(block_id.to_string());
-        self.overlays.reader_block_id = Some(block_id.to_string());
-        self.overlays.reader_anchor_idx = 0;
-        self.overlays.reader_plugin_output = None;
+        self.overlays.reader.open(block_id.to_string());
         self.focus_handle.focus(window, cx);
         cx.notify();
     }
 
     pub fn toggle_reader_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.dismiss_menus();
-        if let Some(prev_bid) = self.overlays.reader_block_id.take() {
-            self.overlays.reader_anchor_idx = 0;
-            self.overlays.reader_plugin_output = None;
+        if let Some(prev_bid) = self.overlays.reader.close() {
             self.blocks.focused_block_id = Some(prev_bid);
             self.restore_editor_focus(window, cx);
             cx.notify();
@@ -735,5 +749,204 @@ impl DaemonWorkbenchView {
         self.scroll_to_block(block_id);
         let _ = self.focus_block(block_id, window, cx);
         cx.notify();
+    }
+
+    pub(super) fn project_reader_entry(entry: &BlockSyncEntry) -> crate::reader_capture::ReaderProjection {
+        // SECURITY HARD INVARIANT: never read `draft_text` for Tier 2 (`entry.is_locked()`) blocks.
+        let is_tier2 = entry.is_locked();
+        crate::reader_capture::reader_mode_helpers::project_single_block(
+            crate::reader_capture::ReaderBlockInput {
+                block_id: entry.confirmed.id.as_str(),
+                lang: entry.confirmed.lang.as_str(),
+                is_tier2,
+                content: if is_tier2 { "" } else { entry.draft_text.as_str() },
+            },
+        )
+    }
+
+    fn active_reader_projection(&self) -> Option<crate::reader_capture::ReaderProjection> {
+        let bid = self.overlays.reader.block_id.as_deref()?;
+        let entry = self.sync.block(bid)?;
+        (!entry.is_locked()).then(|| Self::project_reader_entry(entry))
+    }
+
+    pub(super) fn is_reader_toc_popover_visible(&self) -> bool {
+        if !self.overlays.reader.toc_popover_open {
+            return false;
+        }
+        let Some(projection) = self.active_reader_projection() else {
+            return false;
+        };
+        ReaderTocMode::resolve(
+            projection.toc.len(),
+            self.measure.last_viewport_width,
+            self.overlays.reader.toc_collapsed,
+        ) == ReaderTocMode::Popover
+    }
+
+    pub(super) fn scroll_reader_to_section(
+        &mut self,
+        target_section: usize,
+        toc_entries: &[crate::reader_capture::TocEntry],
+        has_plugin_output: bool,
+        close_popover: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.overlays.reader.active_section = target_section;
+        if close_popover {
+            self.overlays.reader.close_toc_popover();
+        }
+        let child_ix = usize::from(has_plugin_output) + target_section;
+        let handle = &self.overlays.reader.article_scroll_handle;
+        let bounds = handle.bounds();
+        if bounds.size.height > px(1.0)
+            && let Some(item_bounds) = handle.bounds_for_item(child_ix)
+        {
+            let target_y = render_reader::resolve_toc_target_scroll_y(
+                f32::from(bounds.top()),
+                f32::from(item_bounds.top()),
+                f32::from(handle.max_offset().y),
+                target_section == 0,
+            );
+            handle.set_offset(point(px(0.0), px(target_y)));
+            self.overlays.reader.last_observed_scroll_y.set(target_y);
+            self.overlays.reader.scroll_spy_locked_y = Some(px(target_y));
+            self.overlays.reader.scrolled_past_top = target_y < -24.0;
+            self.overlays.reader.pending_scroll_section = None;
+        } else {
+            self.overlays.reader.pending_scroll_section = Some(target_section);
+        }
+        if let Some(toc_ix) = toc_entries.iter().position(|e| e.block_idx == target_section) {
+            self.overlays.reader.toc_scroll_handle.scroll_to_item(toc_ix);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn scroll_reader_to_top(
+        &mut self,
+        first_toc_section: usize,
+        close_popover: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.overlays.reader.active_section = first_toc_section;
+        if close_popover {
+            self.overlays.reader.close_toc_popover();
+        }
+        self.overlays.reader.pending_scroll_section = None;
+        self.overlays.reader.scroll_spy_locked_y = None;
+        self.overlays.reader.scrolled_past_top = false;
+        self.overlays.reader.last_observed_scroll_y.set(0.0);
+        self.overlays
+            .reader
+            .article_scroll_handle
+            .set_offset(point(px(0.0), px(0.0)));
+        self.overlays.reader.toc_scroll_handle.scroll_to_item(0);
+        cx.notify();
+    }
+
+    pub(super) fn toggle_reader_toc(&mut self, cx: &mut Context<Self>) {
+        let Some(projection) = self.active_reader_projection() else {
+            return;
+        };
+        if projection.toc.len() < 2 {
+            return;
+        }
+        if self.measure.last_viewport_width >= READER_TOC_DOCK_MIN_WIDTH {
+            let next_collapsed = !self.overlays.reader.toc_collapsed;
+            self.overlays.reader.set_toc_collapsed(next_collapsed);
+        } else if self.overlays.reader.toc_popover_open {
+            self.overlays.reader.close_toc_popover();
+        } else {
+            let active_pos = projection
+                .toc
+                .iter()
+                .position(|e| e.block_idx == self.overlays.reader.active_section)
+                .unwrap_or(0);
+            self.overlays.reader.toc_popover_open = true;
+            self.overlays.reader.toc_popover_selected = Some(active_pos);
+            self.overlays.reader.toc_scroll_handle.scroll_to_item(active_pos);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn step_reader_toc_section(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let Some(projection) = self.active_reader_projection() else {
+            return;
+        };
+        let Some(next_sec) =
+            render_reader::step_toc_section(&projection.toc, self.overlays.reader.active_section, delta)
+        else {
+            return;
+        };
+        let has_plugin = self.overlays.reader.plugin_output.is_some();
+        self.scroll_reader_to_section(next_sec, &projection.toc, has_plugin, false, cx);
+    }
+
+    pub(super) fn handle_reader_key_down(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
+        if !self.is_reader_open()
+            || self.overlays.active_modal != ActiveModal::None
+            || self.overlays.find_bar.open
+            || self.drawers.active_drawer != ActiveDrawer::None
+        {
+            return false;
+        }
+        let key = event.keystroke.key.as_str();
+        let m = &event.keystroke.modifiers;
+
+        if self.is_reader_toc_popover_visible()
+            && let Some(projection) = self.active_reader_projection()
+            && !projection.toc.is_empty()
+        {
+            let total = projection.toc.len();
+            let cur_pos = self.overlays.reader.toc_popover_selected.unwrap_or_else(|| {
+                projection
+                    .toc
+                    .iter()
+                    .position(|e| e.block_idx == self.overlays.reader.active_section)
+                    .unwrap_or(0)
+            });
+            match key {
+                "down" => {
+                    let next = (cur_pos + 1) % total;
+                    self.overlays.reader.toc_popover_selected = Some(next);
+                    self.overlays.reader.toc_scroll_handle.scroll_to_item(next);
+                    cx.notify();
+                    return true;
+                }
+                "up" => {
+                    let next = if cur_pos == 0 { total - 1 } else { cur_pos - 1 };
+                    self.overlays.reader.toc_popover_selected = Some(next);
+                    self.overlays.reader.toc_scroll_handle.scroll_to_item(next);
+                    cx.notify();
+                    return true;
+                }
+                "enter" => {
+                    let target = projection.toc[cur_pos.min(total - 1)].block_idx;
+                    let has_plugin = self.overlays.reader.plugin_output.is_some();
+                    self.scroll_reader_to_section(target, &projection.toc, has_plugin, true, cx);
+                    return true;
+                }
+                _ => {}
+            }
+        }
+
+        if !m.platform && !m.control && !m.alt {
+            match key {
+                "o" if !m.shift => {
+                    self.toggle_reader_toc(cx);
+                    return true;
+                }
+                "[" => {
+                    self.step_reader_toc_section(-1, cx);
+                    return true;
+                }
+                "]" => {
+                    self.step_reader_toc_section(1, cx);
+                    return true;
+                }
+                _ => {}
+            }
+        }
+        false
     }
 }

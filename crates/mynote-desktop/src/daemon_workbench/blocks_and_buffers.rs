@@ -110,8 +110,7 @@ impl DaemonWorkbenchView {
         self.measure.measured_card_heights.borrow_mut().clear();
         self.measure.pending_measured_updates.borrow_mut().clear();
         self.blocks.pending_scroll_reset_buffer_id = Some(buffer_id.clone());
-        self.overlays.reader_anchor_idx = 0;
-        self.overlays.reader_plugin_output = None;
+        self.overlays.reader.reset_for_buffer_switch();
         self.blocks.scroll_handle.set_offset(point(px(0.0), px(0.0)));
         self.bridge.send(BgCommand::LoadBuffer {
             conn_gen,

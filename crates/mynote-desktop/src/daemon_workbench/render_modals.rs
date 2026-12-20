@@ -194,6 +194,7 @@ impl DaemonWorkbenchView {
                 }
             }
             ActiveModal::QuickCapture => {
+                let e_clear = cx.entity().clone();
                 let e_hit = cx.entity().clone();
                 let e_cap = cx.entity().clone();
                 let e_cls = cx.entity().clone();
@@ -203,6 +204,16 @@ impl DaemonWorkbenchView {
                     QuickCaptureActions {
                         input: Some(self.inputs.quick_capture_input.clone()),
                         default_buffer: self.prefs.effective_default_buffer(),
+                        on_clear: Some(Rc::new(move |win, cx| {
+                            e_clear.update(cx, |this, cx| {
+                                this.inputs.quick_capture_input.update(cx, |st, cx| {
+                                    st.set_value("", win, cx);
+                                    st.focus(win, cx);
+                                });
+                                this.overlays.quick_capture.scrub();
+                                cx.notify();
+                            });
+                        })),
                         on_select_hit: Some(Rc::new(move |buf_id, blk_id, win, cx| {
                             e_hit.update(cx, |this, cx| {
                                 this.jump_from_quick_capture(&buf_id, &blk_id, win, cx);

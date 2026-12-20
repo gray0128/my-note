@@ -744,7 +744,7 @@ fn main() {
                             Bounds::new(point(px(0.0), px(0.0)), size(px(1440.0), px(900.0)))
                         });
                         let qc_w = px(652.0);
-                        let qc_h = px(420.0);
+                        let qc_h = px(480.0);
                         let qc_x = display_bounds.origin.x + (display_bounds.size.width - qc_w) * 0.5;
                         let qc_y =
                             display_bounds.origin.y + (display_bounds.size.height * 0.18).max(px(72.0));

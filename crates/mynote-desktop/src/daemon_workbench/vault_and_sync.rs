@@ -200,21 +200,20 @@ impl DaemonWorkbenchView {
         self.on_quick_capture_query_changed(raw, cx);
     }
 
-    pub fn move_quick_capture_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
-        let parsed = crate::reader_capture::parse_quick_capture_input(&self.overlays.quick_capture.query);
-        let force_capture = parsed.as_ref().is_some_and(|p| p.force_capture);
-        let hits_len = if force_capture {
-            0
-        } else {
-            self.overlays.quick_capture.merged_hits().len()
+    pub fn quick_capture_has_selected_hit(&self) -> bool {
+        let Some(sel) = self.overlays.quick_capture.selected_hit_index else {
+            return false;
         };
-        let total = hits_len + usize::from(parsed.is_some());
-        if total == 0 {
-            return;
-        }
-        let next = (self.overlays.quick_capture.selected_index as isize + delta)
-            .clamp(0, total.saturating_sub(1) as isize) as usize;
-        self.overlays.quick_capture.selected_index = next;
+        sel < self.overlays.quick_capture.visible_hits().len()
+    }
+
+    pub fn quick_capture_can_step_down(&self, at_bottom_line: bool) -> bool {
+        let has_hits = !self.overlays.quick_capture.visible_hits().is_empty();
+        has_hits && (self.overlays.quick_capture.selected_hit_index.is_some() || at_bottom_line)
+    }
+
+    pub fn move_quick_capture_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
+        self.overlays.quick_capture.move_hit_selection(delta);
         cx.notify();
     }
 
@@ -226,14 +225,12 @@ impl DaemonWorkbenchView {
     ) -> Option<QuickCaptureFloatingOutcome> {
         let query = self.overlays.quick_capture.query.clone();
         let payload = crate::reader_capture::parse_quick_capture_input(&query)?;
-        let hits = if payload.force_capture {
-            Vec::new()
-        } else {
-            self.overlays.quick_capture.merged_hits()
-        };
-        if !force_append && !payload.force_capture && self.overlays.quick_capture.selected_index < hits.len()
+        let hits = self.overlays.quick_capture.visible_hits();
+        if !force_append
+            && !payload.force_capture
+            && let Some(sel) = self.overlays.quick_capture.selected_hit_index
+            && let Some(target) = hits.get(sel).cloned()
         {
-            let target = hits[self.overlays.quick_capture.selected_index].clone();
             self.overlays.quick_capture.scrub();
             cx.notify();
             return Some(QuickCaptureFloatingOutcome::JumpToHit {

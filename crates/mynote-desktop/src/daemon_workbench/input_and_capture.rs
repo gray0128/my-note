@@ -1,416 +1,6 @@
 use super::*;
 
 impl DaemonWorkbenchView {
-    pub(super) fn render_focus_reader_surface(
-        &self,
-        notebook_title: &str,
-        entry: &BlockSyncEntry,
-        pal: &EditorialPalette,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let s = t(self.prefs.locale);
-        // SECURITY HARD INVARIANT: never read `draft_text` for Tier 2 (`entry.is_locked()`) blocks!
-        let input = if entry.is_locked() {
-            crate::reader_capture::ReaderBlockInput {
-                block_id: entry.confirmed.id.as_str(),
-                lang: entry.confirmed.lang.as_str(),
-                is_tier2: true,
-                content: "",
-            }
-        } else {
-            crate::reader_capture::ReaderBlockInput {
-                block_id: entry.confirmed.id.as_str(),
-                lang: entry.confirmed.lang.as_str(),
-                is_tier2: false,
-                content: entry.draft_text.as_str(),
-            }
-        };
-        let projection = crate::reader_capture::reader_mode_helpers::project_single_block(input);
-        let block_id = entry.confirmed.id.clone();
-        let block_title = projection
-            .toc
-            .first()
-            .map(|item| item.clean_title.as_str())
-            .unwrap_or_else(|| lang_display_name(&entry.confirmed.lang));
-
-        let html_capsule_installed = self
-            .drawers
-            .plugin_manager
-            .catalog
-            .iter()
-            .any(|p| p.summary.id == "html-capsule");
-        let can_export_html =
-            html_capsule_installed && !projection.has_tier2_blocks && !projection.segments.is_empty();
-        let export_markdown = can_export_html.then(|| {
-            projection
-                .segments
-                .iter()
-                .filter_map(|seg| match seg {
-                    crate::reader_capture::ReaderSegment::Markdown { markdown, .. } => {
-                        Some(markdown.as_str())
-                    }
-                    crate::reader_capture::ReaderSegment::CodeBlock { fenced_markdown, .. } => {
-                        Some(fenced_markdown.as_str())
-                    }
-                    crate::reader_capture::ReaderSegment::Tier2Placeholder { .. } => None,
-                })
-                .collect::<Vec<_>>()
-                .join("\n\n")
-        });
-
-        let bid_edit_hdr = block_id.clone();
-        // Top reader toolbar (notebook · block title + badge + HTML brief trigger + Edit + Exit Reader button)
-        let header_bar = div()
-            .w_full()
-            .px_6()
-            .py_2p5()
-            .bg(pal.bg_elev)
-            .border_b_1()
-            .border_color(pal.border_subtle)
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap_3()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .min_w_0()
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .text_sm()
-                            .text_color(pal.text_muted)
-                            .child(notebook_title.to_string()),
-                    )
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .text_sm()
-                            .text_color(pal.text_muted)
-                            .child("·"),
-                    )
-                    .child(
-                        div()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .whitespace_nowrap()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(pal.text)
-                            .child(block_title.to_string()),
-                    )
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .px_2()
-                            .py(px(2.0))
-                            .rounded(px(4.0))
-                            .bg(pal.bg_inset)
-                            .text_xs()
-                            .text_color(pal.accent)
-                            .child(s.reader_header_badge),
-                    ),
-            )
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(pal.text_muted)
-                            .child(s.reader_double_click_hint),
-                    )
-                    .when(can_export_html, |el| {
-                        let combined_md = export_markdown.clone().unwrap_or_default();
-                        el.child(
-                            UiButton::new("reader-export-html")
-                                .secondary()
-                                .compact()
-                                .label(s.reader_export_html)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.flush_dirty_blocks();
-                                    this.overlays.reader_plugin_output = None;
-                                    this.bridge.send(BgCommand::InvokeTier1Plugin {
-                                        plugin_id: "html-capsule".to_string(),
-                                        block_id: None,
-                                        slot: PluginSlot::Command,
-                                        action: "export-html".to_string(),
-                                        content: Some(combined_md.clone()),
-                                        lang: Some("markdown".to_string()),
-                                        expected_heads: Vec::new(),
-                                    });
-                                    cx.notify();
-                                })),
-                        )
-                    })
-                    .when(!projection.has_tier2_blocks, |el| {
-                        el.child(
-                            UiButton::new("reader-edit-btn")
-                                .secondary()
-                                .compact()
-                                .icon(IconName::SquarePen)
-                                .label(s.reader_edit_block)
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.exit_reader_and_edit_block(&bid_edit_hdr, window, cx);
-                                })),
-                        )
-                    })
-                    .child(
-                        UiButton::new("reader-exit-btn")
-                            .ghost()
-                            .compact()
-                            .icon(IconName::X)
-                            .label(s.topbar_reader_exit)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.toggle_reader_mode(window, cx);
-                            })),
-                    ),
-            );
-
-        let mut page = div()
-            .id("focus-reader-root")
-            .flex_1()
-            .w_full()
-            .min_h_0()
-            .flex()
-            .flex_col()
-            .bg(pal.bg)
-            .child(header_bar);
-
-        // Compact horizontal intra-block TOC jump bar when the block has 2+ headings
-        if projection.toc.len() >= 2 {
-            let mut toc_row = div()
-                .w_full()
-                .px_6()
-                .py_2()
-                .bg(pal.bg_card)
-                .border_b_1()
-                .border_color(pal.border_subtle)
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap_1p5()
-                .child(
-                    div()
-                        .pr_1()
-                        .text_xs()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(pal.text_muted)
-                        .child(s.reader_toc_label),
-                );
-            if self.overlays.reader_anchor_idx > 0 {
-                toc_row = toc_row.child(
-                    UiButton::new("reader-toc-reset")
-                        .secondary()
-                        .compact()
-                        .pill()
-                        .icon(IconName::ArrowUp)
-                        .label(s.reader_toc_top)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.overlays.reader_anchor_idx = 0;
-                            cx.notify();
-                        })),
-                );
-            }
-            for (t_ix, item) in projection.toc.iter().take(18).enumerate() {
-                let target_idx = item.block_idx;
-                let is_active = self.overlays.reader_anchor_idx == target_idx;
-                let prefix = match item.level {
-                    1 => "",
-                    2 => "· ",
-                    _ => "  · ",
-                };
-                toc_row = toc_row.child(
-                    UiButton::new(("reader-toc-item", t_ix))
-                        .tone(if is_active {
-                            ActionTone::SoftAccent
-                        } else {
-                            ActionTone::Ghost
-                        })
-                        .compact()
-                        .pill()
-                        .label(format!("{prefix}{}", item.clean_title))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.overlays.reader_anchor_idx = target_idx;
-                            cx.notify();
-                        })),
-                );
-            }
-            page = page.child(toc_row);
-        }
-
-        let mut article = div()
-            .w_full()
-            .max_w(px(720.0))
-            .mx_auto()
-            .px_6()
-            .py_6()
-            .flex()
-            .flex_col()
-            .gap_5();
-
-        if let Some((ref plugin_id, ref result)) = self.overlays.reader_plugin_output {
-            let e_dis = cx.entity().clone();
-            let e_cpy = cx.entity().clone();
-            let callbacks = PluginActionCallbacks::default()
-                .with_dismiss(move |_win, cx| {
-                    e_dis.update(cx, |this, cx| {
-                        this.overlays.reader_plugin_output = None;
-                        cx.notify();
-                    });
-                })
-                .with_copied(move |_text, window, cx| {
-                    e_cpy.update(cx, |this, cx| {
-                        this.push_toast(t(this.prefs.locale).common_copied, window, cx);
-                    });
-                });
-            article = article.child(render_declarative_plugin_result_interactive(
-                0x5245_4144_4552_0001u64,
-                plugin_id,
-                result,
-                self.blocks.mermaid_cache.clone(),
-                self.blocks.security_audit.clone(),
-                callbacks,
-                self.prefs.locale,
-            ));
-        }
-
-        if projection.segments.is_empty() {
-            article = article.child(
-                div()
-                    .py_8()
-                    .text_sm()
-                    .text_color(pal.text_muted)
-                    .child(s.reader_empty_standard),
-            );
-        } else {
-            let start = self
-                .overlays
-                .reader_anchor_idx
-                .min(projection.segments.len().saturating_sub(1));
-            for seg in projection.segments.iter().skip(start) {
-                match seg {
-                    crate::reader_capture::ReaderSegment::Tier2Placeholder { block_idx, .. } => {
-                        article = article.child(
-                            div()
-                                .id(("reader-vault-redacted", *block_idx))
-                                .w_full()
-                                .px_4()
-                                .py_3()
-                                .rounded(px(8.0))
-                                .bg(pal.bg_inset)
-                                .border_1()
-                                .border_color(pal.border_subtle)
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .text_xs()
-                                .text_color(pal.text_muted)
-                                .child(IconName::Lock)
-                                .child(s.reader_vault_redacted_card),
-                        );
-                    }
-                    crate::reader_capture::ReaderSegment::Markdown {
-                        block_id,
-                        block_idx,
-                        markdown,
-                    } => {
-                        let piclist_resolver =
-                            self.bridge.piclist.markdown_resolver(self.bridge.cmd_tx.clone());
-                        let md_view = build_safe_markdown_view_with_piclist(
-                            ("reader-md", *block_idx as u64),
-                            markdown,
-                            self.blocks.mermaid_cache.clone(),
-                            self.blocks.security_audit.clone(),
-                            pal.is_dark,
-                            self.prefs.locale,
-                            piclist_resolver,
-                        )
-                        .selectable(true);
-                        let bid_dbl = block_id.clone();
-                        article = article.child(
-                            div()
-                                .id(("reader-seg-md", *block_idx))
-                                .w_full()
-                                .rounded(px(10.0))
-                                .px_3()
-                                .py_2()
-                                .line_height(relative(1.75))
-                                .cursor_pointer()
-                                .hover(|h| h.bg(pal.bg_card))
-                                .on_mouse_down(
-                                    MouseButton::Left,
-                                    cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
-                                        if ev.click_count >= 2 {
-                                            this.exit_reader_and_edit_block(&bid_dbl, window, cx);
-                                        }
-                                    }),
-                                )
-                                .child(md_view),
-                        );
-                    }
-                    crate::reader_capture::ReaderSegment::CodeBlock {
-                        block_id,
-                        block_idx,
-                        lang,
-                        fenced_markdown,
-                    } => {
-                        let md_view = build_safe_markdown_view_themed_localized(
-                            ("reader-code", *block_idx as u64),
-                            fenced_markdown,
-                            self.blocks.mermaid_cache.clone(),
-                            self.blocks.security_audit.clone(),
-                            pal.is_dark,
-                            self.prefs.locale,
-                        )
-                        .selectable(true);
-                        let bid_dbl = block_id.clone();
-                        article =
-                            article.child(
-                                div()
-                                    .id(("reader-seg-code", *block_idx))
-                                    .w_full()
-                                    .rounded(px(10.0))
-                                    .px_3()
-                                    .py_2()
-                                    .cursor_pointer()
-                                    .hover(|h| h.bg(pal.bg_card))
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
-                                            if ev.click_count >= 2 {
-                                                this.exit_reader_and_edit_block(&bid_dbl, window, cx);
-                                            }
-                                        }),
-                                    )
-                                    .child(div().w_full().flex().items_center().pb_1().child(
-                                        div().text_xs().text_color(pal.text_muted).child(lang.clone()),
-                                    ))
-                                    .child(md_view),
-                            );
-                    }
-                }
-            }
-        }
-
-        page.child(
-            div()
-                .id(("focus-reader-scroll", self.overlays.reader_anchor_idx))
-                .flex_1()
-                .w_full()
-                .min_h_0()
-                .overflow_y_scrollbar()
-                .child(article),
-        )
-        .into_any_element()
-    }
-
     pub fn open_quick_capture_from_shell(
         &mut self,
         summoned_from_hidden: bool,
@@ -456,7 +46,7 @@ impl DaemonWorkbenchView {
 
     pub(super) fn on_quick_capture_query_changed(&mut self, query: String, cx: &mut Context<Self>) {
         self.overlays.quick_capture.query = query.clone();
-        self.overlays.quick_capture.selected_index = 0;
+        self.overlays.quick_capture.selected_hit_index = None;
         self.overlays.quick_capture.local_hits.clear();
         self.overlays.quick_capture.remote_hits.clear();
 
@@ -556,15 +146,13 @@ impl DaemonWorkbenchView {
         let Some(payload) = crate::reader_capture::parse_quick_capture_input(&query) else {
             return;
         };
-        let hits = if payload.force_capture {
-            Vec::new()
-        } else {
-            self.overlays.quick_capture.merged_hits()
-        };
+        let hits = self.overlays.quick_capture.visible_hits();
 
-        if !force_append && !payload.force_capture && self.overlays.quick_capture.selected_index < hits.len()
+        if !force_append
+            && !payload.force_capture
+            && let Some(sel) = self.overlays.quick_capture.selected_hit_index
+            && let Some(target) = hits.get(sel).cloned()
         {
-            let target = hits[self.overlays.quick_capture.selected_index].clone();
             self.jump_from_quick_capture(&target.buffer_id, &target.block_id, window, cx);
             return;
         }
@@ -852,10 +440,14 @@ impl DaemonWorkbenchView {
             cx.notify();
             return;
         }
+        // 8a) Focus Reader floating TOC popover -> close popover while keeping Focus Reader open
+        if self.is_reader_toc_popover_visible() {
+            self.overlays.reader.close_toc_popover();
+            cx.notify();
+            return;
+        }
         // 8b) Focus Reader Mode -> return to editing that block
-        if let Some(prev_bid) = self.overlays.reader_block_id.take() {
-            self.overlays.reader_anchor_idx = 0;
-            self.overlays.reader_plugin_output = None;
+        if let Some(prev_bid) = self.overlays.reader.close() {
             self.blocks.focused_block_id = Some(prev_bid);
             self.restore_editor_focus(window, cx);
             cx.notify();
@@ -878,34 +470,6 @@ impl DaemonWorkbenchView {
         let ks = &event.keystroke;
         let key = ks.key.as_str();
         let m = &ks.modifiers;
-
-        // Quick Capture arrow navigation
-        if self.overlays.active_modal == ActiveModal::QuickCapture {
-            let parsed = crate::reader_capture::parse_quick_capture_input(&self.overlays.quick_capture.query);
-            let hit_len = if parsed.as_ref().is_some_and(|p| p.force_capture) {
-                0
-            } else {
-                self.overlays.quick_capture.merged_hits().len()
-            };
-            let total_rows = hit_len + usize::from(parsed.is_some());
-            if total_rows > 0 && key == "down" {
-                self.overlays.quick_capture.selected_index =
-                    (self.overlays.quick_capture.selected_index + 1) % total_rows;
-                cx.stop_propagation();
-                cx.notify();
-                return;
-            } else if total_rows > 0 && key == "up" {
-                self.overlays.quick_capture.selected_index =
-                    if self.overlays.quick_capture.selected_index == 0 {
-                        total_rows - 1
-                    } else {
-                        self.overlays.quick_capture.selected_index - 1
-                    };
-                cx.stop_propagation();
-                cx.notify();
-                return;
-            }
-        }
 
         // Command palette arrow / Enter navigation (auto-skipping disabled items)
         if self.overlays.active_modal == ActiveModal::CommandPalette {
@@ -1000,8 +564,20 @@ impl DaemonWorkbenchView {
             }
         }
 
+        if self.overlays.active_modal == ActiveModal::None
+            && !self.overlays.find_bar.open
+            && self.drawers.active_drawer == ActiveDrawer::None
+            && self.is_reader_open()
+        {
+            if self.handle_reader_key_down(event, cx) {
+                cx.stop_propagation();
+            }
+            return;
+        }
+
         // Soft-wrap cross-block Up/Down + Vim modal routing when a block editor is focused
         if self.overlays.active_modal == ActiveModal::None
+            && !self.is_reader_open()
             && let Some(focused_id) = self.blocks.focused_block_id.clone()
             && let Some(&lid) = self.blocks.id_map.get(&focused_id)
             && let Some(editor) = self.blocks.editor_pool.get(lid).cloned()
@@ -1045,7 +621,23 @@ impl DaemonWorkbenchView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.overlays.active_modal != ActiveModal::None || self.overlays.find_bar.open {
+        if self.overlays.active_modal == ActiveModal::QuickCapture {
+            if self.inputs.quick_capture_input.read(cx).is_composing() {
+                return;
+            }
+            let ks = &event.keystroke;
+            let key = ks.key.as_str();
+            let m = &ks.modifiers;
+            if (key == "enter" || key == "return") && (m.platform || m.control) {
+                cx.stop_propagation();
+                self.submit_quick_capture(true, window, cx);
+            }
+            return;
+        }
+        if self.overlays.active_modal != ActiveModal::None
+            || self.overlays.find_bar.open
+            || self.is_reader_open()
+        {
             return;
         }
         let Some(focused_id) = self.blocks.focused_block_id.clone() else {

@@ -12,7 +12,7 @@ pub struct QuickCaptureHit {
 #[derive(Clone, Debug, Default)]
 pub struct QuickCaptureState {
     pub query: String,
-    pub selected_index: usize,
+    pub selected_hit_index: Option<usize>,
     pub local_hits: Vec<QuickCaptureHit>,
     pub remote_hits: Vec<QuickCaptureHit>,
     pub search_req_seq: u64,
@@ -34,9 +34,40 @@ impl QuickCaptureState {
         out
     }
 
+    pub fn visible_hits(&self) -> Vec<QuickCaptureHit> {
+        let parsed = crate::reader_capture::parse_quick_capture_input(&self.query);
+        if parsed.as_ref().is_some_and(|p| p.force_capture) || self.query.contains('\n') {
+            return Vec::new();
+        }
+        self.merged_hits()
+    }
+
+    pub fn clamp_hit_selection(&mut self) {
+        let hits_len = self.visible_hits().len();
+        self.selected_hit_index = match self.selected_hit_index {
+            Some(ix) if hits_len > 0 => Some(ix.min(hits_len - 1)),
+            _ => None,
+        };
+    }
+
+    pub fn move_hit_selection(&mut self, delta: isize) {
+        let hits_len = self.visible_hits().len();
+        if hits_len == 0 {
+            self.selected_hit_index = None;
+            return;
+        }
+        self.selected_hit_index = match (self.selected_hit_index, delta.signum()) {
+            (None, 1) => Some(0),
+            (Some(ix), 1) => Some((ix + 1).min(hits_len - 1)),
+            (Some(0), -1) => None,
+            (Some(ix), -1) => Some(ix - 1),
+            (cur, _) => cur,
+        };
+    }
+
     pub fn scrub(&mut self) {
         self.query.clear();
-        self.selected_index = 0;
+        self.selected_hit_index = None;
         self.local_hits.clear();
         self.remote_hits.clear();
         self.summoned_from_hidden = false;
@@ -45,8 +76,9 @@ impl QuickCaptureState {
 
 #[derive(Clone, Default)]
 pub struct QuickCaptureActions {
-    pub input: Option<Entity<InputState>>,
+    pub input: Option<Entity<TextareaState>>,
     pub default_buffer: String,
+    pub on_clear: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
     pub on_select_hit: Option<Rc<dyn Fn(String, String, &mut Window, &mut App)>>,
     pub on_capture_new: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
     pub on_close: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
@@ -61,39 +93,44 @@ pub fn render_quick_capture_modal(
     let pal = EditorialPalette::from_cx(cx);
     let s = t(locale);
     let parsed = crate::reader_capture::parse_quick_capture_input(&state.query);
-    let force_capture = parsed.as_ref().is_some_and(|p| p.force_capture);
-    let hits = if force_capture {
-        Vec::new()
-    } else {
-        state.merged_hits()
-    };
+    let hits = state.visible_hits();
     let has_capture_row = parsed.is_some();
     let target_chip = format_placeholders(
         s.quick_capture_target_chip,
         &[("buffer", actions.default_buffer.as_str())],
     );
+    let has_text = !state.query.is_empty();
+    let on_clear_modal = actions.on_clear.clone();
 
     let mut body = div().flex().flex_col().w_full();
     body = body.child(
         div()
             .flex()
-            .items_center()
+            .items_start()
             .gap_2()
             .px_3()
             .py_2p5()
             .border_b_1()
             .border_color(pal.border_subtle)
-            .child(div().text_sm().text_color(pal.accent).child(IconName::Plus))
+            .child(
+                div()
+                    .pt(px(5.0))
+                    .flex_shrink_0()
+                    .text_sm()
+                    .text_color(pal.accent)
+                    .child(IconName::Plus),
+            )
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .when_some(actions.input.clone(), |el, input| {
-                        el.child(Input::new(&input).appearance(false).cleanable(true))
+                        el.child(Textarea::new(&input).appearance(false).bordered(false))
                     })
                     .when(actions.input.is_none(), |el| {
                         el.child(
                             div()
+                                .py(px(3.0))
                                 .text_sm()
                                 .text_color(pal.text_muted)
                                 .child(s.quick_capture_placeholder),
@@ -102,16 +139,35 @@ pub fn render_quick_capture_modal(
             )
             .child(
                 div()
+                    .pt(px(2.0))
                     .flex_shrink_0()
-                    .px_2()
-                    .py(px(2.0))
-                    .rounded(px(4.0))
-                    .bg(pal.bg_inset)
-                    .text_xs()
-                    .text_color(pal.text_secondary)
-                    .child(target_chip),
-            )
-            .child(ui_keycap("Esc", &pal)),
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .when(has_text && on_clear_modal.is_some(), |el| {
+                        let cb = on_clear_modal.clone().unwrap();
+                        el.child(
+                            UiButton::new("qc-modal-clear")
+                                .ghost()
+                                .compact()
+                                .icon(IconName::X)
+                                .tooltip(s.common_clear)
+                                .on_click(move |_, window, cx| cb(window, cx)),
+                        )
+                    })
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .px_2()
+                            .py(px(2.0))
+                            .rounded(px(4.0))
+                            .bg(pal.bg_inset)
+                            .text_xs()
+                            .text_color(pal.text_secondary)
+                            .child(target_chip),
+                    )
+                    .child(ui_keycap("Esc", &pal)),
+            ),
     );
 
     let mut list = div()
@@ -134,7 +190,7 @@ pub fn render_quick_capture_modal(
         );
     } else {
         for (pos, hit) in hits.iter().enumerate() {
-            let selected = pos == state.selected_index;
+            let selected = state.selected_hit_index == Some(pos);
             let on_sel = actions.on_select_hit.clone();
             let bid = hit.block_id.clone();
             let buf_id = hit.buffer_id.clone();
@@ -190,13 +246,14 @@ pub fn render_quick_capture_modal(
                                     .text_color(pal.accent)
                                     .child(hit.buffer_name.clone()),
                             )
-                            .child(div().text_xs().text_color(pal.text_muted).child(hit.lang.clone())),
+                            .child(div().text_xs().text_color(pal.text_muted).child(hit.lang.clone()))
+                            .when(selected, |el| el.child(ui_keycap("↵", &pal))),
                     ),
             );
         }
 
         if let Some(payload) = parsed {
-            let create_selected = state.selected_index >= hits.len();
+            let create_selected = state.selected_hit_index.is_none();
             let on_cap = actions.on_capture_new.clone();
             let create_label = format_placeholders(
                 s.quick_capture_create_row,
@@ -296,13 +353,11 @@ pub fn render_quick_capture_floating_card(
     let pal = EditorialPalette::from_cx(cx);
     let s = t(locale);
     let parsed = crate::reader_capture::parse_quick_capture_input(&state.query);
-    let force_capture = parsed.as_ref().is_some_and(|p| p.force_capture);
-    let hits = if force_capture {
-        Vec::new()
-    } else {
-        state.merged_hits()
-    };
+    let force_capture = parsed.as_ref().is_some_and(|p| p.force_capture) || state.query.contains('\n');
+    let hits = state.visible_hits();
     let show_dropdown = !state.query.trim().is_empty();
+    let has_text = !state.query.is_empty();
+    let on_clear_flt = actions.on_clear.clone();
     let target_chip = format_placeholders(
         s.quick_capture_target_chip,
         &[("buffer", actions.default_buffer.as_str())],
@@ -314,15 +369,16 @@ pub fn render_quick_capture_floating_card(
         div()
             .w_full()
             .flex()
-            .items_center()
+            .items_start()
             .gap_2p5()
             .px_4()
-            .py(px(12.0))
+            .py(px(11.0))
             .when(show_dropdown, |el| {
                 el.border_b_1().border_color(pal.border_subtle)
             })
             .child(
                 div()
+                    .pt(px(4.0))
                     .flex_shrink_0()
                     .text_base()
                     .text_color(pal.accent)
@@ -337,11 +393,12 @@ pub fn render_quick_capture_floating_card(
                     .flex_1()
                     .min_w_0()
                     .when_some(actions.input.clone(), |el, input| {
-                        el.child(Input::new(&input).appearance(false).cleanable(true))
+                        el.child(Textarea::new(&input).appearance(false).bordered(false))
                     })
                     .when(actions.input.is_none(), |el| {
                         el.child(
                             div()
+                                .py(px(3.0))
                                 .text_sm()
                                 .text_color(pal.text_muted)
                                 .child(s.quick_capture_placeholder),
@@ -350,16 +407,35 @@ pub fn render_quick_capture_floating_card(
             )
             .child(
                 div()
+                    .pt(px(2.0))
                     .flex_shrink_0()
-                    .px_2()
-                    .py(px(2.0))
-                    .rounded(px(5.0))
-                    .bg(pal.bg_inset)
-                    .text_xs()
-                    .text_color(pal.text_secondary)
-                    .child(target_chip),
-            )
-            .child(ui_keycap("Esc", &pal)),
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .when(has_text && on_clear_flt.is_some(), |el| {
+                        let cb = on_clear_flt.clone().unwrap();
+                        el.child(
+                            UiButton::new("qc-flt-clear")
+                                .ghost()
+                                .compact()
+                                .icon(IconName::X)
+                                .tooltip(s.common_clear)
+                                .on_click(move |_, window, cx| cb(window, cx)),
+                        )
+                    })
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .px_2()
+                            .py(px(2.0))
+                            .rounded(px(5.0))
+                            .bg(pal.bg_inset)
+                            .text_xs()
+                            .text_color(pal.text_secondary)
+                            .child(target_chip),
+                    )
+                    .child(ui_keycap("Esc", &pal)),
+            ),
     );
 
     if show_dropdown {
@@ -373,7 +449,7 @@ pub fn render_quick_capture_floating_card(
             .gap(px(2.0));
 
         for (pos, hit) in hits.iter().enumerate() {
-            let selected = pos == state.selected_index;
+            let selected = state.selected_hit_index == Some(pos);
             let on_sel = actions.on_select_hit.clone();
             let bid = hit.block_id.clone();
             let buf_id = hit.buffer_id.clone();
@@ -429,13 +505,14 @@ pub fn render_quick_capture_floating_card(
                                     .text_color(pal.accent)
                                     .child(hit.buffer_name.clone()),
                             )
-                            .child(div().text_xs().text_color(pal.text_muted).child(hit.lang.clone())),
+                            .child(div().text_xs().text_color(pal.text_muted).child(hit.lang.clone()))
+                            .when(selected, |el| el.child(ui_keycap("↵", &pal))),
                     ),
             );
         }
 
         if let Some(payload) = parsed {
-            let create_selected = state.selected_index >= hits.len();
+            let create_selected = state.selected_hit_index.is_none();
             let on_cap = actions.on_capture_new.clone();
             let create_label = format_placeholders(
                 s.quick_capture_create_row,
@@ -599,4 +676,64 @@ pub fn render_floating_hud_pill(tone: crate::platform_shell::HudTone, message: &
                 ),
         )
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_hit(id: &str) -> QuickCaptureHit {
+        QuickCaptureHit {
+            block_id: id.to_string(),
+            buffer_id: "buf-1".to_string(),
+            buffer_name: "Inbox".to_string(),
+            lang: "markdown".to_string(),
+            preview: format!("Preview {id}"),
+        }
+    }
+
+    #[test]
+    fn quick_capture_hit_selection_starts_in_editor_steps_and_returns_on_up() {
+        let mut st = QuickCaptureState {
+            query: "meeting".to_string(),
+            local_hits: vec![sample_hit("b1"), sample_hit("b2")],
+            ..Default::default()
+        };
+        assert_eq!(st.selected_hit_index, None);
+
+        st.move_hit_selection(1);
+        assert_eq!(st.selected_hit_index, Some(0));
+
+        st.move_hit_selection(1);
+        assert_eq!(st.selected_hit_index, Some(1));
+
+        // Clamps at last hit
+        st.move_hit_selection(1);
+        assert_eq!(st.selected_hit_index, Some(1));
+
+        // Up moves back to first hit, then returns to editor (None)
+        st.move_hit_selection(-1);
+        assert_eq!(st.selected_hit_index, Some(0));
+        st.move_hit_selection(-1);
+        assert_eq!(st.selected_hit_index, None);
+    }
+
+    #[test]
+    fn quick_capture_multiline_and_plus_prefix_hide_hits_and_clear_selection() {
+        let mut st = QuickCaptureState {
+            query: "line 1\nline 2".to_string(),
+            selected_hit_index: Some(0),
+            local_hits: vec![sample_hit("b1")],
+            ..Default::default()
+        };
+        assert!(st.visible_hits().is_empty());
+        st.clamp_hit_selection();
+        assert_eq!(st.selected_hit_index, None);
+
+        st.query = "+ capture only".to_string();
+        st.selected_hit_index = Some(0);
+        assert!(st.visible_hits().is_empty());
+        st.clamp_hit_selection();
+        assert_eq!(st.selected_hit_index, None);
+    }
 }

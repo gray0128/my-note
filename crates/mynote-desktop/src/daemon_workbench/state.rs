@@ -6,6 +6,8 @@ pub(super) const DEBOUNCE_NORMAL_MS: u64 = 300;
 pub(super) const DEBOUNCE_PASTE_MS: u64 = 50;
 pub(super) const DEBOUNCE_LARGE_MS: u64 = 3500;
 pub(super) const LARGE_BLOCK_BYTES: usize = 65_536;
+pub(super) const READER_TOC_DOCK_MIN_WIDTH: f32 = 1020.0;
+pub(super) const READER_TOC_RAIL_WIDTH: f32 = 236.0;
 
 /// Exact block body insets in physical/CSS pixels (independent of `rem_size = 14px`).
 /// Matches focused `d-ed-host` + `gpui-component` `Editor`'s internal `Size::Medium`
@@ -398,14 +400,103 @@ pub(super) struct PluginExecState {
     pub(super) pending_plugin_invoke: Option<PendingPluginInvoke>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ReaderTocMode {
+    Hidden,
+    Docked,
+    Popover,
+}
+
+impl ReaderTocMode {
+    pub(super) fn resolve(toc_len: usize, viewport_w: f32, toc_collapsed: bool) -> Self {
+        if toc_len < 2 {
+            Self::Hidden
+        } else if viewport_w >= READER_TOC_DOCK_MIN_WIDTH && !toc_collapsed {
+            Self::Docked
+        } else {
+            Self::Popover
+        }
+    }
+}
+
+pub(super) struct FocusReaderState {
+    pub(super) block_id: Option<String>,
+    pub(super) active_section: usize,
+    pub(super) toc_collapsed: bool,
+    pub(super) toc_popover_open: bool,
+    pub(super) toc_popover_selected: Option<usize>,
+    pub(super) pending_scroll_section: Option<usize>,
+    pub(super) scroll_spy_locked_y: Option<Pixels>,
+    pub(super) scrolled_past_top: bool,
+    pub(super) last_observed_scroll_y: Rc<std::cell::Cell<f32>>,
+    pub(super) article_scroll_handle: ScrollHandle,
+    pub(super) toc_scroll_handle: ScrollHandle,
+    pub(super) plugin_output: Option<(String, PluginResult)>,
+}
+
+impl FocusReaderState {
+    pub(super) fn new() -> Self {
+        Self {
+            block_id: None,
+            active_section: 0,
+            toc_collapsed: false,
+            toc_popover_open: false,
+            toc_popover_selected: None,
+            pending_scroll_section: None,
+            scroll_spy_locked_y: None,
+            scrolled_past_top: false,
+            last_observed_scroll_y: Rc::new(std::cell::Cell::new(0.0)),
+            article_scroll_handle: ScrollHandle::new(),
+            toc_scroll_handle: ScrollHandle::new(),
+            plugin_output: None,
+        }
+    }
+
+    fn reset_transient(&mut self) {
+        self.active_section = 0;
+        self.toc_popover_open = false;
+        self.toc_popover_selected = None;
+        self.pending_scroll_section = None;
+        self.scroll_spy_locked_y = None;
+        self.scrolled_past_top = false;
+        self.last_observed_scroll_y.set(0.0);
+        self.article_scroll_handle.set_offset(point(px(0.0), px(0.0)));
+        self.toc_scroll_handle.set_offset(point(px(0.0), px(0.0)));
+        self.plugin_output = None;
+    }
+
+    pub(super) fn open(&mut self, block_id: String) {
+        self.block_id = Some(block_id);
+        self.reset_transient();
+    }
+
+    pub(super) fn close(&mut self) -> Option<String> {
+        let prev = self.block_id.take();
+        self.reset_transient();
+        prev
+    }
+
+    pub(super) fn close_toc_popover(&mut self) {
+        self.toc_popover_open = false;
+        self.toc_popover_selected = None;
+    }
+
+    pub(super) fn set_toc_collapsed(&mut self, collapsed: bool) {
+        self.toc_collapsed = collapsed;
+        self.close_toc_popover();
+    }
+
+    pub(super) fn reset_for_buffer_switch(&mut self) {
+        self.reset_transient();
+    }
+}
+
 pub(super) struct ModalOverlayState {
     pub(super) active_modal: ActiveModal,
     pub(super) vault_dialog_tab: VaultDialogTab,
     pub(super) command_palette: CommandPaletteState,
     pub(super) quick_capture: QuickCaptureState,
-    pub(super) reader_block_id: Option<String>,
-    pub(super) reader_anchor_idx: usize,
-    pub(super) reader_plugin_output: Option<(String, PluginResult)>,
+    pub(super) reader: FocusReaderState,
     pub(super) pending_jump_after_buffer_load: Option<String>,
     pub(super) recording_hotkey_slot: Option<GlobalHotkeySlot>,
     pub(super) buffer_switcher: BufferSwitcherState,
@@ -414,7 +505,7 @@ pub(super) struct ModalOverlayState {
 
 pub(super) struct WorkbenchInputs {
     pub(super) cmd_palette_input: Entity<InputState>,
-    pub(super) quick_capture_input: Entity<InputState>,
+    pub(super) quick_capture_input: Entity<TextareaState>,
     pub(super) default_buffer_pref_input: Entity<InputState>,
     pub(super) buffer_switcher_input: Entity<InputState>,
     pub(super) buffer_name_input: Entity<InputState>,

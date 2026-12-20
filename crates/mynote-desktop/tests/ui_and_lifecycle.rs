@@ -1469,6 +1469,35 @@ print(json.dumps({"plugins_dir": str(root), "plugins": plugins, "errors": []}, e
     });
     vcx.run_until_parked();
 
+    // 4b. Embedded Quick Capture modal supports multi-line Enter + Cmd/Ctrl+Enter save.
+    let save_chord = if cfg!(target_os = "macos") {
+        "cmd-enter"
+    } else {
+        "ctrl-enter"
+    };
+    vcx.update(|window, cx| {
+        view.update(cx, |this, cx| {
+            this.open_quick_capture_from_shell(false, window, cx);
+        });
+    });
+    vcx.run_until_parked();
+    draw_main(vcx);
+    vcx.simulate_keystrokes("f i r s t enter s e c o n d");
+    vcx.run_until_parked();
+    vcx.update(|_, cx| {
+        assert_eq!(*view.read(cx).active_modal(), ActiveModal::QuickCapture);
+        assert_eq!(view.read(cx).quick_capture_state().query, "first\nsecond");
+    });
+    vcx.simulate_keystrokes(save_chord);
+    vcx.run_until_parked();
+    vcx.update(|_, cx| {
+        assert_eq!(
+            *view.read(cx).active_modal(),
+            ActiveModal::None,
+            "Cmd/Ctrl+Enter in embedded Quick Capture modal must save and close"
+        );
+    });
+
     // 5. Standalone QuickCaptureFloatingView compact vs expanded geometry & outcomes.
     let finish_outcomes: Rc<RefCell<Vec<Option<(String, String)>>>> = Rc::new(RefCell::new(Vec::new()));
     let outcomes_cb = finish_outcomes.clone();
@@ -1527,16 +1556,19 @@ print(json.dumps({"plugins_dir": str(root), "plugins": plugins, "errors": []}, e
         expanded_card.size
     );
 
-    // Selecting the hit and pressing Enter emits Some((buf_id, blk_id)).
+    // Pressing Down selects the search hit, then pressing Enter emits Some((buf_id, blk_id)).
+    qc_vcx.simulate_keystrokes("down");
+    qc_vcx.run_until_parked();
     qc_vcx.simulate_keystrokes("enter");
     qc_vcx.run_until_parked();
     assert_eq!(
         finish_outcomes.borrow().as_slice(),
         &[Some(("buf-1".to_string(), "blk-md-1".to_string()))],
-        "Enter on search hit must return jump target"
+        "Down + Enter on search hit must return jump target"
     );
 
-    // Second floating window instance: "+ 端到端速记" + Enter emits None (main window stays hidden).
+    // Second floating window instance: typing multi-line text with Enter inserts a newline without
+    // submitting; Up/Down move cursor across lines; Cmd/Ctrl+Enter saves and returns None.
     let outcomes_cb2 = finish_outcomes.clone();
     let wb_for_qc2 = view.clone();
     let (_qc_root2, qc_vcx2) = cx.add_window_view(|window, cx| {
@@ -1554,19 +1586,43 @@ print(json.dumps({"plugins_dir": str(root), "plugins": plugins, "errors": []}, e
         });
         Root::new(qv, window, cx).bg(gpui_kit::transparent_black())
     });
-    qc_vcx2.simulate_resize(size(px(652.0), px(420.0)));
-    qc_vcx2.update(|_window, cx| {
-        view.update(cx, |wb, cx| {
-            wb.set_quick_capture_query("+ 端到端速记".to_string(), cx);
-        });
-    });
+    qc_vcx2.simulate_resize(size(px(652.0), px(480.0)));
     qc_vcx2.run_until_parked();
-    qc_vcx2.simulate_keystrokes("enter");
+    draw_qc(qc_vcx2);
+
+    qc_vcx2.simulate_keystrokes("l i n e 1 enter l i n e 2");
+    qc_vcx2.run_until_parked();
+    draw_qc(qc_vcx2);
+    assert_eq!(
+        finish_outcomes.borrow().len(),
+        1,
+        "plain Enter must insert a newline instead of submitting Quick Capture"
+    );
+    qc_vcx2.update(|_, cx| {
+        assert_eq!(
+            view.read(cx).quick_capture_state().query,
+            "line1\nline2",
+            "Quick Capture editor must preserve multi-line edits"
+        );
+    });
+
+    // Moving cursor up to line 1 and inserting a character must edit line 1 (not be swallowed by list nav).
+    qc_vcx2.simulate_keystrokes("up !");
+    qc_vcx2.run_until_parked();
+    qc_vcx2.update(|_, cx| {
+        assert_eq!(
+            view.read(cx).quick_capture_state().query,
+            "line1!\nline2",
+            "Up arrow inside multi-line Quick Capture must move cursor to previous line"
+        );
+    });
+
+    qc_vcx2.simulate_keystrokes(save_chord);
     qc_vcx2.run_until_parked();
     assert_eq!(
         finish_outcomes.borrow().as_slice(),
-        &[Some(("buf-1".to_string(), "blk-md-1".to_string())), None,],
-        "Enter on `+ note` must capture and return None so main window stays hidden"
+        &[Some(("buf-1".to_string(), "blk-md-1".to_string())), None],
+        "Cmd/Ctrl+Enter must save multi-line note and return None so main window stays hidden"
     );
 
     unsafe {

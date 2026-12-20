@@ -162,7 +162,7 @@ pub enum QuickCaptureFloatingOutcome {
 /// transparent `WindowKind::PopUp` (`NSPanel` on macOS) so it never pulls up the main workbench.
 pub struct QuickCaptureFloatingView {
     workbench: Entity<DaemonWorkbenchView>,
-    input: Entity<InputState>,
+    input: Entity<TextareaState>,
     focus_handle: FocusHandle,
     summoned_while_main_hidden: bool,
     on_finish: Rc<dyn Fn(Option<(String, String)>, bool, &mut Window, &mut App)>,
@@ -182,7 +182,9 @@ impl QuickCaptureFloatingView {
         let locale = workbench.read(cx).prefs().locale;
         let placeholder = t(locale).quick_capture_placeholder;
         let input = cx.new(|cx| {
-            let st = InputState::new(window, cx).placeholder(placeholder);
+            let st = TextareaState::new(window, cx)
+                .auto_grow(1, 8)
+                .placeholder(placeholder);
             st.focus(window, cx);
             st
         });
@@ -208,9 +210,8 @@ impl QuickCaptureFloatingView {
                     });
                     cx.notify();
                 }
-                InputEvent::PressEnter { secondary, shift, .. } => {
-                    let force = *secondary || *shift;
-                    this.submit(force, window, cx);
+                InputEvent::PressEnter { secondary, .. } if *secondary => {
+                    this.submit(true, window, cx);
                 }
                 _ => {}
             },
@@ -313,6 +314,7 @@ impl Render for QuickCaptureFloatingView {
                 wb.prefs().effective_default_buffer(),
             )
         };
+        let e_clear = cx.entity().clone();
         let e_hit = cx.entity().clone();
         let e_cap = cx.entity().clone();
         let e_cls = cx.entity().clone();
@@ -321,26 +323,61 @@ impl Render for QuickCaptureFloatingView {
             .id("qc-floating-shell")
             .track_focus(&self.focus_handle)
             .size_full()
+            .capture_action(cx.listener(|this, action: &Enter, window, cx| {
+                if this.input.read(cx).is_composing() {
+                    return;
+                }
+                if action.secondary {
+                    cx.stop_propagation();
+                    this.submit(true, window, cx);
+                } else if !action.shift && this.workbench.read(cx).quick_capture_has_selected_hit() {
+                    cx.stop_propagation();
+                    this.submit(false, window, cx);
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &MoveDown, _, cx| {
+                if this.input.read(cx).is_composing() {
+                    return;
+                }
+                let at_bottom_line = this.input.read_with(cx, |st, _| {
+                    let total_lines = st.value().split('\n').count().max(1);
+                    (st.cursor_position().line as usize) + 1 >= total_lines
+                });
+                if this
+                    .workbench
+                    .read(cx)
+                    .quick_capture_can_step_down(at_bottom_line)
+                {
+                    cx.stop_propagation();
+                    this.workbench.update(cx, |wb, cx| {
+                        wb.move_quick_capture_selection(1, cx);
+                    });
+                    cx.notify();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &MoveUp, _, cx| {
+                if this.input.read(cx).is_composing() {
+                    return;
+                }
+                if this.workbench.read(cx).quick_capture_has_selected_hit() {
+                    cx.stop_propagation();
+                    this.workbench.update(cx, |wb, cx| {
+                        wb.move_quick_capture_selection(-1, cx);
+                    });
+                    cx.notify();
+                }
+            }))
             .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                if this.input.read(cx).is_composing() {
+                    return;
+                }
                 let ks = &ev.keystroke;
                 let key = ks.key.as_str();
                 let m = &ks.modifiers;
                 if key == "escape" {
                     cx.stop_propagation();
                     this.dismiss(false, window, cx);
-                } else if key == "up" && !m.platform && !m.control && !m.alt {
-                    cx.stop_propagation();
-                    this.workbench.update(cx, |wb, cx| {
-                        wb.move_quick_capture_selection(-1, cx);
-                    });
-                    cx.notify();
-                } else if key == "down" && !m.platform && !m.control && !m.alt {
-                    cx.stop_propagation();
-                    this.workbench.update(cx, |wb, cx| {
-                        wb.move_quick_capture_selection(1, cx);
-                    });
-                    cx.notify();
-                } else if (key == "enter" || key == "return") && (m.platform || m.control || m.shift) {
+                } else if (key == "enter" || key == "return") && (m.platform || m.control) {
                     cx.stop_propagation();
                     this.submit(true, window, cx);
                 }
@@ -357,6 +394,18 @@ impl Render for QuickCaptureFloatingView {
                 QuickCaptureActions {
                     input: Some(self.input.clone()),
                     default_buffer,
+                    on_clear: Some(Rc::new(move |win, cx| {
+                        e_clear.update(cx, |this, cx| {
+                            this.input.update(cx, |st, cx| {
+                                st.set_value("", win, cx);
+                                st.focus(win, cx);
+                            });
+                            this.workbench.update(cx, |wb, cx| {
+                                wb.reset_quick_capture_state(cx);
+                            });
+                            cx.notify();
+                        });
+                    })),
                     on_select_hit: Some(Rc::new(move |buf_id, blk_id, win, cx| {
                         e_hit.update(cx, |this, cx| {
                             if this.finished {

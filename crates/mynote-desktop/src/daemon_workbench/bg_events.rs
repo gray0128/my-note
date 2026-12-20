@@ -112,7 +112,7 @@ impl DaemonWorkbenchView {
                 }
             }
             BgEvent::SearchBlocksOk { req_seq, hits } => {
-                if self.overlays.active_modal == ActiveModal::QuickCapture
+                if !self.overlays.quick_capture.query.trim().is_empty()
                     && req_seq == self.overlays.quick_capture.search_req_seq
                 {
                     self.overlays.quick_capture.remote_hits = hits
@@ -138,18 +138,7 @@ impl DaemonWorkbenchView {
                             }
                         })
                         .collect();
-                    let total = self.overlays.quick_capture.merged_hits().len()
-                        + usize::from(
-                            crate::reader_capture::parse_quick_capture_input(
-                                &self.overlays.quick_capture.query,
-                            )
-                            .is_some(),
-                        );
-                    if total == 0 {
-                        self.overlays.quick_capture.selected_index = 0;
-                    } else if self.overlays.quick_capture.selected_index >= total {
-                        self.overlays.quick_capture.selected_index = total - 1;
-                    }
+                    self.overlays.quick_capture.clamp_hit_selection();
                 }
             }
             BgEvent::BufferCreated { buffer } => {
@@ -423,7 +412,7 @@ impl DaemonWorkbenchView {
                         }
                     };
                     if self.is_reader_open() && matches!(result, PluginResult::View { .. }) {
-                        self.overlays.reader_plugin_output = Some((plugin_id.clone(), result));
+                        self.overlays.reader.plugin_output = Some((plugin_id.clone(), result));
                     }
                     self.conn.status_note = SharedString::from(msg);
                 }

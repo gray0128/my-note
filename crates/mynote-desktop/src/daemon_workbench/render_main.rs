@@ -5,6 +5,7 @@ impl Render for DaemonWorkbenchView {
         let pal = EditorialPalette::from_cx(cx);
         let s = t(self.prefs.locale);
         let viewport_w = f32::from(window.viewport_size().width).max(640.0);
+        let viewport_h = f32::from(window.viewport_size().height).max(480.0);
         self.measure.last_viewport_width = viewport_w;
         self.measure.last_rem_size_x10 = (f32::from(window.rem_size()) * 10.0).round() as u32;
 
@@ -427,7 +428,7 @@ impl Render for DaemonWorkbenchView {
                 );
             }
 
-            let active_reader_entry = self.overlays.reader_block_id.as_deref().and_then(|bid| {
+            let active_reader_entry = self.overlays.reader.block_id.as_deref().and_then(|bid| {
                 ordered
                     .iter()
                     .copied()
@@ -437,6 +438,8 @@ impl Render for DaemonWorkbenchView {
                 center_col = center_col.child(self.render_focus_reader_surface(
                     &active_buf_name,
                     reader_entry,
+                    viewport_w,
+                    viewport_h,
                     &pal,
                     cx,
                 ));
@@ -685,6 +688,46 @@ impl Render for DaemonWorkbenchView {
             .flex_col()
             .bg(pal.bg)
             .text_color(pal.text)
+            .capture_action(cx.listener(|this, action: &Enter, window, cx| {
+                if this.overlays.active_modal != ActiveModal::QuickCapture
+                    || this.inputs.quick_capture_input.read(cx).is_composing()
+                {
+                    return;
+                }
+                if action.secondary {
+                    cx.stop_propagation();
+                    this.submit_quick_capture(true, window, cx);
+                } else if !action.shift && this.quick_capture_has_selected_hit() {
+                    cx.stop_propagation();
+                    this.submit_quick_capture(false, window, cx);
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &MoveDown, _, cx| {
+                if this.overlays.active_modal != ActiveModal::QuickCapture
+                    || this.inputs.quick_capture_input.read(cx).is_composing()
+                {
+                    return;
+                }
+                let at_bottom_line = this.inputs.quick_capture_input.read_with(cx, |st, _| {
+                    let total_lines = st.value().split('\n').count().max(1);
+                    (st.cursor_position().line as usize) + 1 >= total_lines
+                });
+                if this.quick_capture_can_step_down(at_bottom_line) {
+                    cx.stop_propagation();
+                    this.move_quick_capture_selection(1, cx);
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &MoveUp, _, cx| {
+                if this.overlays.active_modal != ActiveModal::QuickCapture
+                    || this.inputs.quick_capture_input.read(cx).is_composing()
+                {
+                    return;
+                }
+                if this.quick_capture_has_selected_hit() {
+                    cx.stop_propagation();
+                    this.move_quick_capture_selection(-1, cx);
+                }
+            }))
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 this.handle_capture_key_down(event, window, cx);
             }))
@@ -710,6 +753,10 @@ impl Render for DaemonWorkbenchView {
                 }
             }))
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| {
+                if this.is_reader_open() {
+                    this.toggle_reader_toc(cx);
+                    return;
+                }
                 this.clear_overflow_menu_state();
                 this.menus.sidebar_menu_buffer_id = None;
                 this.sidebar_open = !this.sidebar_open;

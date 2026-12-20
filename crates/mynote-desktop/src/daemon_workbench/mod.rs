@@ -9,7 +9,9 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{Align, POPUP_PRIORITY, Positioner};
-use gpui_kit::component::input::{GutterStyle, Input, InputEvent, InputState, Position};
+use gpui_kit::component::input::{
+    Enter, GutterStyle, Input, InputEvent, InputState, MoveDown, MoveUp, Position, TextareaState,
+};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{
@@ -20,8 +22,8 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext, Bounds, ClipboardEntry, ClipboardItem, Context, Entity, EntityInputHandler,
     ExternalPaths, FocusHandle, FontWeight, ImageFormat, InteractiveElement, IntoElement, KeyDownEvent,
-    MouseButton, MouseDownEvent, ParentElement, Pixels, Render, ScrollStrategy, SharedString, Size,
-    StatefulInteractiveElement, Styled, Subscription, Window, canvas, deferred, div, linear_color_stop,
+    MouseButton, MouseDownEvent, ParentElement, Pixels, Render, ScrollHandle, ScrollStrategy, SharedString,
+    Size, StatefulInteractiveElement, Styled, Subscription, Window, canvas, deferred, div, linear_color_stop,
     linear_gradient, point, px, relative, size, transparent_black,
 };
 use mynote_core::error::{CoreError, ErrorCode};
@@ -66,8 +68,8 @@ use crate::sync_engine::{BlockSyncEntry, ConflictState, ExitGuard, SyncEngine};
 use crate::theme::{EditorialPalette, apply_desktop_theme, tnum_features};
 use crate::tier2_plugin_host::Tier2PluginOutcome;
 use crate::ui::{
-    ActionTone, R_CARD, R_POPOVER, UiButton, shadow_card_focus, shadow_card_hover, shadow_card_rest,
-    shadow_control, shadow_control_active, shadow_control_hover, shadow_primary_cta,
+    ActionTone, R_CARD, R_CTRL_SM, R_POPOVER, UiButton, shadow_card_focus, shadow_card_hover,
+    shadow_card_rest, shadow_control, shadow_control_active, shadow_control_hover, shadow_primary_cta,
     shadow_primary_cta_active, shadow_primary_cta_hover, shadow_vault_card, ui_close_button, ui_keycap,
     ui_menu_item, ui_modal_surface, ui_popover_surface, ui_segmented_item, ui_segmented_track, ui_status_dot,
 };
@@ -105,6 +107,7 @@ mod render_cards;
 mod render_chrome;
 mod render_main;
 mod render_modals;
+mod render_reader;
 mod render_titlebar;
 mod state;
 mod vault_and_sync;
@@ -217,8 +220,11 @@ impl DaemonWorkbenchView {
 
         let cmd_palette_input =
             cx.new(|cx| InputState::new(window, cx).placeholder(s.cmd_filter_placeholder));
-        let quick_capture_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder(s.quick_capture_placeholder));
+        let quick_capture_input = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .auto_grow(1, 8)
+                .placeholder(s.quick_capture_placeholder)
+        });
         let initial_default_buf = prefs.effective_default_buffer();
         let default_buffer_pref_input = cx.new(|cx| {
             let mut st = InputState::new(window, cx).placeholder(s.prefs_default_buffer_placeholder);
@@ -410,8 +416,8 @@ impl DaemonWorkbenchView {
                         let q = input.read(cx).value().to_string();
                         this.on_quick_capture_query_changed(q, cx);
                     }
-                    InputEvent::PressEnter { shift, .. } => {
-                        this.submit_quick_capture(*shift, window, cx);
+                    InputEvent::PressEnter { secondary, .. } if *secondary => {
+                        this.submit_quick_capture(true, window, cx);
                     }
                     _ => {}
                 }
@@ -582,9 +588,7 @@ impl DaemonWorkbenchView {
                 vault_dialog_tab: VaultDialogTab::UnlockOrStatus,
                 command_palette: CommandPaletteState::default(),
                 quick_capture: QuickCaptureState::default(),
-                reader_block_id: None,
-                reader_anchor_idx: 0,
-                reader_plugin_output: None,
+                reader: FocusReaderState::new(),
                 pending_jump_after_buffer_load: None,
                 recording_hotkey_slot: None,
                 buffer_switcher: BufferSwitcherState::default(),

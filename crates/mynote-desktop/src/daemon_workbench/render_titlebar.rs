@@ -74,6 +74,10 @@ impl DaemonWorkbenchView {
                                     .tooltip(s.sidebar_title)
                                     .in_titlebar()
                                     .on_click(cx.listener(|this, _, _, cx| {
+                                        if this.is_reader_open() {
+                                            this.toggle_reader_toc(cx);
+                                            return;
+                                        }
                                         this.clear_overflow_menu_state();
                                         this.menus.sidebar_menu_buffer_id = None;
                                         this.sidebar_open = !this.sidebar_open;
