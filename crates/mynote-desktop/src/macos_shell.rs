@@ -40,17 +40,15 @@ use objc2::runtime::{AnyObject, NSObject};
 use objc2::{AnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationOptions, NSControlStateValueOff, NSControlStateValueOn,
-    NSEventMask, NSEventModifierFlags, NSEventType, NSImage, NSMenu, NSMenuItem,
-    NSRunningApplication, NSStatusBar, NSStatusItem, NSView, NSWindow, NSWindowStyleMask,
-    NSWorkspace,
+    NSEventMask, NSEventModifierFlags, NSEventType, NSImage, NSMenu, NSMenuItem, NSRunningApplication,
+    NSStatusBar, NSStatusItem, NSView, NSWindow, NSWindowStyleMask, NSWorkspace,
 };
 use objc2_foundation::{NSData, NSSize, NSString};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::platform_shell::{
-    DesktopOs, GlobalHotkeyBinding, GlobalHotkeyError, GlobalHotkeySlot, HotkeyPreset, HudTone,
-    ShellCommand,
+    DesktopOs, GlobalHotkeyBinding, GlobalHotkeyError, GlobalHotkeySlot, HotkeyPreset, HudTone, ShellCommand,
 };
 
 const K_EVENT_CLASS_KEYBOARD: u32 = u32::from_be_bytes(*b"keyb");
@@ -93,8 +91,7 @@ type EventHotKeyRef = *mut c_void;
 type EventTargetRef = *mut c_void;
 type OSStatus = i32;
 
-type EventHandlerProcPtr =
-    extern "C" fn(EventHandlerCallRef, EventRef, *mut c_void) -> OSStatus;
+type EventHandlerProcPtr = extern "C" fn(EventHandlerCallRef, EventRef, *mut c_void) -> OSStatus;
 
 #[link(name = "Carbon", kind = "framework")]
 unsafe extern "C" {
@@ -163,12 +160,11 @@ extern "C" fn carbon_hotkey_callback(
             K_MYNOTE_HOTKEY_ID_QUICK_EXCERPT => Some(ShellCommand::TriggerGlobalQuickExcerpt),
             _ => None,
         };
-        if let Some(shell_cmd) = cmd {
-            if let Ok(guard) = hotkey_sender_slot().lock() {
-                if let Some(tx) = guard.as_ref() {
-                    let _ = tx.send(shell_cmd);
-                }
-            }
+        if let Some(shell_cmd) = cmd
+            && let Ok(guard) = hotkey_sender_slot().lock()
+            && let Some(tx) = guard.as_ref()
+        {
+            let _ = tx.send(shell_cmd);
         }
     }
     0
@@ -608,7 +604,11 @@ fn build_status_menu(
     );
     add_menu_item(
         &menu,
-        if is_zh { "打开剪贴板" } else { "Open Clipboard" },
+        if is_zh {
+            "打开剪贴板"
+        } else {
+            "Open Clipboard"
+        },
         sel!(menuOpenClipboard:),
         target,
         "",
@@ -625,7 +625,11 @@ fn build_status_menu(
     let hk_root = unsafe {
         NSMenuItem::initWithTitle_action_keyEquivalent(
             NSMenuItem::alloc(mtm),
-            &NSString::from_str(if is_zh { "全局呼出快捷键" } else { "Global Hotkey" }),
+            &NSString::from_str(if is_zh {
+                "全局呼出快捷键"
+            } else {
+                "Global Hotkey"
+            }),
             None,
             &NSString::from_str(""),
         )
@@ -731,8 +735,7 @@ pub fn install_shell_hooks_inside_gpui_run(
         hide_dock_icon,
     );
     let app = NSApplication::sharedApplication(mtm);
-    let service_provider: &AnyObject =
-        unsafe { &*Retained::as_ptr(&target).cast::<AnyObject>() };
+    let service_provider: &AnyObject = unsafe { &*Retained::as_ptr(&target).cast::<AnyObject>() };
     unsafe {
         let _: () = msg_send![&*app, setServicesProvider: service_provider];
     }
@@ -742,8 +745,7 @@ pub fn install_shell_hooks_inside_gpui_run(
             button.setImage(Some(&img));
         }
         button.setToolTip(Some(&NSString::from_str("my-note")));
-        let target_obj: &AnyObject =
-            unsafe { &*Retained::as_ptr(&target).cast::<AnyObject>() };
+        let target_obj: &AnyObject = unsafe { &*Retained::as_ptr(&target).cast::<AnyObject>() };
         unsafe {
             button.setTarget(Some(target_obj));
             button.setAction(Some(sel!(statusItemClicked:)));
@@ -753,8 +755,7 @@ pub fn install_shell_hooks_inside_gpui_run(
     }
 
     let (window_hotkey_ref, registered_window) =
-        match register_carbon_hotkey_internal(GlobalHotkeySlot::ToggleWindow, initial_window_hotkey)
-        {
+        match register_carbon_hotkey_internal(GlobalHotkeySlot::ToggleWindow, initial_window_hotkey) {
             Ok(opt_ref) => (opt_ref, initial_window_hotkey),
             Err(_) => {
                 target.ivars().window_hotkey.set(GlobalHotkeyBinding::Disabled);
@@ -762,33 +763,29 @@ pub fn install_shell_hooks_inside_gpui_run(
             }
         };
 
-    let (quick_capture_hotkey_ref, registered_qc) = match register_carbon_hotkey_internal(
-        GlobalHotkeySlot::QuickCapture,
-        initial_quick_capture_hotkey,
-    ) {
-        Ok(opt_ref) => (opt_ref, initial_quick_capture_hotkey),
-        Err(_) => {
-            target
-                .ivars()
-                .quick_capture_hotkey
-                .set(GlobalHotkeyBinding::Disabled);
-            (None, GlobalHotkeyBinding::Disabled)
-        }
-    };
+    let (quick_capture_hotkey_ref, registered_qc) =
+        match register_carbon_hotkey_internal(GlobalHotkeySlot::QuickCapture, initial_quick_capture_hotkey) {
+            Ok(opt_ref) => (opt_ref, initial_quick_capture_hotkey),
+            Err(_) => {
+                target
+                    .ivars()
+                    .quick_capture_hotkey
+                    .set(GlobalHotkeyBinding::Disabled);
+                (None, GlobalHotkeyBinding::Disabled)
+            }
+        };
 
-    let (quick_excerpt_hotkey_ref, registered_qe) = match register_carbon_hotkey_internal(
-        GlobalHotkeySlot::QuickExcerpt,
-        initial_quick_excerpt_hotkey,
-    ) {
-        Ok(opt_ref) => (opt_ref, initial_quick_excerpt_hotkey),
-        Err(_) => {
-            target
-                .ivars()
-                .quick_excerpt_hotkey
-                .set(GlobalHotkeyBinding::Disabled);
-            (None, GlobalHotkeyBinding::Disabled)
-        }
-    };
+    let (quick_excerpt_hotkey_ref, registered_qe) =
+        match register_carbon_hotkey_internal(GlobalHotkeySlot::QuickExcerpt, initial_quick_excerpt_hotkey) {
+            Ok(opt_ref) => (opt_ref, initial_quick_excerpt_hotkey),
+            Err(_) => {
+                target
+                    .ivars()
+                    .quick_excerpt_hotkey
+                    .set(GlobalHotkeyBinding::Disabled);
+                (None, GlobalHotkeyBinding::Disabled)
+            }
+        };
 
     MACOS_SHELL_STATE.with(|slot| {
         *slot.borrow_mut() = Some(MacShellState {
@@ -850,14 +847,12 @@ pub fn update_global_hotkey(
         };
         let (ref_slot, prev_binding) = match slot {
             GlobalHotkeySlot::ToggleWindow => (&mut state.window_hotkey_ref, state.window_hotkey),
-            GlobalHotkeySlot::QuickCapture => (
-                &mut state.quick_capture_hotkey_ref,
-                state.quick_capture_hotkey,
-            ),
-            GlobalHotkeySlot::QuickExcerpt => (
-                &mut state.quick_excerpt_hotkey_ref,
-                state.quick_excerpt_hotkey,
-            ),
+            GlobalHotkeySlot::QuickCapture => {
+                (&mut state.quick_capture_hotkey_ref, state.quick_capture_hotkey)
+            }
+            GlobalHotkeySlot::QuickExcerpt => {
+                (&mut state.quick_excerpt_hotkey_ref, state.quick_excerpt_hotkey)
+            }
         };
         if let Some(old_ref) = ref_slot.take() {
             unsafe {
@@ -1031,11 +1026,11 @@ pub fn restore_previous_frontmost_app() {
         return;
     }
     PREVIOUS_FRONT_APP.with(|slot| {
-        if let Some(prev) = slot.borrow().as_ref() {
-            if !prev.isTerminated() {
-                #[allow(deprecated)]
-                let _ = prev.activateWithOptions(NSApplicationActivationOptions::empty());
-            }
+        if let Some(prev) = slot.borrow().as_ref()
+            && !prev.isTerminated()
+        {
+            #[allow(deprecated)]
+            let _ = prev.activateWithOptions(NSApplicationActivationOptions::empty());
         }
     });
 }
@@ -1050,9 +1045,7 @@ pub fn configure_quick_capture_panel(window: &Window) {
     if let RawWindowHandle::AppKit(appkit) = handle.as_raw() {
         let ns_view: &NSView = unsafe { appkit.ns_view.cast::<NSView>().as_ref() };
         if let Some(ns_win) = ns_view.window() {
-            ns_win.setStyleMask(
-                NSWindowStyleMask::Borderless | NSWindowStyleMask::NonactivatingPanel,
-            );
+            ns_win.setStyleMask(NSWindowStyleMask::Borderless | NSWindowStyleMask::NonactivatingPanel);
             ns_win.setOpaque(false);
             ns_win.setHasShadow(false);
             unsafe {
@@ -1067,9 +1060,7 @@ pub fn configure_quick_capture_panel(window: &Window) {
 /// Configure a non-activating, click-through transparent floating HUD `NSPanel`.
 pub fn configure_hud_panel(window: &Window) {
     if let Some(ns_win) = ns_window_from_gpui(window) {
-        ns_win.setStyleMask(
-            NSWindowStyleMask::Borderless | NSWindowStyleMask::NonactivatingPanel,
-        );
+        ns_win.setStyleMask(NSWindowStyleMask::Borderless | NSWindowStyleMask::NonactivatingPanel);
         ns_win.setOpaque(false);
         ns_win.setHasShadow(false);
         unsafe {
@@ -1121,11 +1112,7 @@ unsafe extern "C" {
 #[link(name = "CoreGraphics", kind = "framework")]
 unsafe extern "C" {
     fn CGEventSourceCreate(state_id: i32) -> *mut c_void;
-    fn CGEventCreateKeyboardEvent(
-        source: *const c_void,
-        virtual_key: u16,
-        key_down: bool,
-    ) -> *mut c_void;
+    fn CGEventCreateKeyboardEvent(source: *const c_void, virtual_key: u16, key_down: bool) -> *mut c_void;
     fn CGEventSetFlags(event: *mut c_void, flags: u64);
     fn CGEventPost(tap: u32, event: *mut c_void);
 }
@@ -1144,11 +1131,7 @@ fn try_read_ax_selected_text() -> Option<String> {
         }
         let mut focused: CFTypeRef = ptr::null();
         let attr_focused = CFString::from_static_string("AXFocusedUIElement");
-        let err_f = AXUIElementCopyAttributeValue(
-            sys,
-            attr_focused.as_concrete_TypeRef(),
-            &mut focused,
-        );
+        let err_f = AXUIElementCopyAttributeValue(sys, attr_focused.as_concrete_TypeRef(), &mut focused);
         CFRelease(sys);
         if err_f != 0 || focused.is_null() {
             if !focused.is_null() {
@@ -1159,11 +1142,8 @@ fn try_read_ax_selected_text() -> Option<String> {
 
         let mut selected: CFTypeRef = ptr::null();
         let attr_selected = CFString::from_static_string("AXSelectedText");
-        let err_s = AXUIElementCopyAttributeValue(
-            focused,
-            attr_selected.as_concrete_TypeRef(),
-            &mut selected,
-        );
+        let err_s =
+            AXUIElementCopyAttributeValue(focused, attr_selected.as_concrete_TypeRef(), &mut selected);
         CFRelease(focused);
         if err_s != 0 || selected.is_null() {
             if !selected.is_null() {
@@ -1172,15 +1152,14 @@ fn try_read_ax_selected_text() -> Option<String> {
             return None;
         }
 
-        let out = if CFGetTypeID(selected) == CFString::type_id() {
+        if CFGetTypeID(selected) == CFString::type_id() {
             let cf_str = CFString::wrap_under_create_rule(selected.cast());
             let s = cf_str.to_string();
             (!s.trim().is_empty()).then_some(s)
         } else {
             CFRelease(selected);
             None
-        };
-        out
+        }
     }
 }
 
@@ -1352,9 +1331,7 @@ pub fn pasteboard_changed_since(snapshot: &PasteboardSnapshot) -> bool {
 /// tagged with `org.nspasteboard.TransientType`.
 pub fn finish_synthetic_copy_and_restore(snapshot: &PasteboardSnapshot) -> Option<String> {
     objc2::rc::autoreleasepool(|_| unsafe {
-        let Some(pb_cls) = objc2::runtime::AnyClass::get(c"NSPasteboard") else {
-            return None;
-        };
+        let pb_cls = objc2::runtime::AnyClass::get(c"NSPasteboard")?;
         let pb: *mut AnyObject = msg_send![pb_cls, generalPasteboard];
         if pb.is_null() {
             return None;
@@ -1363,9 +1340,7 @@ pub fn finish_synthetic_copy_and_restore(snapshot: &PasteboardSnapshot) -> Optio
         let legacy_type = NSString::from_str("NSStringPboardType");
         let extracted: Option<Retained<NSString>> = msg_send![pb, stringForType: &*utf8_uti];
         let text_opt = extracted.or_else(|| msg_send![pb, stringForType: &*legacy_type]);
-        let result = text_opt
-            .map(|ns| ns.to_string())
-            .filter(|s| !s.trim().is_empty());
+        let result = text_opt.map(|ns| ns.to_string()).filter(|s| !s.trim().is_empty());
         restore_general_pasteboard(pb, snapshot);
         result
     })

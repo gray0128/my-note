@@ -15,13 +15,13 @@ use std::thread;
 
 use mynote_core::error::{CoreError, ErrorCode};
 use mynote_core::plugin::{
-    DEFAULT_WASM_FUEL_LIMIT, DEFAULT_WASM_MEMORY_LIMIT_BYTES, MAX_WASM_FUEL_LIMIT,
-    PLUGIN_WASM_ABI_VERSION, PluginResult, PluginSlot, WASM_PAGE_BYTES, unpack_abi_ptr_len,
+    DEFAULT_WASM_FUEL_LIMIT, DEFAULT_WASM_MEMORY_LIMIT_BYTES, MAX_WASM_FUEL_LIMIT, PLUGIN_WASM_ABI_VERSION,
+    PluginResult, PluginSlot, WASM_PAGE_BYTES, unpack_abi_ptr_len,
 };
 use serde::Serialize;
 use wasmi::{
-    CompilationMode, Config, Engine, Error as WasmiError, Instance, Memory, Module, Store,
-    StoreLimits, StoreLimitsBuilder, TrapCode,
+    CompilationMode, Config, Engine, Error as WasmiError, Instance, Memory, Module, Store, StoreLimits,
+    StoreLimitsBuilder, TrapCode,
 };
 use zeroize::Zeroizing;
 
@@ -122,15 +122,15 @@ fn execution_failed(msg: impl Into<String>) -> CoreError {
 fn classify_wasmi_error(stage: &str, err: WasmiError) -> CoreError {
     if let Some(trap) = err.as_trap_code() {
         return match trap {
-            TrapCode::OutOfFuel => resource_exceeded(format!(
-                "{stage}: WASM plugin exceeded fuel budget (OutOfFuel)"
-            )),
-            TrapCode::StackOverflow => resource_exceeded(format!(
-                "{stage}: WASM plugin exceeded call stack limit"
-            )),
-            TrapCode::MemoryOutOfBounds => execution_failed(format!(
-                "{stage}: WASM memory out of bounds ({trap:?})"
-            )),
+            TrapCode::OutOfFuel => {
+                resource_exceeded(format!("{stage}: WASM plugin exceeded fuel budget (OutOfFuel)"))
+            }
+            TrapCode::StackOverflow => {
+                resource_exceeded(format!("{stage}: WASM plugin exceeded call stack limit"))
+            }
+            TrapCode::MemoryOutOfBounds => {
+                execution_failed(format!("{stage}: WASM memory out of bounds ({trap:?})"))
+            }
             other => execution_failed(format!("{stage}: WASM trap ({other:?})")),
         };
     }
@@ -193,8 +193,8 @@ pub fn execute_tier2_wasm_sync(
         .map_err(|e| execution_failed(format!("failed to set fuel: {e}")))?;
 
     // Instantiate with strictly ZERO host functions.
-    let instance = Instance::new(&mut store, &module, &[])
-        .map_err(|e| classify_wasmi_error("WASM instantiation", e))?;
+    let instance =
+        Instance::new(&mut store, &module, &[]).map_err(|e| classify_wasmi_error("WASM instantiation", e))?;
 
     let memory: Memory = instance
         .get_memory(&store, "memory")
@@ -364,9 +364,7 @@ impl Tier2PluginWorker {
             })
             .expect("spawn gpui-tier2-wasmi worker thread");
 
-        let worker_thread_id = tid_rx
-            .recv()
-            .expect("receive tier2 wasmi worker thread id");
+        let worker_thread_id = tid_rx.recv().expect("receive tier2 wasmi worker thread id");
 
         Self {
             job_tx,

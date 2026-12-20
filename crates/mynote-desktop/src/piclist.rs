@@ -54,10 +54,10 @@ impl PiclistCacheInner {
         if approx_bytes > PICLIST_GPU_CACHE_MAX_BYTES / 2 {
             return;
         }
-        if let Some(pos) = self.entries.iter().position(|e| e.url == url) {
-            if let Some(prev) = self.entries.remove(pos) {
-                self.total_bytes = self.total_bytes.saturating_sub(prev.approx_bytes);
-            }
+        if let Some(pos) = self.entries.iter().position(|e| e.url == url)
+            && let Some(prev) = self.entries.remove(pos)
+        {
+            self.total_bytes = self.total_bytes.saturating_sub(prev.approx_bytes);
         }
         while self.entries.len() >= PICLIST_GPU_CACHE_MAX_ENTRIES
             || self.total_bytes.saturating_add(approx_bytes) > PICLIST_GPU_CACHE_MAX_BYTES
@@ -192,11 +192,7 @@ impl PiclistMarkdownResolver {
         let mut should_fetch = false;
         let out = if let Ok(mut guard) = self.cache.inner.lock() {
             if let Some((image, width, height)) = guard.get_ready(trimmed) {
-                PiclistImageLookup::TrustedReady {
-                    image,
-                    width,
-                    height,
-                }
+                PiclistImageLookup::TrustedReady { image, width, height }
             } else if let Some(msg) = guard.failed.get(trimmed).cloned() {
                 PiclistImageLookup::TrustedFailed(msg)
             } else {
@@ -275,13 +271,7 @@ impl PiclistDesktopState {
         format!("![Uploading piclist-{}...]()", self.upload_seq)
     }
 
-    pub fn store_loaded_image(
-        &self,
-        url: String,
-        image: Arc<RenderImage>,
-        width: u32,
-        height: u32,
-    ) {
+    pub fn store_loaded_image(&self, url: String, image: Arc<RenderImage>, width: u32, height: u32) {
         self.cache.store_loaded(url, image, width, height);
     }
 
@@ -322,10 +312,7 @@ pub fn format_url_host_tokens(parsed: &Url) -> Option<(String, String)> {
     if host_raw.is_empty() {
         return None;
     }
-    let host_only = host_raw
-        .trim_start_matches('[')
-        .trim_end_matches(']')
-        .to_string();
+    let host_only = host_raw.trim_start_matches('[').trim_end_matches(']').to_string();
     let bracketed = if host_only.contains(':') {
         format!("[{host_only}]")
     } else {
@@ -343,16 +330,12 @@ pub fn format_url_host_tokens(parsed: &Url) -> Option<(String, String)> {
 /// - `host:port` matches strictly that exact `host:port` (never other ports on the same IP/host).
 /// - `host` matches `host` on any port.
 pub fn host_matches_pattern(host_only: &str, host_port: &str, pattern: &str) -> bool {
-    let pat = pattern
-        .trim()
-        .trim_end_matches(['.', '/'])
-        .to_ascii_lowercase();
+    let pat = pattern.trim().trim_end_matches(['.', '/']).to_ascii_lowercase();
     if pat.is_empty() {
         return false;
     }
     if let Some(suffix) = pat.strip_prefix("*.") {
-        return !suffix.is_empty()
-            && (host_only == suffix || host_only.ends_with(&format!(".{suffix}")));
+        return !suffix.is_empty() && (host_only == suffix || host_only.ends_with(&format!(".{suffix}")));
     }
     if pat.contains(':') && !pat.ends_with(']') {
         return host_port == pat;
@@ -465,12 +448,7 @@ mod tests {
         let img = Arc::new(RenderImage::new(vec![Frame::new(buf)]));
 
         for idx in 0..(PICLIST_GPU_CACHE_MAX_ENTRIES + 3) {
-            cache.store_loaded(
-                format!("https://img.example.com/{idx}.png"),
-                img.clone(),
-                2,
-                2,
-            );
+            cache.store_loaded(format!("https://img.example.com/{idx}.png"), img.clone(), 2, 2);
         }
         assert_eq!(cache.cached_count(), PICLIST_GPU_CACHE_MAX_ENTRIES);
         assert!(cache.total_bytes() <= PICLIST_GPU_CACHE_MAX_BYTES);

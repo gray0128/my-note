@@ -18,10 +18,10 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, BoxShadow, ClickEvent, Div, ElementId, FontWeight, Hsla,
-    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, RenderOnce,
-    SharedString, Stateful, StatefulInteractiveElement as _, Styled, Window, div,
-    linear_color_stop, linear_gradient, px, transparent_black,
+    AnyElement, App, BoxShadow, ClickEvent, Div, ElementId, FontWeight, Hsla, InteractiveElement as _,
+    IntoElement, MouseButton, ParentElement as _, RenderOnce, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled, Window, div, linear_color_stop, linear_gradient, px,
+    transparent_black,
 };
 
 use crate::theme::{EditorialPalette, tnum_features};
@@ -112,8 +112,7 @@ pub fn shadow_card_focus(pal: &EditorialPalette) -> Vec<BoxShadow> {
             BoxShadow::new(px(0.0), px(1.0), pal.glass_specular.alpha(0.13))
                 .blur_radius(px(0.0))
                 .inset(),
-            BoxShadow::new(px(0.0), px(2.0), pal.shadow_ink.alpha(0.42))
-                .blur_radius(px(3.0)),
+            BoxShadow::new(px(0.0), px(2.0), pal.shadow_ink.alpha(0.42)).blur_radius(px(3.0)),
             BoxShadow::new(px(0.0), px(8.0), pal.shadow_ink.alpha(0.38))
                 .blur_radius(px(10.0))
                 .spread_radius(px(-3.0)),
@@ -126,8 +125,7 @@ pub fn shadow_card_focus(pal: &EditorialPalette) -> Vec<BoxShadow> {
             BoxShadow::new(px(0.0), px(1.0), pal.glass_specular.alpha(0.95))
                 .blur_radius(px(0.0))
                 .inset(),
-            BoxShadow::new(px(0.0), px(2.0), pal.shadow_ink.alpha(0.06))
-                .blur_radius(px(2.5)),
+            BoxShadow::new(px(0.0), px(2.0), pal.shadow_ink.alpha(0.06)).blur_radius(px(2.5)),
             BoxShadow::new(px(0.0), px(7.0), pal.shadow_ink.alpha(0.075))
                 .blur_radius(px(9.5))
                 .spread_radius(px(-3.0)),
@@ -145,8 +143,7 @@ pub fn shadow_vault_card(pal: &EditorialPalette) -> Vec<BoxShadow> {
             BoxShadow::new(px(0.0), px(-1.0), pal.shadow_ink.alpha(0.30))
                 .blur_radius(px(0.0))
                 .inset(),
-            BoxShadow::new(px(0.0), px(2.0), pal.shadow_ink.alpha(0.34))
-                .blur_radius(px(2.5)),
+            BoxShadow::new(px(0.0), px(2.0), pal.shadow_ink.alpha(0.34)).blur_radius(px(2.5)),
             BoxShadow::new(px(0.0), px(6.0), pal.shadow_ink.alpha(0.28))
                 .blur_radius(px(8.0))
                 .spread_radius(px(-2.0)),
@@ -159,8 +156,7 @@ pub fn shadow_vault_card(pal: &EditorialPalette) -> Vec<BoxShadow> {
             BoxShadow::new(px(0.0), px(-1.0), pal.amber.alpha(0.10))
                 .blur_radius(px(0.0))
                 .inset(),
-            BoxShadow::new(px(0.0), px(1.0), pal.shadow_ink.alpha(0.05))
-                .blur_radius(px(1.5)),
+            BoxShadow::new(px(0.0), px(1.0), pal.shadow_ink.alpha(0.05)).blur_radius(px(1.5)),
             BoxShadow::new(px(0.0), px(4.0), pal.amber.alpha(0.06))
                 .blur_radius(px(6.5))
                 .spread_radius(px(-2.0)),
@@ -175,16 +171,14 @@ pub fn shadow_control(pal: &EditorialPalette) -> Vec<BoxShadow> {
             BoxShadow::new(px(0.0), px(1.0), pal.glass_specular.alpha(0.11))
                 .blur_radius(px(0.0))
                 .inset(),
-            BoxShadow::new(px(0.0), px(1.0), pal.shadow_ink.alpha(0.30))
-                .blur_radius(px(1.2)),
+            BoxShadow::new(px(0.0), px(1.0), pal.shadow_ink.alpha(0.30)).blur_radius(px(1.2)),
         ]
     } else {
         vec![
             BoxShadow::new(px(0.0), px(1.0), pal.glass_specular.alpha(0.95))
                 .blur_radius(px(0.0))
                 .inset(),
-            BoxShadow::new(px(0.0), px(1.0), pal.shadow_ink.alpha(0.06))
-                .blur_radius(px(1.2)),
+            BoxShadow::new(px(0.0), px(1.0), pal.shadow_ink.alpha(0.06)).blur_radius(px(1.2)),
             BoxShadow::new(px(0.0), px(2.0), pal.shadow_ink.alpha(0.035))
                 .blur_radius(px(2.5))
                 .spread_radius(px(-1.0)),
@@ -198,16 +192,14 @@ pub fn shadow_control_hover(pal: &EditorialPalette) -> Vec<BoxShadow> {
             BoxShadow::new(px(0.0), px(1.0), pal.glass_specular.alpha(0.16))
                 .blur_radius(px(0.0))
                 .inset(),
-            BoxShadow::new(px(0.0), px(1.5), pal.shadow_ink.alpha(0.36))
-                .blur_radius(px(2.0)),
+            BoxShadow::new(px(0.0), px(1.5), pal.shadow_ink.alpha(0.36)).blur_radius(px(2.0)),
         ]
     } else {
         vec![
             BoxShadow::new(px(0.0), px(1.0), pal.glass_specular.alpha(0.98))
                 .blur_radius(px(0.0))
                 .inset(),
-            BoxShadow::new(px(0.0), px(1.5), pal.shadow_ink.alpha(0.08))
-                .blur_radius(px(1.8)),
+            BoxShadow::new(px(0.0), px(1.5), pal.shadow_ink.alpha(0.08)).blur_radius(px(1.8)),
             BoxShadow::new(px(0.0), px(3.0), pal.shadow_ink.alpha(0.05))
                 .blur_radius(px(3.5))
                 .spread_radius(px(-1.0)),
@@ -217,7 +209,11 @@ pub fn shadow_control_hover(pal: &EditorialPalette) -> Vec<BoxShadow> {
 
 pub fn shadow_control_active(pal: &EditorialPalette) -> Vec<BoxShadow> {
     let press = pal.shadow_ink.alpha(if pal.is_dark { 0.42 } else { 0.12 });
-    vec![BoxShadow::new(px(0.0), px(1.0), press).blur_radius(px(1.2)).inset()]
+    vec![
+        BoxShadow::new(px(0.0), px(1.0), press)
+            .blur_radius(px(1.2))
+            .inset(),
+    ]
 }
 
 /// Tinted optical glass Primary CTA shadow: curved white top rim + subtle dark base + restrained accent lift.
@@ -236,11 +232,19 @@ pub fn shadow_primary_cta(pal: &EditorialPalette, tint: Hsla) -> Vec<BoxShadow> 
         BoxShadow::new(px(0.0), px(-1.0), bot_rim)
             .blur_radius(px(0.0))
             .inset(),
-        BoxShadow::new(px(0.0), px(1.0), pal.shadow_ink.alpha(if pal.is_dark { 0.34 } else { 0.09 }))
-            .blur_radius(px(1.0)),
-        BoxShadow::new(px(0.0), px(2.5), tint.alpha(if pal.is_dark { 0.28 } else { 0.18 }))
-            .blur_radius(px(4.0))
-            .spread_radius(px(-1.5)),
+        BoxShadow::new(
+            px(0.0),
+            px(1.0),
+            pal.shadow_ink.alpha(if pal.is_dark { 0.34 } else { 0.09 }),
+        )
+        .blur_radius(px(1.0)),
+        BoxShadow::new(
+            px(0.0),
+            px(2.5),
+            tint.alpha(if pal.is_dark { 0.28 } else { 0.18 }),
+        )
+        .blur_radius(px(4.0))
+        .spread_radius(px(-1.5)),
     ]
 }
 
@@ -259,11 +263,19 @@ pub fn shadow_primary_cta_hover(pal: &EditorialPalette, tint: Hsla) -> Vec<BoxSh
         BoxShadow::new(px(0.0), px(-1.0), bot_rim)
             .blur_radius(px(0.0))
             .inset(),
-        BoxShadow::new(px(0.0), px(1.5), pal.shadow_ink.alpha(if pal.is_dark { 0.38 } else { 0.12 }))
-            .blur_radius(px(1.5)),
-        BoxShadow::new(px(0.0), px(4.0), tint.alpha(if pal.is_dark { 0.36 } else { 0.24 }))
-            .blur_radius(px(5.5))
-            .spread_radius(px(-1.5)),
+        BoxShadow::new(
+            px(0.0),
+            px(1.5),
+            pal.shadow_ink.alpha(if pal.is_dark { 0.38 } else { 0.12 }),
+        )
+        .blur_radius(px(1.5)),
+        BoxShadow::new(
+            px(0.0),
+            px(4.0),
+            tint.alpha(if pal.is_dark { 0.36 } else { 0.24 }),
+        )
+        .blur_radius(px(5.5))
+        .spread_radius(px(-1.5)),
     ]
 }
 
@@ -299,16 +311,14 @@ pub fn shadow_segmented_lens(pal: &EditorialPalette) -> Vec<BoxShadow> {
             BoxShadow::new(px(0.0), px(1.0), pal.glass_specular.alpha(0.18))
                 .blur_radius(px(0.0))
                 .inset(),
-            BoxShadow::new(px(0.0), px(1.0), pal.shadow_ink.alpha(0.42))
-                .blur_radius(px(1.5)),
+            BoxShadow::new(px(0.0), px(1.0), pal.shadow_ink.alpha(0.42)).blur_radius(px(1.5)),
         ]
     } else {
         vec![
             BoxShadow::new(px(0.0), px(1.0), pal.glass_specular.alpha(0.98))
                 .blur_radius(px(0.0))
                 .inset(),
-            BoxShadow::new(px(0.0), px(1.0), pal.shadow_ink.alpha(0.09))
-                .blur_radius(px(1.5)),
+            BoxShadow::new(px(0.0), px(1.0), pal.shadow_ink.alpha(0.09)).blur_radius(px(1.5)),
             BoxShadow::new(px(0.0), px(2.0), pal.shadow_ink.alpha(0.05))
                 .blur_radius(px(2.0))
                 .spread_radius(px(-1.0)),
@@ -856,14 +866,7 @@ impl RenderOnce for UiButton {
             ActionTone::Primary => (pal.accent_fg, FontWeight::SEMIBOLD),
             ActionTone::DangerSolid => (pal.red_fg, FontWeight::SEMIBOLD),
             ActionTone::Secondary => (pal.text, FontWeight::MEDIUM),
-            ActionTone::Ghost => (
-                if is_icon_only {
-                    pal.text_secondary
-                } else {
-                    pal.text_secondary
-                },
-                FontWeight::MEDIUM,
-            ),
+            ActionTone::Ghost => (pal.text_secondary, FontWeight::MEDIUM),
             ActionTone::SoftAccent => (pal.accent, FontWeight::SEMIBOLD),
             ActionTone::SoftAmber => (pal.amber, FontWeight::SEMIBOLD),
             ActionTone::Danger => (pal.red, FontWeight::MEDIUM),
@@ -976,9 +979,7 @@ impl RenderOnce for UiButton {
                     .when(!effective_disabled, |el| {
                         el.hover(move |h| h.bg(hover_bg).text_color(hover_fg))
                             .active(move |a| {
-                                a.bg(active_bg)
-                                    .text_color(hover_fg)
-                                    .shadow(active_shadow.clone())
+                                a.bg(active_bg).text_color(hover_fg).shadow(active_shadow.clone())
                             })
                     });
             }
@@ -1007,18 +1008,17 @@ impl RenderOnce for UiButton {
                 let hover_bg = pal.amber_soft_hover;
                 let active_bg = pal.amber_soft_active;
                 let active_shadow = shadow_control_active(&pal);
-                root = root
-                    .bg(pal.amber_soft)
-                    .border_1()
-                    .border_color(rest_border)
-                    .when(!effective_disabled, |el| {
+                root = root.bg(pal.amber_soft).border_1().border_color(rest_border).when(
+                    !effective_disabled,
+                    |el| {
                         el.hover(move |h| h.bg(hover_bg).border_color(hover_border))
                             .active(move |a| {
                                 a.bg(active_bg)
                                     .border_color(hover_border)
                                     .shadow(active_shadow.clone())
                             })
-                    });
+                    },
+                );
             }
             ActionTone::Danger => {
                 let rest_border = pal.red.alpha(if pal.is_dark { 0.34 } else { 0.28 });
@@ -1026,18 +1026,17 @@ impl RenderOnce for UiButton {
                 let hover_bg = pal.red_soft_hover;
                 let active_bg = pal.red_soft_active;
                 let active_shadow = shadow_control_active(&pal);
-                root = root
-                    .bg(pal.red_soft)
-                    .border_1()
-                    .border_color(rest_border)
-                    .when(!effective_disabled, |el| {
+                root = root.bg(pal.red_soft).border_1().border_color(rest_border).when(
+                    !effective_disabled,
+                    |el| {
                         el.hover(move |h| h.bg(hover_bg).border_color(hover_border))
                             .active(move |a| {
                                 a.bg(active_bg)
                                     .border_color(hover_border)
                                     .shadow(active_shadow.clone())
                             })
-                    });
+                    },
+                );
             }
             ActionTone::DangerGhost => {
                 let hover_border = pal.red.alpha(if pal.is_dark { 0.32 } else { 0.24 });
@@ -1081,10 +1080,8 @@ impl RenderOnce for UiButton {
             root = root.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx));
         }
 
-        if !effective_disabled {
-            if let Some(cb) = self.on_click {
-                root = root.on_click(move |ev, window, cx| cb(ev, window, cx));
-            }
+        if !effective_disabled && let Some(cb) = self.on_click {
+            root = root.on_click(move |ev, window, cx| cb(ev, window, cx));
         }
 
         if let Some(icon) = self.icon {
@@ -1092,11 +1089,7 @@ impl RenderOnce for UiButton {
                 ActionTone::Ghost if !is_icon_only => pal.text_muted,
                 _ => fg,
             };
-            root = root.child(
-                Icon::new(icon)
-                    .with_size(px(icon_px))
-                    .text_color(icon_color),
-            );
+            root = root.child(Icon::new(icon).with_size(px(icon_px)).text_color(icon_color));
         }
 
         if let Some(label) = self.label {
@@ -1278,6 +1271,8 @@ mod tests {
         assert!(ControlSize::Compact.height() >= 26.0);
         assert!(ControlSize::Medium.height() >= 28.0);
         assert!(ControlSize::Large.height() >= 34.0);
-        assert!(R_MODAL > R_CARD && R_CARD > R_POPOVER && R_POPOVER > R_INSET);
+        const {
+            assert!(R_MODAL > R_CARD && R_CARD > R_POPOVER && R_POPOVER > R_INSET);
+        }
     }
 }

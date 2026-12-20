@@ -16,18 +16,14 @@ use zeroize::Zeroizing;
 
 use mynote_desktop::daemon_workbench::DaemonWorkbenchView;
 use mynote_desktop::local_ipc_client;
-use mynote_desktop::protocol::{
-    CreateBlockRequest, TrashActionCommitRequest, TrashActionPrepareRequest,
-};
+use mynote_desktop::protocol::{CreateBlockRequest, TrashActionCommitRequest, TrashActionPrepareRequest};
 use mynote_desktop::sync_engine::ExitGuard;
 use mynote_desktop::tier2_plugin_host::{
     TIER2_MAX_MEMORY_BYTES, Tier2PluginOutcome, Tier2PluginRequest, Tier2PluginWorker,
     execute_tier2_wasm_sync,
 };
 use mynote_desktop::transport::{LocalDaemonClient, TransportError};
-use mynote_desktop::vault_runtime::{
-    DirtyTier2Snapshot, VaultRuntime, extract_existing_key_material,
-};
+use mynote_desktop::vault_runtime::{DirtyTier2Snapshot, VaultRuntime, extract_existing_key_material};
 
 const CANARY: &str = "CANARY_STAGE_C_SECRET_9f8a7b6c5d4e3f2a1b";
 
@@ -118,7 +114,7 @@ impl TempDaemon {
             .unwrap();
         let log_err = log_file.try_clone().unwrap();
 
-        let child = Command::new(bin)
+        let mut child = Command::new(bin)
             .args(["daemon", "--port", "0", "--no-cloud-sync"])
             .env("MYNOTE_DATA_DIR", &data_dir)
             .env("MYNOTE_PLUGINS_DIR", &plugins_dir)
@@ -144,6 +140,8 @@ impl TempDaemon {
             }
             std::thread::sleep(Duration::from_millis(80));
         }
+        let _ = child.kill();
+        let _ = child.wait();
         let log_tail = fs::read_to_string(&log_path).unwrap_or_default();
         panic!(
             "isolated mynote daemon failed to answer IPC Ping within 25s at {}: {log_tail}",
@@ -173,10 +171,10 @@ impl Drop for TempDaemon {
             let _ = c.kill();
             let _ = c.wait();
         }
-        if !self.keep_data_on_drop {
-            if let Some(parent) = self.data_dir.parent() {
-                let _ = fs::remove_dir_all(parent);
-            }
+        if !self.keep_data_on_drop
+            && let Some(parent) = self.data_dir.parent()
+        {
+            let _ = fs::remove_dir_all(parent);
         }
     }
 }
@@ -201,12 +199,11 @@ fn scan_dir_recursively_for_canary(dir: &Path, canary: &str) -> Vec<PathBuf> {
         let path = entry.path();
         if path.is_dir() {
             hits.extend(scan_dir_recursively_for_canary(&path, canary));
-        } else if path.is_file() {
-            if let Ok(bytes) = fs::read(&path) {
-                if scan_bytes_for_canary(&bytes, canary) {
-                    hits.push(path);
-                }
-            }
+        } else if path.is_file()
+            && let Ok(bytes) = fs::read(&path)
+            && scan_bytes_for_canary(&bytes, canary)
+        {
+            hits.push(path);
         }
     }
     hits
@@ -269,10 +266,7 @@ fn build_evil_import_wasm() -> Vec<u8> {
     wasm
 }
 
-fn build_3export_shell_wasm(
-    mem_limits_bytes: &[u8],
-    invoke_body_opcodes: &[u8],
-) -> Vec<u8> {
+fn build_3export_shell_wasm(mem_limits_bytes: &[u8], invoke_body_opcodes: &[u8]) -> Vec<u8> {
     let mut wasm = b"\0asm\x01\x00\x00\x00".to_vec();
     let mut ty = Vec::new();
     push_leb_u32(&mut ty, 4);
@@ -400,7 +394,10 @@ async fn stage_c_live_daemon_vault_full_ciphertext_write_paths_and_canary_audit(
         .await
         .expect("POST /v1/local/blocks (Tier 2)");
     assert!(created.is_locked);
-    assert!(created.content.is_none(), "Daemon MUST never return Tier 2 plaintext");
+    assert!(
+        created.content.is_none(),
+        "Daemon MUST never return Tier 2 plaintext"
+    );
     assert_eq!(created.id, sealed_create.block_id.to_string());
     assert_eq!(
         vault.decrypt_block_dto(&created).unwrap().as_str(),
@@ -408,8 +405,7 @@ async fn stage_c_live_daemon_vault_full_ciphertext_write_paths_and_canary_audit(
     );
 
     // 3. Regular same-key update (MUST unwrap BDEK from mnw1_b64 and send ONLY mnb1_b64, NO mnw1_b64!).
-    let (orig_key_id, orig_mnw1) =
-        extract_existing_key_material(&created).expect("existing key_id + mnw1");
+    let (orig_key_id, orig_mnw1) = extract_existing_key_material(&created).expect("existing key_id + mnw1");
     let updated_secret = format!("{{\"b\":2,\"a\":1,\"canary\":\"{CANARY}\"}}");
     let patch_req = vault
         .seal_same_key_update(
@@ -490,11 +486,7 @@ async fn stage_c_live_daemon_vault_full_ciphertext_write_paths_and_canary_audit(
     // 6. Tier 2 `/resolve` mints fresh BDEK + MNW1 + MNB1.
     let resolved_secret = format!("resolved-tier2 {CANARY}");
     let resolve_req = vault
-        .seal_resolve_tier2_fork(
-            &patched.id,
-            patched.head_op_ids.clone(),
-            &resolved_secret,
-        )
+        .seal_resolve_tier2_fork(&patched.id, patched.head_op_ids.clone(), &resolved_secret)
         .expect("seal /resolve");
     assert!(resolve_req.mnw1_b64.is_some(), "/resolve MUST mint fresh MNW1");
     let resolved_blk = client
@@ -506,7 +498,10 @@ async fn stage_c_live_daemon_vault_full_ciphertext_write_paths_and_canary_audit(
         resolved_secret
     );
     let (resolved_kid, _) = extract_existing_key_material(&resolved_blk).unwrap();
-    assert_ne!(resolved_kid, orig_key_id, "/resolve must rotate to a fresh key_id");
+    assert_ne!(
+        resolved_kid, orig_key_id,
+        "/resolve must rotate to a fresh key_id"
+    );
 
     // 7. Trash delete -> GET /trash/:id/tier2-blob -> decrypt -> fresh-BDEK restore!
     client
@@ -786,17 +781,17 @@ fn stage_c_gpui_four_step_atomic_hide_lock_offline_outbox_and_stale_gen_zero_bac
                     this.drain_bg_events(window, cx);
                 });
                 window.render_frame(cx);
-                view.read(cx)
-                    .vault_runtime()
-                    .plugin_output(&t2_blk_id)
-                    .is_some()
+                view.read(cx).vault_runtime().plugin_output(&t2_blk_id).is_some()
                     && view.read(cx).exit_guard() == ExitGuard::Clean
             })
             .unwrap();
         if got_plugin {
             break;
         }
-        assert!(Instant::now() < plugin_deadline, "Tier 2 WASM plugin result did not arrive in GPUI view");
+        assert!(
+            Instant::now() < plugin_deadline,
+            "Tier 2 WASM plugin result did not arrive in GPUI view"
+        );
         std::thread::sleep(Duration::from_millis(40));
     }
 
@@ -852,9 +847,7 @@ fn stage_c_gpui_four_step_atomic_hide_lock_offline_outbox_and_stale_gen_zero_bac
             assert_eq!(view.read(cx).vault_runtime().plugin_output_len(), 0);
             assert_eq!(view.read(cx).mermaid_cache().stats().entry_count, 0);
             assert!(
-                !view
-                    .read(cx)
-                    .contains_canary_in_reachable_state(CANARY, cx),
+                !view.read(cx).contains_canary_in_reachable_state(CANARY, cx),
                 "step ③ must scrub ALL reachable UI & model plaintext immediately"
             );
             (g1, outcome.new_generation)
@@ -897,9 +890,7 @@ fn stage_c_gpui_four_step_atomic_hide_lock_offline_outbox_and_stale_gen_zero_bac
         });
         assert!(!accepted_plug, "stale-generation plugin result MUST be discarded");
         assert!(
-            !view
-                .read(cx)
-                .contains_canary_in_reachable_state(CANARY, cx),
+            !view.read(cx).contains_canary_in_reachable_state(CANARY, cx),
             "stale async results must NEVER backfill plaintext after lock"
         );
     })
@@ -919,7 +910,10 @@ fn stage_c_gpui_four_step_atomic_hide_lock_offline_outbox_and_stale_gen_zero_bac
         if flushed {
             break;
         }
-        assert!(Instant::now() < flush_deadline, "step ④ sealed commit did not flush");
+        assert!(
+            Instant::now() < flush_deadline,
+            "step ④ sealed commit did not flush"
+        );
         std::thread::sleep(Duration::from_millis(40));
     }
 
@@ -1152,8 +1146,7 @@ async fn stage_c_tier2_wasmi_dedicated_thread_real_plugins_and_security_fuses() 
     assert_eq!(imp_err.code(), ErrorCode::PluginInvalidManifest);
 
     // 5. Security fuse B: infinite loop MUST trip fuel fuse cleanly on dedicated worker thread.
-    let mut loop_req =
-        Tier2PluginRequest::new(1, "loop", PluginSlot::Inspector, "run", "hi".into(), "text");
+    let mut loop_req = Tier2PluginRequest::new(1, "loop", PluginSlot::Inspector, "run", "hi".into(), "text");
     loop_req.fuel_limit = 50_000;
     let (_, loop_err) = worker
         .submit(build_infinite_loop_wasm(), loop_req)
@@ -1163,8 +1156,7 @@ async fn stage_c_tier2_wasmi_dedicated_thread_real_plugins_and_security_fuses() 
     assert_eq!(loop_err.code(), ErrorCode::PluginResourceExceeded);
 
     // 6. Security fuse C: linear memory > 16 MiB MUST trip 16 MiB memory fuse cleanly.
-    let mem_req =
-        Tier2PluginRequest::new(1, "oom", PluginSlot::Inspector, "run", "hi".into(), "text");
+    let mem_req = Tier2PluginRequest::new(1, "oom", PluginSlot::Inspector, "run", "hi".into(), "text");
     let (_, mem_err) = worker
         .submit(build_memory_bomb_over_16mib_wasm(), mem_req)
         .recv()

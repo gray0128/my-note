@@ -74,11 +74,7 @@ fn find_slice(haystack: &[char], needle: &[char], start: usize) -> Option<usize>
         .map(|offset| start + offset)
 }
 
-fn find_word_boundary_substring(
-    chars: &[char],
-    lower_chars: &[char],
-    lower_query: &[char],
-) -> Option<usize> {
+fn find_word_boundary_substring(chars: &[char], lower_chars: &[char], lower_query: &[char]) -> Option<usize> {
     let mut pos = find_slice(lower_chars, lower_query, 1);
     while let Some(idx) = pos {
         if is_word_boundary(chars, idx) {
@@ -89,11 +85,7 @@ fn find_word_boundary_substring(
     None
 }
 
-fn match_subsequence(
-    chars: &[char],
-    lower_name: &[char],
-    lower_query: &[char],
-) -> Option<FuzzyMatch> {
+fn match_subsequence(chars: &[char], lower_name: &[char], lower_query: &[char]) -> Option<FuzzyMatch> {
     let n = lower_name.len();
     let m = lower_query.len();
     if m == 0 || m > n {
@@ -151,8 +143,7 @@ fn match_subsequence(
             }
             let mut best_score = NEG_INF;
             let mut best_prev = usize::MAX;
-            for p in (q - 1)..i {
-                let prev = dp[q - 1][p];
+            for (p, &prev) in dp[q - 1].iter().enumerate().take(i).skip(q - 1) {
                 if prev <= NEG_INF / 2 {
                     continue;
                 }
@@ -179,8 +170,7 @@ fn match_subsequence(
 
     let mut best_end = None;
     let mut best_total = NEG_INF;
-    for i in (m - 1)..n {
-        let val = dp[m - 1][i];
+    for (i, &val) in dp[m - 1].iter().enumerate().take(n).skip(m - 1) {
         if val > best_total {
             best_total = val;
             best_end = Some(i);
@@ -367,10 +357,7 @@ mod tests {
         assert_eq!(substring.ranges, vec![(2, 7)]);
 
         assert!((1..=299).contains(&subseq.score));
-        assert_eq!(
-            subseq.ranges,
-            vec![(0, 1), (2, 3), (4, 5), (6, 7), (8, 9)]
-        );
+        assert_eq!(subseq.ranges, vec![(0, 1), (2, 3), (4, 5), (6, 7), (8, 9)]);
 
         assert!(exact.score > prefix.score);
         assert!(prefix.score > word_boundary.score);

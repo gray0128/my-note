@@ -59,5 +59,4 @@ build_target() {
   fi
 }
 
-build_target "desktop" "desktop" "$ROOT_DIR/web/src/wasm/pkg"
 build_target "pwa" "pwa" "$ROOT_DIR/web/src/wasm/pkg-pwa"

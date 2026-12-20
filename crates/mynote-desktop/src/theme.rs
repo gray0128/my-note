@@ -4,9 +4,7 @@ use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
 
 use gpui_kit::component::highlighter::HighlightTheme;
-use gpui_kit::component::theme::{
-    ActiveTheme, Theme, ThemeColor, ThemeConfig, ThemeConfigColors, ThemeMode,
-};
+use gpui_kit::component::theme::{ActiveTheme, Theme, ThemeColor, ThemeConfig, ThemeConfigColors, ThemeMode};
 use gpui_kit::{
     App, FontFeatures, Global, Hsla, Rgba, SharedString, Window, WindowAppearance, font, px, rgb,
 };
@@ -1384,11 +1382,7 @@ pub fn apply_desktop_theme(
 }
 
 /// Apply the current color-tone style with the given light/dark preference.
-pub fn apply_editorial_theme(
-    pref: ThemePreference,
-    window: Option<&mut Window>,
-    cx: &mut App,
-) {
+pub fn apply_editorial_theme(pref: ThemePreference, window: Option<&mut Window>, cx: &mut App) {
     let style = active_theme_palette(cx);
     apply_desktop_theme(pref, style, window, cx);
 }
@@ -1468,9 +1462,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn apply_editorial_theme_populates_light_dark_and_active_theme(
-        cx: &mut gpui_kit::TestAppContext,
-    ) {
+    fn apply_editorial_theme_populates_light_dark_and_active_theme(cx: &mut gpui_kit::TestAppContext) {
         cx.update(|cx| {
             apply_editorial_theme(ThemePreference::Dark, None, cx);
             let dark_palette = EditorialPalette::from_cx(cx);
@@ -1489,9 +1481,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn apply_desktop_theme_switches_warm_and_quartz_palettes(
-        cx: &mut gpui_kit::TestAppContext,
-    ) {
+    fn apply_desktop_theme_switches_warm_and_quartz_palettes(cx: &mut gpui_kit::TestAppContext) {
         cx.update(|cx| {
             apply_desktop_theme(ThemePreference::Light, ThemePalette::QuartzCool, None, cx);
             let q_light = EditorialPalette::from_cx(cx);

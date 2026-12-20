@@ -908,16 +908,15 @@ pub fn record_hotkey_from_keystroke(ks: &gpui_kit::Keystroke) -> RecordKeyOutcom
 
 #[cfg(windows)]
 mod win_hotkeys {
-    use std::sync::{Mutex, OnceLock};
     use std::sync::mpsc as std_mpsc;
+    use std::sync::{Mutex, OnceLock};
     use std::thread;
 
     use tokio::sync::mpsc::UnboundedSender;
-    use windows_sys::Win32::Foundation::{GetLastError, HWND, LPARAM, WPARAM};
+    use windows_sys::Win32::Foundation::{GetLastError, HWND};
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{RegisterHotKey, UnregisterHotKey};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DestroyWindow, GetMessageW, HWND_MESSAGE, MSG, PostMessageW, WM_APP,
-        WM_HOTKEY,
+        CreateWindowExW, DestroyWindow, GetMessageW, HWND_MESSAGE, MSG, PostMessageW, WM_APP, WM_HOTKEY,
     };
 
     use super::{GlobalHotkeyBinding, GlobalHotkeyError, GlobalHotkeySlot, ShellCommand};
@@ -1010,32 +1009,18 @@ mod win_hotkeys {
                 }
 
                 let mut cur_window = GlobalHotkeyBinding::Disabled;
-                if unsafe { register_slot(hwnd, GlobalHotkeySlot::ToggleWindow, initial_window) }
-                    .is_ok()
-                {
+                if unsafe { register_slot(hwnd, GlobalHotkeySlot::ToggleWindow, initial_window) }.is_ok() {
                     cur_window = initial_window;
                 }
                 let mut cur_qc = GlobalHotkeyBinding::Disabled;
-                if unsafe {
-                    register_slot(
-                        hwnd,
-                        GlobalHotkeySlot::QuickCapture,
-                        initial_quick_capture,
-                    )
-                }
-                .is_ok()
+                if unsafe { register_slot(hwnd, GlobalHotkeySlot::QuickCapture, initial_quick_capture) }
+                    .is_ok()
                 {
                     cur_qc = initial_quick_capture;
                 }
                 let mut cur_qe = GlobalHotkeyBinding::Disabled;
-                if unsafe {
-                    register_slot(
-                        hwnd,
-                        GlobalHotkeySlot::QuickExcerpt,
-                        initial_quick_excerpt,
-                    )
-                }
-                .is_ok()
+                if unsafe { register_slot(hwnd, GlobalHotkeySlot::QuickExcerpt, initial_quick_excerpt) }
+                    .is_ok()
                 {
                     cur_qe = initial_quick_excerpt;
                 }
@@ -1063,11 +1048,7 @@ mod win_hotkeys {
                             let mut should_exit = false;
                             while let Ok(req) = req_rx.try_recv() {
                                 match req {
-                                    WinHotkeyRequest::Rebind {
-                                        slot,
-                                        binding,
-                                        reply,
-                                    } => {
+                                    WinHotkeyRequest::Rebind { slot, binding, reply } => {
                                         let prev = match slot {
                                             GlobalHotkeySlot::ToggleWindow => cur_window,
                                             GlobalHotkeySlot::QuickCapture => cur_qc,
@@ -1127,10 +1108,7 @@ mod win_hotkeys {
         }
     }
 
-    pub fn update(
-        slot: GlobalHotkeySlot,
-        binding: GlobalHotkeyBinding,
-    ) -> Result<(), GlobalHotkeyError> {
+    pub fn update(slot: GlobalHotkeySlot, binding: GlobalHotkeyBinding) -> Result<(), GlobalHotkeyError> {
         let (hwnd_raw, req_tx) = {
             let Ok(guard) = host_slot().lock() else {
                 return Ok(());
@@ -1152,7 +1130,7 @@ mod win_hotkeys {
             return Ok(());
         }
         unsafe {
-            let _ = PostMessageW(hwnd_raw as HWND, WM_REBIND, 0 as WPARAM, 0 as LPARAM);
+            let _ = PostMessageW(hwnd_raw as HWND, WM_REBIND, 0, 0);
         }
         reply_rx.recv().unwrap_or(Ok(()))
     }
@@ -1162,7 +1140,7 @@ mod win_hotkeys {
         if let Some(host) = host {
             let _ = host.req_tx.send(WinHotkeyRequest::Shutdown);
             unsafe {
-                let _ = PostMessageW(host.hwnd as HWND, WM_REBIND, 0 as WPARAM, 0 as LPARAM);
+                let _ = PostMessageW(host.hwnd as HWND, WM_REBIND, 0, 0);
             }
         }
     }
@@ -1181,8 +1159,7 @@ pub fn install_windows_hotkey_hooks(
 #[cfg(windows)]
 pub fn synthesize_windows_ctrl_c() {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-        INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput, VK_CONTROL,
-        VK_MENU, VK_SHIFT,
+        INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, SendInput, VK_CONTROL, VK_MENU, VK_SHIFT,
     };
     let make_key = |vk: u16, up: bool| INPUT {
         r#type: INPUT_KEYBOARD,
@@ -1373,9 +1350,7 @@ impl DesktopPlatformPolicy {
                 daemon_transport_kind: "windows-named-pipe-owner-sddl",
             },
             DesktopOs::Linux => {
-                let is_wayland = wayland_display
-                    .map(|s| !s.trim().is_empty())
-                    .unwrap_or(false)
+                let is_wayland = wayland_display.map(|s| !s.trim().is_empty()).unwrap_or(false)
                     || xdg_session_type
                         .map(|s| s.eq_ignore_ascii_case("wayland"))
                         .unwrap_or(false);
@@ -1449,7 +1424,9 @@ pub fn evaluate_window_close_localized(
             message: if is_zh {
                 format!("仍有 {count} 份未送达本机服务的密文草稿，禁止静默退出")
             } else {
-                format!("{count} encrypted draft(s) have not yet reached the local service; silent quit is blocked")
+                format!(
+                    "{count} encrypted draft(s) have not yet reached the local service; silent quit is blocked"
+                )
             },
         },
         ExitGuard::UnsavedDrafts { ref block_ids } => {
@@ -1459,7 +1436,9 @@ pub fn evaluate_window_close_localized(
                 message: if is_zh {
                     format!("仍有 {n} 个块存在未落盘草稿或未决冲突，禁止静默退出")
                 } else {
-                    format!("{n} block(s) have unsaved drafts or unresolved conflicts; silent quit is blocked")
+                    format!(
+                        "{n} block(s) have unsaved drafts or unresolved conflicts; silent quit is blocked"
+                    )
                 },
             }
         }
@@ -1590,12 +1569,12 @@ impl SingleInstanceActivator {
                             let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
                             let mut line = String::new();
                             let mut reader = BufReader::new(&stream);
-                            if reader.read_line(&mut line).is_ok() {
-                                if let Some(parsed) = ActivationCommand::parse_wire(&line) {
-                                    cb(parsed);
-                                    let _ = stream.write_all(b"OK\n");
-                                    let _ = stream.flush();
-                                }
+                            if reader.read_line(&mut line).is_ok()
+                                && let Some(parsed) = ActivationCommand::parse_wire(&line)
+                            {
+                                cb(parsed);
+                                let _ = stream.write_all(b"OK\n");
+                                let _ = stream.flush();
                             }
                         }
                         Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
@@ -1636,10 +1615,7 @@ pub fn try_activate_existing_any(data_dir: &Path) -> std::io::Result<bool> {
 }
 
 /// Cross-platform helper: send `ACTIVATE` or `QUICK_CAPTURE` to an already-running desktop instance.
-pub fn try_send_activation_command_any(
-    data_dir: &Path,
-    cmd: ActivationCommand,
-) -> std::io::Result<bool> {
+pub fn try_send_activation_command_any(data_dir: &Path, cmd: ActivationCommand) -> std::io::Result<bool> {
     #[cfg(unix)]
     {
         SingleInstanceActivator::try_send_command(data_dir, cmd)
@@ -1687,15 +1663,13 @@ impl WindowsSingleInstanceActivator {
     {
         use std::os::windows::io::FromRawHandle;
         use windows_sys::Win32::Foundation::{
-            CloseHandle, LocalFree, ERROR_PIPE_CONNECTED, INVALID_HANDLE_VALUE,
+            CloseHandle, ERROR_PIPE_CONNECTED, INVALID_HANDLE_VALUE, LocalFree,
         };
-        use windows_sys::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
         use windows_sys::Win32::Security::Authorization::{
             ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
         };
-        use windows_sys::Win32::Storage::FileSystem::{
-            FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX,
-        };
+        use windows_sys::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
+        use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX};
         use windows_sys::Win32::System::Pipes::{
             ConnectNamedPipe, CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS,
             PIPE_TYPE_BYTE, PIPE_WAIT,
@@ -1777,7 +1751,7 @@ impl WindowsSingleInstanceActivator {
                         || std::io::Error::last_os_error().raw_os_error()
                             == Some(ERROR_PIPE_CONNECTED as i32);
                     if connected && !stop_bg.load(Ordering::Relaxed) {
-                        let mut file = unsafe { std::fs::File::from_raw_handle(current as *mut _) };
+                        let mut file = unsafe { std::fs::File::from_raw_handle(current.cast()) };
                         let mut reader = BufReader::new(&file);
                         let mut line = String::new();
                         if reader.read_line(&mut line).is_ok()
@@ -1833,10 +1807,7 @@ where
     bind_single_instance_command(data_dir, move |_cmd| on_activate())
 }
 
-pub fn bind_single_instance_command<F>(
-    data_dir: &Path,
-    on_cmd: F,
-) -> std::io::Result<SingleInstanceGuard>
+pub fn bind_single_instance_command<F>(data_dir: &Path, on_cmd: F) -> std::io::Result<SingleInstanceGuard>
 where
     F: Fn(ActivationCommand) + Send + Sync + 'static,
 {
@@ -1846,8 +1817,7 @@ where
     }
     #[cfg(windows)]
     {
-        WindowsSingleInstanceActivator::bind_command(data_dir, on_cmd)
-            .map(SingleInstanceGuard::Windows)
+        WindowsSingleInstanceActivator::bind_command(data_dir, on_cmd).map(SingleInstanceGuard::Windows)
     }
 }
 
@@ -1863,12 +1833,12 @@ pub fn resolve_mynote_cli_binary() -> Option<PathBuf> {
         }
     }
     let bin_name = if cfg!(windows) { "mynote.exe" } else { "mynote" };
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            let sibling = dir.join(bin_name);
-            if sibling.is_file() {
-                return Some(sibling);
-            }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        let sibling = dir.join(bin_name);
+        if sibling.is_file() {
+            return Some(sibling);
         }
     }
     for fixed in [
@@ -1982,8 +1952,7 @@ mod global_hotkey_tests {
             "Shift+Win+K"
         );
         let json = serde_json::to_string(&custom).expect("serialize custom chord");
-        let back: GlobalHotkeyBinding =
-            serde_json::from_str(&json).expect("deserialize custom chord");
+        let back: GlobalHotkeyBinding = serde_json::from_str(&json).expect("deserialize custom chord");
         assert_eq!(back, custom);
     }
 
@@ -2104,6 +2073,9 @@ mod global_hotkey_tests {
             crate::macos_shell::probe_dual_carbon_hotkeys(first, second).expect("probe dual");
         assert_eq!(s1, 0, "slot 1 registration should succeed");
         assert_eq!(s2, 0, "slot 2 registration should succeed");
-        assert_ne!(s_dup, 0, "duplicate chord registration must report OSStatus conflict");
+        assert_ne!(
+            s_dup, 0,
+            "duplicate chord registration must report OSStatus conflict"
+        );
     }
 }

@@ -13,8 +13,8 @@ use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, ClipboardItem, FontWeight, InteractiveElement, IntoElement, ParentElement,
-    RenderOnce, SharedString, StatefulInteractiveElement, Styled, Window, div, img, px,
+    AnyElement, App, ClipboardItem, FontWeight, InteractiveElement, IntoElement, ParentElement, RenderOnce,
+    SharedString, StatefulInteractiveElement, Styled, Window, div, img, px,
 };
 use mynote_core::plugin::{DeclarativeView, PluginResult, ToastLevel};
 
@@ -51,8 +51,7 @@ impl PluginActionCallbacks {
 
     pub fn with_insert_block(
         mut self,
-        handler: impl Fn(Option<String>, Option<String>, String, String, &mut Window, &mut App)
-            + 'static,
+        handler: impl Fn(Option<String>, Option<String>, String, String, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.on_insert_block = Some(Rc::new(handler));
         self
@@ -63,21 +62,13 @@ impl PluginActionCallbacks {
         self
     }
 
-    pub fn with_copied(
-        mut self,
-        handler: impl Fn(String, &mut Window, &mut App) + 'static,
-    ) -> Self {
+    pub fn with_copied(mut self, handler: impl Fn(String, &mut Window, &mut App) + 'static) -> Self {
         self.on_copied = Some(Rc::new(handler));
         self
     }
 }
 
-fn copy_text(
-    text: String,
-    on_copied: &Option<PluginCopyFn>,
-    window: &mut Window,
-    cx: &mut App,
-) {
+fn copy_text(text: String, on_copied: &Option<PluginCopyFn>, window: &mut Window, cx: &mut App) {
     cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
     if let Some(cb) = on_copied {
         cb(text, window, cx);
@@ -134,14 +125,7 @@ pub fn render_declarative_view(
     security_audit: MarkdownSecurityAudit,
     locale: crate::prefs::Locale,
 ) -> AnyElement {
-    render_declarative_view_interactive(
-        id_seed,
-        view,
-        mermaid_cache,
-        security_audit,
-        None,
-        locale,
-    )
+    render_declarative_view_interactive(id_seed, view, mermaid_cache, security_audit, None, locale)
 }
 
 /// Render an interactive `DeclarativeView` with an optional copy notification hook.
@@ -446,10 +430,7 @@ impl RenderOnce for DeclarativePluginResultElement {
                     ));
                 }
 
-                let target_note = buffer
-                    .as_deref()
-                    .map(|b| format!(" → {b}"))
-                    .unwrap_or_default();
+                let target_note = buffer.as_deref().map(|b| format!(" → {b}")).unwrap_or_default();
 
                 div()
                     .w_full()
@@ -581,8 +562,7 @@ impl RenderOnce for DeclarativeViewElement {
                 let max_raster_px = (720.0 * scale_factor).round().clamp(360.0, 2048.0) as u32;
                 match self.mermaid_cache.render_or_cached(&source, max_raster_px) {
                     Ok(rendered) => {
-                        let logical_w =
-                            (rendered.width_px as f32 / scale_factor).clamp(120.0, 720.0);
+                        let logical_w = (rendered.width_px as f32 / scale_factor).clamp(120.0, 720.0);
                         let logical_h = (rendered.height_px as f32
                             * (logical_w / rendered.width_px.max(1) as f32))
                             .clamp(48.0, 560.0);
@@ -615,11 +595,7 @@ impl RenderOnce for DeclarativeViewElement {
                                     .border_1()
                                     .border_color(pal.image_outline)
                                     .overflow_hidden()
-                                    .child(
-                                        img(rendered.image)
-                                            .w(px(logical_w))
-                                            .h(px(logical_h)),
-                                    ),
+                                    .child(img(rendered.image).w(px(logical_w)).h(px(logical_h))),
                             )
                             .into_any_element()
                     }
@@ -683,11 +659,7 @@ impl RenderOnce for DeclarativeViewElement {
                     }));
 
                 let body_rows = rows.iter().enumerate().map(|(r_idx, row)| {
-                    let row_bg = if r_idx % 2 == 1 {
-                        pal.bg_elev
-                    } else {
-                        pal.bg_card
-                    };
+                    let row_bg = if r_idx % 2 == 1 { pal.bg_elev } else { pal.bg_card };
                     div()
                         .w_full()
                         .flex()
@@ -878,15 +850,15 @@ pub fn render_inline_word_diff_lines(
     for seg in &diff.segments {
         let mut parts = seg.text.split('\n').peekable();
         while let Some(part) = parts.next() {
-            if !part.is_empty() {
-                if let Some(current) = lines.last_mut() {
-                    match seg.kind {
-                        DiffKind::Added => current.has_add = true,
-                        DiffKind::Removed => current.has_del = true,
-                        DiffKind::Equal => {}
-                    }
-                    current.segments.push((seg.kind, part.to_string()));
+            if !part.is_empty()
+                && let Some(current) = lines.last_mut()
+            {
+                match seg.kind {
+                    DiffKind::Added => current.has_add = true,
+                    DiffKind::Removed => current.has_del = true,
+                    DiffKind::Equal => {}
                 }
+                current.segments.push((seg.kind, part.to_string()));
             }
             if parts.peek().is_some() {
                 if let Some(current) = lines.last_mut() {
@@ -956,12 +928,7 @@ pub fn render_inline_word_diff_lines(
             _ => pal.bg_card,
         };
 
-        let mut content_row = div()
-            .flex_1()
-            .min_w_0()
-            .flex()
-            .flex_wrap()
-            .items_baseline();
+        let mut content_row = div().flex_1().min_w_0().flex().flex_wrap().items_baseline();
 
         if line.segments.is_empty() {
             content_row = content_row.child(div().text_color(pal.text_muted).child(" "));
@@ -1055,8 +1022,7 @@ fn fenced_code_markdown(lang: &str, code: &str) -> String {
 
 fn preview_excerpt(text: &str, max_lines: usize, max_chars: usize) -> String {
     let mut out = String::new();
-    let mut lines = 0usize;
-    for line in text.split('\n') {
+    for (lines, line) in text.split('\n').enumerate() {
         if lines >= max_lines || out.chars().count() >= max_chars {
             out.push_str("\n...");
             break;
@@ -1071,7 +1037,6 @@ fn preview_excerpt(text: &str, max_lines: usize, max_chars: usize) -> String {
             }
             out.push(ch);
         }
-        lines += 1;
     }
     out
 }

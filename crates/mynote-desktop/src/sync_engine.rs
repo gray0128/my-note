@@ -3,8 +3,7 @@ use std::collections::BTreeMap;
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::protocol::{
-    BlockDto, BlockVersionDto, BootstrapResponse, BufferDto, LocalWsFrame, SyncStatusDto,
-    VaultHeaderDto,
+    BlockDto, BlockVersionDto, BootstrapResponse, BufferDto, LocalWsFrame, SyncStatusDto, VaultHeaderDto,
 };
 use crate::vault_runtime::{DirtyTier2Snapshot, extract_existing_key_material};
 
@@ -251,8 +250,10 @@ impl SyncEngine {
         if entry.draft_text != plaintext {
             entry.draft_text = plaintext;
             entry.bump_draft_rev();
+            true
+        } else {
+            false
         }
-        true
     }
 
     /// Collect all dirty unlocked Tier 2 blocks synchronously for step ② of hide/lock atomic sealing.
@@ -262,17 +263,18 @@ impl SyncEngine {
         }
         let mut out = Vec::new();
         for id in &self.block_order {
-            if let Some(entry) = self.blocks.get(id) {
-                if entry.is_locked() && entry.is_dirty() {
-                    out.push(DirtyTier2Snapshot {
-                        block_id: entry.confirmed.id.clone(),
-                        expected_heads: entry.confirmed.head_op_ids.clone(),
-                        lang: entry.confirmed.lang.clone(),
-                        public_hint: entry.confirmed.public_hint.clone(),
-                        existing_key: extract_existing_key_material(&entry.confirmed),
-                        plaintext: Zeroizing::new(entry.draft_text.clone()),
-                    });
-                }
+            if let Some(entry) = self.blocks.get(id)
+                && entry.is_locked()
+                && entry.is_dirty()
+            {
+                out.push(DirtyTier2Snapshot {
+                    block_id: entry.confirmed.id.clone(),
+                    expected_heads: entry.confirmed.head_op_ids.clone(),
+                    lang: entry.confirmed.lang.clone(),
+                    public_hint: entry.confirmed.public_hint.clone(),
+                    existing_key: extract_existing_key_material(&entry.confirmed),
+                    plaintext: Zeroizing::new(entry.draft_text.clone()),
+                });
             }
         }
         out
@@ -306,10 +308,10 @@ impl SyncEngine {
             if entry.draft_text.contains(canary) {
                 return true;
             }
-            if let Some(inf) = &entry.in_flight {
-                if inf.sent_text.contains(canary) {
-                    return true;
-                }
+            if let Some(inf) = &entry.in_flight
+                && inf.sent_text.contains(canary)
+            {
+                return true;
             }
             if entry
                 .confirmed
@@ -319,17 +321,18 @@ impl SyncEngine {
             {
                 return true;
             }
-            if entry.confirmed.versions.iter().any(|v| {
-                v.content
-                    .as_deref()
-                    .is_some_and(|c| c.contains(canary))
-            }) {
+            if entry
+                .confirmed
+                .versions
+                .iter()
+                .any(|v| v.content.as_deref().is_some_and(|c| c.contains(canary)))
+            {
                 return true;
             }
-            if let Some(ConflictState::SingleLeafStale { remote_content, .. }) = &entry.conflict {
-                if remote_content.contains(canary) {
-                    return true;
-                }
+            if let Some(ConflictState::SingleLeafStale { remote_content, .. }) = &entry.conflict
+                && remote_content.contains(canary)
+            {
+                return true;
             }
         }
         false
@@ -405,6 +408,7 @@ impl SyncEngine {
     }
 
     /// Apply `/v1/local/bootstrap` for the current connection generation.
+    #[allow(clippy::result_unit_err)]
     pub fn apply_bootstrap(
         &mut self,
         conn_gen: ConnectionGen,
@@ -455,6 +459,7 @@ impl SyncEngine {
 
     /// Apply a full `/v1/local/blocks?buffer_id=...` response, discarding stale generations,
     /// wrong buffer IDs, or older request sequences.
+    #[allow(clippy::result_unit_err)]
     pub fn apply_buffer_blocks(
         &mut self,
         conn_gen: ConnectionGen,
@@ -761,11 +766,7 @@ impl SyncEngine {
     }
 
     /// Record completion of an explicit `/v1/local/blocks/:id/resolve` call.
-    pub fn on_resolve_ok(
-        &mut self,
-        conn_gen: ConnectionGen,
-        resolved: BlockDto,
-    ) -> Vec<SyncEffect> {
+    pub fn on_resolve_ok(&mut self, conn_gen: ConnectionGen, resolved: BlockDto) -> Vec<SyncEffect> {
         self.on_resolve_ok_with_plaintext(conn_gen, resolved, None)
     }
 
@@ -785,13 +786,12 @@ impl SyncEngine {
             let next_text = decrypted_plaintext.or_else(|| resolved.content.clone());
             if let Some(entry) = self.blocks.get_mut(&block_id) {
                 entry.confirmed = resolved;
-                if self.vault_unlocked {
-                    if let Some(ref pt) = next_text {
-                        if entry.draft_text != *pt {
-                            entry.draft_text = pt.clone();
-                            entry.bump_draft_rev();
-                        }
-                    }
+                if self.vault_unlocked
+                    && let Some(ref pt) = next_text
+                    && entry.draft_text != *pt
+                {
+                    entry.draft_text = pt.clone();
+                    entry.bump_draft_rev();
                 }
                 // Crucial Tier 2 invariant: Daemon omits `content` on locked blocks;
                 // never wipe resolved `draft_text` to `""`.
@@ -802,11 +802,11 @@ impl SyncEngine {
                 entry.pending_ws_verify = false;
             } else {
                 let mut entry = BlockSyncEntry::from_dto(resolved);
-                if self.vault_unlocked {
-                    if let Some(ref pt) = next_text {
-                        entry.draft_text = pt.clone();
-                        entry.bump_draft_rev();
-                    }
+                if self.vault_unlocked
+                    && let Some(ref pt) = next_text
+                {
+                    entry.draft_text = pt.clone();
+                    entry.bump_draft_rev();
                 }
                 self.blocks.insert(block_id.clone(), entry);
                 self.resort_block_order();
@@ -857,10 +857,10 @@ impl SyncEngine {
             } => {
                 self.ws_delta_merges += 1;
                 for dto in upserted {
-                    if let Some(active_buf) = self.active_buffer_id.as_deref() {
-                        if dto.buffer_id != active_buf {
-                            continue;
-                        }
+                    if let Some(active_buf) = self.active_buffer_id.as_deref()
+                        && dto.buffer_id != active_buf
+                    {
+                        continue;
                     }
                     let id = dto.id.clone();
                     if let Some(entry) = self.blocks.get_mut(&id) {
@@ -892,13 +892,16 @@ impl SyncEngine {
                         // Case 2: No in-flight save, block is clean -> update snapshot in-place.
                         if !entry.is_dirty() {
                             if dto.is_locked {
+                                let remote_changed = dto.head_op_ids != entry.confirmed.head_op_ids
+                                    || dto.versions != entry.confirmed.versions
+                                    || dto.has_conflict != entry.confirmed.has_conflict;
                                 entry.confirmed = dto.clone();
                                 entry.conflict = if dto.has_conflict || dto.head_op_ids.len() > 1 {
                                     Some(classify_conflict(&dto))
                                 } else {
                                     None
                                 };
-                                if self.vault_unlocked {
+                                if self.vault_unlocked && remote_changed {
                                     effects.push(SyncEffect::LockedBlockUpdated { block_id: id });
                                 }
                             } else {
@@ -957,11 +960,8 @@ impl SyncEngine {
                 deleted_ids,
             } => {
                 self.ws_delta_merges += 1;
-                let mut map: BTreeMap<String, BufferDto> = self
-                    .buffers
-                    .drain(..)
-                    .map(|b| (b.id.clone(), b))
-                    .collect();
+                let mut map: BTreeMap<String, BufferDto> =
+                    self.buffers.drain(..).map(|b| (b.id.clone(), b)).collect();
                 for del in deleted_ids {
                     map.remove(&del);
                 }
@@ -984,9 +984,7 @@ impl SyncEngine {
                 self.sync_status.trash.next_shred_ms = next_shred_ms;
             }
             LocalWsFrame::VaultHeaderChanged { vault_header } => {
-                effects.push(SyncEffect::VaultHeaderUpdated {
-                    header: vault_header,
-                });
+                effects.push(SyncEffect::VaultHeaderUpdated { header: vault_header });
             }
             LocalWsFrame::ClipChanged { .. } => {}
             LocalWsFrame::SyncStatus {
@@ -1068,24 +1066,21 @@ impl SyncEngine {
                     }
                 } else if code == "DEVICE_REVOKED" {
                     self.device_revoked = true;
-                } else if code == "SHRED_PENDING_CONFIRM" {
-                    if let Some(cnt) = details
+                } else if code == "SHRED_PENDING_CONFIRM"
+                    && let Some(cnt) = details
                         .as_ref()
                         .and_then(|d| d.get("pending_confirm_count"))
                         .and_then(|v| v.as_u64())
-                    {
-                        let count = cnt as usize;
-                        self.trash_pending_confirm = count;
-                        self.sync_status.trash.pending_confirm_count = count;
-                    }
+                {
+                    let count = cnt as usize;
+                    self.trash_pending_confirm = count;
+                    self.sync_status.trash.pending_confirm_count = count;
                 }
                 let effective_message = message
                     .or_else(|| {
-                        details.as_ref().and_then(|d| {
-                            d.get("message")
-                                .and_then(|v| v.as_str())
-                                .map(ToString::to_string)
-                        })
+                        details
+                            .as_ref()
+                            .and_then(|d| d.get("message").and_then(|v| v.as_str()).map(ToString::to_string))
                     })
                     .unwrap_or_default();
                 effects.push(SyncEffect::AlertBanner {
@@ -1130,11 +1125,7 @@ impl SyncEngine {
     /// Evaluate exit safety combining regular drafts/in-flight saves and un-flushed Tier 2
     /// sealed ciphertext commits retained across Daemon outages.
     pub fn exit_guard_with_sealed(&self, pending_sealed_commits: usize) -> ExitGuard {
-        let in_flight_count = self
-            .blocks
-            .values()
-            .filter(|e| e.in_flight.is_some())
-            .count();
+        let in_flight_count = self.blocks.values().filter(|e| e.in_flight.is_some()).count();
         if in_flight_count > 0 {
             return ExitGuard::PendingInFlight {
                 count: in_flight_count,
@@ -1266,10 +1257,7 @@ mod tests {
             resolved2,
             Some("fresh decrypted text".to_string()),
         );
-        assert_eq!(
-            engine.block("blk-t2").unwrap().draft_text,
-            "fresh decrypted text"
-        );
+        assert_eq!(engine.block("blk-t2").unwrap().draft_text, "fresh decrypted text");
         assert_eq!(
             fx2,
             vec![SyncEffect::UpdateCleanEditor {
@@ -1339,9 +1327,6 @@ mod tests {
         );
 
         engine.mark_upgrade_required(Some("0.9.0".to_string()));
-        assert_eq!(
-            engine.upgrade_gate().min_client_version.as_deref(),
-            Some("0.9.0")
-        );
+        assert_eq!(engine.upgrade_gate().min_client_version.as_deref(), Some("0.9.0"));
     }
 }

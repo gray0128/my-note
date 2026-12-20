@@ -131,7 +131,9 @@ pub fn desktop_prefs_path() -> Option<PathBuf> {
     {
         std::env::var_os("APPDATA")
             .map(PathBuf::from)
-            .or_else(|| std::env::var_os("USERPROFILE").map(|u| PathBuf::from(u).join("AppData").join("Roaming")))
+            .or_else(|| {
+                std::env::var_os("USERPROFILE").map(|u| PathBuf::from(u).join("AppData").join("Roaming"))
+            })
             .map(|base| base.join("mynote").join("desktop.json"))
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
@@ -247,10 +249,10 @@ impl DesktopPrefs {
         let Some(path) = desktop_prefs_path() else {
             return;
         };
-        if let Some(parent) = path.parent() {
-            if fs::create_dir_all(parent).is_err() {
-                return;
-            }
+        if let Some(parent) = path.parent()
+            && fs::create_dir_all(parent).is_err()
+        {
+            return;
         }
         if let Ok(json) = serde_json::to_string_pretty(self) {
             let tmp = path.with_extension("json.tmp");
@@ -286,10 +288,7 @@ mod tests {
             GlobalHotkeyBinding::from_preset(HotkeyPreset::CtrlOptN)
         );
         // Avoid colliding slot 1 and slot 2 after upgrade.
-        assert_eq!(
-            p2.effective_quick_capture_hotkey(),
-            GlobalHotkeyBinding::Disabled
-        );
+        assert_eq!(p2.effective_quick_capture_hotkey(), GlobalHotkeyBinding::Disabled);
 
         let mut p3 = DesktopPrefs::default();
         let custom = GlobalHotkeyBinding::Chord(HotkeyChord {
@@ -340,12 +339,13 @@ mod tests {
 
     #[test]
     fn palette_defaults_for_legacy_json_and_roundtrips() {
-        let legacy: DesktopPrefs =
-            serde_json::from_str(r#"{"theme":"light"}"#).expect("parse legacy prefs");
+        let legacy: DesktopPrefs = serde_json::from_str(r#"{"theme":"light"}"#).expect("parse legacy prefs");
         assert_eq!(legacy.palette, ThemePalette::EditorialWarm);
 
-        let mut cool = DesktopPrefs::default();
-        cool.palette = ThemePalette::QuartzCool;
+        let cool = DesktopPrefs {
+            palette: ThemePalette::QuartzCool,
+            ..Default::default()
+        };
         let json = serde_json::to_string(&cool).expect("serialize prefs");
         assert!(json.contains("\"quartz_cool\""));
         let decoded: DesktopPrefs = serde_json::from_str(&json).expect("re-parse prefs");

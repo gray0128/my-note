@@ -27,8 +27,12 @@ pub enum VimCommand {
     ConsumePending,
     MoveLeft,
     MoveRight,
-    MoveUp { cross_block: bool },
-    MoveDown { cross_block: bool },
+    MoveUp {
+        cross_block: bool,
+    },
+    MoveDown {
+        cross_block: bool,
+    },
     MoveLineStart,
     MoveLineEnd,
     MoveWordForward,
@@ -69,11 +73,7 @@ impl VimState {
     pub fn new(enabled: bool) -> Self {
         Self {
             enabled,
-            mode: if enabled {
-                VimMode::Normal
-            } else {
-                VimMode::Insert
-            },
+            mode: if enabled { VimMode::Normal } else { VimMode::Insert },
             pending_operator: None,
             yank_register: String::new(),
         }
@@ -82,11 +82,7 @@ impl VimState {
     pub fn set_enabled(&mut self, enabled: bool) {
         self.enabled = enabled;
         self.pending_operator = None;
-        self.mode = if enabled {
-            VimMode::Normal
-        } else {
-            VimMode::Insert
-        };
+        self.mode = if enabled { VimMode::Normal } else { VimMode::Insert };
     }
 
     pub fn pending_operator(&self) -> Option<char> {
@@ -97,6 +93,7 @@ impl VimState {
     ///
     /// Contract: when `is_composing` is true (active IME preedit), this method
     /// NEVER intercepts keys or mutates modal state.
+    #[allow(clippy::too_many_arguments)]
     pub fn handle_key(
         &mut self,
         key: &str,
@@ -226,11 +223,9 @@ impl VimState {
                     ("u", false) => VimCommand::Undo,
                     // Block unmapped editing/printable keys in Normal & Visual mode so they
                     // never leak into the underlying editor buffer.
-                    ("backspace", _)
-                    | ("delete", _)
-                    | ("enter", _)
-                    | ("tab", _)
-                    | ("space", _) => VimCommand::ConsumePending,
+                    ("backspace", _) | ("delete", _) | ("enter", _) | ("tab", _) | ("space", _) => {
+                        VimCommand::ConsumePending
+                    }
                     (k, _) if k.chars().count() == 1 => VimCommand::ConsumePending,
                     _ => VimCommand::PassThrough,
                 }

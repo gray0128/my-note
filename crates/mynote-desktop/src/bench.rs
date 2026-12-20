@@ -125,8 +125,7 @@ pub fn run_headless_bench(samples: usize) -> StageABenchReport {
             last_svg_bytes = svg.len();
 
             let t1 = Instant::now();
-            let rendered =
-                rasterize_svg_to_render_image(&svg, 1024).expect("svg rasterization must succeed");
+            let rendered = rasterize_svg_to_render_image(&svg, 1024).expect("svg rasterization must succeed");
             raster_times.push(t1.elapsed().as_secs_f64() * 1000.0);
             last_dims = (rendered.width_px, rendered.height_px);
         }
@@ -176,10 +175,7 @@ pub fn print_report(report: &StageABenchReport) {
     if let Some(rss) = report.rss_kib {
         println!("rss      : {:.2} MiB ({rss} KiB)", rss as f64 / 1024.0);
     }
-    println!(
-        "sec06_uri: {}/6 checks passed",
-        report.blocked_uri_checks_passed
-    );
+    println!("sec06_uri: {}/6 checks passed", report.blocked_uri_checks_passed);
     println!();
     println!("-- Corpora (generate + virtual height estimation @ 1080px) --");
     for row in &report.corpus_rows {

@@ -91,3 +91,8 @@ gpui-kit = { version = "0.13.0", features = ["test-support"] }
 [profile.release]
 lto = "thin"
 strip = true
+
+[lints.clippy]
+# CoreError is defined in mynote-core (>128 B); GPUI panel/overlay action structs hold typed Option<Rc<dyn Fn(...)>> closures.
+result_large_err = "allow"
+type_complexity = "allow"

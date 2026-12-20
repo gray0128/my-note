@@ -1,0 +1,610 @@
+use super::*;
+
+impl DaemonWorkbenchView {
+    pub(super) fn local_id_for(&mut self, block_id: &str) -> BlockId {
+        if let Some(id) = self.blocks.id_map.get(block_id) {
+            return *id;
+        }
+        let id = BlockId(self.blocks.next_local_id);
+        self.blocks.next_local_id += 1;
+        self.blocks.id_map.insert(block_id.to_string(), id);
+        self.blocks.reverse_id_map.insert(id, block_id.to_string());
+        id
+    }
+
+    pub(super) fn scroll_to_block(&mut self, block_id: &str) {
+        if let Some(idx) = self
+            .sync
+            .ordered_blocks()
+            .iter()
+            .position(|e| e.confirmed.id == block_id)
+        {
+            self.blocks
+                .scroll_handle
+                .scroll_to_item(idx, ScrollStrategy::Nearest);
+        }
+    }
+
+    pub(super) fn refresh_pending_offline_grace(&mut self, from_bootstrap: bool) {
+        let state = self.sync.sync_status().sync_state.as_str();
+        if state == "pending_offline" {
+            if from_bootstrap {
+                self.conn.pending_offline_since = Instant::now().checked_sub(Duration::from_secs(10));
+                self.conn.pending_offline_notified = true;
+            } else if self.conn.pending_offline_since.is_none() {
+                self.conn.pending_offline_since = Some(Instant::now());
+                self.conn.pending_offline_notified = false;
+            }
+        } else {
+            self.conn.pending_offline_since = None;
+            self.conn.pending_offline_notified = false;
+        }
+    }
+
+    pub(super) fn adjust_scroll_for_focused_caret(&mut self, cx: &mut Context<Self>) {
+        self.blocks.pending_scroll_caret_into_view = false;
+        let Some(focused_id) = self.blocks.focused_block_id.clone() else {
+            return;
+        };
+        let Some(stream_bounds) = *self.blocks.stream_canvas_bounds.borrow() else {
+            return;
+        };
+        if stream_bounds.size.height <= px(64.0) {
+            return;
+        }
+        let caret_bounds = self
+            .blocks
+            .id_map
+            .get(&focused_id)
+            .and_then(|&lid| self.blocks.editor_pool.get(lid))
+            .and_then(|ed| ed.read(cx).prepaint_caret_geometry())
+            .map(|g| g.cursor_bounds());
+
+        let Some(caret) = caret_bounds else {
+            self.scroll_to_block(&focused_id);
+            cx.notify();
+            return;
+        };
+
+        let safe_top = stream_bounds.top() + px(36.0);
+        let safe_bottom = stream_bounds.bottom() - px(44.0);
+        if caret.bottom() > safe_bottom {
+            let delta = caret.bottom() - safe_bottom;
+            let cur = self.blocks.scroll_handle.offset();
+            self.blocks.scroll_handle.set_offset(point(cur.x, cur.y - delta));
+            cx.notify();
+        } else if caret.top() < safe_top {
+            let delta = safe_top - caret.top();
+            let cur = self.blocks.scroll_handle.offset();
+            self.blocks
+                .scroll_handle
+                .set_offset(point(cur.x, (cur.y + delta).min(px(0.0))));
+            cx.notify();
+        }
+    }
+
+    pub fn retry_connect(&mut self, cx: &mut Context<Self>) {
+        self.note_activity();
+        let (new_gen, _fx) = self.sync.on_daemon_reconnected();
+        self.conn.offline_guidance = None;
+        self.conn.fresh_onboarding = false;
+        self.bridge.send(BgCommand::ConnectAndBootstrap {
+            conn_gen: new_gen,
+            try_autostart: self.conn.autostart_daemon,
+        });
+        self.bridge.send(BgCommand::BiometricProbe);
+        self.bridge.send(BgCommand::LoadPluginCatalog);
+        cx.notify();
+    }
+
+    pub fn switch_buffer(&mut self, buffer_id: String, cx: &mut Context<Self>) {
+        self.note_activity();
+        self.flush_dirty_blocks();
+        let (conn_gen, req_seq) = self.sync.begin_buffer_load(buffer_id.clone());
+        self.blocks.editor_pool.clear();
+        self.blocks.focused_block_id = None;
+        self.clear_overflow_menu_state();
+        self.plugins.pending_plugin_invoke = None;
+        self.menus.sidebar_menu_buffer_id = None;
+        self.menus.overflow_anchor_bounds.borrow_mut().clear();
+        self.measure.measured_card_heights.borrow_mut().clear();
+        self.measure.pending_measured_updates.borrow_mut().clear();
+        self.blocks.pending_scroll_reset_buffer_id = Some(buffer_id.clone());
+        self.overlays.reader_anchor_idx = 0;
+        self.overlays.reader_plugin_output = None;
+        self.blocks.scroll_handle.set_offset(point(px(0.0), px(0.0)));
+        self.bridge.send(BgCommand::LoadBuffer {
+            conn_gen,
+            buffer_id,
+            req_seq,
+        });
+        cx.notify();
+    }
+
+    pub fn create_new_block(&mut self, cx: &mut Context<Self>) {
+        let after_id = self.blocks.focused_block_id.clone();
+        self.create_new_block_after(after_id, cx);
+    }
+
+    pub fn create_new_block_with_lang(&mut self, lang: &str, cx: &mut Context<Self>) {
+        let after_id = self.blocks.focused_block_id.clone();
+        self.note_activity();
+        self.clear_overflow_menu_state();
+        self.menus.sidebar_menu_buffer_id = None;
+        self.menus.new_block_menu_open = false;
+        if let Some(buf_id) = self.sync.active_buffer_id().map(ToOwned::to_owned) {
+            self.bridge.send(BgCommand::CreateBlock {
+                buffer_id: buf_id,
+                lang: lang.to_string(),
+                after_id,
+                focus_after: true,
+            });
+            cx.notify();
+        }
+    }
+
+    pub fn create_new_block_after(&mut self, after_id: Option<String>, cx: &mut Context<Self>) {
+        self.note_activity();
+        self.clear_overflow_menu_state();
+        self.menus.sidebar_menu_buffer_id = None;
+        self.menus.new_block_menu_open = false;
+        if let Some(buf_id) = self.sync.active_buffer_id().map(ToOwned::to_owned) {
+            self.bridge.send(BgCommand::CreateBlock {
+                buffer_id: buf_id,
+                lang: "markdown".to_string(),
+                after_id,
+                focus_after: true,
+            });
+            cx.notify();
+        }
+    }
+
+    pub fn blur_focused_block(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut changed = false;
+        if let Some(prev_id) = self.blocks.focused_block_id.take() {
+            if self.blocks.pending_debounces.remove(&prev_id).is_some() {
+                self.dispatch_save_for_block(&prev_id);
+            }
+            changed = true;
+        }
+        if self.clear_overflow_menu_state() {
+            changed = true;
+        }
+        if self.menus.sidebar_menu_buffer_id.take().is_some() {
+            changed = true;
+        }
+        if changed {
+            self.focus_handle.focus(window, cx);
+            cx.notify();
+        }
+    }
+
+    pub fn flush_dirty_blocks(&mut self) {
+        self.blocks.pending_debounces.clear();
+        let vault_unlocked = !self.vault.is_locked();
+        let ids: Vec<String> = self
+            .sync
+            .ordered_blocks()
+            .into_iter()
+            .filter(|e| e.can_auto_save_with_vault(vault_unlocked))
+            .map(|e| e.confirmed.id.clone())
+            .collect();
+        for id in ids {
+            self.dispatch_save_for_block(&id);
+        }
+    }
+
+    pub(super) fn clear_overflow_menu_state(&mut self) -> bool {
+        let was_open = self.menus.overflow_menu_block_id.take().is_some();
+        let was_nb_open = std::mem::replace(&mut self.menus.new_block_menu_open, false);
+        self.menus.overflow_menu_open_scroll_y = None;
+        self.menus.overflow_plugins_submenu_open = false;
+        self.menus.overflow_plugin_filter_query.clear();
+        *self.menus.overflow_menu_bounds.borrow_mut() = None;
+        *self.menus.overflow_plugins_trigger_bounds.borrow_mut() = None;
+        *self.menus.overflow_plugins_submenu_bounds.borrow_mut() = None;
+        was_open || was_nb_open
+    }
+
+    pub(super) fn dismiss_menus(&mut self) -> bool {
+        let mut changed = false;
+        if self.clear_overflow_menu_state() {
+            changed = true;
+        }
+        if self.menus.sidebar_menu_buffer_id.take().is_some() {
+            changed = true;
+        }
+        if self.menus.new_block_menu_open {
+            self.menus.new_block_menu_open = false;
+            changed = true;
+        }
+        changed
+    }
+
+    pub(super) fn effective_view_mode(&self, entry: &BlockSyncEntry) -> BlockViewMode {
+        if entry.is_locked() || !supports_rich_view_mode(&entry.confirmed.lang) {
+            return BlockViewMode::Source;
+        }
+        *self
+            .blocks
+            .view_modes
+            .get(&entry.confirmed.id)
+            .unwrap_or(&BlockViewMode::Source)
+    }
+
+    pub fn focus_block(
+        &mut self,
+        block_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<gpui_kit::component::input::EditorState>> {
+        self.note_activity();
+        let dismissed = self.dismiss_menus();
+        // Flush previously focused dirty block on blur.
+        if let Some(prev_id) = self.blocks.focused_block_id.clone()
+            && prev_id != block_id
+            && self.blocks.pending_debounces.remove(&prev_id).is_some()
+        {
+            self.dispatch_save_for_block(&prev_id);
+        }
+        let (lang, draft_text, is_preview_mode) = {
+            let Some(entry) = self.sync.block(block_id) else {
+                if dismissed {
+                    cx.notify();
+                }
+                return None;
+            };
+            if entry.is_locked() && self.vault.is_locked() {
+                if dismissed {
+                    cx.notify();
+                }
+                return None;
+            }
+            (
+                leak_or_static_lang(&entry.confirmed.lang),
+                entry.draft_text.clone(),
+                self.effective_view_mode(entry) == BlockViewMode::Preview,
+            )
+        };
+        if is_preview_mode {
+            self.blocks.focused_block_id = Some(block_id.to_string());
+            self.focus_handle.focus(window, cx);
+            cx.notify();
+            return None;
+        }
+        self.blocks
+            .last_draft_lens
+            .insert(block_id.to_string(), draft_text.chars().count());
+        let lid = self.local_id_for(block_id);
+        let record = BlockRecord::new(lid, lang, draft_text, BlockViewMode::Source);
+        let view_entity = cx.entity().clone();
+        let blk_id_owned = block_id.to_string();
+
+        let editor = self.blocks.editor_pool.ensure_editor_with_placeholder(
+            &record,
+            block_editor_placeholder(self.prefs.locale),
+            window,
+            cx,
+            |editor_entity: &Entity<gpui_kit::component::input::EditorState>,
+             app: &mut App|
+             -> Subscription {
+                let target_id = blk_id_owned.clone();
+                let weak_view = view_entity.downgrade();
+                app.subscribe(editor_entity, move |editor, event: &InputEvent, app| {
+                    if matches!(event, InputEvent::Change) {
+                        if editor.read(app).is_composing() {
+                            let _ = weak_view.update(app, |view, cx| {
+                                view.blocks.pending_scroll_caret_into_view = true;
+                                cx.notify();
+                            });
+                            return;
+                        }
+                        let new_text = editor.read(app).value().to_string();
+                        let _ = weak_view.update(app, |view, cx| {
+                            view.note_activity();
+                            view.on_editor_text_changed(&target_id, new_text);
+                            cx.notify();
+                        });
+                    }
+                })
+            },
+        );
+
+        // Enforce capacity-16 LRU eviction without dropping dirty/focused editors.
+        let flush_ids: std::cell::RefCell<Vec<String>> = std::cell::RefCell::new(Vec::new());
+        {
+            let reverse_map = &self.blocks.reverse_id_map;
+            let sync_ref = &self.sync;
+            self.blocks
+                .editor_pool
+                .evict_lru_with(Some(lid), cx, |cand_lid, _| {
+                    if let Some(bid) = reverse_map.get(&cand_lid)
+                        && sync_ref.block(bid).is_some_and(|e| e.is_dirty())
+                    {
+                        flush_ids.borrow_mut().push(bid.clone());
+                        return true;
+                    }
+                    false
+                });
+        }
+        for bid in flush_ids.into_inner() {
+            self.dispatch_save_for_block(&bid);
+        }
+
+        self.blocks.focused_block_id = Some(block_id.to_string());
+        editor.update(cx, |state, cx| state.focus(window, cx));
+        cx.notify();
+        Some(editor)
+    }
+
+    pub(super) fn on_editor_text_changed(&mut self, block_id: &str, new_text: String) {
+        self.blocks.pending_scroll_caret_into_view = true;
+        let new_chars = new_text.chars().count();
+        let prev_chars = self
+            .blocks
+            .last_draft_lens
+            .insert(block_id.to_string(), new_chars)
+            .unwrap_or(0);
+        let delta = new_chars.abs_diff(prev_chars);
+        let byte_len = new_text.len();
+
+        let is_tier1 = self.sync.block(block_id).is_some_and(|b| !b.is_locked());
+        if is_tier1
+            && delta >= 10
+            && !self.blocks.dismissed_secret_blocks.contains(block_id)
+            && detect_secret_pattern_fast(&new_text).is_some()
+        {
+            self.blocks.secret_nudge_block_id = Some(block_id.to_string());
+        }
+
+        if self.sync.on_local_edit(block_id, new_text) {
+            let delay_ms = if byte_len > LARGE_BLOCK_BYTES {
+                DEBOUNCE_LARGE_MS
+            } else if delta >= 12 {
+                DEBOUNCE_PASTE_MS
+            } else {
+                DEBOUNCE_NORMAL_MS
+            };
+            self.blocks.pending_debounces.insert(
+                block_id.to_string(),
+                Instant::now() + Duration::from_millis(delay_ms),
+            );
+        }
+    }
+
+    pub(super) fn resolve_conflict_merge(&mut self, block_id: &str, merged: String, cx: &mut Context<Self>) {
+        self.note_activity();
+        if let Some(entry) = self.sync.block(block_id).cloned() {
+            let request = if entry.is_locked() {
+                match self.vault.seal_resolve_tier2_fork(
+                    block_id,
+                    entry.confirmed.head_op_ids.clone(),
+                    &merged,
+                ) {
+                    Ok(req) => {
+                        self.blocks
+                            .pending_resolve_plaintexts
+                            .insert(block_id.to_string(), Zeroizing::new(merged));
+                        req
+                    }
+                    Err(err) => {
+                        self.conn.status_note = SharedString::from(err.message().to_string());
+                        cx.notify();
+                        return;
+                    }
+                }
+            } else {
+                ResolveBlockRequest {
+                    expected_heads: entry.confirmed.head_op_ids.clone(),
+                    content: Some(merged),
+                    keep_op_id: None,
+                    op_id: None,
+                    key_id: None,
+                    mnb1_b64: None,
+                    mnw1_b64: None,
+                }
+            };
+            self.bridge.send(BgCommand::ResolveBlock {
+                conn_gen: self.sync.generation(),
+                block_id: block_id.to_string(),
+                request,
+            });
+            cx.notify();
+        }
+    }
+
+    pub(super) fn recompute_find_matches(&mut self) {
+        let locked_vault = self.vault.is_locked();
+        let pairs: Vec<(String, String)> = self
+            .sync
+            .ordered_blocks()
+            .into_iter()
+            .filter(|e| !(e.is_locked() && locked_vault))
+            .map(|e| (e.confirmed.id.clone(), e.draft_text.clone()))
+            .collect();
+        self.overlays
+            .find_bar
+            .recompute(pairs.iter().map(|(id, t)| (id.as_str(), t.as_str())));
+    }
+
+    pub(super) fn jump_find_match(&mut self, forward: bool, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.overlays.find_bar.matches.is_empty() {
+            self.recompute_find_matches();
+        }
+        let target = if forward {
+            self.overlays.find_bar.step_next().cloned()
+        } else {
+            self.overlays.find_bar.step_prev().cloned()
+        };
+        if let Some(m) = target {
+            // If the hit block is in pure Preview mode, switch to Split so the match is visible
+            // without losing the preview context, while NEVER stealing focus away from find_input.
+            if self.blocks.view_modes.get(&m.block_id).copied() == Some(BlockViewMode::Preview) {
+                self.blocks
+                    .view_modes
+                    .insert(m.block_id.clone(), BlockViewMode::Split);
+            }
+            self.scroll_to_block(&m.block_id);
+            if let Some(&lid) = self.blocks.id_map.get(&m.block_id)
+                && let Some(editor) = self.blocks.editor_pool.get(lid).cloned()
+            {
+                editor.update(cx, |state, cx| {
+                    state.set_selections(vec![(m.byte_start..m.byte_end, false)], cx);
+                });
+            }
+        }
+        cx.notify();
+    }
+
+    pub(super) fn replace_all_find_matches(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.overlays.find_bar.query.is_empty() {
+            return;
+        }
+        let query = self.overlays.find_bar.query.clone();
+        let rep = self.overlays.find_bar.replace_text.clone();
+        let case_sensitive = self.overlays.find_bar.case_sensitive;
+        let locked_vault = self.vault.is_locked();
+        let candidates: Vec<(String, String)> = self
+            .sync
+            .ordered_blocks()
+            .into_iter()
+            .filter(|e| !(e.is_locked() && locked_vault))
+            .map(|e| (e.confirmed.id.clone(), e.draft_text.clone()))
+            .collect();
+
+        let mut total_replaced = 0usize;
+        for (bid, text) in candidates {
+            let (new_text, count) = replace_occurrences(&text, &query, &rep, case_sensitive);
+            if count > 0 {
+                total_replaced += count;
+                if self.sync.on_local_edit(&bid, new_text.clone()) {
+                    if let Some(&lid) = self.blocks.id_map.get(&bid)
+                        && let Some(editor) = self.blocks.editor_pool.get(lid).cloned()
+                    {
+                        editor.update(cx, |state, cx| {
+                            state.set_value(new_text, window, cx);
+                        });
+                    }
+                    self.dispatch_save_for_block(&bid);
+                }
+            }
+        }
+        self.recompute_find_matches();
+        self.push_toast(
+            format_count(t(self.prefs.locale).find_toast_replaced, total_replaced),
+            window,
+            cx,
+        );
+        cx.notify();
+    }
+
+    pub(super) fn lock_block_by_id(&mut self, block_id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(entry) = self.sync.block(block_id).cloned() else {
+            return;
+        };
+        if entry.is_locked() {
+            return;
+        }
+        if !self.vault.has_vault_header() || self.vault.is_locked() {
+            self.open_vault_panel(window, cx);
+            return;
+        }
+        match self.vault.seal_lock_tier1_block(
+            block_id,
+            entry.confirmed.head_op_ids.clone(),
+            &entry.draft_text,
+            None,
+        ) {
+            Ok(req) => {
+                self.blocks.dismissed_secret_blocks.insert(block_id.to_string());
+                if self.blocks.secret_nudge_block_id.as_deref() == Some(block_id) {
+                    self.blocks.secret_nudge_block_id = None;
+                }
+                self.bridge.send(BgCommand::LockBlock {
+                    block_id: block_id.to_string(),
+                    request: req,
+                });
+            }
+            Err(err) => self.push_toast(err.message().to_string(), window, cx),
+        }
+    }
+
+    pub(super) fn unlock_block_to_tier1(
+        &mut self,
+        block_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(entry) = self.sync.block(block_id).cloned() else {
+            return;
+        };
+        if !entry.is_locked() {
+            return;
+        }
+        if self.vault.is_locked() {
+            self.open_vault_panel(window, cx);
+            return;
+        }
+        let req = UnlockBlockRequest {
+            expected_heads: entry.confirmed.head_op_ids.clone(),
+            content: entry.draft_text,
+            lang: Some(entry.confirmed.lang),
+            shred_old_key: false,
+        };
+        self.bridge.send(BgCommand::UnlockBlock {
+            block_id: block_id.to_string(),
+            request: req,
+        });
+    }
+
+    pub(super) fn focus_adjacent_block(&mut self, dir: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let ordered: Vec<String> = self
+            .sync
+            .ordered_blocks()
+            .into_iter()
+            .map(|e| e.confirmed.id.clone())
+            .collect();
+        if ordered.is_empty() {
+            return;
+        }
+        let target_idx = match self
+            .blocks
+            .focused_block_id
+            .as_deref()
+            .and_then(|id| ordered.iter().position(|x| x == id))
+        {
+            Some(cur) => (cur as isize + dir).clamp(0, (ordered.len() - 1) as isize) as usize,
+            None => 0,
+        };
+        let target_id = ordered[target_idx].clone();
+        self.scroll_to_block(&target_id);
+        let _ = self.focus_block(&target_id, window, cx);
+    }
+
+    pub(super) fn move_block_relative(&mut self, block_id: &str, dir: isize) {
+        let ordered: Vec<String> = self
+            .sync
+            .ordered_blocks()
+            .into_iter()
+            .map(|e| e.confirmed.id.clone())
+            .collect();
+        let Some(idx) = ordered.iter().position(|id| id == block_id) else {
+            return;
+        };
+        if dir < 0 && idx > 0 {
+            let before_id = Some(ordered[idx - 1].clone());
+            self.bridge.send(BgCommand::MoveBlock {
+                block_id: block_id.to_string(),
+                after_id: None,
+                before_id,
+            });
+        } else if dir > 0 && idx + 1 < ordered.len() {
+            let after_id = Some(ordered[idx + 1].clone());
+            self.bridge.send(BgCommand::MoveBlock {
+                block_id: block_id.to_string(),
+                after_id,
+                before_id: None,
+            });
+        }
+    }
+}

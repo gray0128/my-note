@@ -31,10 +31,7 @@ pub enum ReaderSegment {
     },
     /// Redacted placeholder for any Tier 2 (Vault) block. Its content is never
     /// scanned, copied, or passed into the reader renderer.
-    Tier2Placeholder {
-        block_id: String,
-        block_idx: usize,
-    },
+    Tier2Placeholder { block_id: String, block_idx: usize },
 }
 
 /// Clean heading entry extracted from a Tier 1 Markdown/text block for the TOC.
@@ -277,9 +274,7 @@ pub mod reader_mode_helpers {
             .filter(|&c| c != '`' && c != '\n' && c != '\r')
             .collect();
 
-        let mut out = String::with_capacity(
-            fence_len * 2 + safe_lang.len() + content.len() + 3,
-        );
+        let mut out = String::with_capacity(fence_len * 2 + safe_lang.len() + content.len() + 3);
         out.push_str(&fence);
         out.push_str(&safe_lang);
         out.push('\n');
@@ -712,10 +707,7 @@ fn try_unwrap_fenced_code(s: &str) -> Option<(String, String)> {
     };
 
     let close_trimmed = last_line.trim_start_matches(' ');
-    let close_run = close_trimmed
-        .chars()
-        .take_while(|&c| c == fence_char)
-        .count();
+    let close_run = close_trimmed.chars().take_while(|&c| c == fence_char).count();
     if close_run < fence_len {
         return None;
     }
@@ -1027,14 +1019,18 @@ mod tests {
             ]
         );
         match &proj.segments[0] {
-            ReaderSegment::Markdown { block_idx, markdown, .. } => {
+            ReaderSegment::Markdown {
+                block_idx, markdown, ..
+            } => {
                 assert_eq!(*block_idx, 0);
                 assert!(markdown.contains("Preamble line"));
             }
             other => panic!("expected preamble markdown segment, got {other:?}"),
         }
         match &proj.segments[1] {
-            ReaderSegment::Markdown { block_idx, markdown, .. } => {
+            ReaderSegment::Markdown {
+                block_idx, markdown, ..
+            } => {
                 assert_eq!(*block_idx, 1);
                 assert!(markdown.contains("# Intro"));
                 assert!(markdown.contains("# not a heading"));

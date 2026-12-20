@@ -19,10 +19,10 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  build-web:
-    name: Build Embedded Desktop Web UI (WASM + web/dist)
+  resolve-tag:
+    name: Resolve Release Tag
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 5
     outputs:
       tag: ${{ steps.resolve-tag.outputs.tag }}
     steps:
@@ -56,39 +56,10 @@ jobs:
             echo "ERROR: tag $TAG does not match Cargo.toml workspace version $CARGO_VER"
             exit 1
           fi
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: wasm32-unknown-unknown
-      - uses: Swatinem/rust-cache@v2
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: wasm-bindgen-cli@0.2.130
-      - uses: pnpm/action-setup@v4
-        with:
-          version: "12"
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-          cache: "pnpm"
-          cache-dependency-path: web/pnpm-lock.yaml
-      - name: Build Desktop WASM & embedded web/dist
-        run: |
-          ./scripts/build-wasm.sh
-          pnpm --dir web install --frozen-lockfile
-          pnpm --dir web typecheck
-          pnpm --dir web test
-          pnpm --dir web build
-          test -s web/dist/index.html
-      - name: Upload web-dist artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: web-dist
-          path: web/dist
-          retention-days: 1
 
   build-release:
     name: Build & Verify (${{ matrix.target }})
-    needs: [build-web]
+    needs: [resolve-tag]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     strategy:
@@ -109,12 +80,7 @@ jobs:
         run: git config --global core.autocrlf false
       - uses: actions/checkout@v4
         with:
-          ref: ${{ needs.build-web.outputs.tag }}
-      - name: Download embedded Desktop Web UI assets
-        uses: actions/download-artifact@v4
-        with:
-          name: web-dist
-          path: web/dist
+          ref: ${{ needs.resolve-tag.outputs.tag }}
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Install Linux native GUI build dependencies for mynote-desktop
@@ -323,7 +289,7 @@ jobs:
         shell: bash
         env:
           TARGET: ${{ matrix.target }}
-          TAG: ${{ needs.build-web.outputs.tag }}
+          TAG: ${{ needs.resolve-tag.outputs.tag }}
         run: |
           TAG_VER="${TAG#v}"
           ./apps/macos/build.sh --version "$TAG_VER" --arch arm64 --bin ./crates/mynote-desktop/target/release/mynote-desktop --out dist/macos-app
@@ -340,7 +306,7 @@ jobs:
 
   publish-release:
     name: Publish GitHub Release & SHA256SUMS
-    needs: [build-web, build-release]
+    needs: [resolve-tag, build-release]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -348,7 +314,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ needs.build-web.outputs.tag }}
+          ref: ${{ needs.resolve-tag.outputs.tag }}
       - name: Download built release archives
         uses: actions/download-artifact@v4
         with:
@@ -367,7 +333,7 @@ jobs:
       - name: Render & verify Homebrew Formula, Cask, and AUR PKGBUILD manifests
         shell: bash
         env:
-          TAG: ${{ needs.build-web.outputs.tag }}
+          TAG: ${{ needs.resolve-tag.outputs.tag }}
         run: |
           python3 scripts/render-package-manifests.py --selftest
           python3 scripts/render-package-manifests.py \
@@ -380,7 +346,7 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ needs.build-web.outputs.tag }}
+          TAG: ${{ needs.resolve-tag.outputs.tag }}
         run: |
           ASSETS=(release-assets/* release-assets/.SRCINFO)
           if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
@@ -396,7 +362,7 @@ jobs:
         env:
           HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
           HOMEBREW_TAP_REPO: ${{ vars.HOMEBREW_TAP_REPO || 'gray0128/homebrew-tap' }}
-          TAG: ${{ needs.build-web.outputs.tag }}
+          TAG: ${{ needs.resolve-tag.outputs.tag }}
         run: |
           if [ -z "$HOMEBREW_TAP_TOKEN" ]; then
             echo "HOMEBREW_TAP_TOKEN is not set; skipping Homebrew tap push (manifests are attached to GitHub Release)."

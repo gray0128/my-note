@@ -121,10 +121,7 @@ impl BlockRecord {
         let usable_cols = ((viewport_width_px - 96.0).max(240.0) / 8.2).max(24.0);
         let mut visual_lines = 0usize;
         for line in self.text.split('\n') {
-            let display_units: f32 = line
-                .chars()
-                .map(|c| if c.is_ascii() { 1.0 } else { 1.85 })
-                .sum();
+            let display_units: f32 = line.chars().map(|c| if c.is_ascii() { 1.0 } else { 1.85 }).sum();
             let wrapped = (display_units / usable_cols).ceil().max(1.0) as usize;
             visual_lines += wrapped;
             if visual_lines >= 26 {

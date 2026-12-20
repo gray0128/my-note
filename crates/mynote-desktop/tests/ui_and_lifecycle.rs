@@ -9,8 +9,8 @@ use gpui_kit::component::input::InputState;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AppContext, Entity, TestAppContext, Window, px, size};
 use mynote_desktop::actions::{
-    DismissTopOverlay, ToggleBufferSwitcher, ToggleClipboardDrawer, ToggleCommandPalette,
-    ToggleFindBar, ToggleVaultDialog, register_default_keybindings,
+    DismissTopOverlay, ToggleBufferSwitcher, ToggleClipboardDrawer, ToggleCommandPalette, ToggleFindBar,
+    ToggleVaultDialog, register_default_keybindings,
 };
 use mynote_desktop::buffer_match::{match_buffer_name, split_highlight_segments};
 use mynote_desktop::corpus::{BlockId, BlockRecord, BlockViewMode};
@@ -61,10 +61,7 @@ fn markdown_inline_data_image_and_checkbox_toggle() {
     let mut png_bytes = Vec::new();
     let img = image::RgbaImage::from_pixel(1, 1, image::Rgba([20, 40, 80, 255]));
     image::DynamicImage::ImageRgba8(img)
-        .write_to(
-            &mut std::io::Cursor::new(&mut png_bytes),
-            image::ImageFormat::Png,
-        )
+        .write_to(&mut std::io::Cursor::new(&mut png_bytes), image::ImageFormat::Png)
         .expect("encode png");
     let data_url = format!("data:image/png;base64,{}", B64.encode(&png_bytes));
     assert!(decode_inline_data_image(&data_url).is_some());
@@ -98,12 +95,8 @@ fn editor_pool_lru_capacity_enforces_limit_while_pinning_dirty_or_focused(cx: &m
                 format!("block content {i}"),
                 BlockViewMode::Source,
             );
-            pool.ensure_editor(&rec, window, cx, |ed, app| {
-                app.observe(ed, |_, _| {})
-            });
-            let _ = pool.evict_lru_with(Some(BlockId(i)), cx, |cand, _state| {
-                dirty_ids.contains(&cand)
-            });
+            pool.ensure_editor(&rec, window, cx, |ed, app| app.observe(ed, |_, _| {}));
+            let _ = pool.evict_lru_with(Some(BlockId(i)), cx, |cand, _state| dirty_ids.contains(&cand));
             assert!(
                 pool.active_count() <= DEFAULT_EDITOR_LRU_CAPACITY,
                 "pool size exceeded capacity after block {i}: {}",
@@ -343,8 +336,10 @@ impl gpui_kit::Render for DummyRoot {
 fn find_bar_first_jump_and_multibyte_case_folding_stay_safe() {
     use mynote_desktop::workbench_overlays::FindBarState;
 
-    let mut fb = FindBarState::default();
-    fb.query = "vault".to_string();
+    let mut fb = FindBarState {
+        query: "vault".to_string(),
+        ..Default::default()
+    };
     let sample = "İstanbul VAULT notes and Vault second";
     fb.recompute([("b1", sample)]);
     assert_eq!(fb.matches.len(), 2);
@@ -434,9 +429,10 @@ fn command_palette_puts_plugins_first_and_skips_disabled_rows() {
     assert_eq!(mgr.catalog[0].actions[0].action_id, "init-board");
 
     // On a locked block with unlocked vault, exec plugin is disabled while wasm tier2 plugin is enabled.
-    let mut palette = CommandPaletteState::default();
-    palette.entries =
-        build_command_palette_entries(Locale::ZhCn, None, true, true, &mgr.catalog);
+    let mut palette = CommandPaletteState {
+        entries: build_command_palette_entries(Locale::ZhCn, None, true, true, &mgr.catalog),
+        ..Default::default()
+    };
     // Plugin entries appear first, enabled sorted ahead of disabled.
     assert!(palette.entries[0].id.starts_with("plugin-calc-"));
     assert!(palette.entries[0].disabled_reason.is_none());
@@ -462,7 +458,6 @@ fn shortcut_formatter_renders_arrows_and_return_glyphs() {
 
 #[test]
 fn plugin_actions_deduplicate_and_distinguish_titles_and_descriptions() {
-    use std::collections::HashSet;
     use mynote_core::plugin::PluginSlot;
     use mynote_desktop::prefs::Locale;
     use mynote_desktop::protocol::PluginDiscoveryReportDto;
@@ -471,6 +466,7 @@ fn plugin_actions_deduplicate_and_distinguish_titles_and_descriptions() {
         PluginManagerState, build_block_plugin_menu_groups, deduplicated_plugin_actions,
         filter_block_plugin_menu_groups,
     };
+    use std::collections::HashSet;
 
     let report: PluginDiscoveryReportDto = serde_json::from_value(serde_json::json!({
         "plugins_dir": "/tmp/plugins",
@@ -535,16 +531,21 @@ fn plugin_actions_deduplicate_and_distinguish_titles_and_descriptions() {
     // piclist had 4 entries (transform+command localize-images, check-health, inspect-images) -> 3 after dedup
     let pic_dedup = deduplicated_plugin_actions(&mgr.catalog[0].actions);
     assert_eq!(pic_dedup.len(), 3);
-    assert!(pic_dedup.iter().any(|a| a.action_id == "localize-images" && a.slot == PluginSlot::Command));
+    assert!(
+        pic_dedup
+            .iter()
+            .any(|a| a.action_id == "localize-images" && a.slot == PluginSlot::Command)
+    );
 
     // oplog-timeline keeps both global command:preview-timeline and block-scoped inspector:preview-timeline
     let oplog_dedup = deduplicated_plugin_actions(&mgr.catalog[2].actions);
     assert_eq!(oplog_dedup.len(), 3);
 
     // Command palette on markdown block: piclist entries have 3 distinct titles & descriptions
-    let mut palette = CommandPaletteState::default();
-    palette.entries =
-        build_command_palette_entries(Locale::ZhCn, Some("markdown"), false, false, &mgr.catalog);
+    let mut palette = CommandPaletteState {
+        entries: build_command_palette_entries(Locale::ZhCn, Some("markdown"), false, false, &mgr.catalog),
+        ..Default::default()
+    };
     let pic_entries: Vec<_> = palette
         .entries
         .iter()
@@ -560,7 +561,11 @@ fn plugin_actions_deduplicate_and_distinguish_titles_and_descriptions() {
     // Keyword search works for plugin id ("pic") and Chinese action terms ("心跳", "转存")
     palette.query = "pic".into();
     assert_eq!(
-        palette.filtered_entries().iter().filter(|(_, e)| e.id.starts_with("plugin-piclist-")).count(),
+        palette
+            .filtered_entries()
+            .iter()
+            .filter(|(_, e)| e.id.starts_with("plugin-piclist-"))
+            .count(),
         3
     );
     palette.query = "心跳".into();
@@ -569,8 +574,7 @@ fn plugin_actions_deduplicate_and_distinguish_titles_and_descriptions() {
     assert!(!palette.filtered_entries().is_empty());
 
     // On a `text` block, markdown-only piclist actions are disabled while check-health stays enabled
-    let text_entries =
-        build_command_palette_entries(Locale::ZhCn, Some("text"), false, false, &mgr.catalog);
+    let text_entries = build_command_palette_entries(Locale::ZhCn, Some("text"), false, false, &mgr.catalog);
     let text_pic: Vec<_> = text_entries
         .iter()
         .filter(|e| e.id.starts_with("plugin-piclist-"))
@@ -686,9 +690,7 @@ fn tier1_new_official_plugins_localize_options_and_scenarios() {
 static PREFS_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[gpui_kit::test]
-fn appearance_popover_global_hotkey_recorder_cancel_duplicate_rebind_and_clear(
-    cx: &mut TestAppContext,
-) {
+fn appearance_popover_global_hotkey_recorder_cancel_duplicate_rebind_and_clear(cx: &mut TestAppContext) {
     use mynote_desktop::platform_shell::{GlobalHotkeyBinding, GlobalHotkeySlot, HotkeyChord, HotkeyKey};
 
     let _env_guard = PREFS_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -727,10 +729,7 @@ fn appearance_popover_global_hotkey_recorder_cancel_duplicate_rebind_and_clear(
         view.update(cx, |this, cx| {
             this.open_appearance_popover(cx);
             this.begin_or_toggle_hotkey_recording(GlobalHotkeySlot::ToggleWindow, window, cx);
-            assert_eq!(
-                this.recording_hotkey_slot(),
-                Some(GlobalHotkeySlot::ToggleWindow)
-            );
+            assert_eq!(this.recording_hotkey_slot(), Some(GlobalHotkeySlot::ToggleWindow));
         });
     })
     .unwrap();
@@ -762,10 +761,7 @@ fn appearance_popover_global_hotkey_recorder_cancel_duplicate_rebind_and_clear(
             GlobalHotkeyBinding::default_toggle_window()
         );
         // Remains in recording mode so the user can immediately try another chord.
-        assert_eq!(
-            this.recording_hotkey_slot(),
-            Some(GlobalHotkeySlot::ToggleWindow)
-        );
+        assert_eq!(this.recording_hotkey_slot(), Some(GlobalHotkeySlot::ToggleWindow));
     });
 
     // 4. Press a valid new chord (ctrl-alt-k) -> saved and persisted to prefs.json.
@@ -824,10 +820,7 @@ fn appearance_popover_global_hotkey_recorder_cancel_duplicate_rebind_and_clear(
             this.prefs().effective_quick_excerpt_hotkey(),
             GlobalHotkeyBinding::default_quick_excerpt()
         );
-        assert_eq!(
-            this.recording_hotkey_slot(),
-            Some(GlobalHotkeySlot::QuickExcerpt)
-        );
+        assert_eq!(this.recording_hotkey_slot(), Some(GlobalHotkeySlot::QuickExcerpt));
     });
     cx.simulate_keystrokes(win.into(), "ctrl-alt-e");
     cx.run_until_parked();
@@ -854,8 +847,7 @@ fn markdown_block_cmd_e_cycles_continuously_across_all_three_modes_and_direct_sh
     cx: &mut TestAppContext,
 ) {
     use mynote_desktop::actions::{
-        CycleViewMode, SetBlockModePreview, SetBlockModeSource, SetBlockModeSplit,
-        ToggleBlockSplitMode,
+        CycleViewMode, SetBlockModePreview, SetBlockModeSource, SetBlockModeSplit, ToggleBlockSplitMode,
     };
 
     cx.update(|cx| {
@@ -994,12 +986,7 @@ fn markdown_block_cmd_e_cycles_continuously_across_all_three_modes_and_direct_sh
 }
 
 #[gpui_kit::test]
-async fn e2e_ux_walkthrough_popover_modals_floating_qc_reader_and_zh_plugins(
-    cx: &mut TestAppContext,
-) {
-    use std::cell::RefCell;
-    use std::process::Command;
-    use std::rc::Rc;
+async fn e2e_ux_walkthrough_popover_modals_floating_qc_reader_and_zh_plugins(cx: &mut TestAppContext) {
     use gpui_kit::{Bounds, Modifiers, Styled as _, point};
     use mynote_core::plugin::PluginSlot;
     use mynote_desktop::actions::{OpenPluginsDialog, ToggleReaderMode, ToggleShortcutsDialog};
@@ -1010,6 +997,9 @@ async fn e2e_ux_walkthrough_popover_modals_floating_qc_reader_and_zh_plugins(
         PluginManagerState, localized_plugin_action_meta, localized_plugin_option_meta,
         localized_plugin_title_and_desc,
     };
+    use std::cell::RefCell;
+    use std::process::Command;
+    use std::rc::Rc;
 
     let _env_guard = PREFS_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let tmp_dir = std::env::temp_dir().join(format!(
@@ -1037,8 +1027,7 @@ async fn e2e_ux_walkthrough_popover_modals_floating_qc_reader_and_zh_plugins(
         register_default_keybindings(cx);
     });
 
-    let view_slot: Rc<RefCell<Option<Entity<DaemonWorkbenchView>>>> =
-        Rc::new(RefCell::new(None));
+    let view_slot: Rc<RefCell<Option<Entity<DaemonWorkbenchView>>>> = Rc::new(RefCell::new(None));
     let slot_init = view_slot.clone();
     let data_dir = tmp_dir.clone();
     let (_root, vcx) = cx.add_window_view(|window, cx| {
@@ -1190,16 +1179,11 @@ async fn e2e_ux_walkthrough_popover_modals_floating_qc_reader_and_zh_plugins(
     let save_btn = vcx
         .debug_bounds("prefs-default-buffer-save")
         .expect("prefs-default-buffer-save bounds");
-    let (hk_win_sel, hk_qc_sel, hk_qe_sel) =
-        if cfg!(any(target_os = "macos", target_os = "windows")) {
-            ("prefs-hk-rec-window", "prefs-hk-rec-qc", "prefs-hk-rec-qe")
-        } else {
-            (
-                "prefs-hk-copy-window",
-                "prefs-hk-copy-qc",
-                "prefs-hk-copy-qe",
-            )
-        };
+    let (hk_win_sel, hk_qc_sel, hk_qe_sel) = if cfg!(any(target_os = "macos", target_os = "windows")) {
+        ("prefs-hk-rec-window", "prefs-hk-rec-qc", "prefs-hk-rec-qe")
+    } else {
+        ("prefs-hk-copy-window", "prefs-hk-copy-qc", "prefs-hk-copy-qe")
+    };
     let hk_win = vcx
         .debug_bounds(hk_win_sel)
         .unwrap_or_else(|| panic!("{hk_win_sel} bounds"));
@@ -1257,10 +1241,7 @@ async fn e2e_ux_walkthrough_popover_modals_floating_qc_reader_and_zh_plugins(
     vcx.run_until_parked();
     draw_main(vcx);
     vcx.update(|_, cx| {
-        assert_eq!(
-            view.read(cx).active_modal(),
-            &ActiveModal::AppearancePopover
-        );
+        assert_eq!(view.read(cx).active_modal(), &ActiveModal::AppearancePopover);
     });
 
     // Close popover via Esc.
@@ -1382,9 +1363,7 @@ print(json.dumps({"plugins_dir": str(root), "plugins": plugins, "errors": []}, e
                 true,
             );
             assert!(
-                meta.title
-                    .chars()
-                    .any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c)),
+                meta.title.chars().any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c)),
                 "plugin `{}` command `{}` not localized: {}",
                 p.id,
                 cmd.id,
@@ -1402,8 +1381,9 @@ print(json.dumps({"plugins_dir": str(root), "plugins": plugins, "errors": []}, e
         &mgr.catalog,
     );
     assert!(
-        palette_items.iter().all(|e| e.id != "cmd-quick-excerpt"
-            && !e.id.starts_with("plugin-quick-excerpt-")),
+        palette_items
+            .iter()
+            .all(|e| e.id != "cmd-quick-excerpt" && !e.id.starts_with("plugin-quick-excerpt-")),
         "quick-excerpt must not appear in in-app Command Palette"
     );
     let menu_groups = mynote_desktop::workbench_panels::build_block_plugin_menu_groups(
@@ -1490,8 +1470,7 @@ print(json.dumps({"plugins_dir": str(root), "plugins": plugins, "errors": []}, e
     vcx.run_until_parked();
 
     // 5. Standalone QuickCaptureFloatingView compact vs expanded geometry & outcomes.
-    let finish_outcomes: Rc<RefCell<Vec<Option<(String, String)>>>> =
-        Rc::new(RefCell::new(Vec::new()));
+    let finish_outcomes: Rc<RefCell<Vec<Option<(String, String)>>>> = Rc::new(RefCell::new(Vec::new()));
     let outcomes_cb = finish_outcomes.clone();
     let wb_for_qc = view.clone();
     let (_qc_root, qc_vcx) = cx.add_window_view(|window, cx| {
@@ -1586,10 +1565,7 @@ print(json.dumps({"plugins_dir": str(root), "plugins": plugins, "errors": []}, e
     qc_vcx2.run_until_parked();
     assert_eq!(
         finish_outcomes.borrow().as_slice(),
-        &[
-            Some(("buf-1".to_string(), "blk-md-1".to_string())),
-            None,
-        ],
+        &[Some(("buf-1".to_string(), "blk-md-1".to_string())), None,],
         "Enter on `+ note` must capture and return None so main window stays hidden"
     );
 
@@ -1601,11 +1577,11 @@ print(json.dumps({"plugins_dir": str(root), "plugins": plugins, "errors": []}, e
 
 #[gpui_kit::test]
 async fn quick_excerpt_always_emits_feedback_on_success_and_failure(cx: &mut TestAppContext) {
-    use std::cell::RefCell;
-    use std::rc::Rc;
     use gpui_kit::Styled as _;
     use mynote_desktop::daemon_workbench::QuickExcerptHudView;
     use mynote_desktop::platform_shell::{HudTone, ShellCommand};
+    use std::cell::RefCell;
+    use std::rc::Rc;
 
     let _env_guard = PREFS_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let tmp_dir = std::env::temp_dir().join(format!(
@@ -1634,8 +1610,7 @@ async fn quick_excerpt_always_emits_feedback_on_success_and_failure(cx: &mut Tes
     });
 
     let (shell_tx, mut shell_rx) = tokio::sync::mpsc::unbounded_channel::<ShellCommand>();
-    let view_slot: Rc<RefCell<Option<Entity<DaemonWorkbenchView>>>> =
-        Rc::new(RefCell::new(None));
+    let view_slot: Rc<RefCell<Option<Entity<DaemonWorkbenchView>>>> = Rc::new(RefCell::new(None));
     let slot_init = view_slot.clone();
     let data_dir = tmp_dir.clone();
     let (_root, vcx) = cx.add_window_view(|window, cx| {
@@ -1654,11 +1629,7 @@ async fn quick_excerpt_always_emits_feedback_on_success_and_failure(cx: &mut Tes
     // 1. Empty quick excerpt immediately emits Warning HUD feedback.
     vcx.update(|window, cx| {
         view.update(cx, |this, cx| {
-            this.apply_shell_command_from_bus(
-                ShellCommand::QuickExcerpt("   ".to_string()),
-                window,
-                cx,
-            );
+            this.apply_shell_command_from_bus(ShellCommand::QuickExcerpt("   ".to_string()), window, cx);
         });
     });
     match shell_rx.try_recv().expect("empty excerpt must emit HUD") {
@@ -1701,8 +1672,7 @@ async fn quick_excerpt_always_emits_feedback_on_success_and_failure(cx: &mut Tes
     });
     let mut got_err = None;
     for _ in 0..80 {
-        vcx.executor()
-            .advance_clock(std::time::Duration::from_millis(60));
+        vcx.executor().advance_clock(std::time::Duration::from_millis(60));
         vcx.run_until_parked();
         if let Ok(cmd) = shell_rx.try_recv() {
             got_err = Some(cmd);
@@ -1722,8 +1692,7 @@ async fn quick_excerpt_always_emits_feedback_on_success_and_failure(cx: &mut Tes
     }
 
     // 4. Floating HUD pill renders pill and status dot for Success, Warning, and Error tones.
-    let hud_slot: Rc<RefCell<Option<Entity<QuickExcerptHudView>>>> =
-        Rc::new(RefCell::new(None));
+    let hud_slot: Rc<RefCell<Option<Entity<QuickExcerptHudView>>>> = Rc::new(RefCell::new(None));
     let hud_slot_init = hud_slot.clone();
     let (_hud_root, hud_vcx) = cx.add_window_view(|window, cx| {
         apply_editorial_theme(ThemePreference::Light, Some(window), cx);
@@ -1735,9 +1704,17 @@ async fn quick_excerpt_always_emits_feedback_on_success_and_failure(cx: &mut Tes
     hud_vcx.simulate_resize(size(px(460.0), px(84.0)));
 
     for (tone, msg, dot_selector) in [
-        (HudTone::Success, "已摘录至「inbox」（rust）", "qe-hud-dot-success"),
+        (
+            HudTone::Success,
+            "已摘录至「inbox」（rust）",
+            "qe-hud-dot-success",
+        ),
         (HudTone::Warning, "未检测到选中文本", "qe-hud-dot-warning"),
-        (HudTone::Error, "一键摘录失败：本地后台服务未连接", "qe-hud-dot-error"),
+        (
+            HudTone::Error,
+            "一键摘录失败：本地后台服务未连接",
+            "qe-hud-dot-error",
+        ),
     ] {
         hud_vcx.update(|window, cx| {
             hv.update(cx, |v, cx| v.set_feedback(tone, msg.to_string(), cx));
@@ -1747,9 +1724,7 @@ async fn quick_excerpt_always_emits_feedback_on_success_and_failure(cx: &mut Tes
         let pill = hud_vcx
             .debug_bounds("qe-hud-pill")
             .expect("qe-hud-pill must render");
-        let dot = hud_vcx
-            .debug_bounds(dot_selector)
-            .expect("tone dot must render");
+        let dot = hud_vcx.debug_bounds(dot_selector).expect("tone dot must render");
         assert!(pill.size.width > px(0.0) && pill.size.height > px(0.0));
         assert!(dot.size.width > px(0.0) && dot.size.height > px(0.0));
     }

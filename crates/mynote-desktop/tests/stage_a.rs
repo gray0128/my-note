@@ -2,17 +2,18 @@ use gpui_kit::base::Root;
 use gpui_kit::component::input::Undo;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{
-    AppContext, Entity, EntityInputHandler, KeyDownEvent, Keystroke, Modifiers, TestAppContext,
-    WindowHandle, px, size,
+    AppContext, Entity, EntityInputHandler, KeyDownEvent, Keystroke, Modifiers, TestAppContext, WindowHandle,
+    px, size,
 };
 
 use mynote_desktop::corpus::{BlockId, CorpusKind};
 use mynote_desktop::markdown::is_blocked_image_uri;
-use mynote_desktop::mermaid::{
-    MermaidTextureCache, rasterize_svg_to_render_image, render_mermaid_svg,
-};
+use mynote_desktop::mermaid::{MermaidTextureCache, rasterize_svg_to_render_image, render_mermaid_svg};
 use mynote_desktop::vim::{VimCommand, VimMode, VimState};
-use mynote_desktop::workbench::WorkbenchView;
+
+#[path = "support/workbench.rs"]
+mod workbench;
+use workbench::WorkbenchView;
 
 fn open_workbench(
     cx: &mut TestAppContext,
@@ -117,9 +118,9 @@ fn offline_mermaid_renders_svg_and_raster_pixels_without_network() {
         let bytes = rendered.image.as_bytes(0).expect("frame 0 bytes");
         assert_eq!(bytes.len(), (rendered.width_px * rendered.height_px * 4) as usize);
         // Verify rendered diagram is not a uniform solid fill (actual strokes/shapes painted).
-        let first_px = &bytes[0..4];
+        let first_px: [u8; 4] = bytes[0..4].try_into().unwrap();
         assert!(
-            bytes.chunks_exact(4).any(|px| px != first_px),
+            bytes.as_chunks::<4>().0.iter().any(|px| px != &first_px),
             "expected non-uniform pixels for rendered mermaid diagram"
         );
     }
@@ -237,9 +238,7 @@ fn cross_block_arrow_navigation_moves_focus_at_block_boundaries(cx: &mut TestApp
 }
 
 #[gpui_kit::test]
-fn mixed_corpus_blocks_external_images_renders_offline_mermaid_and_evicts_textures(
-    cx: &mut TestAppContext,
-) {
+fn mixed_corpus_blocks_external_images_renders_offline_mermaid_and_evicts_textures(cx: &mut TestAppContext) {
     let (handle, view) = open_workbench(cx, CorpusKind::MixedWrap, 8);
 
     cx.update_window(handle.into(), |_, window, cx| {
@@ -276,9 +275,7 @@ fn mixed_corpus_blocks_external_images_renders_offline_mermaid_and_evicts_textur
 }
 
 #[gpui_kit::test]
-fn real_ime_preedit_reports_candidate_bounds_and_blocks_vim_and_dirty_commit(
-    cx: &mut TestAppContext,
-) {
+fn real_ime_preedit_reports_candidate_bounds_and_blocks_vim_and_dirty_commit(cx: &mut TestAppContext) {
     let (handle, view) = open_workbench(cx, CorpusKind::Empty, 4);
 
     cx.update_window(handle.into(), |_, window, cx| {
@@ -318,11 +315,7 @@ fn real_ime_preedit_reports_candidate_bounds_and_blocks_vim_and_dirty_commit(
 
         // 3. Escape/Down while composing must NOT be intercepted by Vim or block navigation.
         let intercepted_esc = view.update(cx, |this, cx| {
-            this.handle_key_event(
-                &synthetic_keydown("escape", Modifiers::default()),
-                window,
-                cx,
-            )
+            this.handle_key_event(&synthetic_keydown("escape", Modifiers::default()), window, cx)
         });
         assert!(!intercepted_esc);
         assert_eq!(view.read(cx).vim_state().mode, VimMode::Insert);
@@ -343,11 +336,7 @@ fn real_ime_preedit_reports_candidate_bounds_and_blocks_vim_and_dirty_commit(
 
         // 5. After commit, Vim Esc -> Normal -> dd deletes line and syncs snapshot.
         assert!(view.update(cx, |this, cx| {
-            this.handle_key_event(
-                &synthetic_keydown("escape", Modifiers::default()),
-                window,
-                cx,
-            )
+            this.handle_key_event(&synthetic_keydown("escape", Modifiers::default()), window, cx)
         }));
         assert_eq!(view.read(cx).vim_state().mode, VimMode::Normal);
         assert!(view.update(cx, |this, cx| {

@@ -172,12 +172,7 @@ impl EditorPool {
 
     /// Evict oldest clean, unfocused, non-IME-composing editors until pool size
     /// fits within `capacity` (dirty/focused/composing blocks are pinned).
-    pub fn evict_lru(
-        &mut self,
-        focused_id: Option<BlockId>,
-        blocks: &mut [BlockRecord],
-        cx: &App,
-    ) -> usize {
+    pub fn evict_lru(&mut self, focused_id: Option<BlockId>, blocks: &mut [BlockRecord], cx: &App) -> usize {
         self.evict_lru_with(focused_id, cx, |candidate, state| {
             if let Some(block) = blocks.iter_mut().find(|b| b.id == candidate) {
                 if block.dirty {
