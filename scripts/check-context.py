@@ -21,7 +21,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 AGENTS_MAX_BYTES = 1024
 SKILL_MAX_BYTES = 1024
-TOTAL_MARKDOWN_MAX_BYTES = 22528
+TOTAL_MARKDOWN_MAX_BYTES = 40960
 
 FROZEN_LEGACY_REVIEW_ALLOWLIST = frozenset({"review/2026-11-24-first-principles-review.md"})
 

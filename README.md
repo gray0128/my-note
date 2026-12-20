@@ -28,4 +28,4 @@
 ## 按需查阅
 
 - 发布包内置：[CLI 智能体 Skill](skill/SKILL.md)、[官方插件与信任分级](plugins/README.md)、[iOS 快捷指令接入](deploy/ios-shortcuts/README.md)
-- 平台运维与边界：[Windows 守护与回退](deploy/windows/README.md)、[Cloudflare 部署与邀请码](cloud-cf/README.md)、[信任与删除边界](docs/threat-model.md)、[开发协作路由](AGENTS.md)
+- 平台运维与边界：[Windows 守护与回退](deploy/windows/README.md)、[Cloudflare 部署与邀请码](cloud-cf/README.md)、[去中心化中继与局域网同步](docs/relay-and-lan-sync.md)、[信任与删除边界](docs/threat-model.md)、[开发协作路由](AGENTS.md)
