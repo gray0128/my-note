@@ -136,9 +136,32 @@ async fn mynote_open_launches_mynote_desktop_and_rejects_retired_web_flag() {
         "rejected --web must NEVER spawn desktop binary"
     );
 
-    // 4. When desktop binary is unavailable and MYNOTE_NO_BROWSER is unset, `mynote open --json` fails cleanly.
+    // 4. When desktop binary is unavailable and MYNOTE_NO_BROWSER is unset, human `mynote open` fails cleanly (no web fallback).
     let missing_bin = data_dir.join("does-not-exist-desktop");
     let out_fb = Command::new(mynote_bin)
+        .args(["open"])
+        .env("MYNOTE_DATA_DIR", &data_dir)
+        .env("MYNOTE_DESKTOP_BIN", &missing_bin)
+        .env_remove("MYNOTE_NO_BROWSER")
+        .env("MYNOTE_KEYCHAIN", "file")
+        .env("HOME", &home)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .unwrap();
+    assert_eq!(
+        out_fb.status.code(),
+        Some(3),
+        "missing mynote-desktop in human mode must return NOT_FOUND (exit 3) without web fallback"
+    );
+    let stderr_fb = String::from_utf8_lossy(&out_fb.stderr);
+    assert!(
+        stderr_fb.contains("mynote-desktop binary not found"),
+        "expected NOT_FOUND message in stderr: {stderr_fb}"
+    );
+
+    // 5. Programmatic `mynote open --json` (which never spawns a UI window) mints a ticket cleanly (`mode = "ticket_only"`).
+    let out_ticket = Command::new(mynote_bin)
         .args(["open", "--json"])
         .env("MYNOTE_DATA_DIR", &data_dir)
         .env("MYNOTE_DESKTOP_BIN", &missing_bin)
@@ -149,29 +172,10 @@ async fn mynote_open_launches_mynote_desktop_and_rejects_retired_web_flag() {
         .stderr(Stdio::piped())
         .output()
         .unwrap();
-    assert!(
-        !out_fb.status.success(),
-        "missing mynote-desktop must return error without web fallback"
-    );
-    let parsed_fb: serde_json::Value = serde_json::from_slice(&out_fb.stdout).unwrap();
-    assert_eq!(parsed_fb["ok"], false);
-    assert_eq!(parsed_fb["error"]["code"], "NOT_FOUND");
-
-    // 5. With MYNOTE_NO_BROWSER=1 (automation/test ticket mode), `mynote open --json` reports `ticket_only`.
-    let out_ticket = Command::new(mynote_bin)
-        .args(["open", "--json"])
-        .env("MYNOTE_DATA_DIR", &data_dir)
-        .env("MYNOTE_DESKTOP_BIN", &missing_bin)
-        .env("MYNOTE_NO_BROWSER", "1")
-        .env("MYNOTE_KEYCHAIN", "file")
-        .env("HOME", &home)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .output()
-        .unwrap();
     assert!(out_ticket.status.success());
     let parsed_ticket: serde_json::Value = serde_json::from_slice(&out_ticket.stdout).unwrap();
     assert_eq!(parsed_ticket["data"]["mode"], "ticket_only");
+    assert!(parsed_ticket["data"]["desktop_bin"].is_null());
 
     daemon.shutdown();
     let _ = fs::remove_dir_all(&data_dir);

@@ -913,7 +913,7 @@ mod win_hotkeys {
     use std::thread;
 
     use tokio::sync::mpsc::UnboundedSender;
-    use windows_sys::Win32::Foundation::{GetLastError, HWND, LPARAM, WPARAM};
+    use windows_sys::Win32::Foundation::{GetLastError, HWND};
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{RegisterHotKey, UnregisterHotKey};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DestroyWindow, GetMessageW, HWND_MESSAGE, MSG, PostMessageW, WM_APP, WM_HOTKEY,
@@ -1130,7 +1130,7 @@ mod win_hotkeys {
             return Ok(());
         }
         unsafe {
-            let _ = PostMessageW(hwnd_raw as HWND, WM_REBIND, 0 as WPARAM, 0 as LPARAM);
+            let _ = PostMessageW(hwnd_raw as HWND, WM_REBIND, 0, 0);
         }
         reply_rx.recv().unwrap_or(Ok(()))
     }
@@ -1140,7 +1140,7 @@ mod win_hotkeys {
         if let Some(host) = host {
             let _ = host.req_tx.send(WinHotkeyRequest::Shutdown);
             unsafe {
-                let _ = PostMessageW(host.hwnd as HWND, WM_REBIND, 0 as WPARAM, 0 as LPARAM);
+                let _ = PostMessageW(host.hwnd as HWND, WM_REBIND, 0, 0);
             }
         }
     }
@@ -1751,7 +1751,7 @@ impl WindowsSingleInstanceActivator {
                         || std::io::Error::last_os_error().raw_os_error()
                             == Some(ERROR_PIPE_CONNECTED as i32);
                     if connected && !stop_bg.load(Ordering::Relaxed) {
-                        let mut file = unsafe { std::fs::File::from_raw_handle(current as *mut _) };
+                        let mut file = unsafe { std::fs::File::from_raw_handle(current.cast()) };
                         let mut reader = BufReader::new(&file);
                         let mut line = String::new();
                         if reader.read_line(&mut line).is_ok()

@@ -695,22 +695,19 @@ fn main() {
                         {
                             return;
                         }
+                        #[cfg(target_os = "macos")]
                         let (was_main_active, is_main_visible) = win_handle
                             .update(app, |_, window, _| {
-                                #[cfg(target_os = "macos")]
-                                {
-                                    (
-                                        macos_shell::is_ns_window_visible_and_active(window),
-                                        macos_shell::is_ns_window_visible(window),
-                                    )
-                                }
-                                #[cfg(not(target_os = "macos"))]
-                                {
-                                    let active = window.is_window_active();
-                                    (active, active)
-                                }
+                                (
+                                    macos_shell::is_ns_window_visible_and_active(window),
+                                    macos_shell::is_ns_window_visible(window),
+                                )
                             })
                             .unwrap_or((false, false));
+                        #[cfg(not(target_os = "macos"))]
+                        let was_main_active = win_handle
+                            .update(app, |_, window, _| window.is_window_active())
+                            .unwrap_or(false);
                         let summoned_hidden = !was_main_active;
                         if summoned_hidden {
                             #[cfg(target_os = "macos")]
@@ -992,8 +989,8 @@ fn main() {
                                             });
                                         });
                                     }
+                                    #[cfg(target_os = "macos")]
                                     let _ = hh.update(app, |_, w, _| {
-                                        #[cfg(target_os = "macos")]
                                         macos_shell::show_hud_panel_nonactivating(w);
                                     });
                                 });
