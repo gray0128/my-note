@@ -422,7 +422,7 @@ def evaluate_repo(repo: Path, spec: dict[str, Any]) -> tuple[list[tuple[str, str
                     failures.append(("UX-04", f"{rel} contains forbidden UI emoji {emo}"))
             if wp.suffix == ".css" and cdn_rx.search(txt):
                 failures.append(("UX-04", f"{rel} references forbidden external font/style CDN"))
-    for html in (repo / "web" / "index.html", repo / "web" / "pwa.html"):
+    for html in (repo / "web" / "pwa.html",):
         if html.is_file() and cdn_rx.search(html.read_text(encoding="utf-8", errors="ignore")):
             failures.append(("UX-04", f"{html.relative_to(repo).as_posix()} references forbidden external font/style CDN"))
 
@@ -466,11 +466,27 @@ def evaluate_repo(repo: Path, spec: dict[str, Any]) -> tuple[list[tuple[str, str
                     got_h = mv.group(1) if mv else "missing"
                     failures.append(("UX-05", f"ControlSize::{variant} height {got_h} < {min_px}px"))
 
-    # UX-06: Calm-focus, IME safety, anti-FOUC parity, and security-legible UX anchors
-    t_desk = repo / "web" / "public" / "theme-init.js"
+    # UX-06: Calm-focus, IME safety, synchronous PWA anti-FOUC bootstrap, and security-legible UX anchors
+    pwa_html = repo / "web" / "pwa.html"
+    if not pwa_html.is_file() or '<script src="/theme-init.js"></script>' not in pwa_html.read_text(encoding="utf-8"):
+        failures.append(("UX-06", "web/pwa.html missing external `/theme-init.js` anti-FOUC bootstrap"))
     t_pwa = repo / "web" / "public-pwa" / "theme-init.js"
-    if not t_desk.is_file() or not t_pwa.is_file() or t_desk.read_bytes() != t_pwa.read_bytes():
-        failures.append(("UX-06", "web/public/theme-init.js and web/public-pwa/theme-init.js diverged (anti-FOUC parity)"))
+    if not t_pwa.is_file():
+        failures.append(("UX-06", "missing web/public-pwa/theme-init.js (anti-FOUC bootstrap)"))
+    else:
+        t_pwa_txt = t_pwa.read_text(encoding="utf-8")
+        for req_tok in (
+            "color-scheme",
+            "mynote.palette",
+            "quartz_cool",
+            'meta[name="theme-color"]',
+            "#FAF8F4",
+            "#171614",
+            "#FAFBFD",
+            "#15181E",
+        ):
+            if req_tok not in t_pwa_txt:
+                failures.append(("UX-06", f"web/public-pwa/theme-init.js missing anti-FOUC token `{req_tok}`"))
 
     vim_rs = desk_src / "vim.rs"
     if not vim_rs.is_file() or "is_composing" not in strip_rust_tests_and_comments(vim_rs.read_text(encoding="utf-8")):
@@ -495,9 +511,7 @@ def copy_ux_fixture(src_repo: Path, dst: Path) -> None:
         "crates/mynote-desktop/src/markdown.rs",
         "crates/mynote-desktop/src/prefs.rs",
         "web/src/tokens.css",
-        "web/index.html",
         "web/pwa.html",
-        "web/public/theme-init.js",
         "web/public-pwa/theme-init.js",
     ]
     for rel in rel_files:

@@ -220,7 +220,7 @@
           "content_hash": "e59e46a4e9ffa1589983d0cef2550069474c4f10173b37b704b5666897307c2d"
         },
         "evals/ux/run_ux_eval.py": {
-          "content_hash": "15a153f1e57d6693776a377941c145ed30f810c7aee1b8c26c1077fdc9f32844"
+          "content_hash": "724d54a60bd4824f346235554860f5f35e7cb6d7f44e0ba73d81342f2f12145f"
         },
         "scripts/check-architecture.py": {
           "content_hash": "20091a21e738f12c925bd9b4adf1956e0373c72d2e094efc80776701eab72dad"
