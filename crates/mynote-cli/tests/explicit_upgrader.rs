@@ -5,20 +5,27 @@ use axum::http::{HeaderValue, StatusCode};
 use axum::response::IntoResponse;
 use axum::routing::{get, head};
 use axum::Router;
+#[cfg(unix)]
 use mynote_cli::daemon::{start_daemon, DaemonConfig};
 use mynote_cli::upgrade::{
     classify_install_environment, normalize_release_tag, parse_sha256sums_strict, stage_verified_installer,
     validate_base_url, verify_ed25519_sums_signature, InstallManagement, VerificationMode,
 };
 use mynote_core::error::ErrorCode;
-use reqwest::header::{COOKIE, HOST, LOCATION, ORIGIN};
-use serde_json::{json, Value};
+use reqwest::header::LOCATION;
+#[cfg(unix)]
+use reqwest::header::{COOKIE, HOST, ORIGIN};
+#[cfg(unix)]
+use serde_json::json;
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+#[cfg(unix)]
+use std::time::Duration;
+use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::net::TcpListener;
 
 fn bin() -> &'static str {
@@ -44,8 +51,13 @@ fn sha256_hex(bytes: &[u8]) -> String {
 
 fn sign_with_python_helper(data: &[u8]) -> (String, String) {
     let dir = temp_dir("pysign");
-    let keygen_out = Command::new("python3")
-        .args(["../../scripts/sign-release.py", "--keygen"])
+    let py_bin = if cfg!(windows) { "python" } else { "python3" };
+    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/sign-release.py");
+    let keygen_out = Command::new(py_bin)
+        .env("PYTHONUTF8", "1")
+        .env("PYTHONIOENCODING", "utf-8")
+        .arg(&script)
+        .arg("--keygen")
         .output()
         .expect("run sign-release.py --keygen");
     assert!(keygen_out.status.success(), "keygen failed");
@@ -62,9 +74,11 @@ fn sign_with_python_helper(data: &[u8]) -> (String, String) {
     let data_path = dir.join("SHA256SUMS.txt");
     let sig_path = dir.join("SHA256SUMS.txt.sig");
     std::fs::write(&data_path, data).unwrap();
-    let sign_out = Command::new("python3")
+    let sign_out = Command::new(py_bin)
+        .env("PYTHONUTF8", "1")
+        .env("PYTHONIOENCODING", "utf-8")
+        .arg(&script)
         .args([
-            "../../scripts/sign-release.py",
             "--sign",
             data_path.to_str().unwrap(),
             "--out",
