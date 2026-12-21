@@ -8,7 +8,7 @@ license = "MIT"
 publish = false
 
 [dependencies]
-gpui-kit = { version = "0.13.0", features = [
+gpui-kit = { version = "~1.1", features = [
     "tree-sitter-rust",
     "tree-sitter-javascript",
     "tree-sitter-typescript",
@@ -86,7 +86,7 @@ windows-sys = { version = "0.61.2", features = [
 ] }
 
 [dev-dependencies]
-gpui-kit = { version = "0.13.0", features = ["test-support"] }
+gpui-kit = { version = "~1.1", features = ["test-support"] }
 
 [profile.release]
 lto = "thin"

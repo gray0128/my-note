@@ -1,7 +1,7 @@
 //! Unified desktop UI design system: optical elevation shadows, surface chrome,
 //! segmented controls, and interactive button/action primitives.
 //!
-//! Built directly around `gpui-pre 0.3.16` rendering physics:
+//! Built directly around `gpui 0.3.0` (`gpui-kit 1.x`) rendering physics:
 //! - GPUI interprets `BoxShadow::blur_radius` as Gaussian `sigma` (`CSS blur / 2`), so every
 //!   elevation recipe halves CSS blur radii to eliminate grey haze.
 //! - Curved 1px top specular highlights use native `.inset()` `BoxShadow` with `blur_radius(0)`
