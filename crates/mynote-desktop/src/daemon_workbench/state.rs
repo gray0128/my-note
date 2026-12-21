@@ -335,6 +335,9 @@ pub(super) struct ConnectionState {
     pub(super) autostart_daemon: bool,
     pub(super) fresh_onboarding: bool,
     pub(super) blocked_ops: Vec<BlockedTier2OpDto>,
+    pub(super) pending_upgrade_commit_nonce: Option<(String, Instant)>,
+    pub(super) last_upgrade_poll_at: Option<Instant>,
+    pub(super) last_upgrade_reconnect_at: Option<Instant>,
 }
 
 pub(super) struct DrawerState {

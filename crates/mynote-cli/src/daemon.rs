@@ -28,6 +28,8 @@ mod daemon_devices;
 mod daemon_piclist;
 #[path = "daemon_plugins.rs"]
 mod daemon_plugins;
+#[path = "daemon_upgrade.rs"]
+mod daemon_upgrade;
 use base64::Engine;
 pub use daemon_clip::{
     clip_blob_cache_name, clip_row_to_dto, truncate_clip_preview, ClipItemDto, ClipWatchConfig,
@@ -101,6 +103,7 @@ pub struct DaemonState {
     pub clip_watch_filter: Mutex<ClipWatchFilter>,
     pub clip_last_auto_applied_id: Mutex<Option<String>>,
     pub plugin_host: Arc<crate::wasm_host::WasmPluginHost>,
+    pub upgrade: daemon_upgrade::DaemonUpgradeRuntime,
 }
 
 impl DaemonState {
@@ -332,35 +335,6 @@ impl DaemonState {
         !store.is_device_revoked()
             && store.is_upgrade_required().is_none()
             && store.load_credentials().ok().flatten().is_some()
-    }
-
-    /// Enforce D13 `426 CLIENT_UPGRADE_REQUIRED` desktop circuit-breaker (`ADR-09`, D13):
-    /// Persists `upgrade_required_min_version` in `local_meta` while NEVER erasing `device_token`,
-    /// halts Cloud WS reconnects via `creds_tx`, pauses background sync/clip loops, and broadcasts
-    /// `sync_status` (`state: "upgrade_required"`) + `alert` (`code: "CLIENT_UPGRADE_REQUIRED"`).
-    pub fn handle_upgrade_required(&self, min_ver: Option<&str>, latest_ver: Option<&str>, message: &str) {
-        let (eff_min, eff_latest) = {
-            let store = self.store.lock().unwrap();
-            let _ = store.record_remote_version_hints(min_ver, latest_ver);
-            let _ = store.mark_upgrade_required(min_ver);
-            (
-                store.is_upgrade_required().or_else(|| store.remote_min_version()),
-                store.remote_latest_version(),
-            )
-        };
-        if self.creds_tx.borrow().is_some() {
-            let _ = self.creds_tx.send(None);
-        }
-        self.broadcast_sync_and_trash();
-        self.broadcast_json(serde_json::json!({
-            "type": "alert",
-            "code": "CLIENT_UPGRADE_REQUIRED",
-            "details": {
-                "message": message,
-                "min_version": eff_min,
-                "latest_version": eff_latest,
-            }
-        }));
     }
 
     pub(crate) fn handle_relay_error(&self, err: &CoreError, client: Option<&RelayClient>) {
@@ -1077,6 +1051,7 @@ pub async fn start_daemon_with_clipboard_and_plugins_dir(
             plugins_dir_override,
             cfg.data_dir.clone(),
         )),
+        upgrade: daemon_upgrade::DaemonUpgradeRuntime::default(),
     });
 
     let app = build_router(state.clone());
@@ -1514,6 +1489,7 @@ fn build_router(state: Arc<DaemonState>) -> Router {
             post(daemon_clip::handle_promote_clip),
         )
         .route("/v1/local/ws", get(handle_local_ws))
+        .merge(daemon_upgrade::upgrade_routes())
         .layer(middleware::from_fn_with_state(
             state.clone(),
             sec05_security_middleware,

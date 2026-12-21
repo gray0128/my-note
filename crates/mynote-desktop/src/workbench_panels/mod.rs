@@ -40,6 +40,7 @@ use crate::protocol::{
     ClipDeleteScope, ClipItemDto, ClipListResponse, ClipPruneRequest, ClipWatchConfigDto, CloudClipQuotaDto,
     DeviceActionPrepareResponse, DeviceInfoDto, HistoryEntryDto, PluginDiagnosticDto,
     PluginDiscoveryReportDto, ReactorPluginStatsDto, SpaceQuotaDto, TrashActionPrepareResponse, TrashItemDto,
+    UpgradePrepareResponse, UpgradeStatusResponse,
 };
 use crate::theme::{EditorialPalette, tnum_features};
 use crate::ui::{
@@ -173,9 +174,12 @@ pub use crate::plugin_catalog::*;
 
 mod clipboard;
 mod devices;
+mod devices_upgrade;
 mod history;
 mod plugins;
 mod trash;
+
+pub use devices_upgrade::desktop_fallback_upgrade_command;
 
 pub use clipboard::*;
 pub use devices::*;
@@ -435,6 +439,58 @@ pub fn build_device_confirm_alert_dialog(
         .on_ok(move |_, window, cx| {
             if let Some(ref cb) = commit_cb {
                 cb(confirm_payload.clone(), window, cx);
+            }
+            true
+        })
+        .on_cancel(move |_, window, cx| {
+            if let Some(ref cb) = cancel_cb {
+                cb(window, cx);
+            }
+            true
+        })
+}
+
+/// Build an imperative `AlertDialog` confirming an explicit verified out-of-process upgrade.
+pub fn build_upgrade_confirm_alert_dialog(
+    prep: UpgradePrepareResponse,
+    locale: crate::prefs::Locale,
+    actions: DevicesPanelActions,
+    cx: &mut App,
+) -> AlertDialog {
+    let s = t(locale);
+    let is_zh = locale == crate::prefs::Locale::ZhCn;
+    let commit_cb = actions.on_commit_upgrade.clone();
+    let cancel_cb = actions.on_cancel_upgrade_confirm.clone();
+    let verify_label = if prep.verification_mode == "ed25519_sha256" {
+        s.sync_upgrade_verify_ed25519
+    } else {
+        s.sync_upgrade_verify_sha256
+    };
+    let description = if is_zh {
+        format!(
+            "将从 v{} 升级至 v{}（目录：{}，校验：{}）。\n\
+             确认后会先保存未落盘草稿并自动锁定保险库，随后启动独立进程完成校验安装并重启后台服务与桌面端。",
+            prep.current_version, prep.target_version, prep.bin_dir, verify_label
+        )
+    } else {
+        format!(
+            "Upgrade from v{} to v{} (dir: {}, verification: {}).\n\
+             Confirming flushes drafts, locks the Vault, launches a detached verified installer, and restarts daemon and desktop.",
+            prep.current_version, prep.target_version, prep.bin_dir, verify_label
+        )
+    };
+    let payload = prep;
+    AlertDialog::new(cx)
+        .confirm()
+        .centered()
+        .title(s.sync_upgrade_confirm_title)
+        .description(description)
+        .ok_text(s.sync_upgrade_confirm_ok)
+        .ok_variant(ButtonVariant::Primary)
+        .cancel_text(s.common_cancel)
+        .on_ok(move |_, window, cx| {
+            if let Some(ref cb) = commit_cb {
+                cb(payload.clone(), window, cx);
             }
             true
         })

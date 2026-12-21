@@ -100,6 +100,8 @@ jobs:
       - name: Build stripped release binaries (mynote + mynote-desktop)
         if: runner.os != 'Windows'
         shell: bash
+        env:
+          MYNOTE_RELEASE_SIGNING_PUBKEY_B64: ${{ vars.RELEASE_SIGNING_PUBLIC_KEY_B64 || '' }}
         run: |
           cargo build --release --locked --bin mynote
           (cd crates/mynote-desktop && cargo build --release --locked --bin mynote-desktop)
@@ -163,6 +165,8 @@ jobs:
       - name: Build stripped release binaries (mynote.exe + mynote-desktop.exe)
         if: runner.os == 'Windows'
         shell: pwsh
+        env:
+          MYNOTE_RELEASE_SIGNING_PUBKEY_B64: ${{ vars.RELEASE_SIGNING_PUBLIC_KEY_B64 || '' }}
         run: |
           $ErrorActionPreference = 'Stop'
           cargo build --release --locked --bin mynote
@@ -323,6 +327,9 @@ jobs:
           path: release-assets
       - name: Stage upgrade scripts & generate SHA256SUMS.txt
         shell: bash
+        env:
+          RELEASE_SIGNING_PRIVATE_KEY_B64: ${{ secrets.RELEASE_SIGNING_PRIVATE_KEY_B64 }}
+          RELEASE_SIGNING_PUBLIC_KEY_B64: ${{ vars.RELEASE_SIGNING_PUBLIC_KEY_B64 || '' }}
         run: |
           install -m 755 deploy/install.sh release-assets/install.sh
           install -m 644 deploy/windows/upgrade.ps1 release-assets/upgrade.ps1
@@ -330,6 +337,19 @@ jobs:
           ls -lh mynote-*.tar.gz mynote-*.zip MyNote-*.zip install.sh upgrade.ps1
           sha256sum mynote-*.tar.gz mynote-*.zip MyNote-*.zip install.sh upgrade.ps1 > SHA256SUMS.txt
           cat SHA256SUMS.txt
+          cd ..
+          python3 scripts/sign-release.py --selftest
+          if [ -n "$RELEASE_SIGNING_PRIVATE_KEY_B64" ]; then
+            python3 scripts/sign-release.py \
+              --sign release-assets/SHA256SUMS.txt \
+              --out release-assets/SHA256SUMS.txt.sig \
+              --expect-pubkey-b64 "$RELEASE_SIGNING_PUBLIC_KEY_B64"
+          elif [ -n "$RELEASE_SIGNING_PUBLIC_KEY_B64" ]; then
+            echo "ERROR: RELEASE_SIGNING_PUBLIC_KEY_B64 is set but RELEASE_SIGNING_PRIVATE_KEY_B64 secret is missing!" >&2
+            exit 1
+          else
+            echo "RELEASE_SIGNING_PRIVATE_KEY_B64 is not set; skipping SHA256SUMS.txt.sig generation."
+          fi
       - name: Render & verify Homebrew Formula, Cask, and AUR PKGBUILD manifests
         shell: bash
         env:

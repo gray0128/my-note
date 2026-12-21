@@ -16,7 +16,8 @@ use crate::protocol::{
     PiclistUploadResponse, PluginDiscoveryReportDto, PutPluginOptionsRequest, PutVaultHeaderRequest,
     RekeyBlockedOpRequest, ResolveBlockRequest, RevertBlockRequest, SpaceClaimRequest, SpaceCreateRequest,
     SpaceRecoverRequest, SyncNowResponse, TrashActionCommitRequest, TrashActionPrepareRequest,
-    TrashActionPrepareResponse, TrashItemDto, UnlockBlockRequest, VaultHeaderDto,
+    TrashActionPrepareResponse, TrashItemDto, UnlockBlockRequest, UpgradeJobStatusDto,
+    UpgradePrepareResponse, UpgradeStatusResponse, VaultHeaderDto,
 };
 use crate::sync_engine::{ConnectionGen, SaveDispatch};
 use crate::tier2_plugin_host::Tier2PluginOutcome;
@@ -203,6 +204,13 @@ pub(crate) enum BgCommand {
     },
     LoadDevices,
     SyncNow,
+    LoadUpgradeStatus,
+    UpgradePrepare {
+        target_version: Option<String>,
+    },
+    UpgradeCommit {
+        confirm_nonce: String,
+    },
     SpaceCreate {
         request: SpaceCreateRequest,
     },
@@ -427,6 +435,18 @@ pub(crate) enum BgEvent {
     },
     SyncNowOk {
         resp: SyncNowResponse,
+    },
+    UpgradeStatusOk {
+        status: UpgradeStatusResponse,
+    },
+    UpgradePrepared {
+        resp: UpgradePrepareResponse,
+    },
+    UpgradeCommitted {
+        job: UpgradeJobStatusDto,
+    },
+    UpgradeFailed {
+        message: String,
     },
     PluginCatalogOk {
         report: PluginDiscoveryReportDto,

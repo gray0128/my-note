@@ -19,7 +19,7 @@ pub struct PendingDeviceConfirmation {
 pub struct SpaceDevicePanelState {
     pub locale: crate::prefs::Locale,
     pub loading: bool,
-    pub(crate) load_error: Option<String>,
+    pub load_error: Option<String>,
     pub show_revoked: bool,
     pub devices_json: Option<serde_json::Value>,
     pub unclaimed_fresh: bool,
@@ -34,9 +34,23 @@ pub struct SpaceDevicePanelState {
     pub space_quota: Option<SpaceQuotaDto>,
     pub revoke_reason: String,
     pub revoke_confirm_self: bool,
+    pub upgrade_gate: crate::sync_engine::UpgradeGateState,
+    pub daemon_version: Option<String>,
+    pub upgrade_status: Option<UpgradeStatusResponse>,
+    pub pending_upgrade_confirm: Option<UpgradePrepareResponse>,
+    pub upgrade_busy: bool,
+    pub upgrade_error: Option<String>,
+    pub upgrade_reconnecting: bool,
 }
 
 impl SpaceDevicePanelState {
+    pub fn has_active_upgrade_job(&self) -> bool {
+        self.upgrade_status
+            .as_ref()
+            .and_then(|s| s.job.as_ref())
+            .is_some_and(|j| j.is_active())
+            || self.upgrade_reconnecting
+    }
     pub fn set_prepared(&mut self, action: String, resp: DeviceActionPrepareResponse) {
         self.pending_confirm = Some(PendingDeviceConfirmation {
             action,
@@ -101,6 +115,11 @@ pub struct DevicesPanelActions {
     pub on_sync_now: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
     pub on_refresh: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
     pub on_close: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
+    pub on_copy_upgrade_cmd: Option<Rc<dyn Fn(String, &mut Window, &mut App)>>,
+    pub on_open_release_notes: Option<Rc<dyn Fn(String, &mut Window, &mut App)>>,
+    pub on_prepare_upgrade: Option<Rc<dyn Fn(Option<String>, &mut Window, &mut App)>>,
+    pub on_commit_upgrade: Option<Rc<dyn Fn(UpgradePrepareResponse, &mut Window, &mut App)>>,
+    pub on_cancel_upgrade_confirm: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
     pub invite_code_input: Option<Entity<InputState>>,
     pub device_name_input: Option<Entity<InputState>>,
     pub pairing_code_input: Option<Entity<InputState>>,
@@ -246,6 +265,9 @@ impl RenderOnce for DevicesPanelElement {
                         ),
                 )
         });
+
+        let upgrade_card =
+            super::devices_upgrade::render_upgrade_section(id_seed, &state, &actions, &pal, &mono_font);
 
         let mut pinned_top = div().w_full().flex().flex_col().gap_2p5();
         let mut body = div()
@@ -955,6 +977,7 @@ impl RenderOnce for DevicesPanelElement {
             .p_5()
             .gap_3()
             .child(header)
+            .when_some(upgrade_card, |d, c| d.child(c))
             .when_some(pending_confirm_card, |d, c| d.child(c))
             .child(pinned_top)
             .child(body)

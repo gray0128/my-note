@@ -158,6 +158,10 @@ pub enum Commands {
     /// Inspect CLI, running daemon, and cloud relay version status
     Version,
 
+    /// Check or run an explicit SHA-256/Ed25519 verified out-of-process upgrade
+    #[command(disable_version_flag = true)]
+    Upgrade(UpgradeArgs),
+
     /// Deep offline help topics: agent, formatting, conflict, locking, upgrade
     Help {
         /// Topic name (agent, formatting, conflict, locking, upgrade) or subcommand name
@@ -167,6 +171,49 @@ pub enum Commands {
 
 #[derive(Debug, Default, Args)]
 pub struct OpenArgs {}
+
+#[derive(Debug, Default, Args)]
+pub struct UpgradeArgs {
+    /// Inspect install management, verification mode, and available version without mutating
+    #[arg(long)]
+    pub check: bool,
+
+    /// Print the latest upgrade job status recorded in upgrade-status.json
+    #[arg(long)]
+    pub status: bool,
+
+    /// Target release tag (e.g. v0.7.17); resolves latest when omitted
+    #[arg(long, value_name = "TAG")]
+    pub version: Option<String>,
+
+    /// Override release base URL (https:// or loopback http:// only)
+    #[arg(long, value_name = "URL")]
+    pub base_url: Option<String>,
+
+    /// Override target binary directory
+    #[arg(long, value_name = "PATH")]
+    pub bin_dir: Option<PathBuf>,
+
+    /// Install or update /Applications/MyNote.app on macOS Apple Silicon
+    #[arg(long)]
+    pub with_macos_app: bool,
+
+    /// Skip restarting loaded daemon service after binary replacement
+    #[arg(long)]
+    pub no_service_restart: bool,
+
+    /// Resolve and print upgrade plan without downloading or modifying local files
+    #[arg(long)]
+    pub dry_run: bool,
+
+    /// Allow reinstalling the same version or downgrading to an older release
+    #[arg(long)]
+    pub force: bool,
+
+    /// Skip interactive confirmation prompt
+    #[arg(short = 'y', long)]
+    pub yes: bool,
+}
 
 #[derive(Debug, Args)]
 pub struct DaemonArgs {

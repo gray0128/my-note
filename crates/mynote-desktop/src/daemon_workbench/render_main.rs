@@ -180,13 +180,29 @@ impl Render for DaemonWorkbenchView {
 
         if self.sync.upgrade_required() {
             let e_copy = cx.entity().clone();
+            let e_open = cx.entity().clone();
+            let rec_cmd = self
+                .drawers
+                .devices_panel
+                .upgrade_status
+                .as_ref()
+                .map(|st| st.recommended_command.as_str())
+                .filter(|c| !c.trim().is_empty())
+                .map(ToOwned::to_owned)
+                .unwrap_or_else(|| crate::workbench_panels::desktop_fallback_upgrade_command().to_string());
             center_col = center_col.child(render_upgrade_gate_banner(
                 self.sync.upgrade_gate(),
                 self.prefs.locale,
+                &rec_cmd,
                 Some(Rc::new(move |cmd, window, cx| {
                     e_copy.update(cx, |this, cx| {
                         cx.write_to_clipboard(ClipboardItem::new_string(cmd));
                         this.push_toast(t(this.prefs.locale).sync_copied_upgrade_cmd, window, cx);
+                    });
+                })),
+                Some(Rc::new(move |_, cx| {
+                    e_open.update(cx, |this, cx| {
+                        this.open_drawer(ActiveDrawer::DevicesAndSpace, cx);
                     });
                 })),
                 cx,

@@ -869,6 +869,26 @@ impl LocalDaemonClient {
             .await
     }
 
+    pub async fn get_upgrade_status(&self) -> Result<crate::protocol::UpgradeStatusResponse, TransportError> {
+        self.get_json("/v1/local/upgrade/status").await
+    }
+
+    pub async fn prepare_upgrade(
+        &self,
+        req: &crate::protocol::UpgradePrepareRequest,
+    ) -> Result<crate::protocol::UpgradePrepareResponse, TransportError> {
+        self.request_json_once(Method::POST, "/v1/local/upgrade/prepare", Some(req))
+            .await
+    }
+
+    pub async fn commit_upgrade(
+        &self,
+        req: &crate::protocol::UpgradeCommitRequest,
+    ) -> Result<crate::protocol::UpgradeJobStatusDto, TransportError> {
+        self.request_json_once(Method::POST, "/v1/local/upgrade/commit", Some(req))
+            .await
+    }
+
     pub async fn prepare_device_action(
         &self,
         req: &DeviceActionPrepareRequest,

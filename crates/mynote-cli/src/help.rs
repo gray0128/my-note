@@ -307,9 +307,12 @@ const TOPIC_LOCKING: &str = "\
 const TOPIC_UPGRADE: &str = "\
 # mynote help upgrade — Explicit Upgrades, Edge Version Gate & Safe Rollback
 
-## Explicit Distribution (Zero Background Silent Self-Update)
-- `mynote` never silently self-updates or rewrites its running binary in the background.
-- Inspect local CLI, running daemon, and relay version hints with `mynote version [--json]`.
+## Explicit Verified Out-of-Process Upgrade (Zero Background Silent Self-Update)
+- `mynote` never silently self-updates or polls GitHub in the background.
+- Inspect install management, verification mode, and available version: `mynote upgrade --check [--json]`.
+- Explicitly trigger a detached verified upgrade: `mynote upgrade [--yes]` (or confirm in Desktop UI).
+- Inspect latest upgrade job status: `mynote upgrade --status [--json]`.
+- Inspect local CLI, running daemon, and relay version hints: `mynote version [--json]`.
 - macOS (verified explicit installer/upgrader, or Homebrew Tap when configured):
     curl -fsSL https://raw.githubusercontent.com/gray0128/my-note/main/deploy/install.sh | sh
     brew upgrade gray0128/tap/mynote

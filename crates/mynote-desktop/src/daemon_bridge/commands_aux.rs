@@ -1,6 +1,8 @@
 //! Background handlers for clipboard, history, trash, devices/space, plugin catalog, biometrics, and PicList.
 
-use crate::protocol::{ClipDeleteScope, DevicesListResponse, PiclistUploadRequest};
+use crate::protocol::{
+    ClipDeleteScope, DevicesListResponse, PiclistUploadRequest, UpgradeCommitRequest, UpgradePrepareRequest,
+};
 use crate::vault_biometric::BiometricAuthError;
 
 use super::messages::{BgCommand, BgEvent};
@@ -364,6 +366,53 @@ pub(super) async fn handle_aux_command(cmd: BgCommand, ctx: &BgCtx<'_>) {
                         let _ = tx.send(BgEvent::SyncNowOk { resp });
                     }
                     Err(e) => send_transport_err(&tx, is_zh, "立即同步失败", "Sync failed", e),
+                }
+            });
+        }
+        BgCommand::LoadUpgradeStatus => {
+            let c = client.clone();
+            let tx = evt_tx.clone();
+            tokio::spawn(async move {
+                if let Ok(status) = c.get_upgrade_status().await {
+                    let _ = tx.send(BgEvent::UpgradeStatusOk { status });
+                }
+            });
+        }
+        BgCommand::UpgradePrepare { target_version } => {
+            let c = client.clone();
+            let tx = evt_tx.clone();
+            tokio::spawn(async move {
+                match c.prepare_upgrade(&UpgradePrepareRequest { target_version }).await {
+                    Ok(resp) => {
+                        let _ = tx.send(BgEvent::UpgradePrepared { resp });
+                    }
+                    Err(e) => {
+                        let msg = if is_zh {
+                            format!("无法启动更新：{e}")
+                        } else {
+                            format!("Cannot start upgrade: {e}")
+                        };
+                        let _ = tx.send(BgEvent::UpgradeFailed { message: msg });
+                    }
+                }
+            });
+        }
+        BgCommand::UpgradeCommit { confirm_nonce } => {
+            let c = client.clone();
+            let tx = evt_tx.clone();
+            tokio::spawn(async move {
+                match c.commit_upgrade(&UpgradeCommitRequest { confirm_nonce }).await {
+                    Ok(job) => {
+                        let _ = tx.send(BgEvent::UpgradeCommitted { job });
+                    }
+                    Err(e) => {
+                        let msg = if is_zh {
+                            format!("更新启动失败：{e}")
+                        } else {
+                            format!("Failed starting upgrade: {e}")
+                        };
+                        let _ = tx.send(BgEvent::UpgradeFailed { message: msg });
+                    }
                 }
             });
         }

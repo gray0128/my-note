@@ -357,9 +357,20 @@ try {
     Move-Item -LiteralPath $tmpTargetExe -Destination $targetExe -Force
     Write-Host "Installed '$targetExe'."
 
+    $desktopWasRunning = $false
+    $targetDesktopExe = Join-Path $resolvedInstallDir 'mynote-desktop.exe'
     $stagedDesktopExe = Join-Path $stageDir 'mynote-desktop.exe'
     if ((Test-Path -LiteralPath $stagedDesktopExe -PathType Leaf) -and ((Get-Item -LiteralPath $stagedDesktopExe).Length -gt 0)) {
-        $targetDesktopExe = Join-Path $resolvedInstallDir 'mynote-desktop.exe'
+        if (-not $NoRestart) {
+            $runningDesktop = @(Get-Process -Name 'mynote-desktop' -ErrorAction SilentlyContinue)
+            if ($runningDesktop.Count -gt 0) {
+                $desktopWasRunning = $true
+                foreach ($dp in $runningDesktop) {
+                    try { $dp | Stop-Process -ErrorAction SilentlyContinue } catch {}
+                }
+                Start-Sleep -Milliseconds 400
+            }
+        }
         if ($dbExists -and (Test-Path -LiteralPath $targetDesktopExe -PathType Leaf)) {
             $backupsDir = Join-Path $resolvedDataDir 'backups'
             if (-not (Test-Path -LiteralPath $backupsDir -PathType Container)) {
@@ -431,6 +442,11 @@ try {
         throw "Upgraded binary '$targetExe --version' failed with exit code $LASTEXITCODE."
     }
     Write-Host "Verified binary: $verOut"
+
+    if ($dbExists -and (-not $NoRestart) -and ($desktopWasRunning -or ($env:MYNOTE_RELAUNCH_DESKTOP -eq '1')) -and (Test-Path -LiteralPath $targetDesktopExe -PathType Leaf)) {
+        Start-Process -FilePath $targetDesktopExe -ArgumentList '--activate' | Out-Null
+        Write-Host "Restarted '$targetDesktopExe'."
+    }
 } finally {
     Remove-Item -LiteralPath $tmpRoot -Recurse -Force -ErrorAction SilentlyContinue
 }

@@ -502,6 +502,64 @@ impl DaemonWorkbenchView {
                     cx.notify();
                 });
             })),
+            on_copy_upgrade_cmd: Some(Rc::new({
+                let e_copy = cx.entity().clone();
+                move |cmd, win, cx| {
+                    e_copy.update(cx, |this, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(cmd));
+                        this.push_toast(t(this.prefs.locale).sync_copied_upgrade_cmd, win, cx);
+                        cx.notify();
+                    });
+                }
+            })),
+            on_open_release_notes: Some(Rc::new(|url, _win, cx| {
+                cx.open_url(&url);
+            })),
+            on_prepare_upgrade: Some(Rc::new({
+                let e_prep = cx.entity().clone();
+                move |target_version, _win, cx| {
+                    e_prep.update(cx, |this, cx| {
+                        this.drawers.devices_panel.upgrade_error = None;
+                        this.bridge.send(BgCommand::UpgradePrepare { target_version });
+                        cx.notify();
+                    });
+                }
+            })),
+            on_commit_upgrade: Some(Rc::new({
+                let e_commit = cx.entity().clone();
+                move |prep, win, cx| {
+                    e_commit.update(cx, |this, cx| {
+                        this.drawers.devices_panel.pending_upgrade_confirm = None;
+                        this.drawers.devices_panel.upgrade_busy = true;
+                        this.drawers.devices_panel.upgrade_error = None;
+                        this.flush_dirty_blocks();
+                        if !this.vault.is_locked() {
+                            let _ = this.hide_or_lock_atomic(win, cx);
+                            this.overlays.active_modal = ActiveModal::DevicesAndSpace;
+                        }
+                        if this.sync.exit_guard() == ExitGuard::Clean
+                            && this.vault.pending_sealed_commits().is_empty()
+                        {
+                            this.bridge.send(BgCommand::UpgradeCommit {
+                                confirm_nonce: prep.confirm_nonce,
+                            });
+                        } else {
+                            this.conn.pending_upgrade_commit_nonce =
+                                Some((prep.confirm_nonce, Instant::now()));
+                        }
+                        cx.notify();
+                    });
+                }
+            })),
+            on_cancel_upgrade_confirm: Some(Rc::new({
+                let e_cancel = cx.entity().clone();
+                move |_win, cx| {
+                    e_cancel.update(cx, |this, cx| {
+                        this.drawers.devices_panel.pending_upgrade_confirm = None;
+                        cx.notify();
+                    });
+                }
+            })),
         }
     }
 

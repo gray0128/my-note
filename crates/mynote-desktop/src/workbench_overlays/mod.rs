@@ -142,12 +142,18 @@ pub fn render_modal_backdrop(
 pub fn render_upgrade_gate_banner(
     gate: &UpgradeGateState,
     locale: Locale,
+    recommended_cmd: &str,
     on_copy_cmd: Option<Rc<dyn Fn(String, &mut Window, &mut App)>>,
+    on_open_update_panel: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
     cx: &App,
 ) -> AnyElement {
     let pal = EditorialPalette::from_cx(cx);
     let s = t(locale);
-    let cmd_str = "brew upgrade mynote || cargo install mynote-cli".to_string();
+    let cmd_str = if recommended_cmd.trim().is_empty() {
+        crate::workbench_panels::desktop_fallback_upgrade_command().to_string()
+    } else {
+        recommended_cmd.to_string()
+    };
     let msg = match gate.min_client_version.as_deref() {
         Some(min) => format_placeholders(s.sync_upgrade_body, &[("min", min)]),
         None => s.sync_upgrade_body_no_min.to_string(),
@@ -180,16 +186,31 @@ pub fn render_upgrade_gate_banner(
                 .child(msg),
         )
         .child(
-            UiButton::new("upgrade-copy-cmd")
-                .danger_solid()
-                .compact()
-                .icon(IconName::Copy)
-                .label(s.sync_copy_upgrade_cmd)
-                .on_click(move |_, window, cx| {
-                    if let Some(ref cb) = on_copy_cmd {
-                        cb(copy_cmd.clone(), window, cx);
-                    }
-                }),
+            div()
+                .flex()
+                .items_center()
+                .gap_1p5()
+                .when_some(on_open_update_panel, |row, cb| {
+                    row.child(
+                        UiButton::new("upgrade-open-panel")
+                            .secondary()
+                            .compact()
+                            .label(s.sync_open_update_panel_btn)
+                            .on_click(move |_, window, cx| cb(window, cx)),
+                    )
+                })
+                .child(
+                    UiButton::new("upgrade-copy-cmd")
+                        .danger_solid()
+                        .compact()
+                        .icon(IconName::Copy)
+                        .label(s.sync_copy_upgrade_cmd)
+                        .on_click(move |_, window, cx| {
+                            if let Some(ref cb) = on_copy_cmd {
+                                cb(copy_cmd.clone(), window, cx);
+                            }
+                        }),
+                ),
         )
         .into_any_element()
 }

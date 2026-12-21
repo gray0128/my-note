@@ -8,7 +8,7 @@
 
 - **macOS / Linux**：运行 `curl -fsSL https://raw.githubusercontent.com/gray0128/my-note/main/deploy/install.sh | sh`（包内脚本见 `deploy/install.sh`，支持 `--help` 与 `--with-macos-app`；Homebrew 可用 `brew install gray0128/tap/mynote`）。macOS 应用包首次打开前执行 `xattr -dr com.apple.quarantine /Applications/MyNote.app`（本地构建见 `apps/macos/build.sh`）。
 - **Windows 10 / 11**：解压 `mynote-x86_64-pc-windows-msvc.zip`，将 `mynote*.exe` 放入 `%LOCALAPPDATA%\Programs\mynote\` 并执行 `powershell -NoProfile -ExecutionPolicy Bypass -File .\deploy\windows\install-daemon-task.ps1`；后续升级执行 `powershell -NoProfile -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\mynote-task\upgrade.ps1"`。
-- **版本核验**：运行 `mynote version --json` 查看本地二进制、运行中守护进程与云端版本提示（未建库时不会提前创建 `mynote.db`）。
+- **版本核验与显式升级**：运行 `mynote version --json` 或 `mynote upgrade --check --json` 查看版本、安装来源与校验模式（未建库时不会提前创建 `mynote.db`）；直接安装目录支持 `mynote upgrade` 或在桌面端「设备与空间管理」经二次确认后脱离会话执行校验升级与重启（Homebrew/AUR 托管安装仍走包管理器）。
 
 ## 首次初始化、恢复与常驻守护
 

@@ -1,5 +1,7 @@
 //! CLI command execution.
 
+pub use crate::upgrade::platform_upgrade_command;
+
 use crate::cli::{
     build_cli, AddArgs, BlockCommand, BufCommand, Cli, Commands, DaemonArgs, DeviceCommand, FormatArgs,
     ImportCommand, KeyringCommand, LsArgs, RecoveryCommand, RestoreArgs, SearchArgs, SpaceCommand,
@@ -688,7 +690,17 @@ fn execute(cli: Cli, mode: OutputMode, started: Instant) -> i32 {
             return handle_help(topic.as_deref(), mode, started, quiet);
         }
         Commands::Version => {
-            return handle_version(&data_dir, mode, started);
+            return crate::upgrade::handle_version(&data_dir, mode, started);
+        }
+        Commands::Upgrade(args) => {
+            return crate::upgrade::handle_upgrade_cli(
+                &data_dir,
+                args,
+                cli.non_interactive,
+                mode,
+                started,
+                quiet,
+            );
         }
         Commands::Trash {
             action: TrashCommand::Empty,
@@ -844,6 +856,7 @@ fn execute(cli: Cli, mode: OutputMode, started: Instant) -> i32 {
         }
         Commands::Help { .. }
         | Commands::Version
+        | Commands::Upgrade(_)
         | Commands::Restore(_)
         | Commands::Vault { .. }
         | Commands::Daemon(_)
@@ -884,85 +897,6 @@ fn handle_daemon(
         Ok(()) => 0,
         Err(err) => emit_error(&err, mode, empty_meta(started), quiet),
     }
-}
-
-pub fn platform_upgrade_command(platform: &str) -> &'static str {
-    match platform {
-        "windows" => {
-            r#"powershell -NoProfile -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\mynote-task\upgrade.ps1""#
-        }
-        _ => "curl -fsSL https://raw.githubusercontent.com/gray0128/my-note/main/deploy/install.sh | sh",
-    }
-}
-
-fn handle_version(data_dir: &Path, mode: OutputMode, started: Instant) -> i32 {
-    let version = env!("CARGO_PKG_VERSION");
-    let platform = std::env::consts::OS;
-    let arch = std::env::consts::ARCH;
-    let ro = LocalStore::read_version_hints_if_initialized(data_dir, version);
-    let daemon_version = try_send_ipc(data_dir, &LocalIpcRequest::Ping, Duration::from_secs(2))
-        .ok()
-        .flatten()
-        .and_then(|r| r.version);
-    let daemon_version_mismatch = daemon_version.as_deref().is_some_and(|dv| dv != version);
-    let min_client_version = ro
-        .remote_min_version
-        .clone()
-        .or_else(|| ro.upgrade_required_min_version.clone());
-    let latest_client_version = ro.remote_latest_version.clone();
-    let upgrade_required = ro.upgrade_required_min_version.is_some();
-    let update_available = upgrade_required
-        || latest_client_version
-            .as_deref()
-            .is_some_and(|lat| mynote_core::semver_cmp(lat, version) == Some(std::cmp::Ordering::Greater));
-    let upgrade_command = platform_upgrade_command(platform);
-
-    let meta = CliMeta {
-        local_op_count_pending: ro.pending_ops,
-        sync_state: ro.sync_state,
-        redacted_locked_count: ro.redacted_locked_count,
-        duration_ms: started.elapsed().as_millis() as u64,
-    };
-
-    match mode {
-        OutputMode::Json | OutputMode::Jsonl => {
-            emit_json(
-                serde_json::json!({
-                    "version": version,
-                    "platform": platform,
-                    "arch": arch,
-                    "daemon_version": daemon_version,
-                    "daemon_version_mismatch": daemon_version_mismatch,
-                    "latest_client_version": latest_client_version,
-                    "min_client_version": min_client_version,
-                    "update_available": update_available,
-                    "upgrade_required": upgrade_required,
-                    "upgrade_command": upgrade_command,
-                }),
-                meta,
-            );
-        }
-        OutputMode::Human => {
-            println!("mynote {version} ({platform}/{arch})");
-            match &daemon_version {
-                Some(dv) if daemon_version_mismatch => {
-                    println!("daemon: {dv} (version mismatch; restart daemon)");
-                }
-                Some(dv) => println!("daemon: {dv}"),
-                None => println!("daemon: not running"),
-            }
-            if let Some(ref latest) = latest_client_version {
-                println!("latest_client_version: {latest} (update_available={update_available})");
-            }
-            if let Some(ref min_v) = min_client_version {
-                println!("min_client_version: {min_v} (upgrade_required={upgrade_required})");
-            }
-            if upgrade_required || update_available || daemon_version_mismatch {
-                println!("upgrade: {upgrade_command}");
-            }
-        }
-    }
-    0
 }
 
 /// Locate an installed `mynote-desktop` native binary:

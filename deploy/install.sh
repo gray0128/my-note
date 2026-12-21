@@ -555,13 +555,20 @@ elif [ "$OS_NAME" = "Linux" ] && [ -f "${STAGE_DIR}/deploy/systemd/mynote-daemon
   fi
 fi
 
+APP_WAS_RUNNING=0
+APP_DST=""
 if [ "$INSTALL_MACOS_APP" -eq 1 ]; then
   mkdir -p "$APPS_DIR"
   APP_DST="${APPS_DIR}/MyNote.app"
-  APP_WAS_RUNNING=0
   if [ "$NO_SERVICE_RESTART" -eq 0 ] && command -v pgrep >/dev/null 2>&1 && pgrep -x MyNote >/dev/null 2>&1; then
     APP_WAS_RUNNING=1
     killall MyNote 2>/dev/null || true
+    # Brief wait so the old app bundle releases open handles before replacement.
+    i=0
+    while [ "$i" -lt 20 ] && pgrep -x MyNote >/dev/null 2>&1; do
+      sleep 0.1
+      i=$((i + 1))
+    done
   fi
   APP_STAGE="${APPS_DIR}/.MyNote.app.new.$$"
   rm -rf "$APP_STAGE"
@@ -575,10 +582,6 @@ if [ "$INSTALL_MACOS_APP" -eq 1 ]; then
   mv "$APP_STAGE" "$APP_DST"
   xattr -dr com.apple.quarantine "$APP_DST" 2>/dev/null || true
   printf 'Updated %s\n' "$APP_DST"
-  if [ "$APP_WAS_RUNNING" -eq 1 ] && command -v open >/dev/null 2>&1; then
-    open -g "$APP_DST" 2>/dev/null || true
-    printf 'Restarted running %s\n' "$APP_DST"
-  fi
 fi
 
 INSTALLED_VER="$("$TARGET_BIN" --version)"
@@ -598,6 +601,24 @@ if [ "$IS_INITIALIZED" -eq 1 ]; then
         systemctl --user restart mynote-daemon.service
         printf 'Restarted systemd user service mynote-daemon.service\n'
       fi
+    fi
+
+    if [ "$INSTALL_MACOS_APP" -eq 1 ] && [ -n "$APP_DST" ] && command -v open >/dev/null 2>&1; then
+      if [ "$APP_WAS_RUNNING" -eq 1 ] || [ "${MYNOTE_RELAUNCH_DESKTOP:-0}" = "1" ]; then
+        if [ "${MYNOTE_ACTIVATE_AFTER_UPGRADE:-0}" = "1" ]; then
+          open "$APP_DST" 2>/dev/null || true
+        else
+          open -g "$APP_DST" 2>/dev/null || true
+        fi
+        printf 'Restarted %s\n' "$APP_DST"
+      fi
+    elif [ "$OS_NAME" = "Linux" ] && [ "${MYNOTE_RELAUNCH_DESKTOP:-0}" = "1" ] && [ -x "${BIN_DIR}/mynote-desktop" ]; then
+      if command -v pkill >/dev/null 2>&1; then
+        pkill -x mynote-desktop 2>/dev/null || true
+        sleep 0.2
+      fi
+      nohup "${BIN_DIR}/mynote-desktop" --activate >/dev/null 2>&1 &
+      printf 'Restarted %s/mynote-desktop\n' "$BIN_DIR"
     fi
   fi
 else

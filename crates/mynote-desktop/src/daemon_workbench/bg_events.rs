@@ -6,12 +6,17 @@ impl DaemonWorkbenchView {
             BgEvent::BootstrapOk { conn_gen, port, resp } => {
                 let vh = resp.vault_header.clone();
                 let rpk = resp.recovery_pk_b64.clone();
+                let daemon_ver = resp.daemon_version.clone();
                 self.conn.blocked_ops = resp.blocked_tier2_ops.clone();
                 if let Ok(effects) = self.sync.apply_bootstrap(conn_gen, resp) {
                     self.vault.update_bootstrap_vault_meta(vh, rpk.as_deref());
                     self.conn.connected_port = Some(port);
                     self.conn.offline_guidance = None;
                     self.conn.fresh_onboarding = false;
+                    self.drawers.devices_panel.daemon_version = daemon_ver;
+                    self.drawers.devices_panel.upgrade_gate = self.sync.upgrade_gate().clone();
+                    self.drawers.devices_panel.upgrade_reconnecting = false;
+                    self.conn.last_upgrade_reconnect_at = None;
                     self.refresh_pending_offline_grace(true);
                     self.conn.status_note = SharedString::new_static("");
                     if !self.vault.is_locked() {
@@ -23,6 +28,13 @@ impl DaemonWorkbenchView {
                     if self.drawers.plugin_manager.catalog.is_empty() {
                         self.bridge.send(BgCommand::LoadPluginCatalog);
                     }
+                    let gate = self.sync.upgrade_gate();
+                    if gate.update_available
+                        || gate.upgrade_required
+                        || self.drawers.devices_panel.has_active_upgrade_job()
+                    {
+                        self.bridge.send(BgCommand::LoadUpgradeStatus);
+                    }
                 }
             }
             BgEvent::ConnectFailed { conn_gen, message } => {
@@ -31,8 +43,17 @@ impl DaemonWorkbenchView {
                     self.conn.connected_port = None;
                     self.conn.fresh_onboarding = false;
                     self.refresh_pending_offline_grace(true);
-                    self.conn.offline_guidance = Some(SharedString::from(message));
-                    self.conn.status_note = SharedString::from(t(self.prefs.locale).sync_offline);
+                    if self.drawers.devices_panel.upgrade_busy
+                        || self.drawers.devices_panel.has_active_upgrade_job()
+                    {
+                        self.drawers.devices_panel.upgrade_reconnecting = true;
+                        self.conn.last_upgrade_reconnect_at = Some(Instant::now());
+                        self.conn.status_note =
+                            SharedString::from(t(self.prefs.locale).sync_upgrade_reconnecting);
+                    } else {
+                        self.conn.offline_guidance = Some(SharedString::from(message));
+                        self.conn.status_note = SharedString::from(t(self.prefs.locale).sync_offline);
+                    }
                 }
             }
             BgEvent::FreshOnboarding { conn_gen } => {
@@ -46,7 +67,9 @@ impl DaemonWorkbenchView {
             }
             BgEvent::UpgradeRequired { min_version } => {
                 self.sync.mark_upgrade_required(min_version);
+                self.drawers.devices_panel.upgrade_gate = self.sync.upgrade_gate().clone();
                 self.conn.status_note = SharedString::from(t(self.prefs.locale).sync_upgrade_required);
+                self.bridge.send(BgCommand::LoadUpgradeStatus);
             }
             BgEvent::BufferBlocksOk {
                 conn_gen,
@@ -264,6 +287,7 @@ impl DaemonWorkbenchView {
                 let fx = self.sync.on_save_ok(conn_gen, request_id, updated);
                 self.conn.status_note = SharedString::new_static("");
                 self.apply_sync_effects(fx, window, cx);
+                self.maybe_dispatch_pending_upgrade_commit();
                 if self
                     .plugins
                     .pending_plugin_invoke
@@ -351,6 +375,7 @@ impl DaemonWorkbenchView {
                         deleted_ids: vec![],
                     },
                 );
+                self.maybe_dispatch_pending_upgrade_commit();
             }
             BgEvent::SealedCommitFailed {
                 commit_id,
@@ -651,13 +676,62 @@ impl DaemonWorkbenchView {
                         state: resp.sync_state.clone(),
                         last_seq: resp.last_seq,
                         pending_ops: Some(resp.pending_ops),
-                        latest_client_version: None,
-                        min_client_version: None,
-                        update_available: None,
-                        upgrade_required: None,
+                        latest_client_version: resp.latest_client_version,
+                        min_client_version: resp.min_client_version,
+                        update_available: Some(resp.update_available),
+                        upgrade_required: Some(resp.upgrade_required),
                     },
                 );
+                self.drawers.devices_panel.upgrade_gate = self.sync.upgrade_gate().clone();
                 self.push_toast(t(self.prefs.locale).sync_synced, window, cx);
+            }
+            BgEvent::UpgradeStatusOk { status } => {
+                let is_active = status.job.as_ref().is_some_and(|j| j.is_active());
+                let is_failed = status.job.as_ref().is_some_and(|j| j.phase == "failed");
+                self.drawers.devices_panel.upgrade_busy = is_active;
+                if !is_active {
+                    self.drawers.devices_panel.upgrade_reconnecting = false;
+                }
+                if is_failed {
+                    self.drawers.devices_panel.upgrade_error =
+                        status.job.as_ref().and_then(|j| j.error.clone());
+                } else if status.job.as_ref().is_some_and(|j| j.phase == "succeeded") {
+                    self.drawers.devices_panel.upgrade_error = None;
+                }
+                self.drawers.devices_panel.upgrade_status = Some(status);
+            }
+            BgEvent::UpgradePrepared { resp } => {
+                self.drawers.devices_panel.pending_upgrade_confirm = Some(resp.clone());
+                self.drawers.devices_panel.upgrade_error = None;
+                if window.root::<gpui_kit::base::Root>().is_some() {
+                    let actions = self.build_devices_panel_actions(cx);
+                    let locale = self.prefs.locale;
+                    window.open_alert_dialog(cx, move |_, _, cx| {
+                        build_upgrade_confirm_alert_dialog(resp.clone(), locale, actions.clone(), cx)
+                    });
+                }
+            }
+            BgEvent::UpgradeCommitted { job } => {
+                self.drawers.devices_panel.pending_upgrade_confirm = None;
+                self.drawers.devices_panel.upgrade_busy = job.is_active();
+                self.drawers.devices_panel.upgrade_error = None;
+                if let Some(ref mut st) = self.drawers.devices_panel.upgrade_status {
+                    st.job = Some(job);
+                } else {
+                    self.drawers.devices_panel.upgrade_status =
+                        Some(crate::protocol::UpgradeStatusResponse {
+                            current_version: env!("CARGO_PKG_VERSION").to_string(),
+                            job: Some(job),
+                            ..Default::default()
+                        });
+                }
+                self.conn.last_upgrade_poll_at = Some(Instant::now());
+            }
+            BgEvent::UpgradeFailed { message } => {
+                self.drawers.devices_panel.upgrade_busy = false;
+                self.drawers.devices_panel.upgrade_reconnecting = false;
+                self.drawers.devices_panel.upgrade_error = Some(message.clone());
+                self.push_typed_toast(crate::platform_shell::HudTone::Error, message, window, cx);
             }
             BgEvent::PluginCatalogOk { report } => {
                 let has_piclist = report.plugins.iter().any(|p| p.id == "piclist");
@@ -753,6 +827,15 @@ impl DaemonWorkbenchView {
                 let should_reload_clip = self.drawers.active_drawer == ActiveDrawer::Clipboard
                     && matches!(frame, crate::protocol::LocalWsFrame::ClipChanged { .. });
                 if conn_gen == self.sync.generation()
+                    && let crate::protocol::LocalWsFrame::UpgradeStatus { job } = &frame
+                {
+                    let is_active = job.is_active();
+                    self.drawers.devices_panel.upgrade_busy = is_active;
+                    if let Some(ref mut st) = self.drawers.devices_panel.upgrade_status {
+                        st.job = Some(job.clone());
+                    }
+                }
+                if conn_gen == self.sync.generation()
                     && let crate::protocol::LocalWsFrame::BlocksChanged { deleted_ids, .. } = &frame
                     && !deleted_ids.is_empty()
                 {
@@ -765,6 +848,7 @@ impl DaemonWorkbenchView {
                     }
                 }
                 let fx = self.sync.on_ws_frame(conn_gen, frame);
+                self.drawers.devices_panel.upgrade_gate = self.sync.upgrade_gate().clone();
                 self.refresh_pending_offline_grace(false);
                 self.apply_sync_effects(fx, window, cx);
                 if should_reload_clip {
@@ -781,8 +865,17 @@ impl DaemonWorkbenchView {
                 if conn_gen == self.sync.generation() {
                     self.sync.on_daemon_disconnected();
                     self.conn.connected_port = None;
-                    self.conn.offline_guidance = Some(SharedString::from(reason));
-                    self.conn.status_note = SharedString::from(t(self.prefs.locale).sync_disconnected);
+                    if self.drawers.devices_panel.upgrade_busy
+                        || self.drawers.devices_panel.has_active_upgrade_job()
+                    {
+                        self.drawers.devices_panel.upgrade_reconnecting = true;
+                        self.conn.last_upgrade_reconnect_at = Some(Instant::now());
+                        self.conn.status_note =
+                            SharedString::from(t(self.prefs.locale).sync_upgrade_reconnecting);
+                    } else {
+                        self.conn.offline_guidance = Some(SharedString::from(reason));
+                        self.conn.status_note = SharedString::from(t(self.prefs.locale).sync_disconnected);
+                    }
                 }
             }
             BgEvent::BiometricStatus {
@@ -958,6 +1051,7 @@ impl DaemonWorkbenchView {
                 } => {
                     if code == "CLIENT_UPGRADE_REQUIRED" {
                         self.sync.mark_upgrade_required(None);
+                        self.drawers.devices_panel.upgrade_gate = self.sync.upgrade_gate().clone();
                     }
                     if let Some(banner) =
                         AlertBannerState::from_effect(code, message, details, self.prefs.locale)

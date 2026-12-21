@@ -17,6 +17,7 @@ axum.workspace = true
 base64.workspace = true
 blake3.workspace = true
 clap.workspace = true
+ed25519-dalek.workspace = true
 fs2.workspace = true
 futures-util.workspace = true
 getrandom.workspace = true
@@ -44,6 +45,9 @@ objc2-app-kit = { version = "0.3", default-features = false, features = ["std", 
 
 [target.'cfg(target_os = "linux")'.dependencies]
 wl-clipboard-rs = "0.9"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys.workspace = true

@@ -279,8 +279,10 @@ impl DaemonWorkbenchView {
                 self.drawers.active_drawer = ActiveDrawer::None;
                 self.drawers.devices_panel.loading = true;
                 self.drawers.devices_panel.load_error = None;
+                self.drawers.devices_panel.upgrade_gate = self.sync.upgrade_gate().clone();
                 self.overlays.active_modal = ActiveModal::DevicesAndSpace;
                 self.bridge.send(BgCommand::LoadDevices);
+                self.bridge.send(BgCommand::LoadUpgradeStatus);
             }
             cx.notify();
             return;
@@ -1048,6 +1050,17 @@ impl DaemonWorkbenchView {
         }
     }
 
+    pub(super) fn maybe_dispatch_pending_upgrade_commit(&mut self) {
+        if self.conn.pending_upgrade_commit_nonce.is_some()
+            && self.sync.exit_guard() == ExitGuard::Clean
+            && self.vault.pending_sealed_commits().is_empty()
+            && let Some((nonce, _)) = self.conn.pending_upgrade_commit_nonce.take()
+        {
+            self.bridge
+                .send(BgCommand::UpgradeCommit { confirm_nonce: nonce });
+        }
+    }
+
     /// Manually drain queued background transport events, flush expired save debounces,
     /// and enforce the 5-minute Vault idle auto-lock.
     pub fn drain_bg_events(&mut self, window: &mut Window, cx: &mut Context<Self>) -> usize {
@@ -1108,6 +1121,41 @@ impl DaemonWorkbenchView {
         {
             self.conn.alert_banner = None;
             count += 1;
+        }
+
+        // Timeout safety for pending save flush prior to committing an explicit upgrade.
+        if let Some((_, queued_at)) = &self.conn.pending_upgrade_commit_nonce
+            && queued_at.elapsed() >= Duration::from_secs(3)
+        {
+            self.conn.pending_upgrade_commit_nonce = None;
+            self.drawers.devices_panel.upgrade_busy = false;
+            self.drawers.devices_panel.upgrade_error = Some(if self.prefs.locale == Locale::ZhCn {
+                "尚有未完成保存的草稿，已取消本次更新启动，请重试。".to_string()
+            } else {
+                "Unsaved drafts are still pending; cancelled upgrade start. Please retry.".to_string()
+            });
+            count += 1;
+        }
+
+        // Poll detached upgrade job status every 1s while active, and retry reconnect while restarting.
+        if self.drawers.devices_panel.has_active_upgrade_job() {
+            if self.conn.connected_port.is_some()
+                && self
+                    .conn
+                    .last_upgrade_poll_at
+                    .is_none_or(|t| t.elapsed() >= Duration::from_secs(1))
+            {
+                self.conn.last_upgrade_poll_at = Some(Instant::now());
+                self.bridge.send(BgCommand::LoadUpgradeStatus);
+            } else if self.drawers.devices_panel.upgrade_reconnecting
+                && self
+                    .conn
+                    .last_upgrade_reconnect_at
+                    .is_none_or(|t| t.elapsed() >= Duration::from_secs(2))
+            {
+                self.conn.last_upgrade_reconnect_at = Some(Instant::now());
+                self.retry_connect(cx);
+            }
         }
 
         if count > 0 {

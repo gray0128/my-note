@@ -418,6 +418,9 @@ pub enum LocalWsFrame {
         #[serde(default)]
         upgrade_required: Option<bool>,
     },
+    UpgradeStatus {
+        job: UpgradeJobStatusDto,
+    },
     Alert {
         code: String,
         #[serde(default)]
@@ -832,3 +835,112 @@ pub struct SyncNowResponse {
 }
 
 pub type RekeyBlockedOpRequest = Tier2RekeyPayload;
+
+// ---------- Explicit Out-of-Process Upgrade DTOs (`crates/mynote-cli/src/daemon_upgrade.rs`) ----------
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpgradeJobStatusDto {
+    #[serde(default)]
+    pub job_id: String,
+    #[serde(default)]
+    pub phase: String,
+    #[serde(default)]
+    pub from_version: String,
+    #[serde(default)]
+    pub target_version: String,
+    #[serde(default)]
+    pub started_at_ms: i64,
+    #[serde(default)]
+    pub updated_at_ms: i64,
+    #[serde(default)]
+    pub finished_at_ms: Option<i64>,
+    #[serde(default)]
+    pub pid: Option<u32>,
+    #[serde(default)]
+    pub message: String,
+    #[serde(default)]
+    pub log_path: Option<String>,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+impl UpgradeJobStatusDto {
+    pub fn is_active(&self) -> bool {
+        matches!(
+            self.phase.as_str(),
+            "preparing" | "downloading" | "verifying" | "installing" | "restarting"
+        )
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpgradeStatusResponse {
+    #[serde(default)]
+    pub current_version: String,
+    #[serde(default)]
+    pub latest_client_version: Option<String>,
+    #[serde(default)]
+    pub min_client_version: Option<String>,
+    #[serde(default)]
+    pub update_available: bool,
+    #[serde(default)]
+    pub upgrade_required: bool,
+    #[serde(default)]
+    pub platform: String,
+    #[serde(default)]
+    pub arch: String,
+    #[serde(default)]
+    pub exe_path: String,
+    #[serde(default)]
+    pub bin_dir: String,
+    #[serde(default)]
+    pub management: String,
+    #[serde(default)]
+    pub can_self_upgrade: bool,
+    #[serde(default)]
+    pub cannot_upgrade_reason: Option<String>,
+    #[serde(default)]
+    pub recommended_command: String,
+    #[serde(default)]
+    pub macos_app_present: bool,
+    #[serde(default)]
+    pub verification_mode: String,
+    #[serde(default)]
+    pub release_url: String,
+    #[serde(default)]
+    pub job: Option<UpgradeJobStatusDto>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct UpgradePrepareRequest {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target_version: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpgradePrepareResponse {
+    pub confirm_nonce: String,
+    #[serde(default)]
+    pub expires_in_ms: i64,
+    #[serde(default)]
+    pub expires_at_ms: i64,
+    #[serde(default)]
+    pub current_version: String,
+    #[serde(default)]
+    pub target_version: String,
+    #[serde(default)]
+    pub verification_mode: String,
+    #[serde(default)]
+    pub bin_dir: String,
+    #[serde(default)]
+    pub will_restart_daemon: bool,
+    #[serde(default)]
+    pub will_restart_desktop: bool,
+    #[serde(default)]
+    pub summary: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct UpgradeCommitRequest {
+    pub confirm_nonce: String,
+}

@@ -92,8 +92,9 @@ use crate::workbench_panels::{
     ActiveDrawer, ClipboardDrawerState, ClipboardPanelActions, DevicesPanelActions, HistoryPanelActions,
     HistoryPanelState, PluginManagerActions, PluginManagerState, SpaceDevicePanelState, TrashPanelActions,
     TrashPanelState, build_block_plugin_menu_groups, build_device_confirm_alert_dialog,
-    build_trash_confirm_alert_dialog, filter_block_plugin_menu_groups, format_bytes, render_clipboard_panel,
-    render_devices_panel, render_history_panel, render_plugin_manager_panel, render_trash_panel,
+    build_trash_confirm_alert_dialog, build_upgrade_confirm_alert_dialog, filter_block_plugin_menu_groups,
+    format_bytes, render_clipboard_panel, render_devices_panel, render_history_panel,
+    render_plugin_manager_panel, render_trash_panel,
 };
 
 mod bg_events;
@@ -515,6 +516,9 @@ impl DaemonWorkbenchView {
                 autostart_daemon,
                 fresh_onboarding: false,
                 blocked_ops: Vec::new(),
+                pending_upgrade_commit_nonce: None,
+                last_upgrade_poll_at: None,
+                last_upgrade_reconnect_at: None,
             },
             drawers: DrawerState {
                 active_drawer: ActiveDrawer::None,
