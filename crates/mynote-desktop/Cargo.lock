@@ -4718,7 +4718,7 @@ checksum = "743fb55ba31b18fb1ecef6bdc9aa2743314978ac084044301a7eee33fb99a20d"
 
 [[package]]
 name = "mynote-core"
-version = "0.7.16"
+version = "0.7.17"
 dependencies = [
  "argon2",
  "base64 0.22.1",
@@ -4748,7 +4748,7 @@ dependencies = [
 
 [[package]]
 name = "mynote-desktop"
-version = "0.7.16"
+version = "0.7.17"
 dependencies = [
  "base64 0.22.1",
  "blake3",
@@ -4782,7 +4782,7 @@ dependencies = [
 
 [[package]]
 name = "mynote-ipc-client"
-version = "0.7.16"
+version = "0.7.17"
 dependencies = [
  "blake3",
  "mynote-core",
