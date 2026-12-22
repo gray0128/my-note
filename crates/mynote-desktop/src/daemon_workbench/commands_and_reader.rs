@@ -185,6 +185,30 @@ impl DaemonWorkbenchView {
             CommandPaletteAction::SetBlockModePreview => {
                 self.set_or_cycle_focused_block_view_mode(Some(BlockViewMode::Preview), false, window, cx);
             }
+            CommandPaletteAction::CycleLineNumbers => {
+                let next = self.prefs.line_numbers.cycle();
+                self.apply_line_numbers_pref(next, window, cx);
+            }
+            CommandPaletteAction::ToggleCollapseBlock => {
+                if let Some(bid) = self.target_block_for_palette().map(|e| e.confirmed.id.clone()) {
+                    self.toggle_block_collapsed(&bid, window, cx);
+                }
+            }
+            CommandPaletteAction::FoldAllBlock => {
+                if let Some(bid) = self.target_block_for_palette().map(|e| e.confirmed.id.clone()) {
+                    self.fold_all_in_block(&bid, cx);
+                }
+            }
+            CommandPaletteAction::UnfoldAllBlock => {
+                if let Some(bid) = self.target_block_for_palette().map(|e| e.confirmed.id.clone()) {
+                    self.unfold_all_in_block(&bid, cx);
+                }
+            }
+            CommandPaletteAction::FoldBlockLevel(level) => {
+                if let Some(bid) = self.target_block_for_palette().map(|e| e.confirmed.id.clone()) {
+                    self.fold_block_at_level(&bid, level, cx);
+                }
+            }
             CommandPaletteAction::ToggleReaderMode => {
                 self.toggle_reader_mode(window, cx);
             }
@@ -376,6 +400,9 @@ impl DaemonWorkbenchView {
         });
         self.inputs.vault_recovery_input.update(cx, |st, cx| {
             st.set_placeholder(s.vault_words_placeholder, window, cx)
+        });
+        self.inputs.vault_hint_input.update(cx, |st, cx| {
+            st.set_placeholder(s.block_lock_modal_hint_placeholder, window, cx)
         });
         self.inputs.device_invite_input.update(cx, |st, cx| {
             st.set_placeholder(s.onboard_invite_placeholder, window, cx)

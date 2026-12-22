@@ -1,7 +1,7 @@
 //! Full live GPUI scratchpad & workbench bound to local `mynote` Daemon over IPC + SEC-05 HTTP/WS,
 //! hosting the shared `mynote-core` VaultSession and dedicated-thread zero-import `wasmi` Tier 2 plugins.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -44,10 +44,15 @@ use crate::actions::{
 use crate::buffer_match::detect_secret_pattern_fast;
 use crate::corpus::{BlockId, BlockRecord, BlockViewMode};
 use crate::daemon_bridge::{BgBridge, BgCommand, BgEvent};
-use crate::editor_pool::{DEFAULT_EDITOR_LRU_CAPACITY, EditorPool, is_code_language};
+use crate::editor_pool::{
+    DEFAULT_EDITOR_LRU_CAPACITY, EditorInitOptions, EditorPool, is_code_language, supports_source_folding,
+};
 use crate::i18n::{format_count, format_placeholders, t};
 use crate::markdown::{
     MarkdownSecurityAudit, build_safe_markdown_view_themed_localized, build_safe_markdown_view_with_piclist,
+};
+use crate::markdown_sections::{
+    compute_visible_sections, extract_block_summary_line, fold_lines_for_level, parse_markdown_sections,
 };
 use crate::mermaid::MermaidTextureCache;
 use crate::platform_shell::{
@@ -57,7 +62,7 @@ use crate::platform_shell::{
 use crate::plugin_view::{
     PluginActionCallbacks, render_declarative_plugin_result_interactive, render_inline_word_diff_lines,
 };
-use crate::prefs::{DesktopPrefs, Locale, ThemePalette, ThemePreference};
+use crate::prefs::{DesktopPrefs, LineNumberMode, Locale, ThemePalette, ThemePreference};
 use crate::protocol::{
     BlockDto, BlockedTier2OpDto, DeviceActionCommitRequest, DeviceActionPrepareRequest, PatchBufferRequest,
     PatchClipWatchRequest, PutPluginOptionsRequest, ResolveBlockRequest, RevertBlockRequest,
@@ -81,12 +86,13 @@ use crate::workbench_overlays::{
     ActiveModal, AppearancePopoverActions, BufferSwitcherActions, BufferSwitcherState,
     COMMAND_TOOLTIP_SHOW_DELAY, CommandPaletteAction, CommandPaletteActions, CommandPaletteState,
     FindBarActions, FindBarState, OnboardingActions, QuickCaptureActions, QuickCaptureHit, QuickCaptureState,
-    SUPPORTED_LANGUAGES, VaultDialogActions, VaultDialogTab, build_command_description_tooltip,
-    build_command_palette_entries, render_appearance_popover, render_buffer_name_modal,
-    render_buffer_switcher_modal, render_command_palette_modal, render_confirm_delete_buffer_modal,
-    render_find_bar, render_floating_hud_pill, render_fresh_onboarding_view, render_language_picker_modal,
-    render_quick_capture_floating_card, render_quick_capture_modal, render_shortcuts_modal,
-    render_upgrade_gate_banner, render_vault_dialog,
+    SUPPORTED_LANGUAGES, VaultBlockHintMode, VaultDialogActions, VaultDialogTab,
+    build_command_description_tooltip, build_command_palette_entries, render_appearance_popover,
+    render_buffer_name_modal, render_buffer_switcher_modal, render_command_palette_modal,
+    render_confirm_delete_buffer_modal, render_find_bar, render_floating_hud_pill,
+    render_fresh_onboarding_view, render_language_picker_modal, render_quick_capture_floating_card,
+    render_quick_capture_modal, render_shortcuts_modal, render_upgrade_gate_banner,
+    render_vault_block_hint_modal, render_vault_dialog,
 };
 use crate::workbench_panels::{
     ActiveDrawer, ClipboardDrawerState, ClipboardPanelActions, DevicesPanelActions, HistoryPanelActions,
@@ -101,9 +107,11 @@ mod bg_events;
 mod blocks_and_buffers;
 mod commands_and_reader;
 mod floating;
+mod folding;
 mod helpers;
 mod input_and_capture;
 mod panel_actions;
+mod render_card_views;
 mod render_cards;
 mod render_chrome;
 mod render_main;
@@ -252,6 +260,8 @@ impl DaemonWorkbenchView {
         });
         let vault_recovery_input =
             cx.new(|cx| InputState::new(window, cx).placeholder(s.vault_words_placeholder));
+        let vault_hint_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(s.block_lock_modal_hint_placeholder));
         let device_invite_input =
             cx.new(|cx| InputState::new(window, cx).placeholder(s.onboard_invite_placeholder));
         let device_name_input =
@@ -339,6 +349,15 @@ impl DaemonWorkbenchView {
             |this, _input, event: &InputEvent, window, cx| {
                 if matches!(event, InputEvent::PressEnter { .. }) {
                     this.submit_buffer_name_modal(window, cx);
+                }
+            },
+        ));
+        aux_subs.push(cx.subscribe_in(
+            &vault_hint_input,
+            window,
+            |this, _input, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.submit_vault_block_hint_modal(window, cx);
                 }
             },
         ));
@@ -557,6 +576,9 @@ impl DaemonWorkbenchView {
                 pending_resolve_plaintexts: HashMap::new(),
                 secret_nudge_block_id: None,
                 dismissed_secret_blocks: HashSet::new(),
+                collapsed_blocks: HashSet::new(),
+                folded_source_lines: HashMap::new(),
+                collapsed_md_sections: HashMap::new(),
                 goal_column: None,
             },
             measure: CardMeasureState {
@@ -577,7 +599,7 @@ impl DaemonWorkbenchView {
                 sidebar_menu_buffer_id: None,
                 new_block_menu_open: false,
                 new_block_anchor_bounds: Rc::new(std::cell::RefCell::new(None)),
-                pending_new_tier2_after_unlock: None,
+                pending_vault_action_after_unlock: None,
                 overflow_anchor_bounds: Rc::new(std::cell::RefCell::new(HashMap::new())),
                 sidebar_anchor_bounds: Rc::new(std::cell::RefCell::new(HashMap::new())),
             },
@@ -610,6 +632,7 @@ impl DaemonWorkbenchView {
                 vault_new_pass_input,
                 vault_confirm_pass_input,
                 vault_recovery_input,
+                vault_hint_input,
                 device_invite_input,
                 device_name_input,
                 device_pairing_input,

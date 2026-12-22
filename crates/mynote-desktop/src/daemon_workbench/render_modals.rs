@@ -417,6 +417,7 @@ impl DaemonWorkbenchView {
                 let e1 = cx.entity().clone();
                 let e_pal = cx.entity().clone();
                 let e2 = cx.entity().clone();
+                let e_ln = cx.entity().clone();
                 let e3 = cx.entity().clone();
                 let e4 = cx.entity().clone();
                 let e5 = cx.entity().clone();
@@ -446,6 +447,9 @@ impl DaemonWorkbenchView {
                         })),
                         on_set_locale: Some(Rc::new(move |loc, win, cx| {
                             e2.update(cx, |this, cx| this.apply_locale_pref(loc, win, cx));
+                        })),
+                        on_set_line_numbers: Some(Rc::new(move |mode, win, cx| {
+                            e_ln.update(cx, |this, cx| this.apply_line_numbers_pref(mode, win, cx));
                         })),
                         on_toggle_vim: Some(Rc::new(move |_, cx| {
                             e3.update(cx, |this, cx| {
@@ -705,6 +709,22 @@ impl DaemonWorkbenchView {
                     cx,
                 ))
             }
+            ActiveModal::VaultBlockHint { mode } => {
+                let e_sub = cx.entity().clone();
+                let e_cls = cx.entity().clone();
+                Some(render_vault_block_hint_modal(
+                    mode,
+                    &self.inputs.vault_hint_input,
+                    self.prefs.locale,
+                    Some(Rc::new(move |win, cx| {
+                        e_sub.update(cx, |this, cx| this.submit_vault_block_hint_modal(win, cx));
+                    })),
+                    Some(Rc::new(move |win, cx| {
+                        e_cls.update(cx, |this, cx| this.close_vault_block_hint_modal(win, cx));
+                    })),
+                    cx,
+                ))
+            }
             ActiveModal::NewBuffer | ActiveModal::RenameBuffer { .. } => {
                 let is_rename = matches!(self.overlays.active_modal, ActiveModal::RenameBuffer { .. });
                 let e_sub = cx.entity().clone();
@@ -892,20 +912,7 @@ impl DaemonWorkbenchView {
                     .on_click(cx.listener(|this, _, window, cx| {
                         let after_id = this.blocks.focused_block_id.clone();
                         this.menus.new_block_menu_open = false;
-                        if this.vault.is_locked() {
-                            this.menus.pending_new_tier2_after_unlock = Some(after_id);
-                            this.open_vault_panel(window, cx);
-                        } else {
-                            match this.create_tier2_block_after("", "markdown", None, after_id, cx) {
-                                Ok(_) => {
-                                    this.push_toast(t(this.prefs.locale).new_block_kind_vault, window, cx);
-                                }
-                                Err(err) => {
-                                    this.push_toast(err.message().to_string(), window, cx);
-                                }
-                            }
-                        }
-                        cx.notify();
+                        this.begin_new_vault_block(after_id, window, cx);
                     })),
                 );
 

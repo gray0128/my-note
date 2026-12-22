@@ -221,6 +221,13 @@ impl DaemonWorkbenchView {
             }
             BgEvent::BlockUpdated { dto } => {
                 let bid = dto.id.clone();
+                let lang_changed = self
+                    .sync
+                    .block(&bid)
+                    .is_some_and(|e| !e.confirmed.lang.eq_ignore_ascii_case(&dto.lang));
+                if lang_changed {
+                    self.clear_fold_state_for_block(&bid);
+                }
                 if !supports_rich_view_mode(&dto.lang) {
                     self.blocks.view_modes.remove(&bid);
                 }
@@ -260,6 +267,9 @@ impl DaemonWorkbenchView {
                 }
                 self.menus.overflow_anchor_bounds.borrow_mut().remove(&block_id);
                 self.blocks.view_modes.remove(&block_id);
+                self.blocks.collapsed_blocks.remove(&block_id);
+                self.blocks.folded_source_lines.remove(&block_id);
+                self.blocks.collapsed_md_sections.remove(&block_id);
                 self.measure.measured_card_heights.borrow_mut().remove(&block_id);
                 self.measure
                     .pending_measured_updates

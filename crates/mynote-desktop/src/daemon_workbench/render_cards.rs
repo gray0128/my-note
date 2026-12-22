@@ -108,22 +108,12 @@ impl DaemonWorkbenchView {
                 show_header_bar,
                 has_plugin_out,
                 pal.is_dark,
+                cx,
             );
 
             // Quiet status badge (rendered only for non-nominal/locked states, never tied to hover).
-            let quiet_status: Option<(&'static str, gpui_kit::Hsla)> = if is_sealed_locked {
-                None
-            } else if entry.conflict.is_some() {
-                Some((s.conflict_badge, pal.red))
-            } else if entry.unknown_outcome {
-                Some((s.block_dirty_save_failed, pal.red))
-            } else if entry.in_flight.is_some() || entry.is_dirty() {
-                Some((s.block_dirty_unsaved, pal.text_muted))
-            } else if entry.is_locked() {
-                Some((s.vault_badge_unlocked, pal.amber))
-            } else {
-                None
-            };
+            let quiet_status = block_quiet_status(&entry, is_sealed_locked, s, &pal);
+            let b_hint = block_id.clone();
 
             let b_lang = block_id.clone();
             let b_mode_src = block_id.clone();
@@ -233,20 +223,47 @@ impl DaemonWorkbenchView {
                                 .flex()
                                 .items_center()
                                 .gap(px(2.0))
-                                .when_some(quiet_status, |el, (label, color)| {
-                                    el.child(
+                                .when_some(quiet_status.clone(), |el, (label, color, is_vault)| {
+                                    el.child(if is_vault {
+                                        render_vault_hint_chip(
+                                            lid.0,
+                                            label,
+                                            color,
+                                            s.block_vault_hint_edit,
+                                            &pal,
+                                        )
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            cx.stop_propagation();
+                                            this.clear_overflow_menu_state();
+                                            this.open_edit_vault_hint_modal(&b_hint, window, cx);
+                                        }))
+                                        .into_any_element()
+                                    } else {
                                         div()
                                             .mr_1p5()
-                                            .flex()
-                                            .items_center()
-                                            .gap_1()
                                             .text_xs()
                                             .whitespace_nowrap()
                                             .text_color(color)
-                                            .when(entry.is_locked(), |s| s.child(IconName::ShieldCheck))
-                                            .child(label),
-                                    )
+                                            .child(label)
+                                            .into_any_element()
+                                    })
                                 })
+                                .child(
+                                    UiButton::new(("blk-collapse", lid.0))
+                                        .ghost()
+                                        .compact()
+                                        .icon(IconName::ChevronsDownUp)
+                                        .tooltip(s.block_collapse_card)
+                                        .stop_propagation()
+                                        .on_click({
+                                            let b_col = block_id.clone();
+                                            cx.listener(move |this, _, window, cx| {
+                                                cx.stop_propagation();
+                                                this.clear_overflow_menu_state();
+                                                this.set_block_collapsed(&b_col, true, window, cx);
+                                            })
+                                        }),
+                                )
                                 .child(
                                     UiButton::new(("blk-fmt", lid.0))
                                         .ghost()
@@ -389,10 +406,7 @@ impl DaemonWorkbenchView {
                     .unlock_label_for(self.prefs.locale);
                 let bio_loading = self.bridge.vault_panel.auth_in_flight.is_some();
                 let hint_title = entry
-                    .confirmed
-                    .public_hint
-                    .as_deref()
-                    .filter(|h| !h.trim().is_empty())
+                    .effective_public_hint()
                     .unwrap_or(s.vault_badge_locked)
                     .to_string();
 
@@ -540,29 +554,23 @@ impl DaemonWorkbenchView {
                 continue;
             }
 
+            if self.blocks.collapsed_blocks.contains(&block_id) {
+                out.push(self.render_collapsed_block_card(
+                    lid,
+                    &entry,
+                    height_px,
+                    is_find_current,
+                    is_find_hit,
+                    &pal,
+                    cx,
+                ));
+                continue;
+            }
+
             let status_strip = if show_header_bar {
                 None
             } else {
-                quiet_status.map(|(label, color)| {
-                    div()
-                        .h(px(22.0))
-                        .flex_shrink_0()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .px(px(BLOCK_BODY_PX))
-                        .pt(px(4.0))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_1()
-                                .text_xs()
-                                .text_color(color)
-                                .when(entry.is_locked(), |el| el.child(IconName::ShieldCheck))
-                                .child(label),
-                        )
-                })
+                quiet_status.map(|(label, color, is_vault)| render_block_status_strip(label, color, is_vault))
             };
 
             let tier2_out = self
@@ -960,6 +968,7 @@ impl DaemonWorkbenchView {
         &self,
         md_view: gpui_kit::base::text::TextView,
         block_id: String,
+        base_byte_offset: usize,
         enabled: bool,
         cx: &Context<Self>,
     ) -> gpui_kit::base::text::TextView {
@@ -972,23 +981,25 @@ impl DaemonWorkbenchView {
                 return;
             };
             let marker_range = ev.marker_range();
+            let abs_start = base_byte_offset.saturating_add(marker_range.start);
+            let abs_end = base_byte_offset.saturating_add(marker_range.end);
             let next_checked = ev.checked();
             entity.update(app, |this, cx| {
                 let Some(cur) = this.sync.block(&block_id) else {
                     return;
                 };
                 let text = &cur.draft_text;
-                if marker_range.start < marker_range.end
-                    && marker_range.end <= text.len()
-                    && text.is_char_boundary(marker_range.start)
-                    && text.is_char_boundary(marker_range.end)
-                    && matches!(&text[marker_range.start..marker_range.end], "[ ]" | "[x]" | "[X]")
+                if abs_start < abs_end
+                    && abs_end <= text.len()
+                    && text.is_char_boundary(abs_start)
+                    && text.is_char_boundary(abs_end)
+                    && matches!(&text[abs_start..abs_end], "[ ]" | "[x]" | "[X]")
                 {
                     let replacement = if next_checked { "[x]" } else { "[ ]" };
                     let mut updated = String::with_capacity(text.len() + 3);
-                    updated.push_str(&text[..marker_range.start]);
+                    updated.push_str(&text[..abs_start]);
                     updated.push_str(replacement);
-                    updated.push_str(&text[marker_range.end..]);
+                    updated.push_str(&text[abs_end..]);
                     if this.sync.on_local_edit(&block_id, updated.clone()) {
                         if let Some(&eid) = this.blocks.id_map.get(&block_id)
                             && let Some(ed) = this.blocks.editor_pool.get(eid).cloned()
@@ -1025,17 +1036,32 @@ impl DaemonWorkbenchView {
             let paste_block_id = block_id;
             let paste_editor = editor_state.clone();
             let is_code = is_code_language(&entry.confirmed.lang);
+            let show_ln = self.prefs.line_numbers.show_for_language(&entry.confirmed.lang);
             let mut ed = gpui_kit::component::input::Editor::new(&editor_state)
                 .appearance(false)
                 .bordered(false)
                 .h(relative(1.0));
             if !is_code {
+                if !show_ln {
+                    ed = ed.gutter_style(GutterStyle::default().with_gap(px(0.0)));
+                }
                 ed = ed
-                    .gutter_style(GutterStyle::default().with_gap(px(0.0)))
                     .font_family(cx.theme().font_family.clone())
                     .text_base()
                     .line_height(relative(1.6));
             }
+            let gutter_side = crate::editor_pool::editor_gutter_side(
+                &entry.confirmed.lang,
+                show_ln,
+                supports_source_folding(&entry.confirmed.lang),
+            );
+            let (host_pl, host_pr) = if gutter_side.is_right() {
+                (EDITOR_HOST_PR, EDITOR_HOST_PROSE_PL)
+            } else if is_code || show_ln {
+                (EDITOR_HOST_CODE_PL, EDITOR_HOST_PR)
+            } else {
+                (EDITOR_HOST_PROSE_PL, EDITOR_HOST_PR)
+            };
             div()
                 .id(("d-ed-host", lid.0))
                 .flex_1()
@@ -1043,12 +1069,8 @@ impl DaemonWorkbenchView {
                 .w_full()
                 .flex()
                 .flex_col()
-                .pl(px(if is_code {
-                    EDITOR_HOST_CODE_PL
-                } else {
-                    EDITOR_HOST_PROSE_PL
-                }))
-                .pr(px(EDITOR_HOST_PR))
+                .pl(px(host_pl))
+                .pr(px(host_pr))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, _, window, cx| {
@@ -1108,30 +1130,23 @@ impl DaemonWorkbenchView {
                 .child(block_editor_placeholder(self.prefs.locale))
                 .into_any_element()
             } else if is_markdown_or_mermaid {
-                let full_md = if lang_lower == "mermaid" {
-                    wrap_fenced_code("mermaid", &excerpt(&entry.draft_text, 65_536))
-                } else {
-                    excerpt(&entry.draft_text, 65_536)
-                };
-                let can_toggle_tasks = lang_lower != "mermaid" && entry.draft_text.len() <= 65_536;
-                let piclist_resolver =
-                    if !entry.is_locked() && matches!(lang_lower.as_str(), "markdown" | "md") {
-                        self.bridge.piclist.markdown_resolver(self.bridge.cmd_tx.clone())
-                    } else {
-                        None
-                    };
-                let md_view = build_safe_markdown_view_with_piclist(
-                    ("d-light-md", lid.0),
-                    full_md,
-                    self.blocks.mermaid_cache.clone(),
-                    self.blocks.security_audit.clone(),
-                    pal.is_dark,
-                    self.prefs.locale,
-                    piclist_resolver,
-                )
-                .selectable(false);
                 let probe_id = block_id.clone();
-                let md_view = self.attach_inline_task_toggle(md_view, block_id, can_toggle_tasks, cx);
+                let content = if lang_lower == "mermaid" {
+                    let full_md = wrap_fenced_code("mermaid", &excerpt(&entry.draft_text, 65_536));
+                    build_safe_markdown_view_with_piclist(
+                        ("d-light-md", lid.0),
+                        full_md,
+                        self.blocks.mermaid_cache.clone(),
+                        self.blocks.security_audit.clone(),
+                        pal.is_dark,
+                        self.prefs.locale,
+                        None,
+                    )
+                    .selectable(false)
+                    .into_any_element()
+                } else {
+                    self.render_collapsible_markdown_body("d-light-md", lid.0, entry, false, pal, cx)
+                };
                 attach_test_content_probe(
                     div()
                         .id(("d-light", lid.0))
@@ -1151,83 +1166,10 @@ impl DaemonWorkbenchView {
                         })),
                     &probe_id,
                 )
-                .child(md_view)
+                .child(content)
                 .into_any_element()
             } else if is_code {
-                let display_code = excerpt(&entry.draft_text, 65_536);
-                let fenced = wrap_fenced_code(&lang_lower, &display_code);
-                let code_bg = if pal.is_dark { pal.bg_elev } else { pal.bg_inset };
-                let inner_code_style = gpui_kit::StyleRefinement::default()
-                    .border_0()
-                    .rounded_none()
-                    .py(px(BLOCK_BODY_PY))
-                    .px(px(BLOCK_BODY_PX))
-                    .text_size(cx.theme().mono_font_size)
-                    .line_height(relative(1.5));
-                let tv_style = gpui_kit::base::text::TextViewStyle::default()
-                    .with_foreground(pal.text)
-                    .with_muted_foreground(pal.text_muted)
-                    .with_code_background(code_bg)
-                    .with_border(gpui_kit::transparent_black())
-                    .with_dark(pal.is_dark)
-                    .with_code_block(inner_code_style);
-                let mut code_view = gpui_kit::base::text::TextView::markdown(("d-light-code", lid.0), fenced)
-                    .style(tv_style)
-                    .selectable(false)
-                    .code_block_actions(|_, _, _| div().into_any_element());
-                if lang_lower == "json" {
-                    let pal_hl = *pal;
-                    code_view = code_view
-                        .code_block_highlighter(move |cb| highlight_json_tokens(cb.code().as_ref(), &pal_hl));
-                }
-                let code_hdr_probe = format!("{block_id}:code-hdr");
-                div()
-                    .id(("d-light", lid.0))
-                    .when(!natural_height, |el| el.flex_1().min_h_0().overflow_hidden())
-                    .w_full()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .cursor_text()
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.focus_block(&click_id, window, cx);
-                        }),
-                    )
-                    .when(!has_header_bar, |el| {
-                        el.child(
-                            div()
-                                .id(("d-light-code-hdr", lid.0))
-                                .h(px(28.0))
-                                .flex_shrink_0()
-                                .px(px(BLOCK_BODY_PX))
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .border_b_1()
-                                .border_color(pal.border_subtle)
-                                .child(attach_test_card_probe(
-                                    div()
-                                        .id(("d-light-code-hdr-lbl", lid.0))
-                                        .relative()
-                                        .text_xs()
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(pal.text_muted)
-                                        .child(lang_display_name(&entry.confirmed.lang)),
-                                    &code_hdr_probe,
-                                )),
-                        )
-                    })
-                    .child(
-                        div()
-                            .when(!natural_height, |el| el.flex_1().min_h_0().overflow_hidden())
-                            .w_full()
-                            .min_w_0()
-                            .child(code_view),
-                    )
-                    .into_any_element()
+                self.render_unfocused_code_card(lid, entry, has_header_bar, natural_height, pal, cx)
             } else {
                 let display_text = excerpt(&entry.draft_text, 65_536);
                 attach_test_content_probe(
@@ -1395,24 +1337,8 @@ impl DaemonWorkbenchView {
             .into_any_element();
         }
 
-        let can_toggle_tasks = entry.draft_text.len() <= 65_536;
-        let piclist_resolver = if !entry.is_locked() && matches!(lang_lower.as_str(), "markdown" | "md") {
-            self.bridge.piclist.markdown_resolver(self.bridge.cmd_tx.clone())
-        } else {
-            None
-        };
-        let md_view = build_safe_markdown_view_with_piclist(
-            ("d-preview", seed),
-            draft,
-            self.blocks.mermaid_cache.clone(),
-            self.blocks.security_audit.clone(),
-            pal.is_dark,
-            self.prefs.locale,
-            piclist_resolver,
-        )
-        .selectable(is_focused);
         let probe_id = block_id.clone();
-        let md_view = self.attach_inline_task_toggle(md_view, block_id, can_toggle_tasks, cx);
+        let md_body = self.render_collapsible_markdown_body("d-preview", seed, entry, is_focused, pal, cx);
 
         attach_test_content_probe(
             attach_preview_focus(
@@ -1430,11 +1356,7 @@ impl DaemonWorkbenchView {
             ),
             &probe_id,
         )
-        .child(wrap_split_measured(
-            md_view.into_any_element(),
-            &probe_id,
-            &split_measure,
-        ))
+        .child(wrap_split_measured(md_body, &probe_id, &split_measure))
         .into_any_element()
     }
 

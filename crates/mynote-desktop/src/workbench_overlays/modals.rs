@@ -1052,3 +1052,109 @@ pub fn render_language_picker_modal(
         cx,
     )
 }
+
+pub fn render_vault_block_hint_modal(
+    mode: &VaultBlockHintMode,
+    input: &Entity<InputState>,
+    locale: Locale,
+    on_submit: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
+    on_close: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
+    cx: &App,
+) -> AnyElement {
+    let pal = EditorialPalette::from_cx(cx);
+    let s = t(locale);
+    let (title, note, confirm_label) = match mode {
+        VaultBlockHintMode::CreateNew { .. } => (
+            s.new_vault_modal_title,
+            s.new_vault_modal_note,
+            s.new_vault_modal_confirm,
+        ),
+        VaultBlockHintMode::LockExisting { .. } => (
+            s.block_lock_modal_title,
+            s.block_lock_modal_note,
+            s.block_lock_modal_confirm,
+        ),
+        VaultBlockHintMode::EditHint { .. } => (
+            s.block_vault_hint_edit,
+            s.block_vault_hint_modal_note,
+            s.common_save,
+        ),
+    };
+    let close_top = on_close.clone();
+    let close_cancel = on_close.clone();
+
+    let body = div()
+        .flex()
+        .flex_col()
+        .gap_3()
+        .p_5()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .text_sm()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(pal.text)
+                        .child(
+                            Icon::new(IconName::Lock)
+                                .with_size(px(15.0))
+                                .text_color(pal.amber),
+                        )
+                        .child(title),
+                )
+                .child(ui_close_button(
+                    "vault-hint-close",
+                    s.common_close,
+                    move |_, window, cx| {
+                        if let Some(ref cb) = close_top {
+                            cb(window, cx);
+                        }
+                    },
+                )),
+        )
+        .child(div().text_xs().text_color(pal.text_secondary).child(note))
+        .child(Input::new(input).cleanable(true))
+        .child(
+            div()
+                .flex()
+                .justify_end()
+                .gap_2()
+                .child(
+                    UiButton::new("vault-hint-cancel")
+                        .secondary()
+                        .medium()
+                        .label(s.common_cancel)
+                        .on_click(move |_, window, cx| {
+                            if let Some(ref cb) = close_cancel {
+                                cb(window, cx);
+                            }
+                        }),
+                )
+                .child(
+                    UiButton::new("vault-hint-submit")
+                        .primary()
+                        .medium()
+                        .label(confirm_label)
+                        .on_click(move |_, window, cx| {
+                            if let Some(ref cb) = on_submit {
+                                cb(window, cx);
+                            }
+                        }),
+                ),
+        );
+
+    render_modal_backdrop(
+        "modal-vault-block-hint",
+        440.0,
+        on_close,
+        body.into_any_element(),
+        cx,
+    )
+}

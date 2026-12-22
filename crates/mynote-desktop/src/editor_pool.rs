@@ -1,9 +1,11 @@
 use std::collections::{HashMap, VecDeque};
 
+use gpui_kit::base::Side;
 use gpui_kit::component::input::EditorState;
 use gpui_kit::{App, AppContext, Entity, SharedString, Subscription, Window};
 
 use crate::corpus::{BlockId, BlockRecord};
+use crate::prefs::LineNumberMode;
 
 /// Default upper bound for clean, unfocused `Entity<EditorState>` entries kept warm in LRU.
 pub const DEFAULT_EDITOR_LRU_CAPACITY: usize = 16;
@@ -21,9 +23,35 @@ pub fn is_code_language(lang: &str) -> bool {
     )
 }
 
+/// Return `true` for languages whose focused `EditorState` enables structural folding.
+pub fn supports_source_folding(lang: &str) -> bool {
+    let lower = lang.trim().to_ascii_lowercase();
+    matches!(lower.as_str(), "markdown" | "md") || is_code_language(&lower)
+}
+
+/// Place prose fold chevrons on the right edge when line numbers are off so focusing
+/// Markdown keeps `text_origin_x == 0` (0.0px horizontal text shift vs. reading view).
+pub fn editor_gutter_side(language: &str, show_line_numbers: bool, enable_folding: bool) -> Side {
+    if !is_code_language(language) && !show_line_numbers && enable_folding {
+        Side::Right
+    } else {
+        Side::Left
+    }
+}
+
+/// Per-block initialization options applied when creating or refreshing a pooled `EditorState`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct EditorInitOptions {
+    pub show_line_numbers: bool,
+    pub enable_folding: bool,
+    pub initial_folded_lines: Vec<usize>,
+}
+
 struct PooledEditor {
     entity: Entity<EditorState>,
+    language: &'static str,
     _change_sub: Subscription,
+    _observe_sub: Option<Subscription>,
 }
 
 /// Two-tier editing state pool required by `.ael/system.k`.
@@ -113,25 +141,55 @@ impl EditorPool {
     where
         F: FnOnce(&Entity<EditorState>, &mut App) -> Subscription,
     {
+        let opts = EditorInitOptions {
+            show_line_numbers: is_code_language(block.language),
+            enable_folding: supports_source_folding(block.language),
+            initial_folded_lines: Vec::new(),
+        };
+        self.ensure_editor_configured(block, placeholder, opts, window, cx, register_sub, |_, _| None)
+    }
+
+    /// Materialize or retrieve the `Entity<EditorState>` for `block` with explicit line-number,
+    /// folding, and optional state-observer configuration.
+    #[allow(clippy::too_many_arguments)]
+    pub fn ensure_editor_configured<F, O>(
+        &mut self,
+        block: &BlockRecord,
+        placeholder: impl Into<SharedString>,
+        opts: EditorInitOptions,
+        window: &mut Window,
+        cx: &mut App,
+        register_sub: F,
+        register_observe: O,
+    ) -> Entity<EditorState>
+    where
+        F: FnOnce(&Entity<EditorState>, &mut App) -> Subscription,
+        O: FnOnce(&Entity<EditorState>, &mut App) -> Option<Subscription>,
+    {
         let placeholder: SharedString = placeholder.into();
+        let language = block.language;
+        let gutter_side = editor_gutter_side(language, opts.show_line_numbers, opts.enable_folding);
         if let Some(existing) = self.entries.get(&block.id) {
             let entity = existing.entity.clone();
             entity.update(cx, |state, cx| {
                 state.set_placeholder(placeholder, window, cx);
+                state.set_line_number(opts.show_line_numbers, window, cx);
+                state.set_folding(opts.enable_folding, window, cx);
+                state.set_gutter_side(gutter_side, cx);
             });
             self.touch(block.id);
             return entity;
         }
 
-        let language = block.language;
         let enable_highlight = block.text.len() <= SYNTAX_HIGHLIGHT_MAX_BYTES;
         let initial_text = block.text.clone();
+        let initial_folds = opts.initial_folded_lines;
         let entity = cx.new(|cx| {
-            let is_code = is_code_language(language);
             let mut state = EditorState::new(window, cx)
                 .soft_wrap(true)
-                .line_number(is_code)
-                .folding(is_code)
+                .line_number(opts.show_line_numbers)
+                .folding(opts.enable_folding)
+                .gutter_side(gutter_side)
                 .searchable(false)
                 .scroll_beyond_last_line(Some(0))
                 .placeholder(placeholder);
@@ -139,19 +197,38 @@ impl EditorPool {
                 state = state.language(language);
             }
             state.set_value(initial_text, window, cx);
+            if opts.enable_folding && !initial_folds.is_empty() {
+                state.set_initial_folded_lines(initial_folds, cx);
+            }
             state
         });
         let sub = register_sub(&entity, cx);
+        let obs = register_observe(&entity, cx);
         self.entries.insert(
             block.id,
             PooledEditor {
                 entity: entity.clone(),
+                language,
                 _change_sub: sub,
+                _observe_sub: obs,
             },
         );
         self.lru_order.push_back(block.id);
         self.total_created += 1;
         entity
+    }
+
+    /// Apply a new global `LineNumberMode` in-place to every warm pooled editor.
+    pub fn apply_line_number_mode(&self, mode: LineNumberMode, window: &mut Window, cx: &mut App) {
+        for entry in self.entries.values() {
+            let show_ln = mode.show_for_language(entry.language);
+            let enable_fold = supports_source_folding(entry.language);
+            let side = editor_gutter_side(entry.language, show_ln, enable_fold);
+            entry.entity.update(cx, |state, cx| {
+                state.set_line_number(show_ln, window, cx);
+                state.set_gutter_side(side, cx);
+            });
+        }
     }
 
     /// Update the placeholder text across all warm pooled editors (e.g. after switching locale).
@@ -278,7 +355,7 @@ impl EditorPool {
 
 #[cfg(test)]
 mod tests {
-    use super::is_code_language;
+    use super::{Side, editor_gutter_side, is_code_language, supports_source_folding};
 
     #[test]
     fn is_code_language_distinguishes_prose_from_code() {
@@ -293,5 +370,22 @@ mod tests {
         assert!(is_code_language("sql"));
         assert!(is_code_language("python"));
         assert!(is_code_language("bash"));
+        assert!(is_code_language("go"));
+        assert!(is_code_language("html"));
+        assert!(is_code_language("css"));
+    }
+
+    #[test]
+    fn source_folding_and_gutter_side_preserve_prose_alignment() {
+        assert!(supports_source_folding("markdown"));
+        assert!(supports_source_folding("json"));
+        assert!(supports_source_folding("rust"));
+        assert!(!supports_source_folding("text"));
+        assert!(!supports_source_folding(""));
+
+        assert_eq!(editor_gutter_side("markdown", false, true), Side::Right);
+        assert_eq!(editor_gutter_side("markdown", true, true), Side::Left);
+        assert_eq!(editor_gutter_side("json", true, true), Side::Left);
+        assert_eq!(editor_gutter_side("json", false, true), Side::Left);
     }
 }

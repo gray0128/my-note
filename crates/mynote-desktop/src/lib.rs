@@ -10,6 +10,7 @@ pub use mynote_ipc_client as local_ipc_client;
 #[cfg(target_os = "macos")]
 pub mod macos_shell;
 pub mod markdown;
+pub mod markdown_sections;
 pub mod mermaid;
 pub mod piclist;
 pub mod platform_shell;

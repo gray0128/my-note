@@ -2235,7 +2235,8 @@ fn focused_source_block_height_converges_without_runaway_growth_and_shrinks_on_d
     vcx.update(|_, cx| {
         view.update(cx, |this, cx| {
             let entry = this.sync.block("blk-md-grow").unwrap().clone();
-            let key = this.card_layout_key(&entry, BlockViewMode::Source, false, true, true, false, false);
+            let key =
+                this.card_layout_key(&entry, BlockViewMode::Source, false, true, true, false, false, cx);
             this.measure.measured_card_heights.borrow_mut().insert(
                 "blk-md-grow".to_string(),
                 MeasuredCardHeight {
@@ -3570,16 +3571,18 @@ fn new_block_menu_resets_across_modals_and_continues_tier2_after_unlock(cx: &mut
                 "blur_focused_block must close new_block_menu"
             );
 
-            // Cancelling locked Vault dialog clears pending_new_tier2_after_unlock
-            this.menus.pending_new_tier2_after_unlock = Some(Some("blk-1".to_string()));
+            // Cancelling locked Vault dialog clears pending_vault_action_after_unlock
+            this.menus.pending_vault_action_after_unlock = Some(PendingVaultAction::CreateNew {
+                after_id: Some("blk-1".to_string()),
+            });
             this.open_vault_panel(window, cx);
             this.close_vault_panel(window, cx);
             assert!(
-                this.menus.pending_new_tier2_after_unlock.is_none(),
-                "closing locked vault dialog must clear pending Tier 2 creation"
+                this.menus.pending_vault_action_after_unlock.is_none(),
+                "closing locked vault dialog must clear pending Vault action"
             );
 
-            // Unlocking with a pending Tier 2 intent clears it and queues creation with after_id
+            // Unlocking with a pending CreateNew intent opens VaultBlockHint modal with after_id
             let sync = this.sync_engine_mut();
             let (cg, _) = sync.on_daemon_reconnected();
             let _ = sync.on_ws_frame(
@@ -3627,19 +3630,899 @@ fn new_block_menu_resets_across_modals_and_continues_tier2_after_unlock(cx: &mut
                 blob_b64: req.blob_b64,
                 updated_at_ms: 1,
             });
-            this.menus.pending_new_tier2_after_unlock = Some(Some("blk-1".to_string()));
+            this.menus.pending_vault_action_after_unlock = Some(PendingVaultAction::CreateNew {
+                after_id: Some("blk-1".to_string()),
+            });
             this.unlock_vault_with_passphrase("test-passphrase-123", window, cx)
                 .expect("unlock vault");
             assert!(
-                this.menus.pending_new_tier2_after_unlock.is_none(),
-                "pending Tier 2 creation must be consumed on unlock"
+                this.menus.pending_vault_action_after_unlock.is_none(),
+                "pending Vault action must be consumed on unlock"
             );
+            assert_eq!(
+                this.overlays.active_modal,
+                ActiveModal::VaultBlockHint {
+                    mode: VaultBlockHintMode::CreateNew {
+                        after_id: Some("blk-1".to_string()),
+                    }
+                },
+                "unlocking with CreateNew intent must open VaultBlockHint modal"
+            );
+            this.inputs
+                .vault_hint_input
+                .update(cx, |st, cx| st.set_value("Prod AWS Key", window, cx));
+            this.submit_vault_block_hint_modal(window, cx);
+            assert_eq!(this.overlays.active_modal, ActiveModal::None);
+            assert!(this.inputs.vault_hint_input.read(cx).value().is_empty());
             assert!(
                 this.blocks.pending_focus_block_id.is_some(),
-                "new Tier 2 block should be queued for focus after unlock"
+                "new Tier 2 block should be queued for focus after submitting VaultBlockHint modal"
             );
         });
     });
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[gpui_kit::test]
+fn vault_block_hint_modal_flows_and_lock_scrub(cx: &mut gpui_kit::TestAppContext) {
+    use crate::protocol::{BlockDto, BufferDto, LocalWsFrame, VaultHeaderDto};
+    use std::cell::RefCell;
+
+    let dir = std::env::temp_dir().join(format!("mynote-gpui-vhint-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create tmp dir");
+
+    cx.update(gpui_kit::init);
+    let view_slot: Rc<RefCell<Option<Entity<DaemonWorkbenchView>>>> = Rc::new(RefCell::new(None));
+    let slot_init = view_slot.clone();
+    let data_dir = dir.clone();
+    let (_root, vcx) = cx.add_window_view(|window, cx| {
+        crate::theme::apply_editorial_theme(crate::prefs::ThemePreference::Light, Some(window), cx);
+        let view = cx.new(|cx| DaemonWorkbenchView::new(data_dir, window, cx));
+        *slot_init.borrow_mut() = Some(view.clone());
+        gpui_kit::component::Root::new(view, window, cx)
+    });
+    let view = view_slot.borrow().clone().expect("view");
+
+    vcx.update(|window, cx| {
+        view.update(cx, |this, cx| {
+            let sync = this.sync_engine_mut();
+            let (cg, _) = sync.on_daemon_reconnected();
+            let _ = sync.on_ws_frame(
+                cg,
+                LocalWsFrame::BuffersChanged {
+                    upserted: vec![BufferDto {
+                        id: "buf-1".to_string(),
+                        name: "notes".to_string(),
+                        position: "a0".to_string(),
+                        block_count: Some(2),
+                        updated_at_ms: 1,
+                    }],
+                    deleted_ids: vec![],
+                },
+            );
+            let (cg, req_seq) = sync.begin_buffer_load("buf-1".to_string());
+            let _ = sync.apply_buffer_blocks(
+                cg,
+                "buf-1",
+                req_seq,
+                vec![
+                    BlockDto {
+                        id: "blk-t1".to_string(),
+                        buffer_id: "buf-1".to_string(),
+                        buffer_name: Some("notes".to_string()),
+                        position: "a0".to_string(),
+                        lang: "markdown".to_string(),
+                        is_locked: false,
+                        has_unlocked_concurrent_version: false,
+                        public_hint: None,
+                        head_op_ids: vec!["op-1".to_string()],
+                        display_op_id: Some("op-1".to_string()),
+                        has_conflict: false,
+                        content: Some("plain".to_string()),
+                        versions: vec![],
+                        updated_at_ms: 1,
+                    },
+                    BlockDto {
+                        id: "blk-v".to_string(),
+                        buffer_id: "buf-1".to_string(),
+                        buffer_name: Some("notes".to_string()),
+                        position: "a1".to_string(),
+                        lang: "markdown".to_string(),
+                        is_locked: true,
+                        has_unlocked_concurrent_version: false,
+                        public_hint: Some("Old Label".to_string()),
+                        head_op_ids: vec!["op-2".to_string()],
+                        display_op_id: Some("op-2".to_string()),
+                        has_conflict: false,
+                        content: None,
+                        versions: vec![],
+                        updated_at_ms: 2,
+                    },
+                ],
+            );
+            let recovery_pk = [9u8; 32];
+            let req = this
+                .vault
+                .build_init_vault_header("test-passphrase-123", &recovery_pk)
+                .expect("build header");
+            this.vault.update_vault_header(VaultHeaderDto {
+                header_gen: req.header_gen,
+                blob_b64: req.blob_b64,
+                updated_at_ms: 1,
+            });
+
+            // Locking while vault is locked queues LockExisting and opens modal after unlock
+            this.lock_block_by_id("blk-t1", window, cx);
+            assert_eq!(
+                this.menus.pending_vault_action_after_unlock,
+                Some(PendingVaultAction::LockExisting {
+                    block_id: "blk-t1".to_string(),
+                })
+            );
+            assert_eq!(this.overlays.active_modal, ActiveModal::VaultDialog);
+            this.unlock_vault_with_passphrase("test-passphrase-123", window, cx)
+                .expect("unlock vault");
+            assert_eq!(
+                this.overlays.active_modal,
+                ActiveModal::VaultBlockHint {
+                    mode: VaultBlockHintMode::LockExisting {
+                        block_id: "blk-t1".to_string(),
+                    }
+                }
+            );
+            this.inputs
+                .vault_hint_input
+                .update(cx, |st, cx| st.set_value("DB Password", window, cx));
+            this.submit_vault_block_hint_modal(window, cx);
+            assert_eq!(this.overlays.active_modal, ActiveModal::None);
+            assert!(this.inputs.vault_hint_input.read(cx).value().is_empty());
+
+            // Creating new Vault block when unlocked allows blank hint
+            this.begin_new_vault_block(None, window, cx);
+            assert_eq!(
+                this.overlays.active_modal,
+                ActiveModal::VaultBlockHint {
+                    mode: VaultBlockHintMode::CreateNew { after_id: None }
+                }
+            );
+            this.blocks.pending_focus_block_id = None;
+            this.submit_vault_block_hint_modal(window, cx);
+            assert_eq!(this.overlays.active_modal, ActiveModal::None);
+            assert!(this.blocks.pending_focus_block_id.is_some());
+
+            // Editing existing Vault hint pre-fills, updates, and clearing sets Some("")
+            this.open_edit_vault_hint_modal("blk-v", window, cx);
+            assert_eq!(this.inputs.vault_hint_input.read(cx).value(), "Old Label");
+            this.inputs
+                .vault_hint_input
+                .update(cx, |st, cx| st.set_value("New Label", window, cx));
+            this.submit_vault_block_hint_modal(window, cx);
+            assert_eq!(
+                this.sync.block("blk-v").unwrap().effective_public_hint(),
+                Some("New Label")
+            );
+            this.open_edit_vault_hint_modal("blk-v", window, cx);
+            assert_eq!(this.inputs.vault_hint_input.read(cx).value(), "New Label");
+            this.inputs
+                .vault_hint_input
+                .update(cx, |st, cx| st.set_value("   ", window, cx));
+            this.submit_vault_block_hint_modal(window, cx);
+            assert_eq!(
+                this.sync.block("blk-v").unwrap().pending_public_hint.as_deref(),
+                Some("")
+            );
+            assert_eq!(this.sync.block("blk-v").unwrap().effective_public_hint(), None);
+
+            // Atomic lock closes VaultBlockHint, scrubs canary from input, and clears pending action
+            let canary = "CANARY_HINT_987654";
+            this.open_vault_block_hint_modal(
+                VaultBlockHintMode::CreateNew { after_id: None },
+                canary,
+                window,
+                cx,
+            );
+            this.menus.pending_vault_action_after_unlock =
+                Some(PendingVaultAction::CreateNew { after_id: None });
+            assert!(this.contains_canary_in_reachable_state(canary, cx));
+            let _ = this.hide_or_lock_atomic(window, cx);
+            assert_eq!(this.overlays.active_modal, ActiveModal::None);
+            assert!(this.menus.pending_vault_action_after_unlock.is_none());
+            assert!(!this.contains_canary_in_reachable_state(canary, cx));
+        });
+    });
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[gpui_kit::test]
+fn overflow_menu_plugins_item_matches_sibling_item_geometry(cx: &mut gpui_kit::TestAppContext) {
+    use crate::protocol::{BlockDto, BufferDto, LocalWsFrame, PluginSummaryDto};
+    use crate::workbench_panels::PluginCatalogItem;
+    use std::cell::RefCell;
+
+    let dir = std::env::temp_dir().join(format!("mynote-gpui-ov-plug-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create tmp dir");
+
+    cx.update(gpui_kit::init);
+    let view_slot: Rc<RefCell<Option<Entity<DaemonWorkbenchView>>>> = Rc::new(RefCell::new(None));
+    let slot_init = view_slot.clone();
+    let data_dir = dir.clone();
+    let (_root, vcx) = cx.add_window_view(|window, cx| {
+        crate::theme::apply_editorial_theme(crate::prefs::ThemePreference::Light, Some(window), cx);
+        let view = cx.new(|cx| DaemonWorkbenchView::new(data_dir, window, cx));
+        *slot_init.borrow_mut() = Some(view.clone());
+        gpui_kit::component::Root::new(view, window, cx)
+    });
+    let view = view_slot.borrow().clone().expect("view");
+
+    vcx.simulate_resize(size(px(1080.0), px(760.0)));
+    vcx.update(|window, cx| {
+        view.update(cx, |this, cx| {
+            let sync = this.sync_engine_mut();
+            let (cg, _) = sync.on_daemon_reconnected();
+            let _ = sync.on_ws_frame(
+                cg,
+                LocalWsFrame::BuffersChanged {
+                    upserted: vec![BufferDto {
+                        id: "buf-1".to_string(),
+                        name: "notes".to_string(),
+                        position: "a0".to_string(),
+                        block_count: Some(1),
+                        updated_at_ms: 1,
+                    }],
+                    deleted_ids: vec![],
+                },
+            );
+            let (cg, req_seq) = sync.begin_buffer_load("buf-1".to_string());
+            let _ = sync.apply_buffer_blocks(
+                cg,
+                "buf-1",
+                req_seq,
+                vec![BlockDto {
+                    id: "blk-1".to_string(),
+                    buffer_id: "buf-1".to_string(),
+                    buffer_name: Some("notes".to_string()),
+                    position: "a0".to_string(),
+                    lang: "markdown".to_string(),
+                    is_locked: false,
+                    has_unlocked_concurrent_version: false,
+                    public_hint: None,
+                    head_op_ids: vec!["op-1".to_string()],
+                    display_op_id: Some("op-1".to_string()),
+                    has_conflict: false,
+                    content: Some("hello".to_string()),
+                    versions: vec![],
+                    updated_at_ms: 1,
+                }],
+            );
+            this.drawers.plugin_manager.catalog.push(PluginCatalogItem {
+                summary: PluginSummaryDto {
+                    id: "calc-pad".to_string(),
+                    name: "Calc Pad".to_string(),
+                    version: "1.0.0".to_string(),
+                    description: Some("Inline calculator".to_string()),
+                    runtime: "wasm".to_string(),
+                    tier2_capable: true,
+                    slots: vec![PluginSlot::Command],
+                    contributes: mynote_core::plugin::PluginContributes::default(),
+                    options: vec![],
+                    configured_secrets: vec![],
+                    scopes: vec![],
+                    plugin_dir: None,
+                    wasm_size_bytes: None,
+                    memory_limit_bytes: None,
+                    status: "loaded".to_string(),
+                },
+                options: vec![],
+                option_values: std::collections::BTreeMap::new(),
+                effective_values: std::collections::BTreeMap::new(),
+                configured_secrets: vec![],
+                actions: vec![],
+                scenarios: vec![],
+            });
+            this.blocks.focused_block_id = Some("blk-1".to_string());
+            this.menus.overflow_anchor_bounds.borrow_mut().insert(
+                "blk-1".to_string(),
+                Bounds {
+                    origin: point(px(640.0), px(120.0)),
+                    size: size(px(24.0), px(24.0)),
+                },
+            );
+            this.menus.overflow_menu_block_id = Some("blk-1".to_string());
+            let _ = window;
+            cx.notify();
+        });
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+
+    let hist_bounds = vcx
+        .debug_bounds("ov-menu-hist")
+        .expect("ov-menu-hist bounds must be present");
+    let plugins_bounds = vcx
+        .debug_bounds("ov-menu-plugins")
+        .expect("ov-menu-plugins bounds must be present");
+    assert!(
+        (hist_bounds.size.height - plugins_bounds.size.height).abs() <= px(0.5),
+        "plugins row height ({:?}) must match sibling menu row height ({:?})",
+        plugins_bounds.size.height,
+        hist_bounds.size.height
+    );
+    assert!(
+        (hist_bounds.origin.x - plugins_bounds.origin.x).abs() <= px(0.5),
+        "plugins row x ({:?}) must align with sibling menu row x ({:?})",
+        plugins_bounds.origin.x,
+        hist_bounds.origin.x
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[gpui_kit::test]
+fn line_number_mode_updates_focused_and_unfocused_code_and_preserves_markdown_parity(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    use crate::protocol::{BlockDto, BufferDto, LocalWsFrame};
+    use std::cell::RefCell;
+
+    let dir = std::env::temp_dir().join(format!("mynote-gpui-ln-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create tmp dir");
+
+    cx.update(gpui_kit::init);
+    let view_slot: Rc<RefCell<Option<Entity<DaemonWorkbenchView>>>> = Rc::new(RefCell::new(None));
+    let slot_init = view_slot.clone();
+    let data_dir = dir.clone();
+    let (_root, vcx) = cx.add_window_view(|window, cx| {
+        crate::theme::apply_editorial_theme(crate::prefs::ThemePreference::Light, Some(window), cx);
+        let view = cx.new(|cx| DaemonWorkbenchView::new(data_dir, window, cx));
+        *slot_init.borrow_mut() = Some(view.clone());
+        gpui_kit::component::Root::new(view, window, cx)
+    });
+    let view = view_slot.borrow().clone().expect("view");
+    vcx.simulate_resize(size(px(1080.0), px(760.0)));
+
+    vcx.update(|window, cx| {
+        view.update(cx, |this, cx| {
+            this.prefs.line_numbers = LineNumberMode::CodeOnly;
+            let sync = this.sync_engine_mut();
+            let (cg, _) = sync.on_daemon_reconnected();
+            let _ = sync.on_ws_frame(
+                cg,
+                LocalWsFrame::BuffersChanged {
+                    upserted: vec![BufferDto {
+                        id: "buf-1".into(),
+                        name: "notes".into(),
+                        position: "a0".into(),
+                        block_count: Some(2),
+                        updated_at_ms: 1,
+                    }],
+                    deleted_ids: vec![],
+                },
+            );
+            let (cg, req_seq) = sync.begin_buffer_load("buf-1".into());
+            let _ = sync.apply_buffer_blocks(
+                cg,
+                "buf-1",
+                req_seq,
+                vec![
+                    BlockDto {
+                        id: "blk-json".into(),
+                        buffer_id: "buf-1".into(),
+                        buffer_name: Some("notes".into()),
+                        position: "a0".into(),
+                        lang: "json".into(),
+                        is_locked: false,
+                        has_unlocked_concurrent_version: false,
+                        public_hint: None,
+                        head_op_ids: vec!["op-1".into()],
+                        display_op_id: Some("op-1".into()),
+                        has_conflict: false,
+                        content: Some("{\n  \"a\": 1,\n  \"b\": 2\n}".into()),
+                        versions: vec![],
+                        updated_at_ms: 1,
+                    },
+                    BlockDto {
+                        id: "blk-md".into(),
+                        buffer_id: "buf-1".into(),
+                        buffer_name: Some("notes".into()),
+                        position: "a1".into(),
+                        lang: "markdown".into(),
+                        is_locked: false,
+                        has_unlocked_concurrent_version: false,
+                        public_hint: None,
+                        head_op_ids: vec!["op-2".into()],
+                        display_op_id: Some("op-2".into()),
+                        has_conflict: false,
+                        content: Some("hello world".into()),
+                        versions: vec![],
+                        updated_at_ms: 2,
+                    },
+                ],
+            );
+            let _ = window;
+            cx.notify();
+        });
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+
+    // Default CodeOnly: unfocused JSON shows line-number gutter.
+    assert!(vcx.debug_bounds("code-ln-gutter:blk-json").is_some());
+
+    // Focus Markdown: gutter stays on Side::Right so caret offset x == 0 (0px horizontal shift).
+    vcx.update(|window, cx| {
+        view.update(cx, |this, cx| {
+            assert!(this.focus_block("blk-md", window, cx).is_some());
+        });
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    vcx.update(|window, cx| {
+        let md_lid = view.read(cx).blocks.id_map["blk-md"];
+        let ed = view.read(cx).blocks.editor_pool.get(md_lid).unwrap().read(cx);
+        let caret = ed.prepaint_caret_geometry().expect("caret");
+        assert_eq!(
+            caret.cursor_bounds().left() - caret.input_bounds().left(),
+            px(0.0)
+        );
+        let _ = window;
+    });
+
+    // Switch to All: Markdown editor moves gutter to left with line numbers enabled.
+    vcx.update(|window, cx| {
+        view.update(cx, |this, cx| {
+            this.apply_line_numbers_pref(LineNumberMode::All, window, cx);
+        });
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    vcx.update(|_, cx| {
+        let md_lid = view.read(cx).blocks.id_map["blk-md"];
+        let ed = view.read(cx).blocks.editor_pool.get(md_lid).unwrap().read(cx);
+        let caret = ed.prepaint_caret_geometry().expect("caret");
+        assert!(caret.cursor_bounds().left() > caret.input_bounds().left());
+    });
+
+    // Switch to Off: blur Markdown and verify unfocused JSON gutter disappears.
+    vcx.update(|window, cx| {
+        view.update(cx, |this, cx| {
+            this.apply_line_numbers_pref(LineNumberMode::Off, window, cx);
+        });
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    assert!(vcx.debug_bounds("code-ln-gutter:blk-json").is_none());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[gpui_kit::test]
+fn source_folding_works_for_json_and_markdown_persists_across_eviction_and_scrubs_tier2(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    use crate::protocol::{BlockDto, BufferDto, LocalWsFrame};
+    use std::cell::RefCell;
+
+    let dir = std::env::temp_dir().join(format!("mynote-gpui-fold-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create tmp dir");
+
+    cx.update(gpui_kit::init);
+    let view_slot: Rc<RefCell<Option<Entity<DaemonWorkbenchView>>>> = Rc::new(RefCell::new(None));
+    let slot_init = view_slot.clone();
+    let data_dir = dir.clone();
+    let (_root, vcx) = cx.add_window_view(|window, cx| {
+        crate::theme::apply_editorial_theme(crate::prefs::ThemePreference::Light, Some(window), cx);
+        let view = cx.new(|cx| DaemonWorkbenchView::new(data_dir, window, cx));
+        *slot_init.borrow_mut() = Some(view.clone());
+        gpui_kit::component::Root::new(view, window, cx)
+    });
+    let view = view_slot.borrow().clone().expect("view");
+    vcx.simulate_resize(size(px(1080.0), px(760.0)));
+
+    let json_text = "{\n  \"outer\": {\n    \"a\": 1,\n    \"b\": 2\n  },\n  \"c\": 3\n}";
+    let md_text = "# Heading 1\nline a\nline b\n## Sub 1\nsub line\n# Heading 2\nend\n";
+
+    vcx.update(|window, cx| {
+        view.update(cx, |this, cx| {
+            let sync = this.sync_engine_mut();
+            let (cg, _) = sync.on_daemon_reconnected();
+            let _ = sync.on_ws_frame(
+                cg,
+                LocalWsFrame::BuffersChanged {
+                    upserted: vec![BufferDto {
+                        id: "buf-1".into(),
+                        name: "notes".into(),
+                        position: "a0".into(),
+                        block_count: Some(2),
+                        updated_at_ms: 1,
+                    }],
+                    deleted_ids: vec![],
+                },
+            );
+            let (cg, req_seq) = sync.begin_buffer_load("buf-1".into());
+            let _ = sync.apply_buffer_blocks(
+                cg,
+                "buf-1",
+                req_seq,
+                vec![
+                    BlockDto {
+                        id: "blk-json".into(),
+                        buffer_id: "buf-1".into(),
+                        buffer_name: Some("notes".into()),
+                        position: "a0".into(),
+                        lang: "json".into(),
+                        is_locked: false,
+                        has_unlocked_concurrent_version: false,
+                        public_hint: None,
+                        head_op_ids: vec!["op-1".into()],
+                        display_op_id: Some("op-1".into()),
+                        has_conflict: false,
+                        content: Some(json_text.into()),
+                        versions: vec![],
+                        updated_at_ms: 1,
+                    },
+                    BlockDto {
+                        id: "blk-md".into(),
+                        buffer_id: "buf-1".into(),
+                        buffer_name: Some("notes".into()),
+                        position: "a1".into(),
+                        lang: "markdown".into(),
+                        is_locked: false,
+                        has_unlocked_concurrent_version: false,
+                        public_hint: None,
+                        head_op_ids: vec!["op-2".into()],
+                        display_op_id: Some("op-2".into()),
+                        has_conflict: false,
+                        content: Some(md_text.into()),
+                        versions: vec![],
+                        updated_at_ms: 2,
+                    },
+                ],
+            );
+            assert!(this.focus_block("blk-json", window, cx).is_some());
+        });
+    });
+
+    // Wait for tree-sitter parse to populate fold candidates.
+    for _ in 0..8 {
+        vcx.run_until_parked();
+        vcx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+    }
+
+    let (rows_before, rows_after, saved_folds) = vcx.update(|window, cx| {
+        view.update(cx, |this, cx| {
+            let lid = this.blocks.id_map["blk-json"];
+            let ed = this.blocks.editor_pool.get(lid).unwrap().clone();
+            assert!(!ed.read(cx).fold_candidates().is_empty(), "json fold candidates");
+            let before = ed.read(cx).display_map().display_row_count();
+            this.fold_all_in_block("blk-json", cx);
+            let after = ed.read(cx).display_map().display_row_count();
+            let saved = this
+                .blocks
+                .folded_source_lines
+                .get("blk-json")
+                .cloned()
+                .unwrap_or_default();
+            // Simulate blur + editor pool eviction, then refocus to verify restore via set_initial_folded_lines.
+            this.blur_focused_block(window, cx);
+            this.blocks.editor_pool.remove_and_scrub(lid, window, cx);
+            assert!(this.focus_block("blk-json", window, cx).is_some());
+            (before, after, saved)
+        })
+    });
+    assert!(
+        rows_after < rows_before,
+        "fold_all must reduce visible rows ({rows_after} < {rows_before})"
+    );
+    assert!(!saved_folds.is_empty(), "folded start lines must be recorded");
+
+    for _ in 0..8 {
+        vcx.run_until_parked();
+        vcx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+    }
+    vcx.update(|_, cx| {
+        let lid = view.read(cx).blocks.id_map["blk-json"];
+        let ed = view.read(cx).blocks.editor_pool.get(lid).unwrap().read(cx);
+        let restored: Vec<usize> = ed
+            .display_map()
+            .folded_ranges()
+            .iter()
+            .map(|r| r.start_line)
+            .collect();
+        assert!(!restored.is_empty(), "folds must restore after editor eviction");
+    });
+
+    // Markdown source + preview folding via fold_block_at_level.
+    vcx.update(|window, cx| {
+        view.update(cx, |this, cx| {
+            assert!(this.focus_block("blk-md", window, cx).is_some());
+        });
+    });
+    for _ in 0..8 {
+        vcx.run_until_parked();
+        vcx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+    }
+    vcx.update(|_, cx| {
+        view.update(cx, |this, cx| {
+            this.fold_block_at_level("blk-md", 1, cx);
+            assert!(this.blocks.collapsed_md_sections.contains_key("blk-md"));
+            assert!(this.blocks.folded_source_lines.contains_key("blk-md"));
+        });
+    });
+
+    // Vault lock scrubs fold/collapse metadata for locked blocks.
+    vcx.update(|window, cx| {
+        view.update(cx, |this, cx| {
+            let sync = this.sync_engine_mut();
+            let cg = sync.generation();
+            let _ = sync.on_ws_frame(
+                cg,
+                LocalWsFrame::BlocksChanged {
+                    upserted: vec![BlockDto {
+                        id: "blk-v".into(),
+                        buffer_id: "buf-1".into(),
+                        buffer_name: Some("notes".into()),
+                        position: "a2".into(),
+                        lang: "markdown".into(),
+                        is_locked: true,
+                        has_unlocked_concurrent_version: false,
+                        public_hint: Some("Secret".into()),
+                        head_op_ids: vec!["op-v".into()],
+                        display_op_id: Some("op-v".into()),
+                        has_conflict: false,
+                        content: None,
+                        versions: vec![],
+                        updated_at_ms: 3,
+                    }],
+                    deleted_ids: vec![],
+                },
+            );
+            this.blocks.collapsed_blocks.insert("blk-v".into());
+            this.blocks.folded_source_lines.insert("blk-v".into(), vec![0]);
+            this.blocks
+                .collapsed_md_sections
+                .insert("blk-v".into(), BTreeSet::from([0]));
+            let _ = this.hide_or_lock_atomic(window, cx);
+            assert!(!this.blocks.collapsed_blocks.contains("blk-v"));
+            assert!(!this.blocks.folded_source_lines.contains_key("blk-v"));
+            assert!(!this.blocks.collapsed_md_sections.contains_key("blk-v"));
+        });
+    });
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[gpui_kit::test]
+fn markdown_preview_section_folding_and_task_checkbox_byte_offsets(cx: &mut gpui_kit::TestAppContext) {
+    use crate::protocol::{BlockDto, BufferDto, LocalWsFrame};
+    use std::cell::RefCell;
+
+    let dir = std::env::temp_dir().join(format!("mynote-gpui-mdsec-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create tmp dir");
+
+    cx.update(gpui_kit::init);
+    let view_slot: Rc<RefCell<Option<Entity<DaemonWorkbenchView>>>> = Rc::new(RefCell::new(None));
+    let slot_init = view_slot.clone();
+    let data_dir = dir.clone();
+    let (_root, vcx) = cx.add_window_view(|window, cx| {
+        crate::theme::apply_editorial_theme(crate::prefs::ThemePreference::Light, Some(window), cx);
+        let view = cx.new(|cx| DaemonWorkbenchView::new(data_dir, window, cx));
+        *slot_init.borrow_mut() = Some(view.clone());
+        gpui_kit::component::Root::new(view, window, cx)
+    });
+    let view = view_slot.borrow().clone().expect("view");
+    vcx.simulate_resize(size(px(1080.0), px(760.0)));
+
+    let md = "# Section A\n\n## Sub A1\n- [ ] Task A\n\n# Section B\n- [ ] Task B\n";
+    vcx.update(|window, cx| {
+        view.update(cx, |this, cx| {
+            let sync = this.sync_engine_mut();
+            let (cg, _) = sync.on_daemon_reconnected();
+            let _ = sync.on_ws_frame(
+                cg,
+                LocalWsFrame::BuffersChanged {
+                    upserted: vec![BufferDto {
+                        id: "buf-1".into(),
+                        name: "notes".into(),
+                        position: "a0".into(),
+                        block_count: Some(1),
+                        updated_at_ms: 1,
+                    }],
+                    deleted_ids: vec![],
+                },
+            );
+            let (cg, req_seq) = sync.begin_buffer_load("buf-1".into());
+            let _ = sync.apply_buffer_blocks(
+                cg,
+                "buf-1",
+                req_seq,
+                vec![BlockDto {
+                    id: "blk-md".into(),
+                    buffer_id: "buf-1".into(),
+                    buffer_name: Some("notes".into()),
+                    position: "a0".into(),
+                    lang: "markdown".into(),
+                    is_locked: false,
+                    has_unlocked_concurrent_version: false,
+                    public_hint: None,
+                    head_op_ids: vec!["op-1".into()],
+                    display_op_id: Some("op-1".into()),
+                    has_conflict: false,
+                    content: Some(md.into()),
+                    versions: vec![],
+                    updated_at_ms: 1,
+                }],
+            );
+            let _ = window;
+            cx.notify();
+        });
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    assert!(vcx.debug_bounds("md-sec-toggle:blk-md:0").is_some());
+    assert!(vcx.debug_bounds("md-sec-toggle:blk-md:2").is_some());
+    assert!(vcx.debug_bounds("md-sec-toggle:blk-md:5").is_some());
+
+    // Collapse `# Section A`: hides `## Sub A1`, keeps `# Section B` visible.
+    vcx.update(|window, cx| {
+        view.update(cx, |this, cx| {
+            this.toggle_markdown_section_collapsed("blk-md", 0, cx);
+        });
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    assert!(vcx.debug_bounds("md-sec-toggle:blk-md:0").is_some());
+    assert!(vcx.debug_bounds("md-sec-toggle:blk-md:2").is_none());
+    assert!(vcx.debug_bounds("md-sec-toggle:blk-md:5").is_some());
+
+    // Byte offset for `# Section B` task checkbox targets ONLY Task B.
+    let parsed = parse_markdown_sections(md);
+    let sec_b = &parsed.sections[2];
+    let rel = sec_b.body_markdown.find("[ ]").expect("task B marker");
+    let abs = sec_b.body_byte_start + rel;
+    let mut updated = String::new();
+    updated.push_str(&md[..abs]);
+    updated.push_str("[x]");
+    updated.push_str(&md[abs + 3..]);
+    assert!(updated.contains("- [ ] Task A"));
+    assert!(updated.contains("- [x] Task B"));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[gpui_kit::test]
+fn whole_block_collapse_and_expand_and_find_auto_expand(cx: &mut gpui_kit::TestAppContext) {
+    use crate::protocol::{BlockDto, BufferDto, LocalWsFrame};
+    use std::cell::RefCell;
+
+    let dir = std::env::temp_dir().join(format!("mynote-gpui-col-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create tmp dir");
+
+    cx.update(gpui_kit::init);
+    let view_slot: Rc<RefCell<Option<Entity<DaemonWorkbenchView>>>> = Rc::new(RefCell::new(None));
+    let slot_init = view_slot.clone();
+    let data_dir = dir.clone();
+    let (_root, vcx) = cx.add_window_view(|window, cx| {
+        crate::theme::apply_editorial_theme(crate::prefs::ThemePreference::Light, Some(window), cx);
+        let view = cx.new(|cx| DaemonWorkbenchView::new(data_dir, window, cx));
+        *slot_init.borrow_mut() = Some(view.clone());
+        gpui_kit::component::Root::new(view, window, cx)
+    });
+    let view = view_slot.borrow().clone().expect("view");
+    vcx.simulate_resize(size(px(1080.0), px(760.0)));
+
+    vcx.update(|window, cx| {
+        view.update(cx, |this, cx| {
+            let sync = this.sync_engine_mut();
+            let (cg, _) = sync.on_daemon_reconnected();
+            let _ = sync.on_ws_frame(
+                cg,
+                LocalWsFrame::BuffersChanged {
+                    upserted: vec![BufferDto {
+                        id: "buf-1".into(),
+                        name: "notes".into(),
+                        position: "a0".into(),
+                        block_count: Some(2),
+                        updated_at_ms: 1,
+                    }],
+                    deleted_ids: vec![],
+                },
+            );
+            let (cg, req_seq) = sync.begin_buffer_load("buf-1".into());
+            let _ = sync.apply_buffer_blocks(
+                cg,
+                "buf-1",
+                req_seq,
+                vec![
+                    BlockDto {
+                        id: "blk-long".into(),
+                        buffer_id: "buf-1".into(),
+                        buffer_name: Some("notes".into()),
+                        position: "a0".into(),
+                        lang: "markdown".into(),
+                        is_locked: false,
+                        has_unlocked_concurrent_version: false,
+                        public_hint: None,
+                        head_op_ids: vec!["op-1".into()],
+                        display_op_id: Some("op-1".into()),
+                        has_conflict: false,
+                        content: Some("# Long Note\nline 1\nNEEDLE_TOKEN\nline 3\nline 4\n".into()),
+                        versions: vec![],
+                        updated_at_ms: 1,
+                    },
+                    BlockDto {
+                        id: "blk-sealed".into(),
+                        buffer_id: "buf-1".into(),
+                        buffer_name: Some("notes".into()),
+                        position: "a1".into(),
+                        lang: "markdown".into(),
+                        is_locked: true,
+                        has_unlocked_concurrent_version: false,
+                        public_hint: Some("Private".into()),
+                        head_op_ids: vec!["op-2".into()],
+                        display_op_id: Some("op-2".into()),
+                        has_conflict: false,
+                        content: None,
+                        versions: vec![],
+                        updated_at_ms: 2,
+                    },
+                ],
+            );
+            this.set_block_collapsed("blk-long", true, window, cx);
+            this.set_block_collapsed("blk-sealed", true, window, cx);
+            assert!(this.blocks.collapsed_blocks.contains("blk-long"));
+            assert!(!this.blocks.collapsed_blocks.contains("blk-sealed"));
+        });
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+
+    assert!(vcx.debug_bounds("collapsed-card:blk-long").is_some());
+    vcx.update(|_, cx| {
+        let entry = view.read(cx).sync.block("blk-long").unwrap().clone();
+        let (_, h) = view.read(cx).resolve_card_height(
+            &entry,
+            BlockViewMode::Source,
+            800.0,
+            false,
+            false,
+            false,
+            false,
+            false,
+            cx,
+        );
+        assert_eq!(h, COLLAPSED_BLOCK_CARD_HEIGHT);
+    });
+
+    // Jumping to a Find match inside a collapsed block auto-expands it.
+    vcx.update(|window, cx| {
+        view.update(cx, |this, cx| {
+            this.overlays.find_bar.open = true;
+            this.overlays.find_bar.query = "NEEDLE_TOKEN".into();
+            this.recompute_find_matches();
+            this.jump_find_match(true, window, cx);
+            assert!(!this.blocks.collapsed_blocks.contains("blk-long"));
+        });
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    assert!(vcx.debug_bounds("collapsed-card:blk-long").is_none());
 
     let _ = std::fs::remove_dir_all(&dir);
 }

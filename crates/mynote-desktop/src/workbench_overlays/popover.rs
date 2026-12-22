@@ -7,6 +7,7 @@ pub struct AppearancePopoverActions {
     pub on_set_theme: Option<Rc<dyn Fn(ThemePreference, &mut Window, &mut App)>>,
     pub on_set_palette: Option<Rc<dyn Fn(ThemePalette, &mut Window, &mut App)>>,
     pub on_set_locale: Option<Rc<dyn Fn(Locale, &mut Window, &mut App)>>,
+    pub on_set_line_numbers: Option<Rc<dyn Fn(LineNumberMode, &mut Window, &mut App)>>,
     pub on_toggle_vim: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
     pub on_set_hotkey: Option<Rc<dyn Fn(HotkeyPreset, &mut Window, &mut App)>>,
     pub recording_hotkey_slot: Option<GlobalHotkeySlot>,
@@ -37,6 +38,9 @@ pub fn render_appearance_popover(
     let on_quartz = actions.on_set_palette.clone();
     let on_zh = actions.on_set_locale.clone();
     let on_en = actions.on_set_locale.clone();
+    let on_ln_code = actions.on_set_line_numbers.clone();
+    let on_ln_all = actions.on_set_line_numbers.clone();
+    let on_ln_off = actions.on_set_line_numbers.clone();
     let on_vim = actions.on_toggle_vim.clone();
     let on_dock = actions.on_toggle_hide_dock.clone();
     let _ = (
@@ -213,6 +217,58 @@ pub fn render_appearance_popover(
                             prefs.locale == Locale::En,
                             Locale::En,
                             on_en,
+                        ))
+                }),
+        )
+        // Line numbers segmented row (Code / All / Off)
+        .child(
+            div()
+                .min_h(px(28.0))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_3()
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(pal.text_secondary)
+                        .child(s.prefs_line_numbers),
+                )
+                .child({
+                    let seg = |id: &'static str,
+                               label: &'static str,
+                               active: bool,
+                               target: LineNumberMode,
+                               cb: Option<Rc<dyn Fn(LineNumberMode, &mut Window, &mut App)>>| {
+                        ui_segmented_item(id, label, active, true, &pal).on_click(
+                            move |_, window, cx| {
+                                if let Some(ref f) = cb {
+                                    f(target, window, cx);
+                                }
+                            },
+                        )
+                    };
+                    ui_segmented_track(true, &pal)
+                        .child(seg(
+                            "ln-code",
+                            s.prefs_line_numbers_code,
+                            prefs.line_numbers == LineNumberMode::CodeOnly,
+                            LineNumberMode::CodeOnly,
+                            on_ln_code,
+                        ))
+                        .child(seg(
+                            "ln-all",
+                            s.prefs_line_numbers_all,
+                            prefs.line_numbers == LineNumberMode::All,
+                            LineNumberMode::All,
+                            on_ln_all,
+                        ))
+                        .child(seg(
+                            "ln-off",
+                            s.prefs_line_numbers_off,
+                            prefs.line_numbers == LineNumberMode::Off,
+                            LineNumberMode::Off,
+                            on_ln_off,
                         ))
                 }),
         )

@@ -66,6 +66,41 @@ impl Locale {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum LineNumberMode {
+    #[default]
+    CodeOnly,
+    All,
+    Off,
+}
+
+impl LineNumberMode {
+    pub fn show_for_language(self, lang: &str) -> bool {
+        match self {
+            Self::CodeOnly => crate::editor_pool::is_code_language(lang),
+            Self::All => true,
+            Self::Off => false,
+        }
+    }
+
+    pub fn cycle(self) -> Self {
+        match self {
+            Self::CodeOnly => Self::All,
+            Self::All => Self::Off,
+            Self::Off => Self::CodeOnly,
+        }
+    }
+
+    pub fn tag(self) -> u8 {
+        match self {
+            Self::CodeOnly => 0,
+            Self::All => 1,
+            Self::Off => 2,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DesktopPrefs {
@@ -73,6 +108,8 @@ pub struct DesktopPrefs {
     #[serde(default)]
     pub palette: ThemePalette,
     pub locale: Locale,
+    #[serde(default)]
+    pub line_numbers: LineNumberMode,
     pub sidebar_collapsed: bool,
     pub sidebar_width: f32,
     pub clip_sheet_width: f32,
@@ -95,6 +132,7 @@ impl Default for DesktopPrefs {
             theme: ThemePreference::System,
             palette: ThemePalette::EditorialWarm,
             locale: Locale::detect_system(),
+            line_numbers: LineNumberMode::CodeOnly,
             sidebar_collapsed: false,
             sidebar_width: 224.0,
             clip_sheet_width: 420.0,
@@ -236,6 +274,10 @@ impl DesktopPrefs {
     }
 
     pub fn load() -> Self {
+        #[cfg(test)]
+        if std::env::var_os("MYNOTE_DESKTOP_PREFS_PATH").is_none() {
+            return Self::default();
+        }
         let Some(path) = desktop_prefs_path() else {
             return Self::default();
         };
@@ -246,6 +288,10 @@ impl DesktopPrefs {
     }
 
     pub fn save(&self) {
+        #[cfg(test)]
+        if std::env::var_os("MYNOTE_DESKTOP_PREFS_PATH").is_none() {
+            return;
+        }
         let Some(path) = desktop_prefs_path() else {
             return;
         };
@@ -350,5 +396,28 @@ mod tests {
         assert!(json.contains("\"quartz_cool\""));
         let decoded: DesktopPrefs = serde_json::from_str(&json).expect("re-parse prefs");
         assert_eq!(decoded.palette, ThemePalette::QuartzCool);
+    }
+
+    #[test]
+    fn line_numbers_default_legacy_migration_and_helpers() {
+        let def = DesktopPrefs::default();
+        assert_eq!(def.line_numbers, LineNumberMode::CodeOnly);
+
+        let legacy: DesktopPrefs = serde_json::from_str(r#"{"theme":"dark"}"#).expect("parse legacy prefs");
+        assert_eq!(legacy.line_numbers, LineNumberMode::CodeOnly);
+
+        assert!(LineNumberMode::CodeOnly.show_for_language("rust"));
+        assert!(LineNumberMode::CodeOnly.show_for_language("json"));
+        assert!(!LineNumberMode::CodeOnly.show_for_language("markdown"));
+        assert!(!LineNumberMode::CodeOnly.show_for_language("text"));
+
+        assert!(LineNumberMode::All.show_for_language("markdown"));
+        assert!(LineNumberMode::All.show_for_language("rust"));
+        assert!(!LineNumberMode::Off.show_for_language("markdown"));
+        assert!(!LineNumberMode::Off.show_for_language("rust"));
+
+        assert_eq!(LineNumberMode::CodeOnly.cycle(), LineNumberMode::All);
+        assert_eq!(LineNumberMode::All.cycle(), LineNumberMode::Off);
+        assert_eq!(LineNumberMode::Off.cycle(), LineNumberMode::CodeOnly);
     }
 }

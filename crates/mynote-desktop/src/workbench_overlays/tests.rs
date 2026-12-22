@@ -207,3 +207,55 @@ async fn command_tooltip_wraps_long_cjk_description_and_command_palette_attaches
         "disabled plugin row with subtitle/reason must still show tooltip on hover"
     );
 }
+
+struct VaultHintModalHarness {
+    mode: VaultBlockHintMode,
+    locale: Locale,
+    input: Entity<InputState>,
+}
+
+impl Render for VaultHintModalHarness {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().child(render_vault_block_hint_modal(
+            &self.mode,
+            &self.input,
+            self.locale,
+            None,
+            None,
+            cx,
+        ))
+    }
+}
+
+#[gpui_kit::test]
+fn vault_block_hint_modal_renders_all_modes_and_locales(cx: &mut gpui_kit::TestAppContext) {
+    cx.update(gpui_kit::init);
+    cx.update(|cx| {
+        crate::theme::apply_editorial_theme(ThemePreference::Light, None, cx);
+    });
+
+    for locale in [Locale::ZhCn, Locale::En] {
+        for mode in [
+            VaultBlockHintMode::CreateNew { after_id: None },
+            VaultBlockHintMode::LockExisting {
+                block_id: "blk-1".to_string(),
+            },
+            VaultBlockHintMode::EditHint {
+                block_id: "blk-1".to_string(),
+            },
+        ] {
+            let (_, vcx) = cx.add_window_view(|window, cx| {
+                let input = cx.new(|cx| {
+                    InputState::new(window, cx).placeholder(t(locale).block_lock_modal_hint_placeholder)
+                });
+                let v = cx.new(|_| VaultHintModalHarness { mode, locale, input });
+                Root::new(v, window, cx)
+            });
+            vcx.simulate_resize(size(px(800.0), px(600.0)));
+            vcx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+        }
+    }
+}

@@ -161,6 +161,7 @@ impl DaemonWorkbenchView {
     pub fn blur_focused_block(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mut changed = false;
         if let Some(prev_id) = self.blocks.focused_block_id.take() {
+            self.snapshot_editor_folds(&prev_id, cx);
             if self.blocks.pending_debounces.remove(&prev_id).is_some() {
                 self.dispatch_save_for_block(&prev_id);
             }
@@ -239,13 +240,16 @@ impl DaemonWorkbenchView {
     ) -> Option<Entity<gpui_kit::component::input::EditorState>> {
         self.note_activity();
         let dismissed = self.dismiss_menus();
-        // Flush previously focused dirty block on blur.
+        // Flush previously focused dirty block on blur and snapshot its fold state.
         if let Some(prev_id) = self.blocks.focused_block_id.clone()
             && prev_id != block_id
-            && self.blocks.pending_debounces.remove(&prev_id).is_some()
         {
-            self.dispatch_save_for_block(&prev_id);
+            self.snapshot_editor_folds(&prev_id, cx);
+            if self.blocks.pending_debounces.remove(&prev_id).is_some() {
+                self.dispatch_save_for_block(&prev_id);
+            }
         }
+        self.blocks.collapsed_blocks.remove(block_id);
         let (lang, draft_text, is_preview_mode) = {
             let Some(entry) = self.sync.block(block_id) else {
                 if dismissed {
@@ -278,10 +282,23 @@ impl DaemonWorkbenchView {
         let record = BlockRecord::new(lid, lang, draft_text, BlockViewMode::Source);
         let view_entity = cx.entity().clone();
         let blk_id_owned = block_id.to_string();
+        let obs_blk_id = block_id.to_string();
+        let obs_view = cx.entity().clone();
+        let editor_opts = EditorInitOptions {
+            show_line_numbers: self.prefs.line_numbers.show_for_language(lang),
+            enable_folding: supports_source_folding(lang),
+            initial_folded_lines: self
+                .blocks
+                .folded_source_lines
+                .get(block_id)
+                .cloned()
+                .unwrap_or_default(),
+        };
 
-        let editor = self.blocks.editor_pool.ensure_editor_with_placeholder(
+        let editor = self.blocks.editor_pool.ensure_editor_configured(
             &record,
             block_editor_placeholder(self.prefs.locale),
+            editor_opts,
             window,
             cx,
             |editor_entity: &Entity<gpui_kit::component::input::EditorState>,
@@ -307,24 +324,55 @@ impl DaemonWorkbenchView {
                     }
                 })
             },
+            |editor_entity: &Entity<gpui_kit::component::input::EditorState>,
+             app: &mut App|
+             -> Option<Subscription> {
+                let weak_view = obs_view.downgrade();
+                Some(app.observe(editor_entity, move |editor, app| {
+                    let _ = weak_view.update(app, |view, cx| {
+                        view.sync_observed_editor_folds(&obs_blk_id, &editor, cx);
+                    });
+                }))
+            },
         );
 
-        // Enforce capacity-16 LRU eviction without dropping dirty/focused editors.
+        // Enforce capacity-16 LRU eviction without dropping dirty/focused editors,
+        // snapshotting fold state before clean editors are dropped.
         let flush_ids: std::cell::RefCell<Vec<String>> = std::cell::RefCell::new(Vec::new());
+        let evicted_folds: std::cell::RefCell<Vec<(String, Vec<usize>)>> =
+            std::cell::RefCell::new(Vec::new());
         {
             let reverse_map = &self.blocks.reverse_id_map;
             let sync_ref = &self.sync;
             self.blocks
                 .editor_pool
-                .evict_lru_with(Some(lid), cx, |cand_lid, _| {
-                    if let Some(bid) = reverse_map.get(&cand_lid)
-                        && sync_ref.block(bid).is_some_and(|e| e.is_dirty())
-                    {
-                        flush_ids.borrow_mut().push(bid.clone());
-                        return true;
+                .evict_lru_with(Some(lid), cx, |cand_lid, ed_state| {
+                    if let Some(bid) = reverse_map.get(&cand_lid) {
+                        if sync_ref.block(bid).is_some_and(|e| e.is_dirty()) {
+                            flush_ids.borrow_mut().push(bid.clone());
+                            return true;
+                        }
+                        if !ed_state.fold_candidates().is_empty() {
+                            let mut lines: Vec<usize> = ed_state
+                                .display_map()
+                                .folded_ranges()
+                                .iter()
+                                .map(|r| r.start_line)
+                                .collect();
+                            lines.sort_unstable();
+                            lines.dedup();
+                            evicted_folds.borrow_mut().push((bid.clone(), lines));
+                        }
                     }
                     false
                 });
+        }
+        for (bid, lines) in evicted_folds.into_inner() {
+            if lines.is_empty() {
+                self.blocks.folded_source_lines.remove(&bid);
+            } else {
+                self.blocks.folded_source_lines.insert(bid, lines);
+            }
         }
         for bid in flush_ids.into_inner() {
             self.dispatch_save_for_block(&bid);
@@ -356,6 +404,9 @@ impl DaemonWorkbenchView {
             self.blocks.secret_nudge_block_id = Some(block_id.to_string());
         }
 
+        if new_text.is_empty() {
+            self.clear_fold_state_for_block(block_id);
+        }
         if self.sync.on_local_edit(block_id, new_text) {
             let delay_ms = if byte_len > LARGE_BLOCK_BYTES {
                 DEBOUNCE_LARGE_MS
@@ -436,6 +487,7 @@ impl DaemonWorkbenchView {
             self.overlays.find_bar.step_prev().cloned()
         };
         if let Some(m) = target {
+            self.blocks.collapsed_blocks.remove(&m.block_id);
             // If the hit block is in pure Preview mode, switch to Split so the match is visible
             // without losing the preview context, while NEVER stealing focus away from find_input.
             if self.blocks.view_modes.get(&m.block_id).copied() == Some(BlockViewMode::Preview) {
@@ -497,35 +549,182 @@ impl DaemonWorkbenchView {
         cx.notify();
     }
 
+    pub(super) fn begin_new_vault_block(
+        &mut self,
+        after_id: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.vault.has_vault_header() || self.vault.is_locked() {
+            self.menus.pending_vault_action_after_unlock = Some(PendingVaultAction::CreateNew { after_id });
+            self.open_vault_panel(window, cx);
+            return;
+        }
+        self.open_vault_block_hint_modal(VaultBlockHintMode::CreateNew { after_id }, "", window, cx);
+    }
+
     pub(super) fn lock_block_by_id(&mut self, block_id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(entry) = self.sync.block(block_id).cloned() else {
+        let Some(entry) = self.sync.block(block_id) else {
             return;
         };
         if entry.is_locked() {
             return;
         }
         if !self.vault.has_vault_header() || self.vault.is_locked() {
+            self.menus.pending_vault_action_after_unlock = Some(PendingVaultAction::LockExisting {
+                block_id: block_id.to_string(),
+            });
             self.open_vault_panel(window, cx);
             return;
         }
-        match self.vault.seal_lock_tier1_block(
-            block_id,
-            entry.confirmed.head_op_ids.clone(),
-            &entry.draft_text,
-            None,
-        ) {
-            Ok(req) => {
-                self.blocks.dismissed_secret_blocks.insert(block_id.to_string());
-                if self.blocks.secret_nudge_block_id.as_deref() == Some(block_id) {
-                    self.blocks.secret_nudge_block_id = None;
-                }
-                self.bridge.send(BgCommand::LockBlock {
-                    block_id: block_id.to_string(),
-                    request: req,
-                });
-            }
-            Err(err) => self.push_toast(err.message().to_string(), window, cx),
+        self.open_vault_block_hint_modal(
+            VaultBlockHintMode::LockExisting {
+                block_id: block_id.to_string(),
+            },
+            "",
+            window,
+            cx,
+        );
+    }
+
+    pub(super) fn open_edit_vault_hint_modal(
+        &mut self,
+        block_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(initial) = self.sync.block(block_id).and_then(|entry| {
+            entry
+                .is_locked()
+                .then(|| entry.effective_public_hint().unwrap_or("").to_string())
+        }) else {
+            return;
+        };
+        if self.vault.is_locked() {
+            self.open_vault_panel(window, cx);
+            return;
         }
+        self.open_vault_block_hint_modal(
+            VaultBlockHintMode::EditHint {
+                block_id: block_id.to_string(),
+            },
+            &initial,
+            window,
+            cx,
+        );
+    }
+
+    pub(super) fn open_vault_block_hint_modal(
+        &mut self,
+        mode: VaultBlockHintMode,
+        initial: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.note_activity();
+        self.dismiss_menus();
+        let initial_owned = initial.to_string();
+        let sel_len = initial_owned.len();
+        self.inputs.vault_hint_input.update(cx, |st, cx| {
+            st.set_value(initial_owned, window, cx);
+            st.focus(window, cx);
+            if sel_len > 0 {
+                st.set_selections(vec![(0..sel_len, false)], cx);
+            }
+        });
+        self.overlays.active_modal = ActiveModal::VaultBlockHint { mode };
+        cx.notify();
+    }
+
+    pub(super) fn close_vault_block_hint_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.inputs
+            .vault_hint_input
+            .update(cx, |st, cx| st.set_value("", window, cx));
+        if matches!(self.overlays.active_modal, ActiveModal::VaultBlockHint { .. }) {
+            self.overlays.active_modal = ActiveModal::None;
+        }
+        self.restore_editor_focus(window, cx);
+        cx.notify();
+    }
+
+    pub(super) fn submit_vault_block_hint_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mode = match &self.overlays.active_modal {
+            ActiveModal::VaultBlockHint { mode } => mode.clone(),
+            _ => return,
+        };
+        let raw_hint = self.inputs.vault_hint_input.read(cx).value().trim().to_string();
+        self.inputs
+            .vault_hint_input
+            .update(cx, |st, cx| st.set_value("", window, cx));
+        self.overlays.active_modal = ActiveModal::None;
+        let public_hint = (!raw_hint.is_empty()).then_some(raw_hint);
+
+        if self.vault.is_locked() {
+            match mode {
+                VaultBlockHintMode::CreateNew { after_id } => {
+                    self.menus.pending_vault_action_after_unlock =
+                        Some(PendingVaultAction::CreateNew { after_id });
+                }
+                VaultBlockHintMode::LockExisting { block_id } => {
+                    self.menus.pending_vault_action_after_unlock =
+                        Some(PendingVaultAction::LockExisting { block_id });
+                }
+                VaultBlockHintMode::EditHint { .. } => {}
+            }
+            self.open_vault_panel(window, cx);
+            return;
+        }
+
+        match mode {
+            VaultBlockHintMode::CreateNew { after_id } => {
+                match self.create_tier2_block_after("", "markdown", public_hint, after_id, cx) {
+                    Ok(_) => {
+                        self.push_toast(t(self.prefs.locale).new_block_kind_vault, window, cx);
+                    }
+                    Err(err) => {
+                        self.push_toast(err.message().to_string(), window, cx);
+                    }
+                }
+            }
+            VaultBlockHintMode::LockExisting { block_id } => {
+                let Some(entry) = self.sync.block(&block_id).cloned() else {
+                    cx.notify();
+                    return;
+                };
+                if entry.is_locked() {
+                    cx.notify();
+                    return;
+                }
+                self.blocks.pending_debounces.remove(&block_id);
+                match self.vault.seal_lock_tier1_block(
+                    &block_id,
+                    entry.confirmed.head_op_ids.clone(),
+                    &entry.draft_text,
+                    public_hint,
+                ) {
+                    Ok(req) => {
+                        self.blocks.dismissed_secret_blocks.insert(block_id.clone());
+                        if self.blocks.secret_nudge_block_id.as_deref() == Some(block_id.as_str()) {
+                            self.blocks.secret_nudge_block_id = None;
+                        }
+                        self.bridge.send(BgCommand::LockBlock {
+                            block_id,
+                            request: req,
+                        });
+                    }
+                    Err(err) => self.push_toast(err.message().to_string(), window, cx),
+                }
+            }
+            VaultBlockHintMode::EditHint { block_id } => {
+                if self.sync.on_local_hint_edit(&block_id, public_hint) {
+                    self.blocks.pending_debounces.remove(&block_id);
+                    self.dispatch_save_for_block(&block_id);
+                    self.push_toast(t(self.prefs.locale).block_vault_hint_saved, window, cx);
+                }
+                self.restore_editor_focus(window, cx);
+            }
+        }
+        cx.notify();
     }
 
     pub(super) fn unlock_block_to_tier1(

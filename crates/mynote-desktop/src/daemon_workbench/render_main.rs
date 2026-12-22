@@ -38,6 +38,7 @@ impl Render for DaemonWorkbenchView {
                     has_header_bar,
                     has_plugin,
                     pal.is_dark,
+                    cx,
                 );
                 size(px(pane_w), px(height_px))
             })

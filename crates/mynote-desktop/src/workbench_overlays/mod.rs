@@ -9,6 +9,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui_kit::assets::IconName;
+use gpui_kit::component::Icon;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputContentType, InputState, Textarea, TextareaState};
 use gpui_kit::component::scroll::ScrollableElement as _;
@@ -26,7 +27,7 @@ use crate::actions::format_shortcut;
 use crate::buffer_match::{match_buffer_name, split_highlight_segments};
 use crate::i18n::{format_count, format_placeholders, t};
 use crate::platform_shell::{DesktopOs, GlobalHotkeyBinding, GlobalHotkeySlot, HotkeyPreset};
-use crate::prefs::{DesktopPrefs, Locale, ThemePalette, ThemePreference};
+use crate::prefs::{DesktopPrefs, LineNumberMode, Locale, ThemePalette, ThemePreference};
 use crate::protocol::{BlockedTier2OpDto, BufferDto};
 use crate::sync_engine::UpgradeGateState;
 use crate::theme::{EditorialPalette, tnum_features};
@@ -66,6 +67,13 @@ pub enum VaultDialogTab {
     Passphrase,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum VaultBlockHintMode {
+    CreateNew { after_id: Option<String> },
+    LockExisting { block_id: String },
+    EditHint { block_id: String },
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum ActiveModal {
     #[default]
@@ -78,6 +86,9 @@ pub enum ActiveModal {
     DevicesAndSpace,
     AppearancePopover,
     VaultDialog,
+    VaultBlockHint {
+        mode: VaultBlockHintMode,
+    },
     NewBuffer,
     RenameBuffer {
         buffer_id: String,
@@ -95,11 +106,13 @@ pub enum ActiveModal {
 
 mod modals;
 mod palette;
+mod palette_entries;
 mod popover;
 mod quick_capture;
 
 pub use modals::*;
 pub use palette::*;
+pub use palette_entries::*;
 pub use popover::*;
 pub use quick_capture::*;
 

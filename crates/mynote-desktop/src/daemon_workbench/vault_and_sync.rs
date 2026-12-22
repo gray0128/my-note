@@ -435,7 +435,7 @@ impl DaemonWorkbenchView {
         self.bridge.vault_panel.error_message = None;
         self.bridge.vault_panel.info_message = None;
         if self.vault.is_locked() {
-            self.menus.pending_new_tier2_after_unlock = None;
+            self.menus.pending_vault_action_after_unlock = None;
         }
         self.clear_vault_passphrase_input(window, cx);
         cx.notify();
@@ -453,6 +453,9 @@ impl DaemonWorkbenchView {
             .update(cx, |state, cx| state.set_value("", window, cx));
         self.inputs
             .vault_recovery_input
+            .update(cx, |state, cx| state.set_value("", window, cx));
+        self.inputs
+            .vault_hint_input
             .update(cx, |state, cx| state.set_value("", window, cx));
     }
 
@@ -598,15 +601,27 @@ impl DaemonWorkbenchView {
     }
 
     pub(super) fn run_pending_after_vault_unlock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(after_id) = self.menus.pending_new_tier2_after_unlock.take()
+        if let Some(action) = self.menus.pending_vault_action_after_unlock.take()
             && !self.vault.is_locked()
         {
-            match self.create_tier2_block_after("", "markdown", None, after_id, cx) {
-                Ok(_) => {
-                    self.push_toast(t(self.prefs.locale).new_block_kind_vault, window, cx);
+            match action {
+                PendingVaultAction::CreateNew { after_id } => {
+                    self.open_vault_block_hint_modal(
+                        VaultBlockHintMode::CreateNew { after_id },
+                        "",
+                        window,
+                        cx,
+                    );
                 }
-                Err(err) => {
-                    self.push_toast(err.message().to_string(), window, cx);
+                PendingVaultAction::LockExisting { block_id } => {
+                    if self.sync.block(&block_id).is_some_and(|e| !e.is_locked()) {
+                        self.open_vault_block_hint_modal(
+                            VaultBlockHintMode::LockExisting { block_id },
+                            "",
+                            window,
+                            cx,
+                        );
+                    }
                 }
             }
         }
@@ -711,6 +726,9 @@ impl DaemonWorkbenchView {
                 self.blocks.focused_block_id = None;
             }
             self.blocks.view_modes.remove(&bid);
+            self.blocks.collapsed_blocks.remove(&bid);
+            self.blocks.folded_source_lines.remove(&bid);
+            self.blocks.collapsed_md_sections.remove(&bid);
         }
         for (_, mut pt) in self.blocks.pending_resolve_plaintexts.drain() {
             pt.zeroize();
@@ -746,6 +764,7 @@ impl DaemonWorkbenchView {
             .update(cx, |state, cx| state.set_value("", window, cx));
         self.plugins.pending_plugin_invoke = None;
         self.menus.sidebar_menu_buffer_id = None;
+        self.menus.pending_vault_action_after_unlock = None;
         self.blocks.secret_nudge_block_id = None;
         self.bridge.vault_panel.clear_sensitive();
         self.clear_vault_passphrase_input(window, cx);
@@ -964,6 +983,7 @@ impl DaemonWorkbenchView {
                 .value()
                 .contains(canary)
             || self.inputs.vault_recovery_input.read(cx).value().contains(canary)
+            || self.inputs.vault_hint_input.read(cx).value().contains(canary)
             || self
                 .bridge
                 .vault_panel
@@ -1000,7 +1020,10 @@ impl DaemonWorkbenchView {
         }
         let existing_key = extract_existing_key_material(&entry.confirmed);
         let lang = entry.confirmed.lang.clone();
-        let hint = entry.confirmed.public_hint.clone();
+        let hint = entry
+            .pending_public_hint
+            .clone()
+            .or_else(|| entry.confirmed.public_hint.clone());
         let Some(dispatch) = self.sync.take_next_save(block_id) else {
             return;
         };

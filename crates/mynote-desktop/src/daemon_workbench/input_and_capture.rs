@@ -406,6 +406,9 @@ impl DaemonWorkbenchView {
             }
             if self.overlays.active_modal == ActiveModal::VaultDialog {
                 self.close_vault_panel(window, cx);
+            } else if matches!(self.overlays.active_modal, ActiveModal::VaultBlockHint { .. }) {
+                self.close_vault_block_hint_modal(window, cx);
+                return;
             } else {
                 self.overlays.recording_hotkey_slot = None;
                 self.overlays.active_modal = ActiveModal::None;

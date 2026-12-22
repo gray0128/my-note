@@ -33,6 +33,8 @@ pub(super) fn measure_focused_editor_body_height(ed: &gpui_kit::component::input
 /// Outer vertical chrome around `row_inner`'s padding-box:
 /// outer wrapper `py(4.0)` = 8.0px + `row_inner` `border_1()` = 2.0px.
 pub(super) const CARD_OUTER_CHROME_Y: f32 = 10.0;
+/// Total virtual-list row height for a whole-block collapsed summary card.
+pub(super) const COLLAPSED_BLOCK_CARD_HEIGHT: f32 = 48.0;
 /// Sanity ceiling for measured card heights (well above any 65,536-char preview).
 pub(super) const MAX_MEASURED_CARD_HEIGHT: f32 = 200_000.0;
 /// Focused block header bar horizontal padding: paired with `Button::xsmall()`'s
@@ -120,6 +122,9 @@ pub(super) struct CardLayoutKey {
     pub(super) show_header_bar: bool,
     pub(super) has_status_strip: bool,
     pub(super) is_sealed_locked: bool,
+    pub(super) is_collapsed: bool,
+    pub(super) fold_fp: u64,
+    pub(super) line_number_tag: u8,
     pub(super) conflict_fp: u64,
     pub(super) plugin_fp: u64,
     pub(super) layout_width_px: u32,
@@ -369,6 +374,9 @@ pub(super) struct BlockEditorState {
     pub(super) pending_resolve_plaintexts: HashMap<String, Zeroizing<String>>,
     pub(super) secret_nudge_block_id: Option<String>,
     pub(super) dismissed_secret_blocks: HashSet<String>,
+    pub(super) collapsed_blocks: HashSet<String>,
+    pub(super) folded_source_lines: HashMap<String, Vec<usize>>,
+    pub(super) collapsed_md_sections: HashMap<String, BTreeSet<usize>>,
     pub(super) goal_column: Option<usize>,
 }
 
@@ -378,6 +386,12 @@ pub(super) struct CardMeasureState {
     pub(super) measured_card_heights: Rc<std::cell::RefCell<HashMap<String, MeasuredCardHeight>>>,
     pub(super) pending_measured_updates: Rc<std::cell::RefCell<HashMap<String, MeasuredCardHeight>>>,
     pub(super) measured_height_notify_queued: Rc<std::cell::Cell<bool>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum PendingVaultAction {
+    CreateNew { after_id: Option<String> },
+    LockExisting { block_id: String },
 }
 
 pub(super) struct MenuOverlayState {
@@ -391,7 +405,7 @@ pub(super) struct MenuOverlayState {
     pub(super) sidebar_menu_buffer_id: Option<String>,
     pub(super) new_block_menu_open: bool,
     pub(super) new_block_anchor_bounds: Rc<std::cell::RefCell<Option<Bounds<Pixels>>>>,
-    pub(super) pending_new_tier2_after_unlock: Option<Option<String>>,
+    pub(super) pending_vault_action_after_unlock: Option<PendingVaultAction>,
     pub(super) overflow_anchor_bounds: Rc<std::cell::RefCell<HashMap<String, Bounds<Pixels>>>>,
     pub(super) sidebar_anchor_bounds: Rc<std::cell::RefCell<HashMap<String, Bounds<Pixels>>>>,
 }
@@ -518,6 +532,7 @@ pub(super) struct WorkbenchInputs {
     pub(super) vault_new_pass_input: Entity<InputState>,
     pub(super) vault_confirm_pass_input: Entity<InputState>,
     pub(super) vault_recovery_input: Entity<InputState>,
+    pub(super) vault_hint_input: Entity<InputState>,
     pub(super) device_invite_input: Entity<InputState>,
     pub(super) device_name_input: Entity<InputState>,
     pub(super) device_pairing_input: Entity<InputState>,

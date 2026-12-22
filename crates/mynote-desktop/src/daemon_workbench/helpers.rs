@@ -108,6 +108,102 @@ pub(super) fn render_menu_item(
     ui_menu_item(id, icon, label, danger, disabled, pal)
 }
 
+pub(super) fn render_vault_hint_chip(
+    lid: u64,
+    label: SharedString,
+    color: gpui_kit::Hsla,
+    tooltip_text: &'static str,
+    pal: &EditorialPalette,
+) -> gpui_kit::Stateful<gpui_kit::Div> {
+    let tip = SharedString::from(tooltip_text);
+    div()
+        .id(("blk-vault-hint", lid))
+        .mr_1()
+        .max_w(px(280.0))
+        .px(px(6.0))
+        .py(px(2.0))
+        .rounded(px(R_CTRL_SM))
+        .flex()
+        .items_center()
+        .gap_1()
+        .text_xs()
+        .text_color(color)
+        .cursor_pointer()
+        .hover(|h| h.bg(pal.amber_soft))
+        .active(|a| a.bg(pal.amber_soft_hover))
+        .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
+        .child(
+            Icon::new(IconName::ShieldCheck)
+                .with_size(px(12.0))
+                .text_color(color),
+        )
+        .child(
+            div()
+                .min_w_0()
+                .overflow_hidden()
+                .text_ellipsis()
+                .whitespace_nowrap()
+                .child(label),
+        )
+}
+
+pub(super) fn render_block_status_strip(
+    label: SharedString,
+    color: gpui_kit::Hsla,
+    is_vault: bool,
+) -> gpui_kit::Div {
+    div()
+        .h(px(22.0))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .gap_1()
+        .px(px(BLOCK_BODY_PX))
+        .pt(px(4.0))
+        .text_xs()
+        .text_color(color)
+        .when(is_vault, |el| {
+            el.child(
+                Icon::new(IconName::ShieldCheck)
+                    .with_size(px(12.0))
+                    .text_color(color),
+            )
+        })
+        .child(
+            div()
+                .min_w_0()
+                .overflow_hidden()
+                .text_ellipsis()
+                .whitespace_nowrap()
+                .child(label),
+        )
+}
+
+pub(super) fn block_quiet_status(
+    entry: &BlockSyncEntry,
+    is_sealed_locked: bool,
+    s: &'static crate::i18n::CopyStrings,
+    pal: &EditorialPalette,
+) -> Option<(SharedString, gpui_kit::Hsla, bool)> {
+    if is_sealed_locked {
+        None
+    } else if entry.conflict.is_some() {
+        Some((SharedString::from(s.conflict_badge), pal.red, false))
+    } else if entry.unknown_outcome {
+        Some((SharedString::from(s.block_dirty_save_failed), pal.red, false))
+    } else if entry.in_flight.is_some() || entry.is_dirty() {
+        Some((SharedString::from(s.block_dirty_unsaved), pal.text_muted, false))
+    } else if entry.is_locked() {
+        let label = match entry.effective_public_hint() {
+            Some(hint) => SharedString::from(format!("{hint} · {}", s.vault_badge_unlocked)),
+            None => SharedString::from(s.vault_badge_unlocked),
+        };
+        Some((label, pal.amber, true))
+    } else {
+        None
+    }
+}
+
 pub(super) fn strip_ordered_list_prefix(s: &str) -> Option<&str> {
     let bytes = s.as_bytes();
     let mut i = 0usize;
