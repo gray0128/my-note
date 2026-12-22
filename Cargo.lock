@@ -1316,7 +1316,7 @@ dependencies = [
 
 [[package]]
 name = "mynote-cli"
-version = "0.7.18"
+version = "0.7.19"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -1352,7 +1352,7 @@ dependencies = [
 
 [[package]]
 name = "mynote-core"
-version = "0.7.18"
+version = "0.7.19"
 dependencies = [
  "argon2",
  "base64 0.22.1",
@@ -1384,7 +1384,7 @@ dependencies = [
 
 [[package]]
 name = "mynote-ipc-client"
-version = "0.7.18"
+version = "0.7.19"
 dependencies = [
  "blake3",
  "mynote-core",
@@ -1397,7 +1397,7 @@ dependencies = [
 
 [[package]]
 name = "mynote-store"
-version = "0.7.18"
+version = "0.7.19"
 dependencies = [
  "base64 0.22.1",
  "blake3",
@@ -1414,7 +1414,7 @@ dependencies = [
 
 [[package]]
 name = "mynote-wasm"
-version = "0.7.18"
+version = "0.7.19"
 dependencies = [
  "base64 0.22.1",
  "getrandom 0.4.3",
