@@ -27,10 +27,12 @@ pub struct MarkdownSection {
     pub body_line_count: usize,
 }
 
-/// Parsed Markdown document split into an optional preamble and ATX-headed sections.
+/// Parsed Markdown document split into optional frontmatter, preamble, and ATX-headed sections.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ParsedMarkdownSections {
-    /// Optional non-whitespace preamble `(byte_start, raw_slice)` before the first heading.
+    /// Optional parsed leading YAML frontmatter metadata.
+    pub frontmatter: Option<crate::frontmatter::ParsedFrontmatter>,
+    /// Optional non-whitespace preamble `(byte_start, raw_slice)` after frontmatter and before the first heading.
     pub preamble: Option<(usize, String)>,
     pub sections: Vec<MarkdownSection>,
 }
@@ -216,7 +218,13 @@ pub fn parse_markdown_sections(source: &str) -> ParsedMarkdownSections {
     if lines.is_empty() {
         return ParsedMarkdownSections::default();
     }
-    let fm_end = skip_leading_yaml_front_matter(&lines);
+    let frontmatter = crate::frontmatter::parse_leading_frontmatter(source);
+    let body_start = frontmatter.as_ref().map_or(0, |fm| fm.byte_len);
+    let fm_end = if body_start > 0 {
+        lines.iter().take_while(|l| l.end_with_nl <= body_start).count()
+    } else {
+        skip_leading_yaml_front_matter(&lines)
+    };
     let mut active_fence: Option<(char, usize)> = None;
     let mut headings: Vec<(usize, u8, String)> = Vec::new();
 
@@ -240,17 +248,19 @@ pub fn parse_markdown_sections(source: &str) -> ParsedMarkdownSections {
     }
 
     if headings.is_empty() {
+        let rest = &source[body_start..];
         return ParsedMarkdownSections {
-            preamble: (!source.trim().is_empty()).then(|| (0, source.to_string())),
+            frontmatter,
+            preamble: (!rest.trim().is_empty()).then(|| (body_start, rest.to_string())),
             sections: Vec::new(),
         };
     }
 
     let first_heading_idx = headings[0].0;
-    let preamble = if first_heading_idx > 0 {
-        let end = lines[first_heading_idx].start;
-        let slice = &source[..end];
-        (!slice.trim().is_empty()).then(|| (0, slice.to_string()))
+    let end = lines[first_heading_idx].start;
+    let preamble = if end > body_start {
+        let slice = &source[body_start..end];
+        (!slice.trim().is_empty()).then(|| (body_start, slice.to_string()))
     } else {
         None
     };
@@ -285,7 +295,11 @@ pub fn parse_markdown_sections(source: &str) -> ParsedMarkdownSections {
         });
     }
 
-    ParsedMarkdownSections { preamble, sections }
+    ParsedMarkdownSections {
+        frontmatter,
+        preamble,
+        sections,
+    }
 }
 
 /// Compute which Markdown sections remain visible under `collapsed`, hiding descendant
@@ -401,6 +415,20 @@ pub fn extract_block_summary_line(text: &str, lang: &str) -> String {
                 return truncate_summary(stripped, 120);
             }
         }
+        if let Some(fm) = crate::frontmatter::parse_leading_frontmatter(text) {
+            if let Some(title) = crate::frontmatter::frontmatter_primary_title(&fm) {
+                return truncate_summary(&title, 120);
+            }
+            if let Some(first) = fm.fields.first() {
+                let plain = first.value.display_plain();
+                let line = if plain.is_empty() {
+                    first.key.clone()
+                } else {
+                    format!("{}: {plain}", first.key)
+                };
+                return truncate_summary(&line, 120);
+            }
+        }
     } else if is_json {
         for line in trimmed_all.lines() {
             let t = line.trim();
@@ -444,11 +472,13 @@ mod tests {
         );
 
         let parsed = parse_markdown_sections(src);
+        assert!(parsed.frontmatter.is_some());
         let preamble = parsed.preamble.expect("preamble before first heading");
         assert_eq!(
             &src[preamble.0..preamble.0 + preamble.1.len()],
             preamble.1.as_str()
         );
+        assert!(!preamble.1.contains("---"));
         assert!(preamble.1.contains("Intro line"));
 
         assert_eq!(parsed.sections.len(), 3);

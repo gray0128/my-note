@@ -120,8 +120,13 @@ pub fn toggle_nth_task_checkbox(markdown: &str, index: usize) -> Option<String> 
     let mut seen = 0usize;
     let mut offset = 0usize;
     let mut in_fence: Option<(char, usize)> = None;
+    let fm_skip = crate::frontmatter::parse_leading_frontmatter(markdown).map_or(0, |fm| fm.byte_len);
 
     for line in markdown.split_inclusive('\n') {
+        if offset < fm_skip {
+            offset += line.len();
+            continue;
+        }
         let line_no_eol = line.trim_end_matches(['\r', '\n']);
         let trimmed_start = line_no_eol.trim_start_matches([' ', '\t']);
 
@@ -544,6 +549,64 @@ impl MarkdownPlugin for PiclistImagePlugin {
     }
 }
 
+/// Block Markdown plugin that renders YAML frontmatter mappings as an editorial metadata panel.
+struct MynoteFrontmatterPlugin {
+    forced_dark: Option<bool>,
+    locale: crate::prefs::Locale,
+}
+
+impl MarkdownPlugin for MynoteFrontmatterPlugin {
+    fn is_block(&self) -> bool {
+        true
+    }
+
+    fn name(&self) -> &str {
+        "mynote-frontmatter"
+    }
+
+    fn parse(&self, node: &Node, _cx: &MarkdownParseContext<'_>) -> Option<MarkdownNode> {
+        let Node::Yaml(yaml) = node else {
+            return None;
+        };
+        let fields = crate::frontmatter::parse_yaml_frontmatter_body(&yaml.value)?;
+        let fm = crate::frontmatter::ParsedFrontmatter {
+            byte_len: yaml.value.len(),
+            fields,
+            raw_yaml: yaml.value.clone(),
+        };
+        let plain = fm
+            .fields
+            .iter()
+            .map(|f| format!("{}: {}", f.key, f.value.display_plain()))
+            .collect::<Vec<_>>()
+            .join("\n");
+        Some(MarkdownNode::new(self.name(), fm).text(plain))
+    }
+
+    fn render(&self, node: &MarkdownNode, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let (is_dark, _) = resolve_theme(self.forced_dark, cx);
+        let pal = crate::theme::EditorialPalette::for_dark(is_dark);
+        let Some(fm) = node.data::<crate::frontmatter::ParsedFrontmatter>() else {
+            return div().into_any_element();
+        };
+        let mut id_hash = 0xcbf2_9ce4_8422_2325u64;
+        for b in fm.raw_yaml.bytes() {
+            id_hash ^= u64::from(b);
+            id_hash = id_hash.wrapping_mul(0x0100_0000_01b3);
+        }
+        crate::frontmatter::render_frontmatter_panel(
+            SharedString::from(format!("md-fm-static-{id_hash:x}")),
+            fm,
+            true,
+            &pal,
+            self.locale,
+            None,
+            None,
+            cx,
+        )
+    }
+}
+
 fn build_safe_markdown_view_inner(
     id: impl Into<ElementId>,
     markdown: impl Into<SharedString>,
@@ -553,7 +616,7 @@ fn build_safe_markdown_view_inner(
     locale: crate::prefs::Locale,
     piclist: Option<PiclistMarkdownResolver>,
 ) -> TextView {
-    let mut extensions = MarkdownExtensions::default();
+    let mut extensions = MarkdownExtensions::default().frontmatter();
     if let Some(resolver) = piclist {
         extensions = extensions.plugin(PiclistImagePlugin {
             resolver,
@@ -562,6 +625,7 @@ fn build_safe_markdown_view_inner(
         });
     }
     let extensions = extensions
+        .plugin(MynoteFrontmatterPlugin { forced_dark, locale })
         .plugin(BlockedImagePlugin {
             audit: audit.clone(),
             forced_dark,

@@ -7,6 +7,12 @@ import {
   type DiagramRenderer,
   type DiagramWidgetHandle,
 } from "./diagram";
+import {
+  hydrateFrontmatterPreview,
+  parseLeadingFrontmatter,
+  renderFrontmatterHtml,
+  type ParsedFrontmatter,
+} from "./frontmatter";
 
 export interface CodeBlockMeta {
   lang: string;
@@ -375,11 +381,16 @@ function sanitizeHtmlToElement(rawHtml: string): HTMLElement {
 
 function renderSafeMarkdownInternal(
   source: string,
-): SafeMarkdownResult & { readonly imageSlots: readonly ImageTokenSlotMeta[] } {
+): SafeMarkdownResult & {
+  readonly imageSlots: readonly ImageTokenSlotMeta[];
+  readonly frontmatter: ParsedFrontmatter | null;
+} {
   const mermaidBlocks: string[] = [];
   const codeBlocks: CodeBlockMeta[] = [];
   const imageSlots: ImageTokenSlotMeta[] = [];
   let insideAnchor = false;
+  const frontmatter = parseLeadingFrontmatter(source);
+  const bodySource = frontmatter ? frontmatter.body : source;
 
   const instance = new Marked({
     gfm: true,
@@ -451,7 +462,8 @@ function renderSafeMarkdownInternal(
     },
   });
 
-  const rawHtml = instance.parse(source, { async: false });
+  const fmHtml = frontmatter ? renderFrontmatterHtml(frontmatter, sanitizeHref) : "";
+  const rawHtml = fmHtml + instance.parse(bodySource, { async: false });
   const sanitizedBody = sanitizeHtmlToElement(rawHtml);
 
   return {
@@ -459,6 +471,7 @@ function renderSafeMarkdownInternal(
     mermaidBlocks,
     codeBlocks,
     imageSlots,
+    frontmatter,
   };
 }
 
@@ -477,6 +490,8 @@ export function toggleMarkdownTaskCheckbox(source: string, checkboxIndex: number
   }
 
   const parts = source.split(/(\r?\n)/);
+  const fm = parseLeadingFrontmatter(source);
+  let charOffset = 0;
   let inFence = false;
   let fenceChar = "";
   let fenceLen = 0;
@@ -488,6 +503,11 @@ export function toggleMarkdownTaskCheckbox(source: string, checkboxIndex: number
 
   for (let i = 0; i < parts.length; i += 2) {
     const line = parts[i];
+    if (fm && charOffset < fm.byteOffsetEnd) {
+      charOffset += line.length + (parts[i + 1]?.length ?? 0);
+      continue;
+    }
+    charOffset += line.length + (parts[i + 1]?.length ?? 0);
     if (!inFence) {
       const openMatch = openFenceRe.exec(line);
       if (openMatch) {
@@ -735,6 +755,14 @@ function extractCleanPlainText(root: Element): string {
     const tag = child.localName.toLowerCase();
     if (tag === "table") {
       chunks.push(tableToTsv(child as HTMLTableElement));
+    } else if (child.classList.contains("md-frontmatter")) {
+      const fmLines: string[] = [];
+      for (const row of Array.from(child.querySelectorAll(".md-fm-row"))) {
+        const k = (row.querySelector(".md-fm-key")?.textContent ?? "").trim();
+        const v = (row.querySelector(".md-fm-val")?.textContent ?? "").trim();
+        if (k) fmLines.push(v ? `${k}: ${v}` : `${k}:`);
+      }
+      if (fmLines.length > 0) chunks.push(fmLines.join("\n"));
     } else if (tag === "pre") {
       chunks.push((child.textContent ?? "").replace(/\n$/, ""));
     } else if (tag === "ul" || tag === "ol") {
@@ -802,6 +830,10 @@ export function mountMarkdownPreview(
   const trackedButtons: HTMLButtonElement[] = [];
   const localeRefreshes: Array<() => void> = [];
   let destroyed = false;
+
+  if (rendered.frontmatter) {
+    hydrateFrontmatterPreview(previewRoot, rendered.frontmatter, cleanups, localeRefreshes);
+  }
 
   // Post-sanitization icon decoration for blocked images (keeps rendered.html 100% <svg>-free for SEC-06),
   // plus optional same-origin PicList proxy hydration for allowlisted Tier 1 Markdown images.

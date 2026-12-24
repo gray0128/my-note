@@ -377,6 +377,7 @@ pub(super) struct BlockEditorState {
     pub(super) collapsed_blocks: HashSet<String>,
     pub(super) folded_source_lines: HashMap<String, Vec<usize>>,
     pub(super) collapsed_md_sections: HashMap<String, BTreeSet<usize>>,
+    pub(super) frontmatter_expanded_overrides: HashMap<String, bool>,
     pub(super) goal_column: Option<usize>,
 }
 
@@ -440,6 +441,7 @@ pub(super) struct FocusReaderState {
     pub(super) block_id: Option<String>,
     pub(super) active_section: usize,
     pub(super) toc_collapsed: bool,
+    pub(super) frontmatter_collapsed: bool,
     pub(super) toc_popover_open: bool,
     pub(super) toc_popover_selected: Option<usize>,
     pub(super) pending_scroll_section: Option<usize>,
@@ -457,6 +459,7 @@ impl FocusReaderState {
             block_id: None,
             active_section: 0,
             toc_collapsed: false,
+            frontmatter_collapsed: false,
             toc_popover_open: false,
             toc_popover_selected: None,
             pending_scroll_section: None,
@@ -471,6 +474,7 @@ impl FocusReaderState {
 
     fn reset_transient(&mut self) {
         self.active_section = 0;
+        self.frontmatter_collapsed = false;
         self.toc_popover_open = false;
         self.toc_popover_selected = None;
         self.pending_scroll_section = None;

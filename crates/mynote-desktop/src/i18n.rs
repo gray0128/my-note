@@ -726,6 +726,9 @@ pub struct CopyStrings {
     pub block_folded_regions_count: &'static str,
     pub block_section_folded_lines: &'static str,
     pub block_section_toggle_tooltip: &'static str,
+    pub block_frontmatter_title: &'static str,
+    pub block_frontmatter_fields_count: &'static str,
+    pub block_frontmatter_toggle_tooltip: &'static str,
     pub block_empty_summary: &'static str,
 }
 
@@ -1415,6 +1418,9 @@ const EN_STRINGS: CopyStrings = CopyStrings {
     block_folded_regions_count: "{count} folded",
     block_section_folded_lines: "{count} lines hidden",
     block_section_toggle_tooltip: "Toggle section",
+    block_frontmatter_title: "Metadata",
+    block_frontmatter_fields_count: "{count} fields",
+    block_frontmatter_toggle_tooltip: "Expand or collapse metadata",
     block_empty_summary: "Empty block",
 };
 
@@ -2104,6 +2110,9 @@ const ZH_CN_STRINGS: CopyStrings = CopyStrings {
     block_folded_regions_count: "{count} 处已折叠",
     block_section_folded_lines: "已折叠 {count} 行",
     block_section_toggle_tooltip: "折叠或展开此节",
+    block_frontmatter_title: "元数据",
+    block_frontmatter_fields_count: "{count} 项",
+    block_frontmatter_toggle_tooltip: "展开或收起元数据",
     block_empty_summary: "空内容块",
 };
 
@@ -2864,6 +2873,9 @@ mod tests {
             s.block_folded_regions_count,
             s.block_section_folded_lines,
             s.block_section_toggle_tooltip,
+            s.block_frontmatter_title,
+            s.block_frontmatter_fields_count,
+            s.block_frontmatter_toggle_tooltip,
             s.block_empty_summary,
         ]
     }

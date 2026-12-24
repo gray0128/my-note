@@ -452,6 +452,7 @@ pub(super) fn estimate_wrapped_lines(
     (wrapped_lines.clamp(1.0, 2_000.0), extra_px)
 }
 
+#[cfg(test)]
 pub(super) fn estimate_daemon_block_height(
     entry: &BlockSyncEntry,
     mode: BlockViewMode,
@@ -460,6 +461,29 @@ pub(super) fn estimate_daemon_block_height(
     is_focused: bool,
     show_header_bar: bool,
     has_plugin_out: bool,
+) -> f32 {
+    estimate_daemon_block_height_with_fm(
+        entry,
+        mode,
+        pane_w,
+        is_sealed_locked,
+        is_focused,
+        show_header_bar,
+        has_plugin_out,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn estimate_daemon_block_height_with_fm(
+    entry: &BlockSyncEntry,
+    mode: BlockViewMode,
+    pane_w: f32,
+    is_sealed_locked: bool,
+    is_focused: bool,
+    show_header_bar: bool,
+    has_plugin_out: bool,
+    fm_expanded_override: Option<bool>,
 ) -> f32 {
     if is_sealed_locked {
         return 68.0;
@@ -509,23 +533,40 @@ pub(super) fn estimate_daemon_block_height(
 
     // Prose / Markdown at 14px (rem_size=14px), line_height 1.6 -> 22.4px per line.
     let line_h = 22.4f32;
+    let estimate_reading_h = |col_w: f32| -> f32 {
+        if is_markdown && let Some(fm) = crate::frontmatter::parse_leading_frontmatter(&entry.draft_text) {
+            let rest = &entry.draft_text[fm.byte_len..];
+            let has_body = !rest.trim().is_empty();
+            let expanded = fm_expanded_override
+                .unwrap_or_else(|| crate::frontmatter::frontmatter_default_expanded(&fm, has_body));
+            let fm_h = crate::frontmatter::estimate_frontmatter_height_px(&fm, expanded, col_w);
+            if has_body {
+                let (lines, head) = estimate_wrapped_lines(rest, col_w, 7.4, true);
+                fm_h + 12.0 + lines * line_h + head
+            } else {
+                fm_h
+            }
+        } else {
+            let (lines, head) = estimate_wrapped_lines(&entry.draft_text, col_w, 7.4, is_markdown);
+            lines * line_h + head
+        }
+    };
+
     let body_content_h = match mode {
         BlockViewMode::Split => {
             let split_col_w = ((card_w - 1.0) * 0.5 - 32.0).max(160.0);
             let (src_lines, _) = estimate_wrapped_lines(&entry.draft_text, split_col_w, 7.4, false);
-            let (prv_lines, prv_head) =
-                estimate_wrapped_lines(&entry.draft_text, split_col_w, 7.4, is_markdown);
-            (src_lines * line_h).max(prv_lines * line_h + prv_head)
+            (src_lines * line_h).max(estimate_reading_h(split_col_w))
         }
-        BlockViewMode::Preview => {
-            let (lines, head) = estimate_wrapped_lines(&entry.draft_text, content_w, 7.4, is_markdown);
-            lines * line_h + head
-        }
+        BlockViewMode::Preview => estimate_reading_h(content_w),
         BlockViewMode::Source => {
             // Unfocused Markdown renders as reading view; focused Source renders raw editor text.
-            let reading = !is_focused && is_markdown;
-            let (lines, head) = estimate_wrapped_lines(&entry.draft_text, content_w, 7.4, reading);
-            lines * line_h + if reading { head } else { 0.0 }
+            if !is_focused && is_markdown {
+                estimate_reading_h(content_w)
+            } else {
+                let (lines, _) = estimate_wrapped_lines(&entry.draft_text, content_w, 7.4, false);
+                lines * line_h
+            }
         }
     };
 

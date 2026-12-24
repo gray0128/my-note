@@ -4526,3 +4526,231 @@ fn whole_block_collapse_and_expand_and_find_auto_expand(cx: &mut gpui_kit::TestA
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[gpui_kit::test]
+fn frontmatter_metadata_preview_defaults_toggle_offsets_reader_and_lock_scrub(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    use crate::protocol::{BlockDto, BufferDto, LocalWsFrame};
+    use std::cell::RefCell;
+
+    let routine_md = concat!(
+        "---\n",
+        "schema: ahub-routine/v1\n",
+        "name: remind-notify-shaogang-backend-p1-1\n",
+        "enabled: true\n",
+        "cron: \"0 9 21 12 *\"\n",
+        "timezone: Asia/Shanghai\n",
+        "policy: read_only\n",
+        "delivery_mode: thread\n",
+        "target_channel_id: 15798299992152498187\n",
+        "silent_if_noop: false\n",
+        "respect_quiet_hours: false\n",
+        "missed_policy: catch_up_once\n",
+        "---\n",
+        "提醒用户今天早上通知同事：\n",
+        "- [ ] 同步清单状态\n",
+    );
+    let short_md = concat!(
+        "---\n",
+        "title: Quick Note\n",
+        "date: 2026-12-24\n",
+        "---\n",
+        "Short body text\n",
+    );
+    let fm_only_md = concat!("---\n", "a: 1\nb: 2\nc: 3\nd: 4\ne: 5\n", "---\n",);
+
+    let dir = std::env::temp_dir().join(format!("mynote-gpui-fm-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create tmp dir");
+
+    cx.update(gpui_kit::init);
+    let view_slot: Rc<RefCell<Option<Entity<DaemonWorkbenchView>>>> = Rc::new(RefCell::new(None));
+    let slot_init = view_slot.clone();
+    let data_dir = dir.clone();
+    let (_root, vcx) = cx.add_window_view(|window, cx| {
+        crate::theme::apply_editorial_theme(crate::prefs::ThemePreference::Light, Some(window), cx);
+        let view = cx.new(|cx| DaemonWorkbenchView::new(data_dir, window, cx));
+        *slot_init.borrow_mut() = Some(view.clone());
+        gpui_kit::component::Root::new(view, window, cx)
+    });
+    let view = view_slot.borrow().clone().expect("view");
+    vcx.simulate_resize(size(px(1080.0), px(760.0)));
+
+    vcx.update(|window, cx| {
+        view.update(cx, |this, cx| {
+            let sync = this.sync_engine_mut();
+            let (cg, _) = sync.on_daemon_reconnected();
+            let _ = sync.on_ws_frame(
+                cg,
+                LocalWsFrame::BuffersChanged {
+                    upserted: vec![BufferDto {
+                        id: "buf-fm".into(),
+                        name: "routines".into(),
+                        position: "a0".into(),
+                        block_count: Some(3),
+                        updated_at_ms: 1,
+                    }],
+                    deleted_ids: vec![],
+                },
+            );
+            let (cg, req_seq) = sync.begin_buffer_load("buf-fm".into());
+            let _ = sync.apply_buffer_blocks(
+                cg,
+                "buf-fm",
+                req_seq,
+                vec![
+                    BlockDto {
+                        id: "blk-routine".into(),
+                        buffer_id: "buf-fm".into(),
+                        buffer_name: Some("routines".into()),
+                        position: "a0".into(),
+                        lang: "markdown".into(),
+                        is_locked: false,
+                        has_unlocked_concurrent_version: false,
+                        public_hint: None,
+                        head_op_ids: vec!["op-1".into()],
+                        display_op_id: Some("op-1".into()),
+                        has_conflict: false,
+                        content: Some(routine_md.into()),
+                        versions: vec![],
+                        updated_at_ms: 1,
+                    },
+                    BlockDto {
+                        id: "blk-short".into(),
+                        buffer_id: "buf-fm".into(),
+                        buffer_name: Some("routines".into()),
+                        position: "a1".into(),
+                        lang: "markdown".into(),
+                        is_locked: false,
+                        has_unlocked_concurrent_version: false,
+                        public_hint: None,
+                        head_op_ids: vec!["op-2".into()],
+                        display_op_id: Some("op-2".into()),
+                        has_conflict: false,
+                        content: Some(short_md.into()),
+                        versions: vec![],
+                        updated_at_ms: 2,
+                    },
+                    BlockDto {
+                        id: "blk-fm-only".into(),
+                        buffer_id: "buf-fm".into(),
+                        buffer_name: Some("routines".into()),
+                        position: "a2".into(),
+                        lang: "markdown".into(),
+                        is_locked: false,
+                        has_unlocked_concurrent_version: false,
+                        public_hint: None,
+                        head_op_ids: vec!["op-3".into()],
+                        display_op_id: Some("op-3".into()),
+                        has_conflict: false,
+                        content: Some(fm_only_md.into()),
+                        versions: vec![],
+                        updated_at_ms: 3,
+                    },
+                ],
+            );
+            cx.notify();
+        });
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+
+    assert!(vcx.debug_bounds("md-fm-toggle:blk-routine").is_some());
+    assert!(vcx.debug_bounds("md-fm-toggle:blk-short").is_some());
+    assert!(vcx.debug_bounds("md-fm-toggle:blk-fm-only").is_some());
+
+    // Default expansion rules: >4 fields with body starts collapsed; <=4 or fm-only starts expanded.
+    let (h_collapsed, h_expanded, fp_collapsed, fp_expanded) = vcx.update(|window, cx| {
+        let (h_col, fp_col) = {
+            let v = view.read(cx);
+            let routine = v.sync.block("blk-routine").unwrap().clone();
+            let short = v.sync.block("blk-short").unwrap().clone();
+            let fm_only = v.sync.block("blk-fm-only").unwrap().clone();
+            let r_fm = crate::frontmatter::parse_leading_frontmatter(&routine.draft_text).unwrap();
+            let s_fm = crate::frontmatter::parse_leading_frontmatter(&short.draft_text).unwrap();
+            let o_fm = crate::frontmatter::parse_leading_frontmatter(&fm_only.draft_text).unwrap();
+            assert!(!v.is_frontmatter_expanded("blk-routine", &r_fm, true));
+            assert!(v.is_frontmatter_expanded("blk-short", &s_fm, true));
+            assert!(v.is_frontmatter_expanded("blk-fm-only", &o_fm, false));
+            let (k_col, h_col) = v.resolve_card_height(
+                &routine,
+                BlockViewMode::Source,
+                900.0,
+                false,
+                false,
+                false,
+                false,
+                false,
+                cx,
+            );
+            (h_col, k_col.fold_fp)
+        };
+
+        view.update(cx, |this, cx| {
+            this.toggle_frontmatter_expanded("blk-routine", false, cx);
+        });
+        window.refresh();
+        window.draw(cx).clear(cx);
+
+        let v = view.read(cx);
+        let routine = v.sync.block("blk-routine").unwrap().clone();
+        let (k_exp, h_exp) = v.resolve_card_height(
+            &routine,
+            BlockViewMode::Source,
+            900.0,
+            false,
+            false,
+            false,
+            false,
+            false,
+            cx,
+        );
+        (h_col, h_exp, fp_col, k_exp.fold_fp)
+    });
+    assert!(
+        h_expanded > h_collapsed + 100.0,
+        "expected expanded card height ({h_expanded}) >> collapsed ({h_collapsed})"
+    );
+    assert_ne!(fp_collapsed, fp_expanded, "fold_fp must invalidate height cache");
+
+    // Task checkbox byte offset after frontmatter targets exact `[ ]` bytes.
+    let parsed = parse_markdown_sections(routine_md);
+    let (pre_start, pre_md) = parsed.preamble.expect("preamble after frontmatter");
+    assert!(!pre_md.contains("---"));
+    let rel = pre_md.find("[ ]").expect("checkbox marker in preamble");
+    let abs = pre_start + rel;
+    assert_eq!(&routine_md[abs..abs + 3], "[ ]");
+    assert!(routine_md[abs..].starts_with("[ ] 同步清单状态"));
+
+    // Focus Reader renders frontmatter panel toggle cleanly even without ATX headings.
+    vcx.update(|window, cx| {
+        view.update(cx, |this, cx| {
+            this.open_reader_for_block("blk-routine", window, cx);
+        });
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    assert!(vcx.debug_bounds("reader-fm-toggle").is_some());
+
+    // Vault lock scrub clears frontmatter expansion override map for locked blocks.
+    vcx.update(|window, cx| {
+        view.update(cx, |this, cx| {
+            this.blocks
+                .frontmatter_expanded_overrides
+                .insert("blk-routine".into(), true);
+            this.clear_fold_state_for_block("blk-routine");
+            assert!(
+                !this
+                    .blocks
+                    .frontmatter_expanded_overrides
+                    .contains_key("blk-routine")
+            );
+            this.close_reader_mode();
+            let _ = window;
+            cx.notify();
+        });
+    });
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

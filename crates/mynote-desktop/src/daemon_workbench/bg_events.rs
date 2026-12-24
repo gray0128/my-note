@@ -270,6 +270,7 @@ impl DaemonWorkbenchView {
                 self.blocks.collapsed_blocks.remove(&block_id);
                 self.blocks.folded_source_lines.remove(&block_id);
                 self.blocks.collapsed_md_sections.remove(&block_id);
+                self.blocks.frontmatter_expanded_overrides.remove(&block_id);
                 self.measure.measured_card_heights.borrow_mut().remove(&block_id);
                 self.measure
                     .pending_measured_updates

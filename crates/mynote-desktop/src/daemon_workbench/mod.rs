@@ -579,6 +579,7 @@ impl DaemonWorkbenchView {
                 collapsed_blocks: HashSet::new(),
                 folded_source_lines: HashMap::new(),
                 collapsed_md_sections: HashMap::new(),
+                frontmatter_expanded_overrides: HashMap::new(),
                 goal_column: None,
             },
             measure: CardMeasureState {

@@ -509,7 +509,7 @@ impl DaemonWorkbenchView {
                             _ => None,
                         };
                         let is_code = code_lang.is_some();
-                        let md_view = if is_code {
+                        let seg_content: AnyElement = if is_code {
                             build_safe_markdown_view_themed_localized(
                                 ("reader-code", *block_idx as u64),
                                 markdown,
@@ -519,6 +519,50 @@ impl DaemonWorkbenchView {
                                 self.prefs.locale,
                             )
                             .selectable(true)
+                            .into_any_element()
+                        } else if seg_idx == 0
+                            && let Some(fm) = crate::frontmatter::parse_leading_frontmatter(markdown)
+                        {
+                            let body_md = markdown[fm.byte_len..].to_string();
+                            let expanded = !self.overlays.reader.frontmatter_collapsed;
+                            let weak = cx.entity().downgrade();
+                            let toggle_cb: std::rc::Rc<dyn Fn(&mut Window, &mut App)> =
+                                std::rc::Rc::new(move |_, cx| {
+                                    let _ = weak.update(cx, |this, cx| {
+                                        this.overlays.reader.frontmatter_collapsed =
+                                            !this.overlays.reader.frontmatter_collapsed;
+                                        cx.notify();
+                                    });
+                                });
+                            let mut col = div().w_full().min_w_0().flex().flex_col().child(
+                                crate::frontmatter::render_frontmatter_panel(
+                                    SharedString::from(format!("reader-fm-{}", *block_idx)),
+                                    &fm,
+                                    expanded,
+                                    pal,
+                                    self.prefs.locale,
+                                    Some("reader-fm-toggle".to_string()),
+                                    Some(toggle_cb),
+                                    cx,
+                                ),
+                            );
+                            if !body_md.trim().is_empty() {
+                                let resolver =
+                                    self.bridge.piclist.markdown_resolver(self.bridge.cmd_tx.clone());
+                                col = col.child(
+                                    build_safe_markdown_view_with_piclist(
+                                        ("reader-md", *block_idx as u64),
+                                        body_md,
+                                        self.blocks.mermaid_cache.clone(),
+                                        self.blocks.security_audit.clone(),
+                                        pal.is_dark,
+                                        self.prefs.locale,
+                                        resolver,
+                                    )
+                                    .selectable(true),
+                                );
+                            }
+                            col.into_any_element()
                         } else {
                             let resolver = self.bridge.piclist.markdown_resolver(self.bridge.cmd_tx.clone());
                             build_safe_markdown_view_with_piclist(
@@ -531,6 +575,7 @@ impl DaemonWorkbenchView {
                                 resolver,
                             )
                             .selectable(true)
+                            .into_any_element()
                         };
                         let bid_dbl = block_id.clone();
                         div()
@@ -569,7 +614,7 @@ impl DaemonWorkbenchView {
                                         .child(div().text_xs().text_color(pal.text_muted).child(lang)),
                                 )
                             })
-                            .child(md_view)
+                            .child(seg_content)
                             .into_any_element()
                     }
                 };
@@ -635,6 +680,10 @@ impl DaemonWorkbenchView {
             .toc
             .first()
             .map(|e| e.clean_title.clone())
+            .or_else(|| {
+                crate::frontmatter::parse_leading_frontmatter(&entry.draft_text)
+                    .and_then(|fm| crate::frontmatter::frontmatter_primary_title(&fm))
+            })
             .unwrap_or_else(|| lang_display_name(&entry.confirmed.lang).to_string());
 
         let toc_mode = ReaderTocMode::resolve(

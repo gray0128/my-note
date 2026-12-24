@@ -114,6 +114,31 @@ impl DaemonWorkbenchView {
         self.set_block_collapsed(block_id, next, window, cx);
     }
 
+    pub(super) fn is_frontmatter_expanded(
+        &self,
+        block_id: &str,
+        fm: &crate::frontmatter::ParsedFrontmatter,
+        has_body: bool,
+    ) -> bool {
+        self.blocks
+            .frontmatter_expanded_overrides
+            .get(block_id)
+            .copied()
+            .unwrap_or_else(|| crate::frontmatter::frontmatter_default_expanded(fm, has_body))
+    }
+
+    pub(super) fn toggle_frontmatter_expanded(
+        &mut self,
+        block_id: &str,
+        current_expanded: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.blocks
+            .frontmatter_expanded_overrides
+            .insert(block_id.to_string(), !current_expanded);
+        cx.notify();
+    }
+
     pub(super) fn toggle_markdown_section_collapsed(
         &mut self,
         block_id: &str,
@@ -173,6 +198,11 @@ impl DaemonWorkbenchView {
         }
         if matches!(lang.trim().to_ascii_lowercase().as_str(), "markdown" | "md") {
             let parsed = parse_markdown_sections(&draft_text);
+            if parsed.frontmatter.is_some() {
+                self.blocks
+                    .frontmatter_expanded_overrides
+                    .insert(block_id.to_string(), false);
+            }
             let set: BTreeSet<usize> = parsed.sections.iter().map(|s| s.heading_line).collect();
             if set.is_empty() {
                 self.blocks.collapsed_md_sections.remove(block_id);
@@ -189,6 +219,19 @@ impl DaemonWorkbenchView {
         self.blocks.collapsed_blocks.remove(block_id);
         self.blocks.folded_source_lines.remove(block_id);
         self.blocks.collapsed_md_sections.remove(block_id);
+        if let Some(entry) = self.sync.block(block_id)
+            && matches!(
+                entry.confirmed.lang.trim().to_ascii_lowercase().as_str(),
+                "markdown" | "md"
+            )
+            && crate::frontmatter::parse_leading_frontmatter(&entry.draft_text).is_some()
+        {
+            self.blocks
+                .frontmatter_expanded_overrides
+                .insert(block_id.to_string(), true);
+        } else {
+            self.blocks.frontmatter_expanded_overrides.remove(block_id);
+        }
         if let Some(&lid) = self.blocks.id_map.get(block_id)
             && let Some(ed) = self.blocks.editor_pool.get(lid).cloned()
         {
@@ -253,6 +296,7 @@ impl DaemonWorkbenchView {
     pub(super) fn clear_fold_state_for_block(&mut self, block_id: &str) {
         self.blocks.folded_source_lines.remove(block_id);
         self.blocks.collapsed_md_sections.remove(block_id);
+        self.blocks.frontmatter_expanded_overrides.remove(block_id);
     }
 
     pub(super) fn block_fold_fingerprint(&self, block_id: &str, is_focused: bool, cx: &App) -> u64 {
@@ -279,6 +323,10 @@ impl DaemonWorkbenchView {
             for &l in secs {
                 mix(&mut h, l as u64);
             }
+        }
+        if let Some(&fm_exp) = self.blocks.frontmatter_expanded_overrides.get(block_id) {
+            mix(&mut h, 4);
+            mix(&mut h, u64::from(fm_exp));
         }
         h
     }
@@ -488,7 +536,12 @@ impl DaemonWorkbenchView {
         {
             return (key, cached.height_px);
         }
-        let est = estimate_daemon_block_height(
+        let fm_override = self
+            .blocks
+            .frontmatter_expanded_overrides
+            .get(&entry.confirmed.id)
+            .copied();
+        let est = estimate_daemon_block_height_with_fm(
             entry,
             mode,
             pane_w,
@@ -496,6 +549,7 @@ impl DaemonWorkbenchView {
             is_focused,
             show_header_bar,
             has_plugin_out,
+            fm_override,
         );
         (key, est)
     }

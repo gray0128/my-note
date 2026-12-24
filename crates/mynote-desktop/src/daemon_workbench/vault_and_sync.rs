@@ -729,6 +729,7 @@ impl DaemonWorkbenchView {
             self.blocks.collapsed_blocks.remove(&bid);
             self.blocks.folded_source_lines.remove(&bid);
             self.blocks.collapsed_md_sections.remove(&bid);
+            self.blocks.frontmatter_expanded_overrides.remove(&bid);
         }
         for (_, mut pt) in self.blocks.pending_resolve_plaintexts.drain() {
             pt.zeroize();

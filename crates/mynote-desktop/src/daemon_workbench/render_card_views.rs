@@ -395,7 +395,7 @@ impl DaemonWorkbenchView {
             None
         };
         let parsed = parse_markdown_sections(&draft);
-        if parsed.sections.is_empty() {
+        if parsed.frontmatter.is_none() && parsed.sections.is_empty() {
             let md_view = build_safe_markdown_view_with_piclist(
                 (id_prefix, seed),
                 draft,
@@ -420,6 +420,29 @@ impl DaemonWorkbenchView {
         let visible = compute_visible_sections(&parsed.sections, collapsed_set);
         let mut col = div().w_full().min_w_0().flex().flex_col();
         let mut emitted_any = false;
+
+        if let Some(fm) = parsed.frontmatter {
+            let has_body = parsed.preamble.is_some() || !parsed.sections.is_empty();
+            let expanded = self.is_frontmatter_expanded(&block_id, &fm, has_body);
+            let b_fm = block_id.clone();
+            let weak = cx.entity().downgrade();
+            let toggle_cb: std::rc::Rc<dyn Fn(&mut Window, &mut App)> = std::rc::Rc::new(move |_, cx| {
+                let _ = weak.update(cx, |this, cx| {
+                    this.toggle_frontmatter_expanded(&b_fm, expanded, cx);
+                });
+            });
+            col = col.child(crate::frontmatter::render_frontmatter_panel(
+                SharedString::from(format!("{id_prefix}-fm-{seed}")),
+                &fm,
+                expanded,
+                pal,
+                self.prefs.locale,
+                Some(format!("md-fm-toggle:{block_id}")),
+                Some(toggle_cb),
+                cx,
+            ));
+            emitted_any = true;
+        }
 
         if let Some((pre_start, pre_md)) = parsed.preamble {
             let pre_view = build_safe_markdown_view_with_piclist(

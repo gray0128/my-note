@@ -5,6 +5,7 @@ pub mod corpus;
 mod daemon_bridge;
 pub mod daemon_workbench;
 pub mod editor_pool;
+pub mod frontmatter;
 pub mod i18n;
 pub use mynote_ipc_client as local_ipc_client;
 #[cfg(target_os = "macos")]
