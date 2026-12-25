@@ -359,10 +359,13 @@ jobs:
         shell: bash
         run: |
           T0=$(date +%s)
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            cargo build --bin mynote
+          fi
           if [ "${{ runner.os }}" = "Linux" ]; then
-            (cd crates/mynote-desktop && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo nextest run --profile ci --locked)
+            (cd crates/mynote-desktop && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo nextest run --config-file ../../.config/nextest.toml --profile ci --locked)
           else
-            (cd crates/mynote-desktop && cargo clippy --all-targets -- -D warnings && cargo nextest run --profile ci --locked)
+            (cd crates/mynote-desktop && cargo clippy --all-targets -- -D warnings && cargo nextest run --config-file ../../.config/nextest.toml --profile ci --locked)
           fi
           echo "T_DESKTOP=$(( $(date +%s) - T0 ))" >> "$GITHUB_ENV"
       - name: Build & verify GPUI macOS app (apps/macos)
