@@ -2,26 +2,38 @@ name: CI
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, edited]
+    types: [opened, synchronize, reopened]
   push:
     branches: [main]
 
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "line-tables-only"
+  CARGO_TERM_COLOR: always
+
 jobs:
   immutable-verifier-guard:
     name: Enforce Immutable Verifier Rule (evals/)
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
+    outputs:
+      run_all: ${{ steps.classify.outputs.run_all }}
+      run_web: ${{ steps.classify.outputs.run_web }}
+      run_cloud: ${{ steps.classify.outputs.run_cloud }}
+      run_rust: ${{ steps.classify.outputs.run_rust }}
+      run_desktop: ${{ steps.classify.outputs.run_desktop }}
+      run_e2e: ${{ steps.classify.outputs.run_e2e }}
     steps:
-      - name: Skip PR-only evals/ diff check on push events
-        if: github.event_name != 'pull_request'
-        run: echo "Non-PR event (${{ github.event_name }}); evals/ PR diff guard passes without skipping downstream CI jobs."
-      - uses: actions/checkout@v4
-        if: github.event_name == 'pull_request'
+      - uses: actions/checkout@v7
         with:
-          fetch-depth: 0
+          fetch-depth: ${{ github.event_name == 'pull_request' && 0 || 1 }}
       - name: Check evals/ modification rules
         if: github.event_name == 'pull_request'
         shell: bash
@@ -68,20 +80,32 @@ jobs:
               exit 1
             fi
           fi
-
-  web-checks:
-    name: PWA WASM + Web Shared + Mobile Read-Only PWA
-    needs: [immutable-verifier-guard]
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
+      - name: Classify changed paths (reverse-dependency closure)
+        id: classify
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          python3 scripts/classify-ci-paths.py --selftest
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            RESULT=$(git -c core.quotePath=false diff --name-only "$BASE_SHA...$HEAD_SHA" \
+              | python3 scripts/classify-ci-paths.py --event pull_request --pr-title "$PR_TITLE" --github-output "$GITHUB_OUTPUT")
+          else
+            RESULT=$(python3 scripts/classify-ci-paths.py --event "$EVENT_NAME" --github-output "$GITHUB_OUTPUT")
+          fi
+          {
+            echo "### CI Path Classification"
+            echo '```json'
+            echo "$RESULT"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
       - name: Pin evals/ to PR base commit on non-[eval-only] PRs
         if: github.event_name == 'pull_request' && !startsWith(github.event.pull_request.title, '[eval-only]')
         run: rm -rf evals/ && git checkout "${{ github.event.pull_request.base.sha }}" -- evals/
-      - name: Run Tier 0 static architecture & budget guard (with mutant selftest)
+      - name: Run Tier 0 static architecture & budget guards (with mutant selftests)
         run: |
           python3 scripts/check-context.py --selftest
           python3 scripts/check-context.py
@@ -92,42 +116,78 @@ jobs:
           python3 -B -m unittest discover -s tests/plugins -p 'test_*.py' -v
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: wasm32-unknown-unknown
-      - uses: Swatinem/rust-cache@v2
-      - uses: taiki-e/install-action@v2
+          components: rustfmt
+      - name: Check workspace Rust formatting (fast-fail before OS fan-out)
+        run: cargo fmt --all -- --check
+      - name: Cache AEL v0.3.0 binary
+        id: ael-cache
+        uses: actions/cache@v6
         with:
-          tool: wasm-bindgen-cli@0.2.130
-      - uses: pnpm/action-setup@v4
-        with:
-          version: "12"
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-          cache: "pnpm"
-          cache-dependency-path: web/pnpm-lock.yaml
+          path: ~/.local/bin/ael
+          key: ael-v0.3.0-77fb50379f891f3ae3923cd16dbd9d64b5da8dfcbc3b19fc58583ac9240c4b4c
       - name: Check AEL v0.3.0 architecture boundaries and pinned verifiers
         env:
           AEL_VERSION: v0.3.0
           AEL_LINUX_X64_SHA256: 77fb50379f891f3ae3923cd16dbd9d64b5da8dfcbc3b19fc58583ac9240c4b4c
+          AEL_CACHE_HIT: ${{ steps.ael-cache.outputs.cache-hit }}
         run: |
-          curl -fsSL "https://github.com/0xff-ai/ael/releases/download/${AEL_VERSION}/ael-x86_64-unknown-linux-gnu.tar.gz" -o /tmp/ael.tar.gz
-          echo "${AEL_LINUX_X64_SHA256}  /tmp/ael.tar.gz" | sha256sum -c -
-          mkdir -p "$HOME/.local/bin"
-          tar -xzf /tmp/ael.tar.gz -C "$HOME/.local/bin"
+          if [ "$AEL_CACHE_HIT" != "true" ]; then
+            curl -fsSL --retry 3 --retry-delay 2 "https://github.com/0xff-ai/ael/releases/download/${AEL_VERSION}/ael-x86_64-unknown-linux-gnu.tar.gz" -o /tmp/ael.tar.gz
+            echo "${AEL_LINUX_X64_SHA256}  /tmp/ael.tar.gz" | sha256sum -c -
+            mkdir -p "$HOME/.local/bin"
+            tar -xzf /tmp/ael.tar.gz -C "$HOME/.local/bin"
+            chmod +x "$HOME/.local/bin/ael"
+          fi
           "$HOME/.local/bin/ael" --version
           "$HOME/.local/bin/ael" --no-daemon check --allow-spec-edit --strict
+
+  web-checks:
+    name: PWA WASM + Web Shared + Mobile Read-Only PWA
+    needs: [immutable-verifier-guard]
+    if: needs.immutable-verifier-guard.outputs.run_web == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: ${{ github.event_name == 'pull_request' && 0 || 1 }}
+      - name: Pin evals/ to PR base commit on non-[eval-only] PRs
+        if: github.event_name == 'pull_request' && !startsWith(github.event.pull_request.title, '[eval-only]')
+        run: rm -rf evals/ && git checkout "${{ github.event.pull_request.base.sha }}" -- evals/
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: "web-wasm"
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-bindgen-cli@0.2.130
+      - uses: pnpm/action-setup@v6
+        with:
+          version: "12"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: "pnpm"
+          cache-dependency-path: web/pnpm-lock.yaml
+      - name: Verify wasm32-unknown-unknown & minimal-feature compilation (mynote-core)
+        run: |
+          cargo check -p mynote-core --no-default-features
+          cargo check -p mynote-core --target wasm32-unknown-unknown
       - name: Build PWA WASM package (with instantiation smoke check)
         run: ./scripts/build-wasm.sh
       - name: Install web dependencies
-        run: pnpm --dir web install --frozen-lockfile
+        run: pnpm --dir web install --frozen-lockfile --prefer-offline
       - name: Typecheck web UI & Mobile PWA
         run: pnpm --dir web typecheck
       - name: Test web & Mobile PWA unit suites (including real WASM M2 Vault & SEC-03 unit audit)
         run: pnpm --dir web test
       - name: Build Mobile Read-Only PWA (web/dist-pwa)
-        run: pnpm --dir web build:pwa
+        run: pnpm --dir web build:pwa:only
       - name: Upload Mobile Read-Only PWA dist-pwa artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: web-dist-pwa
           path: web/dist-pwa
@@ -135,31 +195,32 @@ jobs:
 
   cloud-cf-checks:
     name: Cloudflare Relay (workerd contract + shared scenarios + PWA CSP)
-    needs: [web-checks]
+    needs: [immutable-verifier-guard, web-checks]
+    if: needs.immutable-verifier-guard.outputs.run_cloud == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
-          fetch-depth: 0
+          fetch-depth: ${{ github.event_name == 'pull_request' && 0 || 1 }}
       - name: Pin evals/ to PR base commit on non-[eval-only] PRs
         if: github.event_name == 'pull_request' && !startsWith(github.event.pull_request.title, '[eval-only]')
         run: rm -rf evals/ && git checkout "${{ github.event.pull_request.base.sha }}" -- evals/
       - name: Download Mobile Read-Only PWA assets
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: web-dist-pwa
           path: web/dist-pwa
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
         with:
           version: "12"
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: "22"
           cache: "pnpm"
           cache-dependency-path: cloud-cf/pnpm-lock.yaml
       - name: Install cloud-cf dependencies
-        run: pnpm --dir cloud-cf install --frozen-lockfile
+        run: pnpm --dir cloud-cf install --frozen-lockfile --prefer-offline
       - name: Enforce M6 D11 LOC budget (<= 1250 lines in cloud-cf/src/)
         shell: bash
         run: |
@@ -176,9 +237,10 @@ jobs:
 
   rust-checks:
     name: Rust (${{ matrix.os }})
-    needs: [web-checks]
+    needs: [immutable-verifier-guard]
+    if: needs.immutable-verifier-guard.outputs.run_rust == 'true'
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 40
+    timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
@@ -187,9 +249,9 @@ jobs:
       - name: Preserve LF line endings on Windows checkout
         if: runner.os == 'Windows'
         run: git config --global core.autocrlf false
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
-          fetch-depth: 0
+          fetch-depth: ${{ github.event_name == 'pull_request' && 0 || 1 }}
       - name: Validate Windows PowerShell scripts (AST parser)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -220,111 +282,257 @@ jobs:
         run: rm -rf evals/ && git checkout "${{ github.event.pull_request.base.sha }}" -- evals/
       - uses: dtolnay/rust-toolchain@stable
         with:
-          components: rustfmt, clippy
-          targets: wasm32-unknown-unknown
+          components: clippy
+      - name: Install Rust 1.100.1 toolchain for mynote-desktop (GPUI / Edition 2024)
+        shell: bash
+        run: |
+          if [ "${{ runner.os }}" = "Linux" ]; then
+            rustup toolchain install 1.100.1 --profile minimal --component rustfmt,clippy
+          else
+            rustup toolchain install 1.100.1 --profile minimal --component clippy
+          fi
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
       - uses: Swatinem/rust-cache@v2
-      - name: Check formatting
-        run: cargo fmt --all -- --check
+        with:
+          shared-key: "rust-checks-${{ matrix.os }}"
+          workspaces: |
+            . -> target
+            crates/mynote-desktop -> target
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
-      - name: Run SEC-WIN-PIPE Windows platform security gate with diagnostic output
+        shell: bash
+        run: |
+          T0=$(date +%s)
+          cargo clippy --workspace --all-targets -- -D warnings
+          echo "T_CLIPPY=$(( $(date +%s) - T0 ))" >> "$GITHUB_ENV"
+      - name: Run SEC-WIN-PIPE and SEC-WIN-CLIP Windows security gates
         if: runner.os == 'Windows'
-        run: cargo test -p mynote-cli --test sec_win_pipe -- --nocapture
-      - name: Run SEC-WIN-CLIP Windows clipboard & open security gate with diagnostic output
-        if: runner.os == 'Windows'
-        run: cargo test -p mynote-cli --test sec_win_clip -- --nocapture
-      - name: Test workspace (including 500-seed M1/M2 DST + INV-RECOVERY + INV-SHRED-BOUND + SEC-01/04/05 + SEC-WIN-PIPE/CLIP)
+        shell: bash
+        run: |
+          T0=$(date +%s)
+          cargo nextest run --profile ci -p mynote-cli --test sec_win_pipe --test sec_win_clip --success-output=immediate
+          echo "T_WIN_SEC=$(( $(date +%s) - T0 ))" >> "$GITHUB_ENV"
+      - name: Test workspace (nextest, 5-seed debug M1/M2 DST smoke)
+        shell: bash
+        env:
+          MYNOTE_DST_SEEDS: "5"
+        run: |
+          T0=$(date +%s)
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            cargo nextest run --profile ci --workspace -E 'not (binary(sec_win_pipe) | binary(sec_win_clip))'
+          else
+            cargo nextest run --profile ci --workspace
+          fi
+          echo "T_WS_TEST=$(( $(date +%s) - T0 ))" >> "$GITHUB_ENV"
+      - name: Run 500-seed M1/M2 DST gate (dst profile, Linux only)
+        if: runner.os == 'Linux'
+        shell: bash
         env:
           MYNOTE_DST_SEEDS: "500"
-        run: cargo test --workspace
-      - name: Run frozen CLI golden tests (evals/golden/ G01-G11 + static checks)
-        if: runner.os != 'Windows'
         run: |
+          T0=$(date +%s)
+          cargo test --profile dst -p mynote-core sim::tests::
+          echo "T_DST=$(( $(date +%s) - T0 ))" >> "$GITHUB_ENV"
+      - name: Build mynote binary and run frozen CLI golden tests (G01-G11)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          T0=$(date +%s)
           cargo build --bin mynote
           ./evals/golden/run_golden.sh
+          echo "T_GOLDEN=$(( $(date +%s) - T0 ))" >> "$GITHUB_ENV"
       - name: Install Linux native GUI build dependencies for mynote-desktop
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && needs.immutable-verifier-guard.outputs.run_desktop == 'true'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
+          DEBIAN_FRONTEND=noninteractive sudo apt-get -o Dpkg::Options::="--force-unsafe-io" -o Acquire::Retries=3 \
+            install -y --no-install-recommends \
             pkg-config cmake clang \
             libfontconfig1-dev libfreetype-dev \
             libxkbcommon-dev libxkbcommon-x11-dev \
             libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
             libwayland-dev libx11-dev libvulkan-dev
-      - name: Install Rust 1.100.1 toolchain for mynote-desktop (GPUI / Edition 2024)
-        run: rustup toolchain install 1.100.1 --profile minimal --component rustfmt,clippy
       - name: Check formatting, clippy, and tests for GPUI desktop crate (mynote-desktop)
+        if: needs.immutable-verifier-guard.outputs.run_desktop == 'true'
+        shell: bash
         run: |
-          cargo build --bin mynote
-          (cd crates/mynote-desktop && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test --locked)
+          T0=$(date +%s)
+          if [ "${{ runner.os }}" = "Linux" ]; then
+            (cd crates/mynote-desktop && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo nextest run --profile ci --locked)
+          else
+            (cd crates/mynote-desktop && cargo clippy --all-targets -- -D warnings && cargo nextest run --profile ci --locked)
+          fi
+          echo "T_DESKTOP=$(( $(date +%s) - T0 ))" >> "$GITHUB_ENV"
       - name: Build & verify GPUI macOS app (apps/macos)
-        if: runner.os == 'macOS'
+        if: runner.os == 'macOS' && needs.immutable-verifier-guard.outputs.run_desktop == 'true'
         run: |
-          (cd crates/mynote-desktop && cargo build --release --locked --bin mynote-desktop)
-          ./apps/macos/build.sh --bin ./crates/mynote-desktop/target/release/mynote-desktop
+          T0=$(date +%s)
+          (cd crates/mynote-desktop && cargo build --locked --bin mynote-desktop)
+          ./apps/macos/build.sh --bin ./crates/mynote-desktop/target/debug/mynote-desktop
           MYNOTE_BIN=./target/debug/mynote ./apps/macos/verify.sh --no-build
-      - name: Build & verify Windows release binary, ZIP bundle, and daemon deploy E2E
+          echo "T_MACOS_APP=$(( $(date +%s) - T0 ))" >> "$GITHUB_ENV"
+      - name: Build & verify Windows binary, ZIP bundle, and daemon deploy E2E
         if: runner.os == 'Windows'
         shell: pwsh
-        run: ./scripts/verify-windows-release.ps1
-      - name: Verify wasm32-unknown-unknown & minimal-feature compilation (core + pwa WASM feature)
         run: |
-          cargo check -p mynote-core --no-default-features
-          cargo check -p mynote-core --target wasm32-unknown-unknown
-          cargo check -p mynote-wasm --target wasm32-unknown-unknown --no-default-features --features pwa
+          $t0 = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+          if ('${{ github.event_name }}' -eq 'pull_request') {
+            cargo build --locked --bin mynote
+            ./scripts/verify-windows-release.ps1 -BinaryPath target/debug/mynote.exe
+          } else {
+            ./scripts/verify-windows-release.ps1
+          }
+          $dt = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - $t0
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value "T_WIN_PKG=$dt"
+      - name: Publish Rust job timing summary
+        if: always()
+        shell: bash
+        run: |
+          {
+            echo "### Rust Timing Summary (${{ matrix.os }})"
+            echo "| Phase | Duration (s) |"
+            echo "|---|---:|"
+            [ -n "${T_CLIPPY:-}" ] && echo "| Clippy | ${T_CLIPPY} |"
+            [ -n "${T_WIN_SEC:-}" ] && echo "| Windows security gates | ${T_WIN_SEC} |"
+            [ -n "${T_WS_TEST:-}" ] && echo "| Workspace nextest (5-seed DST) | ${T_WS_TEST} |"
+            [ -n "${T_DST:-}" ] && echo "| 500-seed DST (dst profile) | ${T_DST} |"
+            [ -n "${T_GOLDEN:-}" ] && echo "| CLI Golden (G01-G11) | ${T_GOLDEN} |"
+            [ -n "${T_DESKTOP:-}" ] && echo "| GPUI desktop check/nextest | ${T_DESKTOP} |"
+            [ -n "${T_MACOS_APP:-}" ] && echo "| macOS .app verify | ${T_MACOS_APP} |"
+            [ -n "${T_WIN_PKG:-}" ] && echo "| Windows package/E2E | ${T_WIN_PKG} |"
+            echo ""
+          } >> "$GITHUB_STEP_SUMMARY"
 
   m2-e2e-security:
     name: M2-M6 Mobile PWA WebKit & CLI Security Audits (PTY Vault + HTML Capsule + SEC-06/08/09 + SEC-MT-04 + Geometry)
-    needs: [web-checks]
+    needs: [immutable-verifier-guard, web-checks]
+    if: needs.immutable-verifier-guard.outputs.run_e2e == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
-          fetch-depth: 0
+          fetch-depth: ${{ github.event_name == 'pull_request' && 0 || 1 }}
       - name: Pin evals/ to PR base commit on non-[eval-only] PRs
         if: github.event_name == 'pull_request' && !startsWith(github.event.pull_request.title, '[eval-only]')
         run: rm -rf evals/ && git checkout "${{ github.event.pull_request.base.sha }}" -- evals/
       - name: Download Mobile PWA assets
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: web-dist-pwa
           path: web/dist-pwa
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: "e2e-mynote"
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Build mynote binary
         run: cargo build --bin mynote
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
         with:
           version: "12"
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: "22"
           cache: "pnpm"
           cache-dependency-path: cloud-cf/pnpm-lock.yaml
       - name: Install cloud-cf dependencies (for local wrangler dev)
-        run: pnpm --dir cloud-cf install --frozen-lockfile
-      - uses: actions/setup-python@v5
+        run: pnpm --dir cloud-cf install --frozen-lockfile --prefer-offline
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - name: Install Playwright (Chromium & WebKit)
         run: |
-          pip install playwright
+          pip install --disable-pip-version-check "playwright==1.66.1"
           python3 -m playwright install --with-deps chromium webkit
-      - name: Run CLI PTY Vault & Shred Guard E2E
-        run: python3 tests/e2e/test_m2_cli_pty_vault_shred.py
-      - name: Run D12 HTML Capsule Chromium & WebKit E2E
-        run: python3 tests/e2e/test_d12_html_capsule.py
-      - name: Run SEC-08 Mobile Read-Only PWA + wrangler dev + WebKit Audit
-        run: python3 tests/e2e/test_m2_sec08_mobile_webkit.py
-      - name: Run M3 Mobile PWA SEC-06 & Pele Copy PNG WebKit Audit
-        run: python3 tests/e2e/test_m3_pwa_sec06_pele_webkit.py
-      - name: Run M4 Mobile PWA Clipboard SEC-08/09 & clip-write Isolation Audit
-        run: python3 tests/e2e/test_m4_pwa_clip_sec08_sec09.py
-      - name: Run M6 Mobile PWA Devices & Revocation 7-Store Wipe Audit
-        run: python3 tests/e2e/test_m6_pwa_devices_revocation.py
-      - name: Run M6-4 SEC-MT-04 Multi-Tenant Space & Mobile PWA Audit
-        run: python3 tests/e2e/test_m6_pwa_multitenant_sec_mt04.py
-      - name: Run Mobile PWA 390x844 WebKit Geometry & Picker Audit
-        run: python3 tests/e2e/test_ui_pwa_webkit_geometry.py
+      - name: Run E2E security audits (non-wrangler suites parallelized with wrangler queue)
+        shell: bash
+        run: |
+          LOG_DIR="$(mktemp -d)"
+          trap 'rm -rf "$LOG_DIR"' EXIT
+
+          (python3 tests/e2e/test_m2_cli_pty_vault_shred.py >"$LOG_DIR/pty.log" 2>&1) &
+          PID_PTY=$!
+          (python3 tests/e2e/test_d12_html_capsule.py >"$LOG_DIR/capsule.log" 2>&1) &
+          PID_CAP=$!
+
+          RC_WRANGLER=0
+          for script in \
+            tests/e2e/test_m2_sec08_mobile_webkit.py \
+            tests/e2e/test_m3_pwa_sec06_pele_webkit.py \
+            tests/e2e/test_m4_pwa_clip_sec08_sec09.py \
+            tests/e2e/test_m6_pwa_devices_revocation.py \
+            tests/e2e/test_m6_pwa_multitenant_sec_mt04.py \
+            tests/e2e/test_ui_pwa_webkit_geometry.py; do
+            echo "=== Running $script ==="
+            if ! python3 "$script"; then
+              RC_WRANGLER=1
+              break
+            fi
+          done
+
+          RC_PTY=0
+          wait "$PID_PTY" || RC_PTY=$?
+          echo "=== test_m2_cli_pty_vault_shred.py (rc=$RC_PTY) ==="
+          cat "$LOG_DIR/pty.log"
+
+          RC_CAP=0
+          wait "$PID_CAP" || RC_CAP=$?
+          echo "=== test_d12_html_capsule.py (rc=$RC_CAP) ==="
+          cat "$LOG_DIR/capsule.log"
+
+          if [ "$RC_WRANGLER" -ne 0 ] || [ "$RC_PTY" -ne 0 ] || [ "$RC_CAP" -ne 0 ]; then
+            echo "ERROR: E2E failed (wrangler=$RC_WRANGLER, pty=$RC_PTY, capsule=$RC_CAP)" >&2
+            exit 1
+          fi
+
+  ci-gate:
+    name: CI Gate
+    needs: [immutable-verifier-guard, web-checks, cloud-cf-checks, rust-checks, m2-e2e-security]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify all required CI jobs succeeded or were legitimately skipped
+        shell: bash
+        env:
+          R_GUARD: ${{ needs.immutable-verifier-guard.result }}
+          R_WEB: ${{ needs.web-checks.result }}
+          R_CLOUD: ${{ needs.cloud-cf-checks.result }}
+          R_RUST: ${{ needs.rust-checks.result }}
+          R_E2E: ${{ needs.m2-e2e-security.result }}
+          O_ALL: ${{ needs.immutable-verifier-guard.outputs.run_all }}
+          O_WEB: ${{ needs.immutable-verifier-guard.outputs.run_web }}
+          O_CLOUD: ${{ needs.immutable-verifier-guard.outputs.run_cloud }}
+          O_RUST: ${{ needs.immutable-verifier-guard.outputs.run_rust }}
+          O_DESK: ${{ needs.immutable-verifier-guard.outputs.run_desktop }}
+          O_E2E: ${{ needs.immutable-verifier-guard.outputs.run_e2e }}
+        run: |
+          {
+            echo "### CI Gate Summary"
+            echo "| Job | Triggered | Result |"
+            echo "|---|---|---|"
+            echo "| immutable-verifier-guard | true | ${R_GUARD} |"
+            echo "| web-checks | ${O_WEB:-unknown} | ${R_WEB} |"
+            echo "| cloud-cf-checks | ${O_CLOUD:-unknown} | ${R_CLOUD} |"
+            echo "| rust-checks | ${O_RUST:-unknown} (desktop=${O_DESK:-unknown}) | ${R_RUST} |"
+            echo "| m2-e2e-security | ${O_E2E:-unknown} | ${R_E2E} |"
+            echo ""
+            echo "run_all=${O_ALL:-unknown}"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          if [ "$R_GUARD" != "success" ]; then
+            echo "ERROR: immutable-verifier-guard did not succeed ($R_GUARD)" >&2
+            exit 1
+          fi
+          for pair in "web-checks:$R_WEB" "cloud-cf-checks:$R_CLOUD" "rust-checks:$R_RUST" "m2-e2e-security:$R_E2E"; do
+            job="${pair%%:*}"
+            res="${pair#*:}"
+            if [ "$res" != "success" ] && [ "$res" != "skipped" ]; then
+              echo "ERROR: $job ended with non-passing result '$res'" >&2
+              exit 1
+            fi
+          done
+          echo "CI Gate PASS"

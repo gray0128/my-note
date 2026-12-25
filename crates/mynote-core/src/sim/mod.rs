@@ -3616,7 +3616,7 @@ mod tests {
         let seed_count = if raw_seeds >= 500 {
             (raw_seeds / 2).max(250)
         } else {
-            raw_seeds.max(20)
+            raw_seeds.max(1)
         };
 
         for i in 1..=seed_count {

@@ -1,0 +1,67 @@
+name: PR Eval Title Guard
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-eval-guard-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  eval-title-guard:
+    name: Enforce Immutable Verifier Title Rule (evals/)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Check evals/ modification rules
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          CHANGED=$(git -c core.quotePath=false diff --name-only "$BASE_SHA...$HEAD_SHA")
+          if printf '%s\n' "$PR_TITLE" | grep -q '^\[eval-only\]'; then
+            DISALLOWED=$(printf '%s\n' "$CHANGED" | grep -vE '^(evals/|docs/eval-framework\.md$|\.ael/ael\.pins$)' || true)
+            if [ -n "$DISALLOWED" ]; then
+              echo "ERROR: [eval-only] PR may only touch evals/, docs/eval-framework.md, and evals/ hashes in .ael/ael.pins:"
+              echo "$DISALLOWED"
+              exit 1
+            fi
+            if printf '%s\n' "$CHANGED" | grep -qx '\.ael/ael\.pins'; then
+              python3 - "$BASE_SHA" "$HEAD_SHA" <<'PY'
+          import copy, json, subprocess, sys
+          base_sha, head_sha = sys.argv[1], sys.argv[2]
+          def strip_eval_pins(raw: str) -> dict:
+              obj = json.loads(raw)
+              out = copy.deepcopy(obj)
+              for ent in (out.get("entities") or {}).values():
+                  vf = ent.get("verifier_files")
+                  if isinstance(vf, dict):
+                      for k in [k for k in vf if k.startswith("evals/")]:
+                          del vf[k]
+                  vs = ent.get("verifier_symbols")
+                  if isinstance(vs, dict):
+                      for k in [k for k, v in vs.items() if isinstance(v, dict) and str(v.get("file", "")).startswith("evals/")]:
+                          del vs[k]
+              return out
+          b = strip_eval_pins(subprocess.check_output(["git", "show", f"{base_sha}:.ael/ael.pins"], text=True))
+          h = strip_eval_pins(subprocess.check_output(["git", "show", f"{head_sha}:.ael/ael.pins"], text=True))
+          if b != h:
+              print("ERROR: [eval-only] PR modified non-evals/ entries inside .ael/ael.pins", file=sys.stderr)
+              sys.exit(1)
+          PY
+            fi
+          else
+            if printf '%s\n' "$CHANGED" | grep -q '^evals/'; then
+              echo "ERROR: Feature/bugfix PR MUST NOT modify files inside evals/ (see evals/README.md)."
+              exit 1
+            fi
+          fi

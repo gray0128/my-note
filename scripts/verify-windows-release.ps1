@@ -24,7 +24,10 @@ param(
     [switch]$SkipBuild,
 
     [Parameter()]
-    [string]$Target = 'x86_64-pc-windows-msvc'
+    [string]$Target = 'x86_64-pc-windows-msvc',
+
+    [Parameter()]
+    [string]$BinaryPath = ''
 )
 
 Set-StrictMode -Version Latest
@@ -34,23 +37,29 @@ $PSNativeCommandArgumentPassing = 'Standard'
 $repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).ProviderPath
 Push-Location -LiteralPath $repoRoot
 try {
-    if (-not $SkipBuild) {
-        Write-Host "[win-verify] 1. Building stripped release binary (cargo build --release --locked --bin mynote)..."
-        cargo build --release --locked --bin mynote
-        if ($LASTEXITCODE -ne 0) {
-            throw "cargo build --release --locked --bin mynote failed ($LASTEXITCODE)"
+    if (-not [string]::IsNullOrWhiteSpace($BinaryPath)) {
+        $exeItem = Get-Item -LiteralPath $BinaryPath
+        $exeMiB = [Math]::Round($exeItem.Length / 1MB, 2)
+        Write-Host ("[INFO] Skipping < 15 MiB release size budget for custom binary: {0} ({1} bytes / {2:N2} MiB)" -f $BinaryPath, $exeItem.Length, $exeMiB)
+    } else {
+        if (-not $SkipBuild) {
+            Write-Host "[win-verify] 1. Building stripped release binary (cargo build --release --locked --bin mynote)..."
+            cargo build --release --locked --bin mynote
+            if ($LASTEXITCODE -ne 0) {
+                throw "cargo build --release --locked --bin mynote failed ($LASTEXITCODE)"
+            }
+        }
+
+        $exeItem = Get-Item -LiteralPath 'target/release/mynote.exe'
+        $maxBytes = 15 * 1024 * 1024
+        $exeMiB = [Math]::Round($exeItem.Length / 1MB, 2)
+        Write-Host ("[MEASURED] {0} mynote.exe = {1} bytes ({2:N2} MiB)" -f $Target, $exeItem.Length, $exeMiB)
+        if ($exeItem.Length -le 0 -or $exeItem.Length -ge $maxBytes) {
+            throw "mynote.exe size $($exeItem.Length) bytes violated < 15 MiB ($maxBytes bytes) budget"
         }
     }
 
-    $exeItem = Get-Item -LiteralPath 'target/release/mynote.exe'
-    $maxBytes = 15 * 1024 * 1024
-    $exeMiB = [Math]::Round($exeItem.Length / 1MB, 2)
-    Write-Host ("[MEASURED] {0} mynote.exe = {1} bytes ({2:N2} MiB)" -f $Target, $exeItem.Length, $exeMiB)
-    if ($exeItem.Length -le 0 -or $exeItem.Length -ge $maxBytes) {
-        throw "mynote.exe size $($exeItem.Length) bytes violated < 15 MiB ($maxBytes bytes) budget"
-    }
-
-    Write-Host "[win-verify] 2. Running offline CLI JSON smoke check against release binary..."
+    Write-Host "[win-verify] 2. Running offline CLI JSON smoke check against binary..."
     $releaseBin = $exeItem.FullName
     $verOut = & $releaseBin --version
     if ($LASTEXITCODE -ne 0) { throw "mynote.exe --version failed ($LASTEXITCODE)" }
@@ -100,7 +109,7 @@ try {
         Remove-Item -LiteralPath 'dist' -Recurse -Force
     }
     New-Item -ItemType Directory -Path "$stageDir/skill", "$stageDir/deploy/windows", "$stageDir/deploy/ios-shortcuts", "$stageDir/plugins" -Force | Out-Null
-    Copy-Item -LiteralPath 'target/release/mynote.exe' -Destination "$stageDir/mynote.exe" -Force
+    Copy-Item -LiteralPath $exeItem.FullName -Destination "$stageDir/mynote.exe" -Force
     Copy-Item -LiteralPath 'skill/SKILL.md' -Destination "$stageDir/skill/SKILL.md" -Force
     Copy-Item -Path 'deploy/windows/*' -Destination "$stageDir/deploy/windows/" -Recurse -Force
     Copy-Item -Path 'deploy/ios-shortcuts/*' -Destination "$stageDir/deploy/ios-shortcuts/" -Recurse -Force

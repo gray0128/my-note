@@ -1,0 +1,7 @@
+[profile.ci]
+retries = 0
+fail-fast = false
+slow-timeout = { period = "45s", terminate-after = 4 }
+status-level = "pass"
+final-status-level = "slow"
+failure-output = "immediate-final"

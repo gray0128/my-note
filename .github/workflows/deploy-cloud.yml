@@ -19,8 +19,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     environment: production
+    env:
+      CARGO_INCREMENTAL: "0"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
@@ -28,23 +30,25 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: wasm-bindgen-cli@0.2.130
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
         with:
           version: "12"
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: "22"
           cache: "pnpm"
-          cache-dependency-path: web/pnpm-lock.yaml
+          cache-dependency-path: |
+            web/pnpm-lock.yaml
+            cloud-cf/pnpm-lock.yaml
       - name: Build WASM, test web, and build Mobile Read-Only PWA static assets (web/dist-pwa)
         run: |
           ./scripts/build-wasm.sh
-          pnpm --dir web install --frozen-lockfile
+          pnpm --dir web install --frozen-lockfile --prefer-offline
           pnpm --dir web typecheck
           pnpm --dir web test
-          pnpm --dir web build:pwa
+          pnpm --dir web build:pwa:only
       - name: Install cloud-cf dependencies
-        run: pnpm --dir cloud-cf install --frozen-lockfile
+        run: pnpm --dir cloud-cf install --frozen-lockfile --prefer-offline
       - name: Typecheck & run workerd contract tests before deploy
         run: pnpm --dir cloud-cf typecheck && pnpm --dir cloud-cf test
       - name: Deploy Worker & Mobile PWA assets via Scoped API Token

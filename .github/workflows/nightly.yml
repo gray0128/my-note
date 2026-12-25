@@ -13,15 +13,23 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: nightly-dst-soak
+  cancel-in-progress: false
+
 jobs:
   dst-soak:
     name: Deterministic Sync Simulation Soak
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
+    env:
+      CARGO_INCREMENTAL: "0"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: "nightly-dst-soak"
       - name: Run Tier 0 static architecture & budget guard
         run: |
           python3 scripts/check-context.py --selftest
@@ -32,4 +40,11 @@ jobs:
         env:
           MYNOTE_DST_SEEDS: ${{ inputs.seeds || '100000' }}
         run: |
-          cargo test --release -p mynote-core sim::tests:: -- --nocapture
+          T0=$(date +%s)
+          cargo test --profile dst -p mynote-core sim::tests:: -- --nocapture
+          DT=$(( $(date +%s) - T0 ))
+          {
+            echo "### Nightly DST Soak"
+            echo "- Seeds requested: \`${MYNOTE_DST_SEEDS}\`"
+            echo "- Elapsed: **${DT}s**"
+          } >> "$GITHUB_STEP_SUMMARY"

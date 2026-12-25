@@ -1,3 +1,4 @@
+mod backup_exclusion;
 pub mod clip_store;
 pub mod credentials;
 pub mod heynote;

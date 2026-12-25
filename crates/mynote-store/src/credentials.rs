@@ -1220,22 +1220,7 @@ pub fn delete_plugin_secret(data_dir: &Path, plugin_id: &str, option_key: &str) 
     }
 }
 
-/// Best-effort Time Machine exclusion on macOS.
-pub fn exclude_from_os_backups(data_dir: &Path) {
-    #[cfg(target_os = "macos")]
-    {
-        let _ = Command::new("/usr/bin/tmutil")
-            .arg("addexclusion")
-            .arg(data_dir)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = data_dir;
-    }
-}
+pub use crate::backup_exclusion::exclude_from_os_backups;
 
 #[cfg(test)]
 mod tests {

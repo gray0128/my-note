@@ -42,7 +42,7 @@ jobs:
             exit 1
           fi
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ steps.resolve-tag.outputs.tag }}
       - name: Verify Cargo.toml version matches release tag
@@ -62,6 +62,8 @@ jobs:
     needs: [resolve-tag]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
+    env:
+      CARGO_INCREMENTAL: "0"
     strategy:
       fail-fast: false
       matrix:
@@ -78,25 +80,32 @@ jobs:
       - name: Preserve LF line endings on Windows checkout
         if: runner.os == 'Windows'
         run: git config --global core.autocrlf false
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ needs.resolve-tag.outputs.tag }}
       - uses: dtolnay/rust-toolchain@stable
+      - name: Install Rust 1.100.1 toolchain for mynote-desktop (GPUI / Edition 2024)
+        shell: bash
+        run: rustup toolchain install 1.100.1 --profile minimal
       - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: "release-${{ matrix.target }}"
+          workspaces: |
+            . -> target
+            crates/mynote-desktop -> target
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Install Linux native GUI build dependencies for mynote-desktop
         if: runner.os == 'Linux'
         shell: bash
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
+          DEBIAN_FRONTEND=noninteractive sudo apt-get -o Dpkg::Options::="--force-unsafe-io" -o Acquire::Retries=3 \
+            install -y --no-install-recommends \
             pkg-config cmake clang \
             libfontconfig1-dev libfreetype-dev \
             libxkbcommon-dev libxkbcommon-x11-dev \
             libxcb1-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
             libwayland-dev libx11-dev libvulkan-dev
-      - name: Install Rust 1.100.1 toolchain for mynote-desktop (GPUI / Edition 2024)
-        shell: bash
-        run: rustup toolchain install 1.100.1 --profile minimal
       - name: Build stripped release binaries (mynote + mynote-desktop)
         if: runner.os != 'Windows'
         shell: bash
@@ -157,7 +166,7 @@ jobs:
           ls -lh "dist/mynote-${TARGET}.tar.gz"
       - name: Upload release tarball
         if: runner.os != 'Windows'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: bundle-${{ matrix.target }}
           path: dist/mynote-${{ matrix.target }}.tar.gz
@@ -283,7 +292,7 @@ jobs:
           Write-Host ("Packaged {0} ({1} bytes / {2:N2} MiB)" -f $zipItem.Name, $zipItem.Length, ($zipItem.Length / 1MB))
       - name: Upload Windows release zip
         if: runner.os == 'Windows'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: bundle-${{ matrix.target }}
           path: dist/mynote-${{ matrix.target }}.zip
@@ -302,7 +311,7 @@ jobs:
           ls -lh "dist/MyNote-${TARGET}.zip"
       - name: Upload macOS MyNote.app zip
         if: runner.os == 'macOS'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: bundle-macos-app-${{ matrix.target }}
           path: dist/MyNote-${{ matrix.target }}.zip
@@ -316,11 +325,11 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ needs.resolve-tag.outputs.tag }}
       - name: Download built release archives
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: bundle-*
           merge-multiple: true
