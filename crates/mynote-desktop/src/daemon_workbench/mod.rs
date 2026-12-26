@@ -59,9 +59,7 @@ use crate::platform_shell::{
     DesktopPlatformPolicy, GlobalHotkeyBinding, GlobalHotkeyError, GlobalHotkeySlot, LifecycleDecision,
     RecordKeyOutcome, ShellCommand, apply_os_global_hotkey, record_hotkey_from_keystroke,
 };
-use crate::plugin_view::{
-    PluginActionCallbacks, render_declarative_plugin_result_interactive, render_inline_word_diff_lines,
-};
+use crate::plugin_view::{PluginActionCallbacks, render_inline_word_diff_lines};
 use crate::prefs::{DesktopPrefs, LineNumberMode, Locale, ThemePalette, ThemePreference};
 use crate::protocol::{
     BlockDto, BlockedTier2OpDto, DeviceActionCommitRequest, DeviceActionPrepareRequest, PatchBufferRequest,
@@ -111,6 +109,7 @@ mod folding;
 mod helpers;
 mod input_and_capture;
 mod panel_actions;
+mod plugin_cards;
 mod render_card_views;
 mod render_cards;
 mod render_chrome;
@@ -127,6 +126,10 @@ use floating::{
 };
 pub use floating::{QuickCaptureFloatingOutcome, QuickCaptureFloatingView, QuickExcerptHudView};
 use helpers::*;
+pub use plugin_cards::{
+    classify_plugin_error_needs_config, ordered_overflow_submenu_actions, partition_overflow_submenu_actions,
+    plugin_language_matches,
+};
 use render_titlebar::TitleBarProps;
 use state::*;
 
@@ -288,6 +291,9 @@ impl DaemonWorkbenchView {
                         this.overlays.command_palette.query = input.read(cx).value().to_string();
                         this.overlays.command_palette.selected_index = 0;
                         this.overlays.command_palette.clamp_selection();
+                        this.overlays
+                            .command_palette
+                            .scroll_selected_into_view(&this.overlays.command_palette_scroll_handle);
                         cx.notify();
                     }
                     InputEvent::PressEnter { .. } => {
@@ -419,11 +425,17 @@ impl DaemonWorkbenchView {
         aux_subs.push(cx.subscribe_in(
             &overflow_plugin_filter_input,
             window,
-            |this, input, event: &InputEvent, _window, cx| {
-                if matches!(event, InputEvent::Change) {
+            |this, input, event: &InputEvent, window, cx| match event {
+                InputEvent::Change => {
                     this.menus.overflow_plugin_filter_query = input.read(cx).value().to_string();
+                    this.menus.overflow_plugin_selected_index = 0;
+                    this.clamp_overflow_submenu_selection();
                     cx.notify();
                 }
+                InputEvent::PressEnter { .. } if this.menus.overflow_plugins_submenu_open => {
+                    this.execute_selected_overflow_submenu_action(window, cx);
+                }
+                _ => {}
             },
         ));
         aux_subs.push(cx.subscribe_in(
@@ -593,7 +605,10 @@ impl DaemonWorkbenchView {
                 overflow_menu_block_id: None,
                 overflow_menu_open_scroll_y: None,
                 overflow_plugins_submenu_open: false,
+                overflow_plugins_opened_by_click: false,
                 overflow_plugin_filter_query: String::new(),
+                overflow_plugin_selected_index: 0,
+                overflow_plugins_scroll_handle: ScrollHandle::new(),
                 overflow_menu_bounds: Rc::new(std::cell::RefCell::new(None)),
                 overflow_plugins_trigger_bounds: Rc::new(std::cell::RefCell::new(None)),
                 overflow_plugins_submenu_bounds: Rc::new(std::cell::RefCell::new(None)),
@@ -607,13 +622,24 @@ impl DaemonWorkbenchView {
             plugins: PluginExecState {
                 plugin_output_revs: HashMap::new(),
                 next_plugin_output_rev: 1,
+                next_plugin_request_seq: 1,
                 tier1_plugin_outputs: HashMap::new(),
-                pending_plugin_invoke: None,
+                pending_plugin_invoke: HashMap::new(),
+                diff_raw_overrides: HashMap::new(),
+                expanded_outputs: HashMap::new(),
+                last_invoked_actions: HashMap::new(),
+                in_flight_plugins: HashMap::new(),
+                cancelled_plugin_reqs: HashSet::new(),
+                plugin_errors: HashMap::new(),
+                loading_ticker_active: false,
+                option_inputs_plugin_id: None,
+                last_synced_option_values: BTreeMap::new(),
             },
             overlays: ModalOverlayState {
                 active_modal: ActiveModal::None,
                 vault_dialog_tab: VaultDialogTab::UnlockOrStatus,
                 command_palette: CommandPaletteState::default(),
+                command_palette_scroll_handle: ScrollHandle::new(),
                 quick_capture: QuickCaptureState::default(),
                 reader: FocusReaderState::new(),
                 pending_jump_after_buffer_load: None,

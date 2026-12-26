@@ -23,14 +23,14 @@ languages = ["calc"]
 [[contributes.commands]]
 id = "eval-replace"
 title = "Append Inline Math Results"
-languages = ["text", "markdown", "calc"]
+languages = ["text", "markdown", "md", "calc"]
 
 [[contributes.commands]]
 id = "eval-table"
 title = "Evaluate Expressions as Table"
-languages = ["text", "markdown", "calc"]
+languages = ["text", "markdown", "md", "calc"]
 
 [[contributes.inspectors]]
 id = "eval-gutter"
 title = "Inline Math Gutter"
-languages = ["text", "markdown", "calc"]
+languages = ["text", "markdown", "md", "calc"]

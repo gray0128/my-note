@@ -343,9 +343,12 @@ fn eval_lines_replace(content: &str, lang: &str, precision: u32) -> String {
     }
 
     let evals = evaluate_all_lines(content);
-    let mut by_line: BTreeMap<u32, (&str, f64)> = BTreeMap::new();
+    let mut by_line: BTreeMap<u32, (&str, &str, Option<&str>, f64)> = BTreeMap::new();
     for item in &evals {
-        by_line.insert(item.line_no, (item.clean_lhs_expr, item.value));
+        by_line.insert(
+            item.line_no,
+            (item.clean_lhs_expr, item.expr_src, item.var_name, item.value),
+        );
     }
 
     let mut joined = String::with_capacity(content.len() + 32);
@@ -354,11 +357,17 @@ fn eval_lines_replace(content: &str, lang: &str, precision: u32) -> String {
             joined.push('\n');
         }
         let line_no = (idx + 1) as u32;
-        if let Some(&(clean_src, val)) = by_line.get(&line_no) {
+        if let Some(&(clean_src, expr_src, var_name, val)) = by_line.get(&line_no) {
             let formatted = format_f64(val, precision);
             joined.push_str(clean_src);
-            joined.push_str(" = ");
-            joined.push_str(&formatted);
+            let rhs_trimmed = expr_src.trim();
+            let is_bare_const_assignment = var_name.is_some()
+                && rhs_trimmed == formatted.as_str()
+                && parse_decimal_f64(rhs_trimmed.as_bytes()).is_ok();
+            if !is_bare_const_assignment {
+                joined.push_str(" = ");
+                joined.push_str(&formatted);
+            }
         } else {
             joined.push_str(raw_line);
         }
@@ -1191,5 +1200,31 @@ impl<'a> JsonParser<'a> {
             }
         }
         Err("unterminated string")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn eval_replace_skips_bare_constant_assignment_doubling_and_is_idempotent() {
+        let input = "unit_price = 19.5\nqty = 4\nsubtotal = unit_price * qty\nsubtotal * 1.08";
+        let expected = "unit_price = 19.5\nqty = 4\nsubtotal = unit_price * qty = 78\nsubtotal * 1.08 = 84.24";
+
+        let parse_content = |resp_json: &str| match JsonVal::parse(resp_json).unwrap() {
+            JsonVal::Object(map) => map.get("content").and_then(JsonVal::as_str).unwrap().to_string(),
+            _ => panic!("expected object"),
+        };
+
+        let first = parse_content(&eval_lines_replace(input, "calc", 8));
+        assert_eq!(first, expected);
+
+        let second = parse_content(&eval_lines_replace(&first, "calc", 8));
+        assert_eq!(second, expected);
+
+        // Previously doubled line self-heals on re-run
+        let healed = parse_content(&eval_lines_replace("unit_price = 19.5 = 19.5\nqty = 4 = 4", "calc", 8));
+        assert_eq!(healed, "unit_price = 19.5\nqty = 4");
     }
 }

@@ -709,8 +709,7 @@ impl DaemonWorkbenchView {
                 let _ = self.sync.on_local_edit(bid, latest);
             }
             self.blocks.pending_debounces.remove(bid);
-            self.plugins.tier1_plugin_outputs.remove(bid);
-            self.bump_plugin_output_rev(bid);
+            self.clear_plugin_state_for_block(bid);
             self.blocks.last_draft_lens.remove(bid);
         }
 
@@ -763,7 +762,7 @@ impl DaemonWorkbenchView {
         self.inputs
             .overflow_plugin_filter_input
             .update(cx, |state, cx| state.set_value("", window, cx));
-        self.plugins.pending_plugin_invoke = None;
+        self.plugins.pending_plugin_invoke.clear();
         self.menus.sidebar_menu_buffer_id = None;
         self.menus.pending_vault_action_after_unlock = None;
         self.blocks.secret_nudge_block_id = None;
@@ -875,30 +874,7 @@ impl DaemonWorkbenchView {
         action: &str,
         cx: &mut Context<Self>,
     ) -> Result<u64, CoreError> {
-        let s = t(self.prefs.locale);
-        if self.vault.is_locked() {
-            return Err(CoreError::new(
-                ErrorCode::BlockLocked,
-                s.err_vault_locked,
-                s.err_unlock_vault_first,
-            ));
-        }
-        let entry = self
-            .sync
-            .block(block_id)
-            .ok_or_else(|| CoreError::new(ErrorCode::NotFound, s.err_block_not_found, s.err_refresh_list))?;
-        let vault_gen = self.vault.generation();
-        self.bridge.send(BgCommand::RunTier2Plugin {
-            vault_gen,
-            block_id: block_id.to_string(),
-            plugin_id: plugin_id.to_string(),
-            slot,
-            action: action.to_string(),
-            content: Zeroizing::new(entry.draft_text.clone()),
-            lang: entry.confirmed.lang.clone(),
-        });
-        cx.notify();
-        Ok(vault_gen)
+        self.run_tier2_plugin_on_block_with_seq(0, block_id, plugin_id, slot, action, cx)
     }
 
     pub fn deliver_async_decrypt_result(

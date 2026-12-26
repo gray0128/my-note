@@ -23,12 +23,7 @@ impl Render for DaemonWorkbenchView {
                 let is_focused = self.blocks.focused_block_id.as_deref() == Some(entry.confirmed.id.as_str());
                 let is_ov = self.menus.overflow_menu_block_id.as_deref() == Some(entry.confirmed.id.as_str());
                 let has_header_bar = (is_focused || is_ov) && !is_sealed_locked;
-                let has_plugin = !is_sealed_locked
-                    && (self.vault.plugin_output(&entry.confirmed.id).is_some()
-                        || self
-                            .plugins
-                            .tier1_plugin_outputs
-                            .contains_key(&entry.confirmed.id));
+                let has_plugin = self.has_block_plugin_footer(&entry.confirmed.id, is_sealed_locked);
                 let (_, height_px) = self.resolve_card_height(
                     entry,
                     vm,

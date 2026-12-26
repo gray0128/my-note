@@ -571,7 +571,6 @@ impl DaemonWorkbenchView {
         let e5 = cx.entity().clone();
         let e6 = cx.entity().clone();
         let e7 = cx.entity().clone();
-        let e8 = cx.entity().clone();
         let e9 = cx.entity().clone();
         PluginManagerActions {
             search_input: Some(self.inputs.plugin_search_input.clone()),
@@ -579,8 +578,10 @@ impl DaemonWorkbenchView {
             secret_inputs: self.inputs.plugin_secret_inputs.clone(),
             on_select_plugin: Some(Rc::new(move |pid, win, cx| {
                 e1.update(cx, |this, cx| {
+                    this.drawers.plugin_manager.error_message = None;
+                    this.drawers.plugin_manager.status_message = None;
                     this.drawers.plugin_manager.select_plugin(&pid);
-                    this.sync_plugin_option_inputs(win, cx);
+                    this.sync_plugin_option_inputs_preserving_drafts(true, win, cx);
                     this.bridge.send(BgCommand::LoadPluginOptions { plugin_id: pid });
                     cx.notify();
                 });
@@ -592,6 +593,9 @@ impl DaemonWorkbenchView {
             })),
             on_toggle_bool_option: Some(Rc::new(move |pid, key, val, _win, cx| {
                 e3.update(cx, |this, cx| {
+                    this.merge_option_inputs_into_draft(cx);
+                    this.drawers.plugin_manager.error_message = None;
+                    this.drawers.plugin_manager.set_validation_error(None);
                     this.drawers
                         .plugin_manager
                         .draft_values
@@ -610,6 +614,9 @@ impl DaemonWorkbenchView {
             on_save_options: Some(Rc::new(move |pid, vals, secrets, unset, win, cx| {
                 e4.update(cx, |this, cx| {
                     this.drawers.plugin_manager.saving_options = true;
+                    this.drawers.plugin_manager.error_message = None;
+                    this.drawers.plugin_manager.set_validation_error(None);
+                    this.drawers.plugin_manager.status_message = None;
                     this.bridge.send(BgCommand::SavePluginOptions {
                         plugin_id: pid,
                         request: PutPluginOptionsRequest {
@@ -638,50 +645,36 @@ impl DaemonWorkbenchView {
             })),
             on_execute_action: Some(Rc::new(move |pid, slot, action_id, win, cx| {
                 e6.update(cx, |this, cx| {
-                    let target = this
-                        .blocks
-                        .focused_block_id
-                        .clone()
-                        .or_else(|| this.sync.ordered_blocks().first().map(|e| e.confirmed.id.clone()));
-                    if let Some(bid) = target {
-                        this.overlays.active_modal = ActiveModal::None;
-                        this.invoke_plugin_for_block(&bid, &pid, slot, &action_id, false, win, cx);
-                    }
-                });
-            })),
-            on_scenario_step: Some(Rc::new(move |pid, step_idx, step, win, cx| {
-                e8.update(cx, |this, cx| {
-                    this.drawers.plugin_manager.active_scenario_step = (step_idx + 1).min(2);
-                    if step_idx == 0 {
-                        // Insert a real sample block into the active buffer so user can try immediately.
-                        if let Some(buf_id) = this.sync.active_buffer_id().map(str::to_string) {
-                            let req = crate::protocol::CreateBlockRequest::tier1(
-                                buf_id,
-                                step.sample_lang.clone(),
-                                step.sample_content.clone(),
-                            );
-                            this.bridge.send(BgCommand::CreateTier2Block { request: req });
-                            this.push_toast(t(this.prefs.locale).plugins_demo_sample_inserted, win, cx);
-                        }
-                    } else {
-                        let target =
-                            this.blocks.focused_block_id.clone().or_else(|| {
-                                this.sync.ordered_blocks().last().map(|e| e.confirmed.id.clone())
-                            });
-                        if let Some(bid) = target {
+                    match this.validate_plugin_action_for_modal(&pid, slot, &action_id, None) {
+                        Ok(Some(bid)) => {
+                            this.drawers.plugin_manager.error_message = None;
+                            this.drawers.plugin_manager.set_validation_error(None);
                             this.overlays.active_modal = ActiveModal::None;
-                            this.invoke_plugin_for_block(
-                                &bid,
-                                &pid,
-                                step.slot,
-                                &step.action_id,
-                                false,
-                                win,
-                                cx,
-                            );
+                            this.invoke_plugin_for_block(&bid, &pid, slot, &action_id, false, win, cx);
+                        }
+                        Ok(None) => {
+                            this.drawers.plugin_manager.error_message = None;
+                            this.drawers.plugin_manager.set_validation_error(None);
+                            this.overlays.active_modal = ActiveModal::None;
+                            let req_seq = this.next_plugin_req_seq();
+                            this.bridge.send(BgCommand::InvokeTier1Plugin {
+                                req_seq,
+                                plugin_id: pid,
+                                block_id: None,
+                                slot,
+                                action: action_id,
+                                content: None,
+                                lang: None,
+                                expected_heads: Vec::new(),
+                            });
+                            cx.notify();
+                        }
+                        Err(msg) => {
+                            this.drawers.plugin_manager.set_validation_error(None);
+                            this.drawers.plugin_manager.error_message = Some(msg);
+                            cx.notify();
                         }
                     }
-                    cx.notify();
                 });
             })),
             on_copy_dir: Some(Rc::new(move |_dir, win, cx| {

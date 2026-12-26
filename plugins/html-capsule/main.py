@@ -1215,7 +1215,8 @@ def dispatch(req: ParsedRequest) -> dict[str, Any]:
     if req.passphrase is None or not req.passphrase.strip():
         raise PluginError(
             "export-capsule requires a non-empty passphrase "
-            "(configure via 'mynote ext config html-capsule --set-secret passphrase' or '--arg passphrase=...')"
+            "(set 'passphrase' in Desktop Plugin Settings, or configure via "
+            "'mynote ext config html-capsule --set-secret passphrase' / '--arg passphrase=...')"
         )
     capsule_doc = build_encrypted_capsule_html(
         req.content, req.lang, req.theme, req.include_shred_banner, req.passphrase, req.pbkdf2_iterations

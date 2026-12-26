@@ -438,13 +438,13 @@ pub fn localized_plugin_action_meta(
 
         // Quick Excerpt
         ("quick-excerpt", _, "add-to-default-buffer", true) => Some((
-            "跨应用摘录选中内容至默认笔记本",
-            "通过全局摘录热键提取任意应用中的选中片段，自动去缩进与识别语言后静默追加到默认笔记本。",
+            "摘录选中内容或片段至默认笔记本",
+            "由跨应用全局摘录热键或命令面板触发，自动去除公共缩进、识别语言并可选包裹引用块后追加至默认笔记本。",
             Some("命令"),
         )),
         ("quick-excerpt", _, "add-to-default-buffer", false) => Some((
-            "Excerpt External Selection to Default Notebook",
-            "Capture selected text from any app via the global excerpt hotkey, dedent, infer language, and silently append to your default notebook.",
+            "Excerpt Selection or Snippet to Default Notebook",
+            "Triggered by the global excerpt hotkey or the Command Palette to dedent code, infer language, optionally wrap prose as a quote, and append to your default notebook.",
             Some("Command"),
         )),
 

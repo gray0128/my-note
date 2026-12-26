@@ -433,8 +433,16 @@ impl DaemonWorkbenchView {
             .track_scroll(&self.overlays.reader.article_scroll_handle);
 
         if let Some((ref plugin_id, ref result)) = self.overlays.reader.plugin_output {
+            let reader_key = "__reader__".to_string();
             let e_dis = cx.entity().clone();
             let e_cpy = cx.entity().clone();
+            let e_diff = cx.entity().clone();
+            let e_exp = cx.entity().clone();
+            let e_ins = cx.entity().clone();
+            let e_set = cx.entity().clone();
+            let r_key_diff = reader_key.clone();
+            let r_key_exp = reader_key.clone();
+            let reader_block_id = block_id.to_string();
             let callbacks = PluginActionCallbacks::default()
                 .with_dismiss(move |_, cx| {
                     e_dis.update(cx, |this, cx| {
@@ -446,16 +454,70 @@ impl DaemonWorkbenchView {
                     e_cpy.update(cx, |this, cx| {
                         this.push_toast(t(this.prefs.locale).common_copied, window, cx);
                     });
+                })
+                .with_toggle_diff_mode(move |show_raw, _, cx| {
+                    let k = r_key_diff.clone();
+                    e_diff.update(cx, |this, cx| {
+                        this.plugins.diff_raw_overrides.insert(k, show_raw);
+                        cx.notify();
+                    });
+                })
+                .with_toggle_expand(move |expanded, _, cx| {
+                    let k = r_key_exp.clone();
+                    e_exp.update(cx, |this, cx| {
+                        this.plugins.expanded_outputs.insert(k, expanded);
+                        cx.notify();
+                    });
+                })
+                .with_insert_block(move |_buf, after_id, lang, content, window, cx| {
+                    let fallback_after = reader_block_id.clone();
+                    e_ins.update(cx, |this, cx| {
+                        if let Some(buf_id) = this.sync.active_buffer_id().map(ToOwned::to_owned) {
+                            this.bridge.send(BgCommand::CreateBlockWithContent {
+                                buffer_id: buf_id,
+                                lang: if lang.trim().is_empty() {
+                                    "markdown".to_string()
+                                } else {
+                                    lang
+                                },
+                                content,
+                                after_id: after_id.or(Some(fallback_after)),
+                                focus_after: false,
+                            });
+                            let msg = if matches!(this.prefs.locale, Locale::ZhCn) {
+                                "已插入新块"
+                            } else {
+                                "Inserted new block"
+                            };
+                            this.push_toast(msg, window, cx);
+                        }
+                    });
+                })
+                .with_open_settings(move |pid, window, cx| {
+                    e_set.update(cx, |this, cx| {
+                        this.open_plugins_modal_for(&pid, window, cx);
+                    });
                 });
+            let view_state = crate::plugin_view::PluginViewState {
+                show_raw_diff: self.plugins.diff_raw_overrides.get(&reader_key).copied(),
+                expanded: self
+                    .plugins
+                    .expanded_outputs
+                    .get(&reader_key)
+                    .copied()
+                    .unwrap_or(false),
+                block_lang: Some("markdown".to_string()),
+            };
             article_scroll =
                 article_scroll.child(centered_reader_row(div().w_full().max_w(px(720.0)).child(
-                    render_declarative_plugin_result_interactive(
+                    crate::plugin_view::render_declarative_plugin_result_with_state(
                         0x5245_4144_4552_0001u64,
                         plugin_id,
                         result,
                         self.blocks.mermaid_cache.clone(),
                         self.blocks.security_audit.clone(),
                         callbacks,
+                        view_state,
                         self.prefs.locale,
                     ),
                 )));
@@ -886,7 +948,9 @@ impl DaemonWorkbenchView {
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.flush_dirty_blocks();
                                     this.overlays.reader.plugin_output = None;
+                                    let req_seq = this.next_plugin_req_seq();
                                     this.bridge.send(BgCommand::InvokeTier1Plugin {
+                                        req_seq,
                                         plugin_id: "html-capsule".to_string(),
                                         block_id: None,
                                         slot: PluginSlot::Command,

@@ -257,14 +257,7 @@ impl DaemonWorkbenchView {
                 if self.menus.overflow_menu_block_id.as_deref() == Some(block_id.as_str()) {
                     self.clear_overflow_menu_state();
                 }
-                if self
-                    .plugins
-                    .pending_plugin_invoke
-                    .as_ref()
-                    .is_some_and(|p| p.block_id == block_id)
-                {
-                    self.plugins.pending_plugin_invoke = None;
-                }
+                self.clear_plugin_state_for_block(&block_id);
                 self.menus.overflow_anchor_bounds.borrow_mut().remove(&block_id);
                 self.blocks.view_modes.remove(&block_id);
                 self.blocks.collapsed_blocks.remove(&block_id);
@@ -276,7 +269,6 @@ impl DaemonWorkbenchView {
                     .pending_measured_updates
                     .borrow_mut()
                     .remove(&block_id);
-                self.plugins.plugin_output_revs.remove(&block_id);
                 let fx = self.sync.on_ws_frame(
                     self.sync.generation(),
                     crate::protocol::LocalWsFrame::BlocksChanged {
@@ -299,13 +291,7 @@ impl DaemonWorkbenchView {
                 self.conn.status_note = SharedString::new_static("");
                 self.apply_sync_effects(fx, window, cx);
                 self.maybe_dispatch_pending_upgrade_commit();
-                if self
-                    .plugins
-                    .pending_plugin_invoke
-                    .as_ref()
-                    .is_some_and(|p| p.block_id == updated_id)
-                    && let Some(pending) = self.plugins.pending_plugin_invoke.take()
-                {
+                if let Some(pending) = self.plugins.pending_plugin_invoke.remove(&updated_id) {
                     let content = self
                         .sync
                         .block(&updated_id)
@@ -317,6 +303,7 @@ impl DaemonWorkbenchView {
                         .map(|e| e.confirmed.head_op_ids.clone())
                         .unwrap_or(updated_heads);
                     self.bridge.send(BgCommand::InvokeTier1Plugin {
+                        req_seq: pending.request_seq,
                         plugin_id: pending.plugin_id,
                         block_id: Some(pending.block_id),
                         slot: pending.slot,
@@ -332,13 +319,10 @@ impl DaemonWorkbenchView {
                 request_id,
                 block_id,
             } => {
-                if self
-                    .plugins
-                    .pending_plugin_invoke
-                    .as_ref()
-                    .is_some_and(|p| p.block_id == block_id)
-                {
-                    self.plugins.pending_plugin_invoke = None;
+                if let Some(pending) = self.plugins.pending_plugin_invoke.remove(&block_id) {
+                    self.plugins.in_flight_plugins.remove(&block_id);
+                    self.plugins.cancelled_plugin_reqs.insert(pending.request_seq);
+                    self.bump_plugin_output_rev(&block_id);
                 }
                 if let Some(buf_id) = self.sync.active_buffer_id().map(ToOwned::to_owned) {
                     self.bridge.send(BgCommand::RefreshBlockForMismatch {
@@ -363,13 +347,10 @@ impl DaemonWorkbenchView {
                 block_id,
                 message,
             } => {
-                if self
-                    .plugins
-                    .pending_plugin_invoke
-                    .as_ref()
-                    .is_some_and(|p| p.block_id == block_id)
-                {
-                    self.plugins.pending_plugin_invoke = None;
+                if let Some(pending) = self.plugins.pending_plugin_invoke.remove(&block_id) {
+                    self.plugins.in_flight_plugins.remove(&block_id);
+                    self.plugins.cancelled_plugin_reqs.insert(pending.request_seq);
+                    self.bump_plugin_output_rev(&block_id);
                 }
                 let fx = self
                     .sync
@@ -406,52 +387,97 @@ impl DaemonWorkbenchView {
                 }
                 self.conn.status_note = SharedString::from(t(self.prefs.locale).vault_toast_pass_updated);
             }
-            BgEvent::Tier2PluginDone { outcome } => {
-                let accepted = self.deliver_async_plugin_outcome(outcome, cx);
-                if !accepted {
-                    self.conn.status_note =
-                        SharedString::from(t(self.prefs.locale).plugins_toast_stale_result);
+            BgEvent::Tier2PluginDone { req_seq, outcome } => {
+                if req_seq != 0 && self.plugins.cancelled_plugin_reqs.remove(&req_seq) {
+                    return;
+                }
+                if let Some(ref bid) = outcome.block_id {
+                    if self
+                        .plugins
+                        .in_flight_plugins
+                        .get(bid)
+                        .is_some_and(|j| req_seq == 0 || j.request_seq == req_seq)
+                    {
+                        self.plugins.in_flight_plugins.remove(bid);
+                    }
+                    self.plugins.plugin_errors.remove(bid);
+                    self.bump_plugin_output_rev(bid);
+                }
+                if matches!(outcome.result, PluginResult::Noop) {
+                    let short =
+                        crate::plugin_view::localize_plugin_name(&outcome.plugin_id, self.prefs.locale);
+                    let msg = if matches!(self.prefs.locale, Locale::ZhCn) {
+                        format!("{short}：无变更输出")
+                    } else {
+                        format!("{short}: no output")
+                    };
+                    self.push_toast(msg, window, cx);
+                } else {
+                    let accepted = self.deliver_async_plugin_outcome(outcome, cx);
+                    if !accepted {
+                        self.conn.status_note =
+                            SharedString::from(t(self.prefs.locale).plugins_toast_stale_result);
+                    }
                 }
             }
             BgEvent::Tier2PluginErr {
+                req_seq,
                 vault_gen,
                 block_id,
                 plugin_id,
+                slot,
+                action,
                 message,
+                needs_config,
             } => {
-                if !self.vault.is_locked() && vault_gen == self.vault.generation() {
-                    self.conn.status_note = SharedString::from(if self.prefs.locale == Locale::ZhCn {
-                        format!("插件 {plugin_id} ({block_id}) 失败：{message}")
-                    } else {
-                        format!("Plugin {plugin_id} ({block_id}) failed: {message}")
-                    });
-                }
+                self.handle_tier2_plugin_err(
+                    req_seq,
+                    vault_gen,
+                    block_id,
+                    plugin_id,
+                    slot,
+                    action,
+                    message,
+                    needs_config,
+                );
             }
             BgEvent::Tier1PluginDone {
+                req_seq,
                 block_id,
                 plugin_id,
                 result,
+                server_applied,
             } => {
-                if let Some(bid) = block_id {
-                    self.bump_plugin_output_rev(&bid);
-                    self.plugins.tier1_plugin_outputs.insert(bid, (plugin_id, result));
-                } else {
-                    let msg = match &result {
-                        PluginResult::Toast { message, .. } => message.clone(),
-                        PluginResult::View { title, .. } => title.clone(),
-                        _ => {
-                            if self.prefs.locale == Locale::ZhCn {
-                                format!("插件 {plugin_id} 执行完成")
-                            } else {
-                                format!("Plugin {plugin_id} finished")
-                            }
-                        }
-                    };
-                    if self.is_reader_open() && matches!(result, PluginResult::View { .. }) {
-                        self.overlays.reader.plugin_output = Some((plugin_id.clone(), result));
-                    }
-                    self.conn.status_note = SharedString::from(msg);
-                }
+                self.handle_tier1_plugin_done(
+                    req_seq,
+                    block_id,
+                    plugin_id,
+                    result,
+                    server_applied,
+                    window,
+                    cx,
+                );
+            }
+            BgEvent::Tier1PluginErr {
+                req_seq,
+                block_id,
+                plugin_id,
+                slot,
+                action,
+                message,
+                needs_config,
+            } => {
+                self.handle_tier1_plugin_err(
+                    req_seq,
+                    block_id,
+                    plugin_id,
+                    slot,
+                    action,
+                    message,
+                    needs_config,
+                    window,
+                    cx,
+                );
             }
             BgEvent::QuickExcerptFinished {
                 tone,
@@ -748,7 +774,7 @@ impl DaemonWorkbenchView {
                 let has_piclist = report.plugins.iter().any(|p| p.id == "piclist");
                 let first_id = report.plugins.first().map(|p| p.id.clone());
                 self.drawers.plugin_manager.apply_discovery_report(&report);
-                self.sync_plugin_option_inputs(window, cx);
+                self.sync_plugin_option_inputs_preserving_drafts(false, window, cx);
                 if let Some(pid) = self
                     .drawers
                     .plugin_manager
@@ -766,13 +792,25 @@ impl DaemonWorkbenchView {
             }
             BgEvent::PluginOptionsOk { plugin_id, raw } => {
                 self.drawers.plugin_manager.apply_options_json(&plugin_id, &raw);
-                self.sync_plugin_option_inputs(window, cx);
+                if self.drawers.plugin_manager.selected_plugin_id.as_deref() == Some(plugin_id.as_str()) {
+                    self.sync_plugin_option_inputs_preserving_drafts(false, window, cx);
+                }
             }
             BgEvent::PluginMutated {
                 notice,
                 reload_catalog,
             } => {
                 self.drawers.plugin_manager.saving_options = false;
+                self.drawers.plugin_manager.error_message = None;
+                self.drawers.plugin_manager.set_validation_error(None);
+                self.drawers.plugin_manager.status_message = Some(
+                    if matches!(self.prefs.locale, Locale::ZhCn) {
+                        "配置已保存"
+                    } else {
+                        "Options saved"
+                    }
+                    .to_string(),
+                );
                 self.push_toast(notice, window, cx);
                 if reload_catalog {
                     self.bridge.send(BgCommand::LoadPluginCatalog);
@@ -785,6 +823,13 @@ impl DaemonWorkbenchView {
                 {
                     self.bridge.send(BgCommand::LoadPiclistConfig);
                 }
+            }
+            BgEvent::PluginOptionsSaveErr { plugin_id, message } => {
+                self.drawers.plugin_manager.saving_options = false;
+                self.drawers.plugin_manager.status_message = None;
+                self.drawers.plugin_manager.set_validation_error(None);
+                let _ = plugin_id;
+                self.drawers.plugin_manager.error_message = Some(message);
             }
             BgEvent::PiclistConfigOk { config } => {
                 if self.bridge.piclist.apply_config(config) {
@@ -850,12 +895,16 @@ impl DaemonWorkbenchView {
                     && let crate::protocol::LocalWsFrame::BlocksChanged { deleted_ids, .. } = &frame
                     && !deleted_ids.is_empty()
                 {
-                    let mut measured = self.measure.measured_card_heights.borrow_mut();
-                    let mut pending = self.measure.pending_measured_updates.borrow_mut();
+                    {
+                        let mut measured = self.measure.measured_card_heights.borrow_mut();
+                        let mut pending = self.measure.pending_measured_updates.borrow_mut();
+                        for id in deleted_ids {
+                            measured.remove(id);
+                            pending.remove(id);
+                        }
+                    }
                     for id in deleted_ids {
-                        measured.remove(id);
-                        pending.remove(id);
-                        self.plugins.plugin_output_revs.remove(id);
+                        self.clear_plugin_state_for_block(id);
                     }
                 }
                 let fx = self.sync.on_ws_frame(conn_gen, frame);

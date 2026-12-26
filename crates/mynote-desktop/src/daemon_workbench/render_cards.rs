@@ -94,9 +94,7 @@ impl DaemonWorkbenchView {
             let is_find_current = active_find_block.as_deref() == Some(block_id.as_str());
 
             let view_mode = self.effective_view_mode(&entry);
-            let has_plugin_out = !is_sealed_locked
-                && (self.vault.plugin_output(&block_id).is_some()
-                    || self.plugins.tier1_plugin_outputs.contains_key(&block_id));
+            let has_plugin_out = self.has_block_plugin_footer(&block_id, is_sealed_locked);
 
             let pane_w = self.compute_center_pane_width(self.measure.last_viewport_width);
             let (layout_key, height_px) = self.resolve_card_height(
@@ -573,12 +571,8 @@ impl DaemonWorkbenchView {
                 quiet_status.map(|(label, color, is_vault)| render_block_status_strip(label, color, is_vault))
             };
 
-            let tier2_out = self
-                .vault
-                .plugin_output(&block_id)
-                .map(|p| (p.plugin_id.clone(), p.result.clone()));
-            let tier1_out = self.plugins.tier1_plugin_outputs.get(&block_id).cloned();
-            let active_plugin_out = tier2_out.or(tier1_out);
+            let active_plugin_footer =
+                self.render_card_plugin_footer(lid, &block_id, &entry.confirmed.lang, is_sealed_locked, cx);
 
             let conflict_bar = self.render_conflict_bar(&entry, lid.0, &pal, cx);
             let is_unfocused_code_card = !is_focused
@@ -775,24 +769,14 @@ impl DaemonWorkbenchView {
                 }
                 row_inner = row_inner.child(body);
 
-                if let Some((pid, result)) = active_plugin_out {
-                    let callbacks = self.build_plugin_output_callbacks(&block_id, &pid, cx);
+                if let Some(plugin_footer) = active_plugin_footer {
                     let acc_p = acc.clone();
                     row_inner = row_inner.child(
                         div()
                             .relative()
-                            .px(px(BLOCK_BODY_PX))
-                            .pb_3()
+                            .w_full()
                             .flex_shrink_0()
-                            .child(render_declarative_plugin_result_interactive(
-                                lid.0,
-                                &pid,
-                                &result,
-                                self.blocks.mermaid_cache.clone(),
-                                self.blocks.security_audit.clone(),
-                                callbacks,
-                                self.prefs.locale,
-                            ))
+                            .child(plugin_footer)
                             .child(
                                 canvas(
                                     move |bounds, _, _| {
@@ -857,19 +841,8 @@ impl DaemonWorkbenchView {
                     card_flow = card_flow.child(bar);
                 }
                 card_flow = card_flow.child(body);
-                if let Some((pid, result)) = active_plugin_out {
-                    let callbacks = self.build_plugin_output_callbacks(&block_id, &pid, cx);
-                    card_flow = card_flow.child(div().px(px(BLOCK_BODY_PX)).pb_3().flex_shrink_0().child(
-                        render_declarative_plugin_result_interactive(
-                            lid.0,
-                            &pid,
-                            &result,
-                            self.blocks.mermaid_cache.clone(),
-                            self.blocks.security_audit.clone(),
-                            callbacks,
-                            self.prefs.locale,
-                        ),
-                    ));
+                if let Some(plugin_footer) = active_plugin_footer {
+                    card_flow = card_flow.child(div().w_full().flex_shrink_0().child(plugin_footer));
                 }
 
                 let lang_lower_for_measure = entry.confirmed.lang.trim().to_ascii_lowercase();
@@ -1582,70 +1555,5 @@ impl DaemonWorkbenchView {
             ),
             None => None,
         }
-    }
-
-    pub(super) fn build_plugin_output_callbacks(
-        &self,
-        block_id: &str,
-        _plugin_id: &str,
-        cx: &mut Context<Self>,
-    ) -> PluginActionCallbacks {
-        let e1 = cx.entity().clone();
-        let e2 = cx.entity().clone();
-        let e3 = cx.entity().clone();
-        let e4 = cx.entity().clone();
-        let b_rep = block_id.to_string();
-        let b_ins = block_id.to_string();
-        let b_dis = block_id.to_string();
-
-        PluginActionCallbacks::default()
-            .with_apply_replace(move |new_content, new_lang, window, cx| {
-                let target = b_rep.clone();
-                e1.update(cx, |this, cx| {
-                    if this.sync.on_local_edit(&target, new_content.clone()) {
-                        if let Some(&lid) = this.blocks.id_map.get(&target)
-                            && let Some(ed) = this.blocks.editor_pool.get(lid).cloned()
-                        {
-                            ed.update(cx, |st, cx| st.set_value(new_content, window, cx));
-                        }
-                        this.dispatch_save_for_block(&target);
-                    }
-                    if let Some(ref lang) = new_lang {
-                        this.bridge.send(BgCommand::PatchBlockLang {
-                            block_id: target.clone(),
-                            lang: lang.clone(),
-                        });
-                    }
-                    cx.notify();
-                });
-            })
-            .with_insert_block(move |_title, lang, content, _pos, _win, cx| {
-                let target = b_ins.clone();
-                e2.update(cx, |this, _| {
-                    if let Some(buf_id) = this.sync.active_buffer_id().map(ToOwned::to_owned) {
-                        this.bridge.send(BgCommand::CreateBlock {
-                            buffer_id: buf_id,
-                            lang: lang.unwrap_or_else(|| "markdown".to_string()),
-                            after_id: Some(target.clone()),
-                            focus_after: true,
-                        });
-                        let _ = content;
-                    }
-                });
-            })
-            .with_dismiss(move |_win, cx| {
-                let target = b_dis.clone();
-                e3.update(cx, |this, cx| {
-                    this.plugins.tier1_plugin_outputs.remove(&target);
-                    this.vault.clear_plugin_output(&target);
-                    this.bump_plugin_output_rev(&target);
-                    cx.notify();
-                });
-            })
-            .with_copied(move |_text, window, cx| {
-                e4.update(cx, |this, cx| {
-                    this.push_toast(t(this.prefs.locale).common_copied, window, cx);
-                });
-            })
     }
 }

@@ -47,14 +47,14 @@ default = 600000
 [[contributes.commands]]
 id = "export-html"
 title = "Export Self-Contained Offline HTML"
-languages = ["markdown", "text", "json", "sql"]
+languages = ["markdown", "md", "text", "json", "sql"]
 
 [[contributes.commands]]
 id = "export-capsule"
 title = "Export Encrypted WebCrypto HTML Capsule"
-languages = ["markdown", "text", "json", "sql"]
+languages = ["markdown", "md", "text", "json", "sql"]
 
 [[contributes.inspectors]]
 id = "preview-html"
 title = "Preview Self-Contained HTML Source"
-languages = ["markdown", "text"]
+languages = ["markdown", "md", "text"]

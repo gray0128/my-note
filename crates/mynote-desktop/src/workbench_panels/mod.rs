@@ -4,7 +4,7 @@
 //! - Single-block History timeline with line-preserving monospace word-level diff & Tier 1 / Tier 2 revert
 //! - Trash restore & two-phase `prepare` -> `confirm_nonce` -> `commit` shred confirmation (`AlertDialog`)
 //! - Space & Devices management (3-tab onboarding, QR/Devices/Two-Phase Revoke, 24-word recovery with `Zeroizing`)
-//! - Plugins manager (catalog, typed options, redacted secrets, 3-step interactive scenario 试玩)
+//! - Plugins manager (catalog, typed options, redacted secrets, usage guides)
 
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
@@ -29,13 +29,12 @@ use gpui_kit::{
     transparent_black,
 };
 use image::{Frame, RgbaImage};
-use mynote_core::plugin::{PluginResult, PluginSlot};
+use mynote_core::plugin::PluginSlot;
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::i18n::{format_count, format_placeholders, t};
-use crate::markdown::MarkdownSecurityAudit;
-use crate::mermaid::{MermaidTextureCache, rasterize_svg_to_render_image};
-use crate::plugin_view::{render_declarative_plugin_result, render_inline_word_diff_lines};
+use crate::mermaid::rasterize_svg_to_render_image;
+use crate::plugin_view::render_inline_word_diff_lines;
 use crate::protocol::{
     ClipDeleteScope, ClipItemDto, ClipListResponse, ClipPruneRequest, ClipWatchConfigDto, CloudClipQuotaDto,
     DeviceActionPrepareResponse, DeviceInfoDto, HistoryEntryDto, PluginDiagnosticDto,
@@ -308,15 +307,11 @@ pub fn render_plugin_manager_panel(
     id_seed: u64,
     state: &PluginManagerState,
     actions: PluginManagerActions,
-    mermaid_cache: MermaidTextureCache,
-    security_audit: MarkdownSecurityAudit,
 ) -> AnyElement {
     PluginManagerPanelElement {
         id_seed,
         state: state.clone(),
         actions,
-        mermaid_cache,
-        security_audit,
     }
     .into_any_element()
 }

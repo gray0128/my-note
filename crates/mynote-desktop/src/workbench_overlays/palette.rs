@@ -142,6 +142,34 @@ impl CommandPaletteState {
         }
         self.selected_index = idx;
     }
+
+    /// Compute the exact child index inside `#command-palette-scroll` for `selected_index`,
+    /// accounting for group header dividers inserted before each new group.
+    pub fn selected_list_child_index(&self) -> Option<usize> {
+        let filtered = self.filtered_entries();
+        if filtered.is_empty() || self.selected_index >= filtered.len() {
+            return None;
+        }
+        let mut child_idx = 0usize;
+        let mut last_group: Option<&str> = None;
+        for (pos, (_, entry)) in filtered.into_iter().enumerate() {
+            if last_group != Some(entry.group.as_str()) {
+                last_group = Some(entry.group.as_str());
+                child_idx += 1;
+            }
+            if pos == self.selected_index {
+                return Some(child_idx);
+            }
+            child_idx += 1;
+        }
+        None
+    }
+
+    pub fn scroll_selected_into_view(&self, handle: &gpui_kit::ScrollHandle) {
+        if let Some(child_idx) = self.selected_list_child_index() {
+            handle.scroll_to_item(child_idx);
+        }
+    }
 }
 
 pub(crate) const COMMAND_TOOLTIP_SHOW_DELAY: Duration = Duration::from_millis(220);
@@ -388,6 +416,7 @@ impl FindBarState {
 #[derive(Clone, Default)]
 pub struct CommandPaletteActions {
     pub query_input: Option<Entity<InputState>>,
+    pub scroll_handle: Option<gpui_kit::ScrollHandle>,
     pub plugin_count: usize,
     pub on_open_plugins: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
     pub on_execute: Option<Rc<dyn Fn(CommandPaletteAction, &mut Window, &mut App)>>,
@@ -458,11 +487,8 @@ pub fn render_command_palette_modal(
                 }),
         )
         .when_some(open_plugins_cb, |el, cb| {
-            let label = if locale == Locale::ZhCn {
-                format!("插件管理 ({plugin_count})")
-            } else {
-                format!("Plugins ({plugin_count})")
-            };
+            let count_str = plugin_count.to_string();
+            let label = format_placeholders(s.overlay_plugin_manager_count, &[("count", &count_str)]);
             el.child(
                 UiButton::new("cmd-open-plugins")
                     .secondary()
@@ -481,7 +507,6 @@ pub fn render_command_palette_modal(
         .flex()
         .flex_col()
         .max_h(px(364.0))
-        .overflow_y_scrollbar()
         .px_2()
         .pt_2()
         .pb_3()
@@ -705,7 +730,16 @@ pub fn render_command_palette_modal(
         }
     }
 
-    body = body.child(list).child(
+    let list_el: AnyElement = if let Some(ref handle) = actions.scroll_handle {
+        list.overflow_y_scroll()
+            .track_scroll(handle)
+            .vertical_scrollbar(handle)
+            .into_any_element()
+    } else {
+        list.overflow_y_scrollbar().into_any_element()
+    };
+
+    body = body.child(list_el).child(
         div()
             .w_full()
             .flex()
@@ -719,11 +753,7 @@ pub fn render_command_palette_modal(
             .bg(pal.bg_elev)
             .text_xs()
             .text_color(pal.text_muted)
-            .child(if locale == Locale::ZhCn {
-                "↑↓ 选择 · ↵ 执行 · Esc 关闭"
-            } else {
-                "↑↓ Select · ↵ Run · Esc Close"
-            }),
+            .child(s.overlay_cmd_footer),
     );
     render_modal_backdrop(
         "modal-command-palette",

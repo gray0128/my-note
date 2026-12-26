@@ -60,4 +60,4 @@ languages = []
 [[contributes.inspectors]]
 id = "preview-timeline"
 title = "Inspect Block Session Timeline"
-languages = ["text", "markdown", "json", "sql", "rust", "python"]
+languages = ["text", "markdown", "md", "json", "sql", "rust", "python"]

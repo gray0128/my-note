@@ -28,7 +28,7 @@ default = ""
 [[contributes.commands]]
 id = "send-handoff"
 title = "Send Ephemeral Handoff to Online Desktops"
-languages = ["text", "markdown", "json"]
+languages = ["text", "markdown", "md", "json"]
 
 [[contributes.reactors]]
 id = "on-ephemeral-handoff"

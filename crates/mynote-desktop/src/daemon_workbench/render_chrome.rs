@@ -440,8 +440,7 @@ impl DaemonWorkbenchView {
             !self.vault.is_locked(),
             &self.drawers.plugin_manager.catalog,
         );
-        let has_plugin_output = self.plugins.tier1_plugin_outputs.contains_key(&block_id)
-            || self.vault.plugin_output(&block_id).is_some();
+        let has_plugin_output = self.has_block_plugin_footer(&block_id, is_blk_locked);
         let show_plugins_row = menu_data.total_actions > 0
             || has_plugin_output
             || !self.drawers.plugin_manager.catalog.is_empty();
@@ -466,9 +465,11 @@ impl DaemonWorkbenchView {
             cx.listener(|this, &hovered, _, cx| {
                 if hovered
                     && this.menus.overflow_plugins_submenu_open
+                    && !this.menus.overflow_plugins_opened_by_click
                     && this.menus.overflow_plugin_filter_query.trim().is_empty()
                 {
                     this.menus.overflow_plugins_submenu_open = false;
+                    this.menus.overflow_plugin_selected_index = 0;
                     *this.menus.overflow_plugins_submenu_bounds.borrow_mut() = None;
                     cx.notify();
                 }
@@ -622,9 +623,14 @@ impl DaemonWorkbenchView {
                             )
                             .debug_selector(|| "ov-menu-plugins".to_string())
                             .when(sub_open, |el| el.bg(pal.bg_active))
-                            .on_hover(cx.listener(|this, &hovered, _, cx| {
+                            .on_hover(cx.listener(|this, &hovered, window, cx| {
                                 if hovered && !this.menus.overflow_plugins_submenu_open {
                                     this.menus.overflow_plugins_submenu_open = true;
+                                    this.menus.overflow_plugin_selected_index = 0;
+                                    this.clamp_overflow_submenu_selection();
+                                    this.inputs
+                                        .overflow_plugin_filter_input
+                                        .update(cx, |st, cx| st.focus(window, cx));
                                     cx.notify();
                                 }
                             }))
@@ -632,7 +638,14 @@ impl DaemonWorkbenchView {
                                 cx.stop_propagation();
                                 let next = !this.menus.overflow_plugins_submenu_open;
                                 this.menus.overflow_plugins_submenu_open = next;
-                                if !next {
+                                this.menus.overflow_plugins_opened_by_click = next;
+                                this.menus.overflow_plugin_selected_index = 0;
+                                if next {
+                                    this.clamp_overflow_submenu_selection();
+                                    this.inputs
+                                        .overflow_plugin_filter_input
+                                        .update(cx, |st, cx| st.focus(window, cx));
+                                } else {
                                     this.menus.overflow_plugin_filter_query.clear();
                                     this.inputs
                                         .overflow_plugin_filter_input
@@ -767,9 +780,9 @@ impl DaemonWorkbenchView {
                 .borrow()
                 .filter(|b| b.size.width > px(0.0) && b.size.height > px(0.0))
                 .unwrap_or(trigger_bounds);
-            let filtered_groups =
-                filter_block_plugin_menu_groups(&menu_data, &self.menus.overflow_plugin_filter_query);
-            let filtered_count: usize = filtered_groups.iter().map(|g| g.items.len()).sum();
+            let (ctx_actions, global_actions) =
+                partition_overflow_submenu_actions(&menu_data, &self.menus.overflow_plugin_filter_query);
+            let filtered_count = ctx_actions.len() + global_actions.len();
             let show_filter =
                 menu_data.total_actions >= 6 || !self.menus.overflow_plugin_filter_query.trim().is_empty();
 
@@ -844,13 +857,15 @@ impl DaemonWorkbenchView {
                 .id(("ov-plugins-scroll", lid.0))
                 .w_full()
                 .max_h(px(340.0))
-                .overflow_y_scrollbar()
+                .overflow_y_scroll()
+                .track_scroll(&self.menus.overflow_plugins_scroll_handle)
+                .vertical_scrollbar(&self.menus.overflow_plugins_scroll_handle)
                 .p_1p5()
                 .flex()
                 .flex_col()
                 .gap_1();
 
-            if filtered_groups.is_empty() {
+            if filtered_count == 0 {
                 scroll_body =
                     scroll_body.child(div().px_2().py_4().text_xs().text_color(pal.text_muted).child(
                         if self.menus.overflow_plugin_filter_query.trim().is_empty() {
@@ -860,58 +875,105 @@ impl DaemonWorkbenchView {
                         },
                     ));
             } else {
-                for (g_ix, group) in filtered_groups.iter().enumerate() {
-                    let mut group_el = div()
-                        .w_full()
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.0))
-                        .when(g_ix > 0, |el| {
-                            el.pt_1().border_t_1().border_color(pal.border_subtle)
-                        })
-                        .child(
+                let is_zh = matches!(self.prefs.locale, Locale::ZhCn);
+                let show_sections = !ctx_actions.is_empty() && !global_actions.is_empty();
+                let sections: Vec<(&str, Vec<crate::plugin_catalog::BlockPluginMenuAction>)> = vec![
+                    (
+                        if is_zh {
+                            "当前块适用"
+                        } else {
+                            "For this block"
+                        },
+                        ctx_actions,
+                    ),
+                    (
+                        if is_zh {
+                            "通用与全局动作"
+                        } else {
+                            "General & workspace"
+                        },
+                        global_actions,
+                    ),
+                ];
+                let selected_idx = self.menus.overflow_plugin_selected_index;
+                let mut flat_idx = 0usize;
+                let mut rendered_sections = 0usize;
+
+                for (sec_label, sec_items) in sections {
+                    if sec_items.is_empty() {
+                        continue;
+                    }
+                    if show_sections {
+                        scroll_body = scroll_body.child(
                             div()
                                 .w_full()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .gap_2()
                                 .px_2()
-                                .py(px(3.0))
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .overflow_hidden()
-                                        .text_ellipsis()
-                                        .whitespace_nowrap()
-                                        .text_xs()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(pal.text_muted)
-                                        .child(group.plugin_name.clone()),
-                                )
-                                .when(group.is_tier2, |el| {
-                                    el.child(
-                                        div()
-                                            .flex_shrink_0()
-                                            .px(px(5.0))
-                                            .py(px(1.0))
-                                            .rounded(px(4.0))
-                                            .bg(pal.amber_soft)
-                                            .text_xs()
-                                            .text_color(pal.amber)
-                                            .child(s.plugins_runtime_vault_safe),
-                                    )
-                                }),
+                                .when(rendered_sections > 0, |d| {
+                                    d.mt_1().pt_1p5().border_t_1().border_color(pal.border_subtle)
+                                })
+                                .pb(px(2.0))
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(pal.text_muted)
+                                .child(sec_label),
                         );
+                    }
+                    rendered_sections += 1;
 
-                    for act in &group.items {
+                    let mut last_plugin_id: Option<String> = None;
+                    for act in sec_items {
+                        if last_plugin_id.as_deref() != Some(act.plugin_id.as_str()) {
+                            let is_first_in_sec = last_plugin_id.is_none();
+                            last_plugin_id = Some(act.plugin_id.clone());
+                            scroll_body = scroll_body.child(
+                                div()
+                                    .w_full()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap_2()
+                                    .px_2()
+                                    .py(px(3.0))
+                                    .when(!is_first_in_sec, |el| {
+                                        el.mt(px(2.0)).pt_1().border_t_1().border_color(pal.border_subtle)
+                                    })
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .overflow_hidden()
+                                            .text_ellipsis()
+                                            .whitespace_nowrap()
+                                            .text_xs()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(pal.text_muted)
+                                            .child(act.plugin_name.clone()),
+                                    )
+                                    .when(act.is_tier2, |el| {
+                                        el.child(
+                                            div()
+                                                .flex_shrink_0()
+                                                .px(px(5.0))
+                                                .py(px(1.0))
+                                                .rounded(px(4.0))
+                                                .bg(pal.amber_soft)
+                                                .text_xs()
+                                                .text_color(pal.amber)
+                                                .child(s.plugins_runtime_vault_safe),
+                                        )
+                                    }),
+                            );
+                        }
+
                         let slot_icon = match act.slot {
                             PluginSlot::Transform => IconName::Code,
                             PluginSlot::Inspector => IconName::Eye,
                             PluginSlot::Command | PluginSlot::Reactor => IconName::Terminal,
                         };
                         let disabled = act.disabled_reason.is_some();
+                        let is_selected = !disabled && flat_idx == selected_idx;
+                        flat_idx += 1;
+
                         let b_act = block_id.clone();
                         let pid_act = act.plugin_id.clone();
                         let act_id = act.action_id.clone();
@@ -932,7 +994,7 @@ impl DaemonWorkbenchView {
                         let tip_desc: SharedString = act.description.clone().into();
                         let tip_disabled: Option<SharedString> = act.disabled_reason.clone().map(Into::into);
 
-                        group_el = group_el.child(
+                        scroll_body = scroll_body.child(
                             div()
                                 .id(row_id)
                                 .debug_selector(move || {
@@ -945,6 +1007,7 @@ impl DaemonWorkbenchView {
                                 .px_2()
                                 .py(px(5.0))
                                 .rounded(px(5.0))
+                                .when(is_selected, |el| el.bg(pal.accent_soft))
                                 .tooltip_show_delay(COMMAND_TOOLTIP_SHOW_DELAY)
                                 .tooltip(move |window, cx| {
                                     build_command_description_tooltip(
@@ -980,7 +1043,7 @@ impl DaemonWorkbenchView {
                                         .items_center()
                                         .justify_center()
                                         .flex_shrink_0()
-                                        .text_color(pal.text_muted)
+                                        .text_color(if is_selected { pal.accent } else { pal.text_muted })
                                         .child(slot_icon),
                                 )
                                 .child(
@@ -1045,7 +1108,6 @@ impl DaemonWorkbenchView {
                                 ),
                         );
                     }
-                    scroll_body = scroll_body.child(group_el);
                 }
             }
 
@@ -1087,9 +1149,7 @@ impl DaemonWorkbenchView {
                     )
                     .on_click(cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
-                        this.plugins.tier1_plugin_outputs.remove(&b_clr);
-                        this.vault.clear_plugin_output(&b_clr);
-                        this.bump_plugin_output_rev(&b_clr);
+                        this.dismiss_block_plugin_footer(&b_clr, cx);
                         this.clear_overflow_menu_state();
                         this.inputs
                             .overflow_plugin_filter_input

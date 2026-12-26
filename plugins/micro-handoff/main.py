@@ -657,6 +657,19 @@ def handle_send_handoff(req: dict[str, Any], opts: HandoffOptions, args: dict[st
         delivered_to = 0
 
     target_desc = handoff.url if handoff.kind == "url" and handoff.url else handoff.title
+    if delivered_to == 0:
+        toast_msg = truncate_chars(
+            strip_unsafe_chars(
+                f"Ephemeral {handoff.kind} handoff was not delivered (0 online desktop(s); not stored): {target_desc}"
+            ),
+            MAX_BODY_CHARS,
+        )
+        return {
+            "kind": "toast",
+            "level": "warning",
+            "message": toast_msg,
+        }
+
     toast_msg = truncate_chars(
         strip_unsafe_chars(f"Sent ephemeral {handoff.kind} handoff to {delivered_to} online desktop(s): {target_desc}"),
         MAX_BODY_CHARS,

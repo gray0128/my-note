@@ -1626,7 +1626,8 @@ def handle_request(req: dict[str, Any]) -> dict[str, Any]:
             settings.second_language,
         )
         dict_md = call_dictionary_lookup(focus_text, target_key, settings, for_interleave=False)
-        preview = focus_text.strip().splitlines()[0][:24]
+        first_line = focus_text.strip().splitlines()[0].strip()
+        preview = (first_line[:24].rstrip() + "...") if len(first_line) > 24 else first_line
         return {
             "kind": "view",
             "title": f"Dictionary · {preview}",

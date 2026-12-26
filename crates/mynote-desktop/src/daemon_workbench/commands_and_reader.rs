@@ -27,6 +27,9 @@ impl DaemonWorkbenchView {
         self.overlays.command_palette.query.clear();
         self.overlays.command_palette.selected_index = 0;
         self.overlays.command_palette.clamp_selection();
+        self.overlays
+            .command_palette_scroll_handle
+            .set_offset(point(px(0.0), px(0.0)));
         self.inputs.cmd_palette_input.update(cx, |state, cx| {
             state.set_value("", window, cx);
             state.focus(window, cx);
@@ -76,48 +79,7 @@ impl DaemonWorkbenchView {
     }
 
     pub(super) fn sync_plugin_option_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.inputs.plugin_option_inputs.clear();
-        self.inputs.plugin_secret_inputs.clear();
-        let Some(item) = self.drawers.plugin_manager.selected_plugin().cloned() else {
-            return;
-        };
-        let is_zh = matches!(self.prefs.locale, Locale::ZhCn);
-        for opt in &item.options {
-            match opt.kind {
-                crate::workbench_panels::PluginOptionKind::String
-                | crate::workbench_panels::PluginOptionKind::Number => {
-                    let initial = self
-                        .drawers
-                        .plugin_manager
-                        .draft_values
-                        .get(&opt.key)
-                        .or_else(|| item.effective_values.get(&opt.key))
-                        .or(opt.default_value.as_ref())
-                        .map(|v| match v {
-                            serde_json::Value::String(s) => s.clone(),
-                            serde_json::Value::Null => String::new(),
-                            other => other.to_string(),
-                        })
-                        .unwrap_or_default();
-                    let (_, _, placeholder) =
-                        crate::workbench_panels::localized_plugin_option_meta(&item.summary.id, opt, is_zh);
-                    let inp = cx.new(|cx| {
-                        let mut st = InputState::new(window, cx).placeholder(placeholder);
-                        if !initial.is_empty() {
-                            st.set_value(initial, window, cx);
-                        }
-                        st
-                    });
-                    self.inputs.plugin_option_inputs.insert(opt.key.clone(), inp);
-                }
-                crate::workbench_panels::PluginOptionKind::Secret => {
-                    let placeholder = t(self.prefs.locale).plugins_secret_placeholder;
-                    let inp = cx.new(|cx| InputState::new(window, cx).masked(true).placeholder(placeholder));
-                    self.inputs.plugin_secret_inputs.insert(opt.key.clone(), inp);
-                }
-                crate::workbench_panels::PluginOptionKind::Boolean => {}
-            }
-        }
+        self.sync_plugin_option_inputs_preserving_drafts(true, window, cx);
     }
 
     pub(super) fn execute_command_palette_action(
@@ -267,7 +229,9 @@ impl DaemonWorkbenchView {
                         cx,
                     );
                 } else if slot == PluginSlot::Command && !requires_vault {
+                    let req_seq = self.next_plugin_req_seq();
                     self.bridge.send(BgCommand::InvokeTier1Plugin {
+                        req_seq,
                         plugin_id,
                         block_id: None,
                         slot,
@@ -296,12 +260,58 @@ impl DaemonWorkbenchView {
         let Some(entry) = self.sync.block(block_id).cloned() else {
             return;
         };
+        if self.plugins.in_flight_plugins.contains_key(block_id) {
+            let msg = if matches!(self.prefs.locale, Locale::ZhCn) {
+                "当前块已有插件正在执行，请稍候或先取消。"
+            } else {
+                "A plugin is already running on this block. Wait or cancel it first."
+            };
+            self.push_toast(msg, window, cx);
+            return;
+        }
+        if entry.is_locked() && self.vault.is_locked() {
+            self.open_vault_panel(window, cx);
+            return;
+        }
+
+        let req_seq = self.next_plugin_req_seq();
+        let action_title = self.localized_action_title_for(plugin_id, slot, action_id);
+        self.plugins.plugin_errors.remove(block_id);
+        self.plugins.last_invoked_actions.insert(
+            block_id.to_string(),
+            (plugin_id.to_string(), slot, action_id.to_string()),
+        );
+        self.plugins.in_flight_plugins.insert(
+            block_id.to_string(),
+            InFlightPluginJob {
+                request_seq: req_seq,
+                plugin_id: plugin_id.to_string(),
+                action_title,
+                started_at: Instant::now(),
+            },
+        );
+        self.bump_plugin_output_rev(block_id);
+        self.ensure_plugin_loading_ticker(window, cx);
+
         if entry.is_locked() {
-            if self.vault.is_locked() {
-                self.open_vault_panel(window, cx);
-                return;
+            if let Err(err) =
+                self.run_tier2_plugin_on_block_with_seq(req_seq, block_id, plugin_id, slot, action_id, cx)
+            {
+                self.plugins.in_flight_plugins.remove(block_id);
+                let msg = err.message().to_string();
+                let needs_config = classify_plugin_error_needs_config(&msg);
+                self.plugins.plugin_errors.insert(
+                    block_id.to_string(),
+                    InlinePluginError {
+                        plugin_id: plugin_id.to_string(),
+                        slot,
+                        action_id: action_id.to_string(),
+                        message: msg,
+                        needs_config,
+                    },
+                );
+                self.bump_plugin_output_rev(block_id);
             }
-            let _ = self.run_tier2_plugin_on_block(block_id, plugin_id, slot, action_id, cx);
         } else {
             if entry.is_dirty() && entry.in_flight.is_none() {
                 self.blocks.pending_debounces.remove(block_id);
@@ -309,15 +319,21 @@ impl DaemonWorkbenchView {
             }
             let after_flush = self.sync.block(block_id).cloned().unwrap_or(entry);
             if after_flush.in_flight.is_some() {
-                self.plugins.pending_plugin_invoke = Some(PendingPluginInvoke {
-                    block_id: block_id.to_string(),
-                    plugin_id: plugin_id.to_string(),
-                    slot,
-                    action_id: action_id.to_string(),
-                });
+                self.plugins.pending_plugin_invoke.insert(
+                    block_id.to_string(),
+                    PendingPluginInvoke {
+                        request_seq: req_seq,
+                        block_id: block_id.to_string(),
+                        plugin_id: plugin_id.to_string(),
+                        slot,
+                        action_id: action_id.to_string(),
+                    },
+                );
+                cx.notify();
                 return;
             }
             self.bridge.send(BgCommand::InvokeTier1Plugin {
+                req_seq,
                 plugin_id: plugin_id.to_string(),
                 block_id: Some(block_id.to_string()),
                 slot,
@@ -326,6 +342,7 @@ impl DaemonWorkbenchView {
                 lang: Some(after_flush.confirmed.lang),
                 expected_heads: after_flush.confirmed.head_op_ids,
             });
+            cx.notify();
         }
     }
 
@@ -490,6 +507,8 @@ impl DaemonWorkbenchView {
         self.overlays.recording_hotkey_slot = None;
         self.clear_overflow_menu_state();
         self.menus.sidebar_menu_buffer_id = None;
+        self.drawers.plugin_manager.error_message = None;
+        self.drawers.plugin_manager.status_message = None;
         self.overlays.active_modal = ActiveModal::PluginsManager;
         self.bridge.send(BgCommand::LoadPluginCatalog);
         cx.notify();

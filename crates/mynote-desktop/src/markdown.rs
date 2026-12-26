@@ -334,6 +334,7 @@ struct MermaidBlockPlugin {
     cache: MermaidTextureCache,
     max_width_px: u32,
     forced_dark: Option<bool>,
+    explicit_palette: Option<crate::theme::EditorialPalette>,
     locale: crate::prefs::Locale,
 }
 
@@ -379,7 +380,13 @@ impl MarkdownPlugin for MermaidBlockPlugin {
                 let fit = (680.0 / nat_w).min(520.0 / nat_h).min(1.0);
                 let logical_w = (nat_w * fit).max(1.0);
                 let logical_h = (nat_h * fit).max(1.0);
-                let card_bg = if is_dark { rgb(0x131210) } else { rgb(0xfaf8f4) };
+                let card_bg = self.explicit_palette.map(|p| p.bg_inset).unwrap_or_else(|| {
+                    if is_dark {
+                        rgb(0x131210).into()
+                    } else {
+                        rgb(0xfaf8f4).into()
+                    }
+                });
                 div()
                     .flex()
                     .flex_col()
@@ -552,6 +559,7 @@ impl MarkdownPlugin for PiclistImagePlugin {
 /// Block Markdown plugin that renders YAML frontmatter mappings as an editorial metadata panel.
 struct MynoteFrontmatterPlugin {
     forced_dark: Option<bool>,
+    explicit_palette: Option<crate::theme::EditorialPalette>,
     locale: crate::prefs::Locale,
 }
 
@@ -585,7 +593,9 @@ impl MarkdownPlugin for MynoteFrontmatterPlugin {
 
     fn render(&self, node: &MarkdownNode, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let (is_dark, _) = resolve_theme(self.forced_dark, cx);
-        let pal = crate::theme::EditorialPalette::for_dark(is_dark);
+        let pal = self
+            .explicit_palette
+            .unwrap_or_else(|| crate::theme::EditorialPalette::for_dark(is_dark));
         let Some(fm) = node.data::<crate::frontmatter::ParsedFrontmatter>() else {
             return div().into_any_element();
         };
@@ -607,64 +617,101 @@ impl MarkdownPlugin for MynoteFrontmatterPlugin {
     }
 }
 
+/// Build the `TextViewStyle` for a given [`crate::theme::EditorialPalette`], honoring both
+/// `EditorialWarm` and `QuartzCool` in Light and Dark modes.
+///
+/// When `suppress_code_block_actions` is `true`, fenced code blocks render as seamless flat
+/// surfaces without an inner border so outer frames (e.g. `DeclarativeView::Code`) avoid double boxes.
+pub fn markdown_text_view_style_for_palette(
+    pal: &crate::theme::EditorialPalette,
+    suppress_code_block_actions: bool,
+) -> gpui_kit::base::text::TextViewStyle {
+    let inline_code_fg: gpui_kit::Hsla = if matches!(pal.palette, crate::prefs::ThemePalette::QuartzCool) {
+        pal.accent
+    } else if pal.is_dark {
+        rgb(0xE89E84).into()
+    } else {
+        rgb(0x9E4A2E).into()
+    };
+    let inline_code_bg: gpui_kit::Hsla = if pal.is_dark {
+        hsla(0.0, 0.0, 1.0, 0.075)
+    } else {
+        pal.bg_inset
+    };
+    let mut tv_style = gpui_kit::base::text::TextViewStyle::default()
+        .with_foreground(pal.text)
+        .with_muted_foreground(pal.text_muted)
+        .with_link(pal.accent)
+        .with_link_hover(pal.border_focus)
+        .with_code_background(pal.bg_inset)
+        .with_border(if suppress_code_block_actions {
+            gpui_kit::transparent_black()
+        } else {
+            pal.border
+        })
+        .with_dark(pal.is_dark)
+        .with_inline_code(gpui_kit::HighlightStyle {
+            color: Some(inline_code_fg),
+            background_color: Some(inline_code_bg),
+            ..Default::default()
+        });
+    if suppress_code_block_actions {
+        let flat_code_style = gpui_kit::StyleRefinement::default()
+            .bg(pal.bg_inset)
+            .border_0()
+            .rounded_none()
+            .px(px(12.0))
+            .py(px(10.0));
+        tv_style = tv_style.with_code_block(flat_code_style);
+    }
+    tv_style
+}
+
+#[allow(clippy::too_many_arguments)]
 fn build_safe_markdown_view_inner(
     id: impl Into<ElementId>,
     markdown: impl Into<SharedString>,
     mermaid_cache: MermaidTextureCache,
     audit: MarkdownSecurityAudit,
     forced_dark: Option<bool>,
+    explicit_palette: Option<crate::theme::EditorialPalette>,
     locale: crate::prefs::Locale,
     piclist: Option<PiclistMarkdownResolver>,
+    suppress_code_block_actions: bool,
 ) -> TextView {
+    let effective_forced_dark = explicit_palette.map(|p| p.is_dark).or(forced_dark);
     let mut extensions = MarkdownExtensions::default().frontmatter();
     if let Some(resolver) = piclist {
         extensions = extensions.plugin(PiclistImagePlugin {
             resolver,
-            forced_dark,
+            forced_dark: effective_forced_dark,
             locale,
         });
     }
     let extensions = extensions
-        .plugin(MynoteFrontmatterPlugin { forced_dark, locale })
+        .plugin(MynoteFrontmatterPlugin {
+            forced_dark: effective_forced_dark,
+            explicit_palette,
+            locale,
+        })
         .plugin(BlockedImagePlugin {
             audit: audit.clone(),
-            forced_dark,
+            forced_dark: effective_forced_dark,
             locale,
         })
         .plugin(MermaidBlockPlugin {
             cache: mermaid_cache,
             max_width_px: 1024,
-            forced_dark,
+            forced_dark: effective_forced_dark,
+            explicit_palette,
             locale,
         });
 
     let fallback_audit = audit;
-    let is_dark = forced_dark.unwrap_or(false);
-    let pal = crate::theme::EditorialPalette::for_dark(is_dark);
-    let inline_code_fg: gpui_kit::Hsla = if is_dark {
-        rgb(0xE89E84).into()
-    } else {
-        rgb(0x9E4A2E).into()
-    };
-    let inline_code_bg: gpui_kit::Hsla = if is_dark {
-        hsla(0.0, 0.0, 1.0, 0.075)
-    } else {
-        pal.bg_inset
-    };
-    let tv_style = gpui_kit::base::text::TextViewStyle::default()
-        .with_foreground(pal.text)
-        .with_muted_foreground(pal.text_muted)
-        .with_link(pal.accent)
-        .with_link_hover(pal.border_focus)
-        .with_code_background(pal.bg_inset)
-        .with_border(pal.border)
-        .with_dark(is_dark)
-        .with_inline_code(gpui_kit::HighlightStyle {
-            color: Some(inline_code_fg),
-            background_color: Some(inline_code_bg),
-            ..Default::default()
-        });
-    TextView::markdown(id, markdown)
+    let pal = explicit_palette
+        .unwrap_or_else(|| crate::theme::EditorialPalette::for_dark(forced_dark.unwrap_or(false)));
+    let tv_style = markdown_text_view_style_for_palette(&pal, suppress_code_block_actions);
+    let mut tv = TextView::markdown(id, markdown)
         .style(tv_style)
         .markdown_raw_html(false)
         .markdown_extensions(extensions)
@@ -679,7 +726,39 @@ fn build_safe_markdown_view_inner(
                     decode_inline_data_image(raw).unwrap_or_else(transparent_placeholder_image),
                 )
             }
-        })
+        });
+    if suppress_code_block_actions {
+        tv = tv.code_block_actions(|_, _, _| div().into_any_element());
+    }
+    tv
+}
+
+/// Build a SEC-06 compliant Markdown `TextView` styled explicitly from the active
+/// [`crate::theme::EditorialPalette`] (accurately supporting both `EditorialWarm` and
+/// `QuartzCool` across Light and Dark modes).
+///
+/// Pass `suppress_code_block_actions = true` when embedding inside a single-frame code viewer
+/// (`DeclarativeView::Code`) so duplicate built-in Copy buttons and nested borders are suppressed.
+pub fn build_safe_markdown_view_with_palette(
+    id: impl Into<ElementId>,
+    markdown: impl Into<SharedString>,
+    mermaid_cache: MermaidTextureCache,
+    audit: MarkdownSecurityAudit,
+    pal: &crate::theme::EditorialPalette,
+    locale: crate::prefs::Locale,
+    suppress_code_block_actions: bool,
+) -> TextView {
+    build_safe_markdown_view_inner(
+        id,
+        markdown,
+        mermaid_cache,
+        audit,
+        Some(pal.is_dark),
+        Some(*pal),
+        locale,
+        None,
+        suppress_code_block_actions,
+    )
 }
 
 /// Build a SEC-06 compliant Markdown `TextView` with raw HTML disabled, external
@@ -698,8 +777,10 @@ pub fn build_safe_markdown_view(
         mermaid_cache,
         audit,
         None,
+        None,
         crate::prefs::Locale::En,
         None,
+        false,
     )
 }
 
@@ -710,7 +791,17 @@ pub fn build_safe_markdown_view_localized(
     audit: MarkdownSecurityAudit,
     locale: crate::prefs::Locale,
 ) -> TextView {
-    build_safe_markdown_view_inner(id, markdown, mermaid_cache, audit, None, locale, None)
+    build_safe_markdown_view_inner(
+        id,
+        markdown,
+        mermaid_cache,
+        audit,
+        None,
+        None,
+        locale,
+        None,
+        false,
+    )
 }
 
 /// Theme-explicit variant of [`build_safe_markdown_view`].
@@ -740,7 +831,17 @@ pub fn build_safe_markdown_view_themed_localized(
     is_dark: bool,
     locale: crate::prefs::Locale,
 ) -> TextView {
-    build_safe_markdown_view_inner(id, markdown, mermaid_cache, audit, Some(is_dark), locale, None)
+    build_safe_markdown_view_inner(
+        id,
+        markdown,
+        mermaid_cache,
+        audit,
+        Some(is_dark),
+        None,
+        locale,
+        None,
+        false,
+    )
 }
 
 /// Theme-explicit, locale-aware Markdown `TextView` with optional allowlisted PicList image proxy
@@ -754,7 +855,17 @@ pub fn build_safe_markdown_view_with_piclist(
     locale: crate::prefs::Locale,
     piclist: Option<PiclistMarkdownResolver>,
 ) -> TextView {
-    build_safe_markdown_view_inner(id, markdown, mermaid_cache, audit, Some(is_dark), locale, piclist)
+    build_safe_markdown_view_inner(
+        id,
+        markdown,
+        mermaid_cache,
+        audit,
+        Some(is_dark),
+        None,
+        locale,
+        piclist,
+        false,
+    )
 }
 
 #[cfg(test)]

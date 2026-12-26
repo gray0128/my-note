@@ -3921,7 +3921,6 @@ fn overflow_menu_plugins_item_matches_sibling_item_geometry(cx: &mut gpui_kit::T
                 effective_values: std::collections::BTreeMap::new(),
                 configured_secrets: vec![],
                 actions: vec![],
-                scenarios: vec![],
             });
             this.blocks.focused_block_id = Some("blk-1".to_string());
             this.menus.overflow_anchor_bounds.borrow_mut().insert(

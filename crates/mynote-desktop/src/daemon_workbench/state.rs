@@ -321,10 +321,28 @@ impl AlertBannerState {
 /// hosting the shared `mynote-core` VaultSession and dedicated-thread zero-import `wasmi` Tier 2 plugins.
 #[derive(Clone, Debug)]
 pub(super) struct PendingPluginInvoke {
+    pub(super) request_seq: u64,
     pub(super) block_id: String,
     pub(super) plugin_id: String,
     pub(super) slot: PluginSlot,
     pub(super) action_id: String,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct InFlightPluginJob {
+    pub(super) request_seq: u64,
+    pub(super) plugin_id: String,
+    pub(super) action_title: String,
+    pub(super) started_at: Instant,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct InlinePluginError {
+    pub(super) plugin_id: String,
+    pub(super) slot: PluginSlot,
+    pub(super) action_id: String,
+    pub(super) message: String,
+    pub(super) needs_config: bool,
 }
 
 // Native GPUI workbench view backed by local `mynote` daemon.
@@ -399,7 +417,10 @@ pub(super) struct MenuOverlayState {
     pub(super) overflow_menu_block_id: Option<String>,
     pub(super) overflow_menu_open_scroll_y: Option<Pixels>,
     pub(super) overflow_plugins_submenu_open: bool,
+    pub(super) overflow_plugins_opened_by_click: bool,
     pub(super) overflow_plugin_filter_query: String,
+    pub(super) overflow_plugin_selected_index: usize,
+    pub(super) overflow_plugins_scroll_handle: ScrollHandle,
     pub(super) overflow_menu_bounds: Rc<std::cell::RefCell<Option<Bounds<Pixels>>>>,
     pub(super) overflow_plugins_trigger_bounds: Rc<std::cell::RefCell<Option<Bounds<Pixels>>>>,
     pub(super) overflow_plugins_submenu_bounds: Rc<std::cell::RefCell<Option<Bounds<Pixels>>>>,
@@ -414,8 +435,18 @@ pub(super) struct MenuOverlayState {
 pub(super) struct PluginExecState {
     pub(super) plugin_output_revs: HashMap<String, u64>,
     pub(super) next_plugin_output_rev: u64,
+    pub(super) next_plugin_request_seq: u64,
     pub(super) tier1_plugin_outputs: HashMap<String, (String, PluginResult)>,
-    pub(super) pending_plugin_invoke: Option<PendingPluginInvoke>,
+    pub(super) pending_plugin_invoke: HashMap<String, PendingPluginInvoke>,
+    pub(super) diff_raw_overrides: HashMap<String, bool>,
+    pub(super) expanded_outputs: HashMap<String, bool>,
+    pub(super) last_invoked_actions: HashMap<String, (String, PluginSlot, String)>,
+    pub(super) in_flight_plugins: HashMap<String, InFlightPluginJob>,
+    pub(super) cancelled_plugin_reqs: HashSet<u64>,
+    pub(super) plugin_errors: HashMap<String, InlinePluginError>,
+    pub(super) loading_ticker_active: bool,
+    pub(super) option_inputs_plugin_id: Option<String>,
+    pub(super) last_synced_option_values: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -516,6 +547,7 @@ pub(super) struct ModalOverlayState {
     pub(super) active_modal: ActiveModal,
     pub(super) vault_dialog_tab: VaultDialogTab,
     pub(super) command_palette: CommandPaletteState,
+    pub(super) command_palette_scroll_handle: ScrollHandle,
     pub(super) quick_capture: QuickCaptureState,
     pub(super) reader: FocusReaderState,
     pub(super) pending_jump_after_buffer_load: Option<String>,

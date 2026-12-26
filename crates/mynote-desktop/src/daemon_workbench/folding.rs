@@ -577,9 +577,7 @@ impl DaemonWorkbenchView {
             let is_focused = self.blocks.focused_block_id.as_deref() == Some(block_id.as_str());
             let is_ov = self.menus.overflow_menu_block_id.as_deref() == Some(block_id.as_str());
             let has_header_bar = (is_focused || is_ov) && !is_sealed_locked;
-            let has_plugin = !is_sealed_locked
-                && (self.vault.plugin_output(block_id).is_some()
-                    || self.plugins.tier1_plugin_outputs.contains_key(block_id));
+            let has_plugin = self.has_block_plugin_footer(block_id, is_sealed_locked);
             let (cur_key, cur_h) = self.resolve_card_height(
                 entry,
                 vm,

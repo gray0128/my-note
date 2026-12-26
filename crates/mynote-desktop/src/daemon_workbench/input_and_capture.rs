@@ -363,15 +363,17 @@ impl DaemonWorkbenchView {
             cx.notify();
             return;
         }
-        // 2a) Block overflow Plugins submenu -> primary overflow menu
+        // 2a) Block overflow Plugins submenu -> primary overflow menu (keep primary menu open)
         if self.menus.overflow_plugins_submenu_open {
             self.menus.overflow_plugins_submenu_open = false;
+            self.menus.overflow_plugins_opened_by_click = false;
             self.menus.overflow_plugin_filter_query.clear();
+            self.menus.overflow_plugin_selected_index = 0;
             self.inputs
                 .overflow_plugin_filter_input
                 .update(cx, |st, cx| st.set_value("", window, cx));
             *self.menus.overflow_plugins_submenu_bounds.borrow_mut() = None;
-            self.restore_editor_focus(window, cx);
+            self.focus_handle.focus(window, cx);
             cx.notify();
             return;
         }
@@ -456,6 +458,12 @@ impl DaemonWorkbenchView {
             cx.notify();
             return;
         }
+        // 8c) Dismiss focused block's active inline plugin output / error / in-flight job before blurring
+        if let Some(bid) = self.blocks.focused_block_id.clone()
+            && self.dismiss_block_plugin_footer(&bid, cx)
+        {
+            return;
+        }
         // 9) Clear block focus
         if self.blocks.focused_block_id.take().is_some() {
             self.focus_handle.focus(window, cx);
@@ -474,17 +482,41 @@ impl DaemonWorkbenchView {
         let key = ks.key.as_str();
         let m = &ks.modifiers;
 
-        // Command palette arrow / Enter navigation (auto-skipping disabled items)
+        // Command palette arrow / Enter navigation (auto-skipping disabled items + scrolling into view)
         if self.overlays.active_modal == ActiveModal::CommandPalette {
             if key == "down" {
                 self.overlays.command_palette.step_selection(1);
+                self.overlays
+                    .command_palette
+                    .scroll_selected_into_view(&self.overlays.command_palette_scroll_handle);
                 cx.stop_propagation();
                 cx.notify();
                 return;
             } else if key == "up" {
                 self.overlays.command_palette.step_selection(-1);
+                self.overlays
+                    .command_palette
+                    .scroll_selected_into_view(&self.overlays.command_palette_scroll_handle);
                 cx.stop_propagation();
                 cx.notify();
+                return;
+            }
+        }
+
+        // Block overflow Plugins submenu arrow / Enter keyboard navigation
+        if self.menus.overflow_plugins_submenu_open && self.overlays.active_modal == ActiveModal::None {
+            if key == "down" {
+                self.step_overflow_submenu_selection(1);
+                cx.stop_propagation();
+                cx.notify();
+                return;
+            } else if key == "up" {
+                self.step_overflow_submenu_selection(-1);
+                cx.stop_propagation();
+                cx.notify();
+                return;
+            } else if key == "enter" && self.execute_selected_overflow_submenu_action(window, cx) {
+                cx.stop_propagation();
                 return;
             }
         }

@@ -52,6 +52,13 @@ pub(crate) enum BgCommand {
         after_id: Option<String>,
         focus_after: bool,
     },
+    CreateBlockWithContent {
+        buffer_id: String,
+        lang: String,
+        content: String,
+        after_id: Option<String>,
+        focus_after: bool,
+    },
     AppendTier1ToNamedBuffer {
         buffer_name: String,
         lang: String,
@@ -122,6 +129,7 @@ pub(crate) enum BgCommand {
         block_id: String,
     },
     RunTier2Plugin {
+        req_seq: u64,
         vault_gen: u64,
         block_id: String,
         plugin_id: String,
@@ -131,6 +139,7 @@ pub(crate) enum BgCommand {
         lang: String,
     },
     InvokeTier1Plugin {
+        req_seq: u64,
         plugin_id: String,
         block_id: Option<String>,
         slot: PluginSlot,
@@ -140,6 +149,7 @@ pub(crate) enum BgCommand {
         expected_heads: Vec<String>,
     },
     InvokeTier1PluginWithArgs {
+        req_seq: u64,
         plugin_id: String,
         block_id: Option<String>,
         slot: PluginSlot,
@@ -355,18 +365,34 @@ pub(crate) enum BgEvent {
         header: VaultHeaderDto,
     },
     Tier2PluginDone {
+        req_seq: u64,
         outcome: Tier2PluginOutcome,
     },
     Tier2PluginErr {
+        req_seq: u64,
         vault_gen: u64,
         block_id: String,
         plugin_id: String,
+        slot: PluginSlot,
+        action: String,
         message: String,
+        needs_config: bool,
     },
     Tier1PluginDone {
+        req_seq: u64,
         block_id: Option<String>,
         plugin_id: String,
         result: PluginResult,
+        server_applied: bool,
+    },
+    Tier1PluginErr {
+        req_seq: u64,
+        block_id: Option<String>,
+        plugin_id: String,
+        slot: PluginSlot,
+        action: String,
+        message: String,
+        needs_config: bool,
     },
     ClipboardPageOk {
         page: ClipListResponse,
@@ -458,6 +484,10 @@ pub(crate) enum BgEvent {
     PluginMutated {
         notice: String,
         reload_catalog: bool,
+    },
+    PluginOptionsSaveErr {
+        plugin_id: String,
+        message: String,
     },
     BlockedOpsOk {
         ops: Vec<BlockedTier2OpDto>,

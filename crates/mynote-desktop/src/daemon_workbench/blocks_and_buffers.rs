@@ -104,7 +104,7 @@ impl DaemonWorkbenchView {
         self.blocks.editor_pool.clear();
         self.blocks.focused_block_id = None;
         self.clear_overflow_menu_state();
-        self.plugins.pending_plugin_invoke = None;
+        self.clear_all_plugin_state_for_buffer_switch();
         self.menus.sidebar_menu_buffer_id = None;
         self.menus.overflow_anchor_bounds.borrow_mut().clear();
         self.measure.measured_card_heights.borrow_mut().clear();
@@ -199,7 +199,9 @@ impl DaemonWorkbenchView {
         let was_nb_open = std::mem::replace(&mut self.menus.new_block_menu_open, false);
         self.menus.overflow_menu_open_scroll_y = None;
         self.menus.overflow_plugins_submenu_open = false;
+        self.menus.overflow_plugins_opened_by_click = false;
         self.menus.overflow_plugin_filter_query.clear();
+        self.menus.overflow_plugin_selected_index = 0;
         *self.menus.overflow_menu_bounds.borrow_mut() = None;
         *self.menus.overflow_plugins_trigger_bounds.borrow_mut() = None;
         *self.menus.overflow_plugins_submenu_bounds.borrow_mut() = None;

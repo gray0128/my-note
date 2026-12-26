@@ -22,7 +22,7 @@ fn decode_safe_clip_thumbnail_accepts_png_and_rejects_svg() {
 }
 
 #[test]
-fn plugin_manager_state_populates_3_step_scenarios_and_scrubs_secrets() {
+fn plugin_manager_state_applies_catalog_and_scrubs_secrets() {
     let mut mgr = PluginManagerState::default();
     mgr.apply_discovery_report(&PluginDiscoveryReportDto {
         plugins: vec![PluginSummaryDto {
@@ -39,7 +39,7 @@ fn plugin_manager_state_populates_3_step_scenarios_and_scrubs_secrets() {
         ..Default::default()
     });
     assert_eq!(mgr.selected_plugin_id.as_deref(), Some("calc"));
-    assert_eq!(mgr.selected_plugin().unwrap().scenarios.len(), 3);
+    assert!(mgr.selected_plugin().is_some());
 
     mgr.draft_secrets
         .insert("api_token".to_string(), "sk-secret-canary".to_string());
@@ -47,10 +47,7 @@ fn plugin_manager_state_populates_3_step_scenarios_and_scrubs_secrets() {
     assert!(mgr.draft_secrets.is_empty());
 }
 
-struct PanelsHarness {
-    cache: MermaidTextureCache,
-    audit: MarkdownSecurityAudit,
-}
+struct PanelsHarness;
 
 impl gpui_kit::Render for PanelsHarness {
     fn render(&mut self, _window: &mut Window, _cx: &mut gpui_kit::Context<Self>) -> impl IntoElement {
@@ -189,13 +186,7 @@ impl gpui_kit::Render for PanelsHarness {
             render_history_panel(2, &hist, HistoryPanelActions::default()),
             render_trash_panel(3, &trash, TrashPanelActions::default()),
             render_devices_panel(4, &devices, DevicesPanelActions::default()),
-            render_plugin_manager_panel(
-                5,
-                &mgr,
-                PluginManagerActions::default(),
-                self.cache.clone(),
-                self.audit.clone(),
-            ),
+            render_plugin_manager_panel(5, &mgr, PluginManagerActions::default()),
         ])
     }
 }
@@ -209,10 +200,7 @@ fn interactive_workbench_panels_render_cleanly_in_light_and_dark_themes(cx: &mut
 
     cx.update(gpui_kit::init);
     let handle = cx.open_window(size(px(1800.), px(900.)), |window, cx| {
-        let view = cx.new(|_| PanelsHarness {
-            cache: MermaidTextureCache::new(),
-            audit: MarkdownSecurityAudit::new(),
-        });
+        let view = cx.new(|_| PanelsHarness);
         Root::new(view, window, cx)
     });
     cx.update_window(handle.into(), |_, window, cx| {
@@ -412,19 +400,11 @@ fn piclist_option_metadata_guide_and_panel_localize_cleanly(cx: &mut gpui_kit::T
     struct PiclistPanelHarness {
         mgr: PluginManagerState,
         acts: PluginManagerActions,
-        cache: MermaidTextureCache,
-        audit: MarkdownSecurityAudit,
     }
 
     impl gpui_kit::Render for PiclistPanelHarness {
         fn render(&mut self, _window: &mut Window, _cx: &mut gpui_kit::Context<Self>) -> impl IntoElement {
-            render_plugin_manager_panel(
-                99,
-                &self.mgr,
-                self.acts.clone(),
-                self.cache.clone(),
-                self.audit.clone(),
-            )
+            render_plugin_manager_panel(99, &self.mgr, self.acts.clone())
         }
     }
 
@@ -451,8 +431,6 @@ fn piclist_option_metadata_guide_and_panel_localize_cleanly(cx: &mut gpui_kit::T
                 secret_inputs,
                 ..Default::default()
             },
-            cache: MermaidTextureCache::new(),
-            audit: MarkdownSecurityAudit::new(),
         });
         Root::new(view, window, cx)
     });
@@ -513,7 +491,7 @@ fn all_14_plugins_have_complete_chinese_titles_actions_and_options() {
             "plugin `{pid}` Chinese description missing CJK"
         );
 
-        let (_, _, bi_opts) = builtin_plugin_metadata(pid, true);
+        let (_, bi_opts) = builtin_plugin_metadata(pid, true);
         assert!(
             !bi_opts.is_empty(),
             "plugin `{pid}` should define localized built-in option metadata"
@@ -558,4 +536,179 @@ fn all_14_plugins_have_complete_chinese_titles_actions_and_options() {
             meta.title
         );
     }
+}
+
+#[test]
+fn plugin_manager_state_tracks_advanced_disclosure_and_validation() {
+    let mut mgr = PluginManagerState::default();
+    assert!(!mgr.is_advanced_expanded("bi-translate"));
+    assert!(mgr.toggle_advanced_expanded("bi-translate"));
+    assert!(mgr.is_advanced_expanded("bi-translate"));
+    assert!(!mgr.toggle_advanced_expanded("bi-translate"));
+    assert!(!mgr.is_advanced_expanded("bi-translate"));
+
+    mgr.error_message = Some("backend error".into());
+    assert_eq!(mgr.effective_error_message().as_deref(), Some("backend error"));
+    mgr.set_validation_error(Some("invalid number".into()));
+    assert_eq!(mgr.effective_error_message().as_deref(), Some("invalid number"));
+
+    mgr.select_plugin("calc");
+    assert_eq!(mgr.effective_error_message(), None);
+
+    // Numeric input parsing strictly rejects non-numbers instead of sending Value::String
+    assert_eq!(parse_numeric_option_input(""), Ok(None));
+    assert_eq!(parse_numeric_option_input("   "), Ok(None));
+    assert_eq!(parse_numeric_option_input("25"), Ok(Some(serde_json::json!(25))));
+    assert_eq!(parse_numeric_option_input("-3"), Ok(Some(serde_json::json!(-3))));
+    assert_eq!(
+        parse_numeric_option_input("2.5"),
+        Ok(Some(serde_json::json!(2.5)))
+    );
+    assert!(parse_numeric_option_input("abc").is_err());
+    assert!(parse_numeric_option_input("NaN").is_err());
+    assert!(parse_numeric_option_input("inf").is_err());
+    assert!(parse_numeric_option_input("10s").is_err());
+}
+
+#[gpui_kit::test]
+fn plugin_manager_renders_progressive_disclosure_and_semantic_controls_cleanly(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    use gpui_kit::base::Root;
+    use gpui_kit::component::input::InputState;
+    use gpui_kit::component::theme::{Theme, ThemeMode};
+    use gpui_kit::test::TestWindowExt;
+    use gpui_kit::{AppContext, size};
+
+    struct RichPluginPanelHarness {
+        mgr: PluginManagerState,
+        acts: PluginManagerActions,
+    }
+
+    impl gpui_kit::Render for RichPluginPanelHarness {
+        fn render(&mut self, _window: &mut Window, _cx: &mut gpui_kit::Context<Self>) -> impl IntoElement {
+            render_plugin_manager_panel(202, &self.mgr, self.acts.clone())
+        }
+    }
+
+    cx.update(gpui_kit::init);
+    let handle = cx.open_window(size(px(1180.0), px(780.0)), |window, cx| {
+        let mut mgr = PluginManagerState::default();
+        mgr.locale = crate::prefs::Locale::ZhCn;
+        mgr.status_message = Some("插件设置已保存".into());
+        mgr.apply_discovery_report(&PluginDiscoveryReportDto {
+            plugins: vec![
+                PluginSummaryDto {
+                    id: "bi-translate".into(),
+                    name: "LLM Bidirectional Translator & Dictionary".into(),
+                    version: "0.2.0".into(),
+                    description: Some("OpenAI-compatible translator".into()),
+                    runtime: "exec".into(),
+                    tier2_capable: false,
+                    slots: vec![PluginSlot::Transform, PluginSlot::Inspector],
+                    configured_secrets: vec!["api_key".into()],
+                    ..Default::default()
+                },
+                PluginSummaryDto {
+                    id: "query-runner".into(),
+                    name: "HTTP & Read-Only SQL Query Runner".into(),
+                    version: "0.1.0".into(),
+                    description: Some("HTTP + SQLite runner".into()),
+                    runtime: "exec".into(),
+                    tier2_capable: false,
+                    slots: vec![PluginSlot::Command, PluginSlot::Inspector],
+                    ..Default::default()
+                },
+                PluginSummaryDto {
+                    id: "html-capsule".into(),
+                    name: "Offline HTML Brief & Encrypted Capsule".into(),
+                    version: "0.1.0".into(),
+                    description: Some("Offline HTML exporter".into()),
+                    runtime: "exec".into(),
+                    tier2_capable: false,
+                    slots: vec![PluginSlot::Command, PluginSlot::Inspector],
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        });
+
+        let mut option_inputs = BTreeMap::new();
+        for (k, initial) in [
+            ("base_url", "https://api.openai.com/v1"),
+            ("model", "gpt-4o-mini"),
+            ("target_language", "zh-Hans"),
+            ("insert_style", "blockquote"),
+            ("glossary", "LLM -> 大模型"),
+            ("http_timeout_sec", "20"),
+            ("theme", "dark"),
+            ("sql_db_path", ":memory:"),
+        ] {
+            let init_s = initial.to_string();
+            option_inputs.insert(
+                k.to_string(),
+                cx.new(|cx| {
+                    let mut st = InputState::new(window, cx);
+                    st.set_value(init_s, window, cx);
+                    st
+                }),
+            );
+        }
+        let mut secret_inputs = BTreeMap::new();
+        secret_inputs.insert(
+            "api_key".to_string(),
+            cx.new(|cx| InputState::new(window, cx).masked(true)),
+        );
+
+        let view = cx.new(|_| RichPluginPanelHarness {
+            mgr,
+            acts: PluginManagerActions {
+                option_inputs,
+                secret_inputs,
+                on_save_options: Some(Rc::new(|_, _, _, _, _, _| {})),
+                ..Default::default()
+            },
+        });
+        Root::new(view, window, cx)
+    });
+
+    cx.update_window(handle.into(), |root, window, cx| {
+        let harness = root
+            .downcast::<Root>()
+            .unwrap()
+            .read(cx)
+            .view()
+            .clone()
+            .downcast::<RichPluginPanelHarness>()
+            .unwrap();
+
+        // 1. Render bi-translate (Advanced collapsed) in Light & Dark
+        Theme::change(ThemeMode::Light, Some(window), cx);
+        window.render_frame(cx);
+        Theme::change(ThemeMode::Dark, Some(window), cx);
+        window.render_frame(cx);
+
+        // 2. Expand Advanced options + trigger inline validation error banner
+        harness.update(cx, |h, _| {
+            h.mgr.toggle_advanced_expanded("bi-translate");
+            h.mgr.set_validation_error(Some("Invalid timeout".into()));
+        });
+        window.render_frame(cx);
+
+        // 3. Switch to query-runner (HTTP vs SQLite sections) in EN locale
+        harness.update(cx, |h, _| {
+            h.mgr.locale = crate::prefs::Locale::En;
+            h.mgr.select_plugin("query-runner");
+            h.mgr.toggle_advanced_expanded("query-runner");
+        });
+        Theme::change(ThemeMode::Light, Some(window), cx);
+        window.render_frame(cx);
+
+        // 4. Switch to html-capsule (Segmented theme control)
+        harness.update(cx, |h, _| {
+            h.mgr.select_plugin("html-capsule");
+        });
+        window.render_frame(cx);
+    })
+    .unwrap();
 }

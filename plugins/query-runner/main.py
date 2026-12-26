@@ -1014,10 +1014,15 @@ def handle_request(req: dict[str, Any]) -> dict[str, Any]:
         return result
 
     if action == "inspect-sql":
-        columns, rows, _truncated = execute_sql_query(content, opts)
+        columns, rows, truncated = execute_sql_query(content, opts)
+        title = (
+            f"SQL Query Result (truncated at {opts.max_sql_rows} rows)"
+            if truncated
+            else "SQL Query Result"
+        )
         return {
             "kind": "view",
-            "title": "SQL Query Result",
+            "title": title,
             "view": {"kind": "table", "columns": columns, "rows": rows},
         }
 

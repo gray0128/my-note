@@ -1,6 +1,6 @@
 //! Background handlers for workspace bootstrap, buffers, blocks, vault, and plugin execution.
 
-use mynote_core::plugin::{DeclarativeView, PluginResult};
+use mynote_core::plugin::PluginResult;
 
 use crate::platform_shell::{
     DaemonAutostartOutcome, ensure_existing_daemon_running, resolve_mynote_cli_binary,
@@ -154,6 +154,26 @@ pub(super) async fn handle_note_command(cmd: BgCommand, ctx: &mut BgCtx<'_>) -> 
             let tx = evt_tx.clone();
             tokio::spawn(async move {
                 let mut req = CreateBlockRequest::tier1(buffer_id, lang, String::new());
+                req.after_id = after_id;
+                match c.create_block(&req).await {
+                    Ok(dto) => {
+                        let _ = tx.send(BgEvent::BlockCreated { dto, focus_after });
+                    }
+                    Err(e) => send_transport_err(&tx, is_zh, "新建块失败", "Failed creating block", e),
+                }
+            });
+        }
+        BgCommand::CreateBlockWithContent {
+            buffer_id,
+            lang,
+            content,
+            after_id,
+            focus_after,
+        } => {
+            let c = client.clone();
+            let tx = evt_tx.clone();
+            tokio::spawn(async move {
+                let mut req = CreateBlockRequest::tier1(buffer_id, lang, content);
                 req.after_id = after_id;
                 match c.create_block(&req).await {
                     Ok(dto) => {
@@ -516,6 +536,7 @@ pub(super) async fn handle_note_command(cmd: BgCommand, ctx: &mut BgCtx<'_>) -> 
             });
         }
         BgCommand::RunTier2Plugin {
+            req_seq,
             vault_gen,
             block_id,
             plugin_id,
@@ -534,7 +555,7 @@ pub(super) async fn handle_note_command(cmd: BgCommand, ctx: &mut BgCtx<'_>) -> 
                             vault_gen,
                             plugin_id.clone(),
                             slot,
-                            action,
+                            action.clone(),
                             content.as_str().to_string(),
                             lang,
                         );
@@ -543,43 +564,60 @@ pub(super) async fn handle_note_command(cmd: BgCommand, ctx: &mut BgCtx<'_>) -> 
                         let joined = tokio::task::spawn_blocking(move || rx.recv()).await;
                         match joined {
                             Ok(Ok(Ok(outcome))) => {
-                                let _ = tx.send(BgEvent::Tier2PluginDone { outcome });
+                                let _ = tx.send(BgEvent::Tier2PluginDone { req_seq, outcome });
                             }
                             Ok(Ok(Err((err_gen, err)))) => {
+                                let msg = err.message().to_string();
+                                let needs_config = error_needs_plugin_config(&msg);
                                 let _ = tx.send(BgEvent::Tier2PluginErr {
+                                    req_seq,
                                     vault_gen: err_gen,
                                     block_id,
                                     plugin_id,
-                                    message: err.message().to_string(),
+                                    slot,
+                                    action,
+                                    message: msg,
+                                    needs_config,
                                 });
                             }
                             _ => {
                                 let _ = tx.send(BgEvent::Tier2PluginErr {
+                                    req_seq,
                                     vault_gen,
                                     block_id,
                                     plugin_id,
+                                    slot,
+                                    action,
                                     message: pick(
                                         is_zh,
                                         "保险库插件工作线程异常中止",
                                         "Vault plugin worker thread exited unexpectedly",
                                     )
                                     .to_string(),
+                                    needs_config: false,
                                 });
                             }
                         }
                     }
                     Err(err) => {
+                        let msg = err.to_string();
+                        let needs_config = error_needs_plugin_config(&msg);
                         let _ = tx.send(BgEvent::Tier2PluginErr {
+                            req_seq,
                             vault_gen,
                             block_id,
                             plugin_id,
-                            message: err.to_string(),
+                            slot,
+                            action,
+                            message: msg,
+                            needs_config,
                         });
                     }
                 }
             });
         }
         BgCommand::InvokeTier1Plugin {
+            req_seq,
             plugin_id,
             block_id,
             slot,
@@ -589,6 +627,7 @@ pub(super) async fn handle_note_command(cmd: BgCommand, ctx: &mut BgCtx<'_>) -> 
             expected_heads,
         } => {
             let _ = bg_self_tx.send(BgCommand::InvokeTier1PluginWithArgs {
+                req_seq,
                 plugin_id,
                 block_id,
                 slot,
@@ -600,6 +639,7 @@ pub(super) async fn handle_note_command(cmd: BgCommand, ctx: &mut BgCtx<'_>) -> 
             });
         }
         BgCommand::InvokeTier1PluginWithArgs {
+            req_seq,
             plugin_id,
             block_id,
             slot,
@@ -614,7 +654,7 @@ pub(super) async fn handle_note_command(cmd: BgCommand, ctx: &mut BgCtx<'_>) -> 
             tokio::spawn(async move {
                 let req = InvokeTier1PluginRequest {
                     slot: Some(slot),
-                    action: Some(action),
+                    action: Some(action.clone()),
                     block_id: block_id.clone(),
                     expected_heads,
                     args,
@@ -632,64 +672,82 @@ pub(super) async fn handle_note_command(cmd: BgCommand, ctx: &mut BgCtx<'_>) -> 
                             .get("block")
                             .filter(|v| !v.is_null())
                             .and_then(|v| serde_json::from_value::<BlockDto>(v.clone()).ok());
-                        let has_server_block = applied_server_block.is_some();
+                        let server_applied = applied_server_block.is_some();
                         if let Some(dto) = applied_server_block {
                             let _ = tx.send(BgEvent::BlockUpdated { dto });
                         }
                         let result_val = raw.get("result").cloned().unwrap_or(raw);
                         match serde_json::from_value::<PluginResult>(result_val) {
-                            Ok(result) => match (&result, has_server_block) {
-                                (PluginResult::ReplaceContent { .. }, true) => {
-                                    let _ = tx.send(BgEvent::StatusNotice(if is_zh {
-                                        format!("已应用插件 {plugin_id} 更新")
-                                    } else {
-                                        format!("Applied update from plugin {plugin_id}")
-                                    }));
-                                }
-                                (PluginResult::InsertBlock { .. }, true) => {
-                                    let _ = tx.send(BgEvent::StatusNotice(if is_zh {
-                                        format!("插件 {plugin_id} 已插入新块")
-                                    } else {
-                                        format!("Inserted new block from plugin {plugin_id}")
-                                    }));
-                                }
-                                (PluginResult::Toast { message, .. }, _) if block_id.is_none() => {
-                                    let _ = tx.send(BgEvent::StatusNotice(message.clone()));
-                                }
-                                (PluginResult::View { title, view }, _)
-                                    if block_id.is_none() && plugin_id != "html-capsule" =>
-                                {
-                                    let summary = match view {
-                                        DeclarativeView::Kv { items } => items
-                                            .first()
-                                            .map(|kv| format!("{title}: {} = {}", kv.key, kv.value))
-                                            .unwrap_or_else(|| title.clone()),
-                                        _ => title.clone(),
-                                    };
-                                    let _ = tx.send(BgEvent::StatusNotice(summary));
-                                }
-                                _ => {
-                                    let _ = tx.send(BgEvent::Tier1PluginDone {
-                                        block_id,
-                                        plugin_id,
-                                        result,
-                                    });
-                                }
-                            },
+                            Ok(result) => {
+                                let _ = tx.send(BgEvent::Tier1PluginDone {
+                                    req_seq,
+                                    block_id,
+                                    plugin_id,
+                                    result,
+                                    server_applied,
+                                });
+                            }
                             Err(parse_err) => {
-                                let _ = tx.send(BgEvent::StatusNotice(if is_zh {
+                                let msg = if is_zh {
                                     format!("解析插件结果失败：{parse_err}")
                                 } else {
                                     format!("Failed parsing plugin result: {parse_err}")
-                                }));
+                                };
+                                let _ = tx.send(BgEvent::Tier1PluginErr {
+                                    req_seq,
+                                    block_id,
+                                    plugin_id,
+                                    slot,
+                                    action,
+                                    message: msg,
+                                    needs_config: false,
+                                });
                             }
                         }
                     }
-                    Err(e) => send_transport_err(&tx, is_zh, "执行插件失败", "Failed running plugin", e),
+                    Err(e) => {
+                        if e.is_upgrade_required() {
+                            let _ = tx.send(BgEvent::UpgradeRequired {
+                                min_version: extract_upgrade_min(&e),
+                            });
+                        }
+                        let detail = match &e {
+                            TransportError::Api { body, .. } => body.message.clone(),
+                            _ => e.to_string(),
+                        };
+                        let needs_config = error_needs_plugin_config(&detail);
+                        let _ = tx.send(BgEvent::Tier1PluginErr {
+                            req_seq,
+                            block_id,
+                            plugin_id,
+                            slot,
+                            action,
+                            message: detail,
+                            needs_config,
+                        });
+                    }
                 }
             });
         }
         other => return Some(other),
     }
     None
+}
+
+pub(crate) fn error_needs_plugin_config(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    [
+        "api_key",
+        "apikey",
+        "passphrase",
+        "endpoint",
+        "401",
+        "403",
+        "config",
+        "secret",
+        "token",
+        "missing",
+    ]
+    .iter()
+    .any(|kw| lower.contains(kw))
 }

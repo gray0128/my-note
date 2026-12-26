@@ -1,4 +1,4 @@
-//! Built-in plugin catalog metadata, localized action labels, option specs, and 3-step scenario scripts.
+//! Built-in plugin catalog metadata, localized action labels, and option specs.
 //! Extracted from `workbench_panels.rs` so UI panel rendering stays decoupled from static catalog data.
 
 use std::collections::BTreeMap;
@@ -11,10 +11,15 @@ use crate::protocol::PluginSummaryDto;
 mod action_meta;
 mod builtins_core;
 mod builtins_ext;
+mod option_ui;
 
 pub use action_meta::localized_plugin_action_meta;
 pub(crate) use builtins_core::builtin_plugin_metadata;
-// ---------- Plugin Manager State & 3-step Scenario 试玩 ----------
+pub use option_ui::{
+    OptionControlKind, OptionEnumChoice, OptionTier, OptionUiMeta, is_plugin_option_customized,
+    option_ui_meta,
+};
+// ---------- Plugin Manager State ----------
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PluginOptionKind {
@@ -42,17 +47,6 @@ pub struct PluginActionSpec {
     pub languages: Vec<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PluginScenarioStep {
-    pub step_index: usize,
-    pub title: String,
-    pub description: String,
-    pub sample_lang: String,
-    pub sample_content: String,
-    pub slot: PluginSlot,
-    pub action_id: String,
-}
-
 #[derive(Clone, Debug)]
 pub struct PluginCatalogItem {
     pub summary: PluginSummaryDto,
@@ -61,7 +55,6 @@ pub struct PluginCatalogItem {
     pub effective_values: BTreeMap<String, serde_json::Value>,
     pub configured_secrets: Vec<String>,
     pub actions: Vec<PluginActionSpec>,
-    pub scenarios: Vec<PluginScenarioStep>,
 }
 
 pub fn localized_plugin_title_and_desc(
@@ -288,6 +281,18 @@ pub fn deduplicated_plugin_actions(actions: &[PluginActionSpec]) -> Vec<PluginAc
     out
 }
 
+/// Match a block's language against a manifest language entry, normalizing `"md"` <-> `"markdown"`.
+pub fn language_matches_filter(candidate: &str, block_lang: &str) -> bool {
+    fn norm(s: &str) -> &str {
+        if s.eq_ignore_ascii_case("md") {
+            "markdown"
+        } else {
+            s
+        }
+    }
+    candidate.eq_ignore_ascii_case(block_lang) || norm(candidate).eq_ignore_ascii_case(norm(block_lang))
+}
+
 pub fn build_block_plugin_menu_groups(
     locale: crate::prefs::Locale,
     block_lang: &str,
@@ -323,7 +328,7 @@ pub fn build_block_plugin_menu_groups(
                 || act
                     .languages
                     .iter()
-                    .any(|cand| cand.eq_ignore_ascii_case(block_lang));
+                    .any(|cand| language_matches_filter(cand, block_lang));
             if !lang_ok {
                 continue;
             }
@@ -425,7 +430,7 @@ pub fn filter_block_plugin_menu_groups(data: &BlockPluginMenuData, query: &str) 
 
 impl From<PluginSummaryDto> for PluginCatalogItem {
     fn from(summary: PluginSummaryDto) -> Self {
-        let (builtin_actions, scenarios, builtin_options) = builtin_plugin_metadata(&summary.id, false);
+        let (builtin_actions, builtin_options) = builtin_plugin_metadata(&summary.id, false);
         let mut actions = Vec::new();
         for t in &summary.contributes.transforms {
             actions.push(PluginActionSpec {
@@ -483,7 +488,6 @@ impl From<PluginSummaryDto> for PluginCatalogItem {
             effective_values: BTreeMap::new(),
             configured_secrets,
             actions,
-            scenarios,
         }
     }
 }
@@ -496,7 +500,7 @@ pub fn localized_plugin_option_meta(
     opt: &PluginOptionSpec,
     is_zh: bool,
 ) -> (String, Option<String>, String) {
-    let (_, _, bi_options) = builtin_plugin_metadata(plugin_id, is_zh);
+    let (_, bi_options) = builtin_plugin_metadata(plugin_id, is_zh);
     let builtin = bi_options.into_iter().find(|b| b.key == opt.key);
     let label = builtin
         .as_ref()
@@ -529,7 +533,7 @@ pub fn localized_plugin_option_meta(
         ("clip-inbox", "match_prefix", _) => "@inbox".to_string(),
         ("agent-board", "target_buffer", _) => "handoff".to_string(),
         ("dead-drop", "target_buffer", _) => "drops".to_string(),
-        ("dead-drop", "drop_prefix", _) => "@drop".to_string(),
+        ("dead-drop", "drop_prefix", _) => "[drop]".to_string(),
         ("dev-toolkit", "delimiter", _) => "===".to_string(),
         ("html-capsule", "theme", _) => "auto | light | dark".to_string(),
         ("oplog-timeline", "target_buffer", _) => "postmortem".to_string(),
@@ -608,6 +612,378 @@ pub fn builtin_plugin_guide(plugin_id: &str, is_zh: bool) -> Vec<(&'static str, 
             "One-Key Global Shortcut",
             "Select text in any app and press the global excerpt hotkey (default Ctrl/⌃+Alt/⌥+D, customizable in Preferences) to silently format and append it to your default notebook without raising the main window. Grant Accessibility access on first use on macOS, or use macOS Services.",
         )],
+        ("calc", true) => vec![
+            (
+                "行内算式与变量联动",
+                "按行编写变量赋值（如 unit_price = 19.5）和数学表达式（支持 + - * / % ^、sqrt/abs/round/floor/ceil/min/max/sum/avg 及 pi/e），用 # 或 // 添加行尾注释。",
+            ),
+            (
+                "三种无损/写回模式",
+                "「行内实时计算胶囊注解」和「结果表」均为只读展示；「求值并写回」仅对含运算的表达式在行尾追加 `= 结果`（纯常量赋值不重复），重复执行完全幂等，并支持已解锁保险库块。",
+            ),
+        ],
+        ("calc", false) => vec![
+            (
+                "Reactive Variables & Expressions",
+                "Write variable assignments (e.g. unit_price = 19.5) and math expressions (+ - * / % ^, sqrt/abs/round/floor/ceil/min/max/sum/avg, pi/e), with # or // comments.",
+            ),
+            (
+                "Read-Only Views & Idempotent Write-Back",
+                "Inline Formula Gutter and Evaluation Table stay read-only; Evaluate & Write Back appends `= result` only to computed expressions (keeping bare constant assignments clean) and works inside unlocked Vault blocks.",
+            ),
+        ],
+        ("json-inspect", true) => vec![
+            (
+                "离线零导入沙箱检视",
+                "严格按 RFC 8259 解析 JSON 与 JSONL，完全离线运行于受限 WASM 沙箱，支持已解锁保险库加密块。",
+            ),
+            (
+                "键值路径、表格与规范化",
+                "「展开扁平化键值路径」适合快速复制深层字段；「二维表格」自动将对象数组或 JSONL 展平为列对齐视图；「规范化」递归按键名排序并按 indent 缩进写回。",
+            ),
+        ],
+        ("json-inspect", false) => vec![
+            (
+                "Offline Zero-Import Sandbox",
+                "Parses strict RFC 8259 JSON and JSONL completely offline inside a bounded WASM sandbox, including unlocked Vault blocks.",
+            ),
+            (
+                "Paths, Tables & Canonical Formatting",
+                "Inspect Flattened Paths lets you copy nested values fast, Table View aligns JSON arrays or JSONL records, and Canonicalize sorts object keys alphabetically in place.",
+            ),
+        ],
+        ("dev-toolkit", true) => vec![
+            (
+                "双段语义对比（=== 分隔）",
+                "在同一块内用独占一行的分隔符（默认 `===`，可在选项修改）上下分隔两段 JSON 或文本，运行「语义对比」自动按键规范化后对比真实差异。",
+            ),
+            (
+                "离线 Token 解析与行内胶囊",
+                "「解析 JWT / 时间戳 / URL / CIDR / Cron」和「行内标注」可在完全离线状态下解码 JWT 声明、Unix 秒/毫秒时间、URL 查询参数、子网主机数及 Cron 计划，同时支持 Base64/URL 编解码与保险库块。",
+            ),
+        ],
+        ("dev-toolkit", false) => vec![
+            (
+                "Semantic Diff with `===` Delimiter",
+                "Place two JSON documents or text snippets in one block separated by a standalone delimiter line (default `===`), then run Semantic Diff to compare canonicalized keys without formatting noise.",
+            ),
+            (
+                "Offline Token Inspector & Codecs",
+                "Inspect Tokens and Inline Gutter decode JWT claims, Unix epochs, URL query params, CIDR subnets, and Cron schedules offline, alongside Base64/URL codecs—safe for unlocked Vault blocks.",
+            ),
+        ],
+        ("agent-board", true) => vec![
+            (
+                "多机 Agent 协同流程",
+                "先运行「初始化看板」在专属 handoff 笔记本创建标准 `mynote-agent-board/v1` JSON 块；后续通过「认领任务」与「交棒」配合乐观锁防止多机 Agent 撞单。",
+            ),
+            (
+                "可视化流转图与隔离响应",
+                "「Mermaid 流转图」和「进度摘要」只读呈现各任务状态；后台保存监听器仅观察 target_buffer（默认 handoff），不会干扰普通笔记。",
+            ),
+        ],
+        ("agent-board", false) => vec![
+            (
+                "Multi-Agent Handoff Workflow",
+                "Run Initialize Board to create a canonical `mynote-agent-board/v1` JSON block in your dedicated handoff notebook, then use Claim Task and Handoff Task with optimistic locking to prevent duplicate work.",
+            ),
+            (
+                "Visual Flow & Scoped Reactor",
+                "Render Mermaid Flow and Board Summary inspect task state read-only, while the background save reactor watches only target_buffer (default handoff).",
+            ),
+        ],
+        ("clip-inbox", true) => vec![
+            (
+                "前缀触发与手动分拣",
+                "在移动端或其它设备复制以触发前缀（默认 `@inbox`，不区分大小写）开头的文本后，运行「立即分拣」即可去重剥离前缀并归档到收件箱笔记本。",
+            ),
+            (
+                "自动分拣与云端保留期",
+                "如需后台自动入库，建议仅在一台常驻桌面开启「自动分拣」。云端剪贴板保留期有限（主空间 30 天/1000 条，受邀空间 14 天/500 条），请保持设备定期同步。",
+            ),
+        ],
+        ("clip-inbox", false) => vec![
+            (
+                "Prefix Matching & Manual Triage",
+                "Copy text prefixed with match_prefix (default `@inbox`, case-insensitive) on any device, then run Triage Matching Clips to strip the prefix and promote deduplicated notes into inbox_buffer.",
+            ),
+            (
+                "Auto-Promote & Relay Retention",
+                "Enable Auto-Promote on one always-on desktop only. Cloud clipboard retention is bounded (30d/1,000 items on primary spaces; 14d/500 on invited spaces).",
+            ),
+        ],
+        ("dead-drop", true) => vec![
+            (
+                "单向盲投递与信封格式",
+                "支持标准 `mynote-drop/v1` JSON 信封和明文前缀（默认 `[drop]`），可通过仅含 `clip-write` 权限的受限令牌从无主密钥的外部机器/CI 单向安全投递告警。",
+            ),
+            (
+                "脚本生成与限流保护",
+                "运行「生成外部机器单向投递命令模板」获取零依赖 Python 脚本；「解析检视」可离线检查信封元数据；外发投递内置每分钟滑动窗口速率上限。",
+            ),
+        ],
+        ("dead-drop", false) => vec![
+            (
+                "Blind One-Way Drops & Formats",
+                "Accepts structured `mynote-drop/v1` JSON envelopes and plaintext prefixes (default `[drop]`), enabling untrusted CI/servers with a `clip-write`-only token to send E2EE alerts without holding your master key.",
+            ),
+            (
+                "Standalone Client & Rate Limit",
+                "Run Render Standalone Drop Client Snippet to generate a zero-dependency Python sender, Inspect Dead-Drop Envelope to validate payloads offline, and cap send volume via max_drops_per_min.",
+            ),
+        ],
+        ("html-capsule", true) => vec![
+            (
+                "零外链离线 HTML 与源码预览",
+                "导出为不依赖任何外部 CDN、自带严格 CSP 与 XSS 防护的单文件 HTML。「预览源码」不写磁盘；若「默认导出目录」留空，导出命令也会直接返回源码视图便于复制。",
+            ),
+            (
+                "WebCrypto 口令加密密囊",
+                "在配置中设置「密囊加密口令」后运行「导出 WebCrypto 密囊」，使用 PBKDF2 + AES-256-GCM 封装为浏览器离线自解密文件（脱离应用内 37 天密码学销毁边界，请妥善保管导出文件）。",
+            ),
+        ],
+        ("html-capsule", false) => vec![
+            (
+                "Zero-CDN Offline HTML & Preview",
+                "Generates standalone HTML with strict CSP and zero external assets. Preview HTML never touches disk; leaving Default Output Directory blank also returns the generated HTML view inline.",
+            ),
+            (
+                "WebCrypto Encrypted Capsule",
+                "Set Capsule Passphrase in Plugin Settings and run Export Encrypted Capsule to wrap the note with PBKDF2 + AES-256-GCM for offline browser decryption (exported files live outside the ~37-day shred boundary).",
+            ),
+        ],
+        ("micro-handoff", true) => vec![
+            (
+                "无落盘跨桌面瞬态直推",
+                "通过内存 WebSocket 通道向其他在线桌面端加密直推 `http(s)://` 链接或短文本，不写入数据库或云端持久存储；若无其他在线桌面端，消息不会被留存。",
+            ),
+            (
+                "安全边界与系统通知",
+                "仅放行显式 `http://` / `https://` 链接且绝不自动打开或执行命令。开启「接收端系统桌面通知」仅在 macOS 与 Linux 弹出被动通知（Windows 端静默跳过）。",
+            ),
+        ],
+        ("micro-handoff", false) => vec![
+            (
+                "Zero-Storage Ephemeral Relay",
+                "Pushes encrypted `http(s)://` links or short notes straight to online peer desktops over in-memory WebSockets with zero database or relay persistence; if 0 peers are online, nothing is stored.",
+            ),
+            (
+                "Safety & Passive Notifications",
+                "Only explicit `http://` / `https://` URLs are accepted with zero auto-open or shell execution. Passive OS Desktop Notification runs on macOS and Linux only (no-op on Windows).",
+            ),
+        ],
+        ("oplog-timeline", true) => vec![
+            (
+                "跨设备会话时间线与换机交接",
+                "按回溯窗口（默认 2 小时、最多扫描 30 个块）聚合本地与远端编辑会话；「生成近期跨端改动交接摘要」适合换机或交给其他 Agent 前快速对齐上下文。",
+            ),
+            (
+                "保险库与碎纸隐私脱敏",
+                "已锁定保险库块仅显示 `[LOCKED BLOCK: ...]` 公开提示，已碎纸历史版本显示 `[shredded version]`，绝不暴露密文或已销毁正文；支持一键导出复盘草稿至 postmortem 笔记本。",
+            ),
+        ],
+        ("oplog-timeline", false) => vec![
+            (
+                "Session Timeline & Context Handoff",
+                "Folds recent local and peer edits into readable sessions (default 2h lookback, up to 30 blocks). Context Handoff Digest prepares a compact summary when switching devices or handing off to an agent.",
+            ),
+            (
+                "Vault & Shred Redaction",
+                "Locked Vault blocks appear only as `[LOCKED BLOCK: ...]` hints and shredded ops as `[shredded version]`, never leaking secrets. Export Postmortem writes a structured draft to target_buffer.",
+            ),
+        ],
+        ("query-runner", true) => vec![
+            (
+                "隔离只读 SQLite 查询",
+                "默认每次在独立 `:memory:` 内存库执行（无需配置路径即可直接建表并查询）；也可在「只读 SQLite 数据库路径」指向数据目录之外的外部 `.sqlite` 文件（严格只读且禁止 ATTACH）。",
+            ),
+            (
+                "防 SSRF 受控 HTTP 请求",
+                "在 `http` 或 `text` 块写标准请求行（如 `GET https://...`）即可执行并插入响应。默认拦截本机/内网地址与重定向；需调试本机服务时再开启「允许访问本机与局域网地址」，令牌自动脱敏。",
+            ),
+        ],
+        ("query-runner", false) => vec![
+            (
+                "Isolated Read-Only SQLite",
+                "Runs against a fresh `:memory:` database by default (great for quick offline SQL prototyping), or point SQLite Database Path to an external `.sqlite` file outside the data dir (strictly read-only, ATTACH blocked).",
+            ),
+            (
+                "SSRF-Guarded HTTP Runner",
+                "Write a standard HTTP request block (e.g. `GET https://...`) to execute and insert the response below. Private networks and redirects are blocked by default; Bearer tokens are scrubbed from outputs.",
+            ),
+        ],
+        ("ahub-routines", true) => vec![
+            (
+                "声明式定时例程管理",
+                "在专属例程笔记本（默认 routines）中以 `ahub-routine/v1` 块维护定时任务，支持一键插入模板、切换启用/暂停状态及校验字段完整性。",
+            ),
+            (
+                "全局例程总览",
+                "运行「总览全部定时例程状态表」汇总所有例程的 Cron 表达式、时区与启用状态，并在超出告警阈值时给出提示。",
+            ),
+        ],
+        ("ahub-routines", false) => vec![
+            (
+                "Declarative Cron Routines",
+                "Manage `ahub-routine/v1` scheduled routine blocks inside your dedicated routines notebook: insert templates, toggle enabled/paused state, and validate fields read-only.",
+            ),
+            (
+                "Routines Overview",
+                "Run Inspect All Routines Overview to review cron expressions, timezones, and active status across the notebook with max-enabled warnings.",
+            ),
+        ],
         _ => Vec::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn contains_cjk(s: &str) -> bool {
+        s.chars().any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c))
+    }
+
+    #[test]
+    fn language_matches_filter_normalizes_md_and_markdown() {
+        assert!(language_matches_filter("markdown", "md"));
+        assert!(language_matches_filter("md", "markdown"));
+        assert!(language_matches_filter("MARKDOWN", "MD"));
+        assert!(!language_matches_filter("markdown", "text"));
+        assert!(language_matches_filter("json", "JSON"));
+    }
+
+    #[test]
+    fn block_menu_on_md_matches_markdown_only_plugins() {
+        let report: crate::protocol::PluginDiscoveryReportDto = serde_json::from_value(serde_json::json!({
+            "plugins_dir": "/tmp/plugins",
+            "plugins": [
+                {
+                    "id": "bi-translate",
+                    "name": "LLM Bidirectional Translator",
+                    "version": "0.2.0",
+                    "runtime": "exec",
+                    "tier2_capable": false,
+                    "slots": ["transform", "inspector"],
+                    "contributes": {
+                        "transforms": [{ "id": "interleave-translate", "title": "Translate", "languages": ["markdown", "text"] }],
+                        "inspectors": [{ "id": "preview-bi-diff", "title": "Preview", "languages": ["markdown", "text"] }]
+                    }
+                },
+                {
+                    "id": "calc",
+                    "name": "Calculator",
+                    "version": "0.1.0",
+                    "runtime": "wasm",
+                    "tier2_capable": true,
+                    "slots": ["inspector"],
+                    "contributes": {
+                        "inspectors": [{ "id": "eval-gutter", "title": "Gutter", "languages": ["text", "markdown", "calc"] }]
+                    }
+                }
+            ],
+            "errors": []
+        }))
+        .unwrap();
+        let catalog: Vec<PluginCatalogItem> =
+            report.plugins.into_iter().map(PluginCatalogItem::from).collect();
+        let md_menu =
+            build_block_plugin_menu_groups(crate::prefs::Locale::ZhCn, "md", false, false, &catalog);
+        let pids: Vec<&str> = md_menu.groups.iter().map(|g| g.plugin_id.as_str()).collect();
+        assert_eq!(pids, vec!["bi-translate", "calc"]);
+        assert_eq!(md_menu.total_actions, 3);
+    }
+
+    #[test]
+    fn all_14_plugins_have_guides_and_synced_defaults() {
+        let all_ids = [
+            "agent-board",
+            "ahub-routines",
+            "bi-translate",
+            "calc",
+            "clip-inbox",
+            "dead-drop",
+            "dev-toolkit",
+            "html-capsule",
+            "json-inspect",
+            "micro-handoff",
+            "oplog-timeline",
+            "piclist",
+            "query-runner",
+            "quick-excerpt",
+        ];
+        for pid in all_ids {
+            let zh_guide = builtin_plugin_guide(pid, true);
+            let en_guide = builtin_plugin_guide(pid, false);
+            assert!(!zh_guide.is_empty(), "{pid} missing ZH guide");
+            assert_eq!(
+                zh_guide.len(),
+                en_guide.len(),
+                "{pid} guide ZH/EN length mismatch"
+            );
+            for (t, b) in &zh_guide {
+                assert!(
+                    contains_cjk(t) && contains_cjk(b),
+                    "{pid} ZH guide missing CJK: {t}"
+                );
+            }
+            for (t, b) in &en_guide {
+                assert!(
+                    !contains_cjk(t) && !contains_cjk(b),
+                    "{pid} EN guide contains CJK: {t}"
+                );
+            }
+        }
+
+        // Verify the 4 fixed catalog defaults match plugin.toml manifests exactly.
+        let get_default = |pid: &str, key: &str| {
+            let (_, opts) = builtin_plugin_metadata(pid, false);
+            opts.into_iter()
+                .find(|o| o.key == key)
+                .and_then(|o| o.default_value)
+        };
+        assert_eq!(
+            get_default("dead-drop", "drop_prefix"),
+            Some(serde_json::json!("[drop]"))
+        );
+        assert_eq!(
+            get_default("micro-handoff", "desktop_notify"),
+            Some(serde_json::json!(false))
+        );
+        assert_eq!(
+            get_default("oplog-timeline", "since_hours"),
+            Some(serde_json::json!(2))
+        );
+        assert_eq!(
+            get_default("oplog-timeline", "max_blocks"),
+            Some(serde_json::json!(30))
+        );
+        assert_eq!(
+            get_default("query-runner", "http_timeout_sec"),
+            Some(serde_json::json!(10))
+        );
+        assert_eq!(
+            get_default("query-runner", "max_response_bytes"),
+            Some(serde_json::json!(262144))
+        );
+        assert_eq!(
+            get_default("query-runner", "max_sql_rows"),
+            Some(serde_json::json!(200))
+        );
+
+        // Placeholder matches fixed default too.
+        let (_, _, dd_ph) = localized_plugin_option_meta(
+            "dead-drop",
+            &PluginOptionSpec {
+                key: "drop_prefix".into(),
+                label: "Plaintext Drop Prefix".into(),
+                description: None,
+                kind: PluginOptionKind::String,
+                required: false,
+                default_value: Some(serde_json::json!("[drop]")),
+            },
+            false,
+        );
+        assert_eq!(dd_ph, "[drop]");
     }
 }

@@ -5,6 +5,8 @@ use crate::protocol::{
 };
 use crate::vault_biometric::BiometricAuthError;
 
+use crate::transport::TransportError;
+
 use super::messages::{BgCommand, BgEvent};
 use super::quick_excerpt::{prepare_piclist_bytes_upload, prepare_piclist_file_upload};
 use super::{BgCtx, extract_upgrade_min, pick, send_transport_err};
@@ -541,7 +543,19 @@ pub(super) async fn handle_aux_command(cmd: BgCommand, ctx: &BgCtx<'_>) {
                         });
                     }
                     Err(e) => {
-                        send_transport_err(&tx, is_zh, "保存插件设置失败", "Failed saving plugin settings", e)
+                        if e.is_upgrade_required() {
+                            let _ = tx.send(BgEvent::UpgradeRequired {
+                                min_version: extract_upgrade_min(&e),
+                            });
+                        }
+                        let detail = match &e {
+                            TransportError::Api { body, .. } => body.message.clone(),
+                            _ => e.to_string(),
+                        };
+                        let _ = tx.send(BgEvent::PluginOptionsSaveErr {
+                            plugin_id,
+                            message: detail,
+                        });
                     }
                 }
             });

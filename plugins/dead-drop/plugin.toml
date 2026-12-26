@@ -41,12 +41,12 @@ default = ""
 [[contributes.commands]]
 id = "send-drop"
 title = "Send E2EE Dead-Drop Envelope"
-languages = ["text", "json", "markdown"]
+languages = ["text", "json", "markdown", "md"]
 
 [[contributes.commands]]
 id = "render-drop-client"
 title = "Render Standalone clip-write Client Snippet"
-languages = ["text", "markdown"]
+languages = ["text", "markdown", "md"]
 
 [[contributes.inspectors]]
 id = "inspect-drop"

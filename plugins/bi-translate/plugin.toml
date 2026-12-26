@@ -148,19 +148,19 @@ description = "Per-request HTTP timeout in seconds (1..=28)."
 [[contributes.transforms]]
 id = "interleave-translate"
 title = "Bidirectional Translate & Interleave"
-languages = ["markdown", "text"]
+languages = ["markdown", "md", "text"]
 
 [[contributes.inspectors]]
 id = "preview-bi-diff"
 title = "Preview Bilingual Translation Diff"
-languages = ["markdown", "text"]
+languages = ["markdown", "md", "text"]
 
 [[contributes.inspectors]]
 id = "dict-lookup"
 title = "Dictionary Lookup (Word / Phrase)"
-languages = ["markdown", "text"]
+languages = ["markdown", "md", "text"]
 
 [[contributes.inspectors]]
 id = "explain-english"
 title = "Explain Grammar & Expressions"
-languages = ["markdown", "text"]
+languages = ["markdown", "md", "text"]

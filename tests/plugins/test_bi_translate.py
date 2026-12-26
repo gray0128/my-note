@@ -221,6 +221,8 @@ class TestManifest(unittest.TestCase):
         inspectors = {i["id"] for i in data["contributes"]["inspectors"]}
         self.assertEqual(transforms, {"interleave-translate"})
         self.assertEqual(inspectors, {"preview-bi-diff", "dict-lookup", "explain-english"})
+        for entry in (*data["contributes"]["transforms"], *data["contributes"]["inspectors"]):
+            self.assertIn("md", entry["languages"])
 
 
 class TestHelpers(unittest.TestCase):
@@ -601,6 +603,17 @@ https://example.com/bare
         self.assertEqual(dict_resp["view"]["kind"], "markdown")
         self.assertIn("serendipity", dict_resp["view"]["markdown"])
         self.assertEqual(_MockOpenAIHandler.requests_log[-1]["payload"]["max_tokens"], 1024)
+
+        # Long dict-lookup inputs truncate cleanly with an ellipsis past 24 chars
+        long_dict_resp = bt.handle_request(
+            {
+                "slot": "inspector",
+                "action": "dict-lookup",
+                "content": "supercalifragilisticexpialidocious phrase",
+                "args": {"base_url": self.base_url},
+            }
+        )
+        self.assertEqual(long_dict_resp["title"], "Dictionary · supercalifragilisticexpi...")
 
         lesson_resp = bt.handle_request(
             {

@@ -242,6 +242,7 @@ impl DaemonWorkbenchView {
                     self.prefs.locale,
                     CommandPaletteActions {
                         query_input: Some(self.inputs.cmd_palette_input.clone()),
+                        scroll_handle: Some(self.overlays.command_palette_scroll_handle.clone()),
                         plugin_count: self.drawers.plugin_manager.catalog.len(),
                         on_open_plugins: Some(Rc::new(move |_, cx| {
                             e_plugins.update(cx, |this, cx| {
@@ -374,8 +375,6 @@ impl DaemonWorkbenchView {
                     500,
                     &self.drawers.plugin_manager,
                     self.build_plugin_manager_actions(cx),
-                    self.blocks.mermaid_cache.clone(),
-                    self.blocks.security_audit.clone(),
                 );
                 let e_close = cx.entity().clone();
                 Some(crate::workbench_overlays::render_modal_backdrop(

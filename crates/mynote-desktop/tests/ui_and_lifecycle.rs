@@ -604,7 +604,7 @@ fn plugin_actions_deduplicate_and_distinguish_titles_and_descriptions() {
 }
 
 #[test]
-fn tier1_new_official_plugins_localize_options_and_scenarios() {
+fn tier1_new_official_plugins_localize_options() {
     use mynote_desktop::protocol::PluginDiscoveryReportDto;
     use mynote_desktop::workbench_panels::{
         PluginManagerState, PluginOptionKind, PluginOptionSpec, localized_plugin_option_meta,

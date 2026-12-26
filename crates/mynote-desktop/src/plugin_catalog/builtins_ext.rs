@@ -3,18 +3,9 @@ use super::*;
 pub(super) fn builtin_plugin_metadata_ext(
     plugin_id: &str,
     is_zh: bool,
-) -> (
-    Vec<PluginActionSpec>,
-    Vec<PluginScenarioStep>,
-    Vec<PluginOptionSpec>,
-) {
+) -> (Vec<PluginActionSpec>, Vec<PluginOptionSpec>) {
     match plugin_id {
         "bi-translate" => {
-            let sample_md = if is_zh {
-                "# 大模型双语交错示例\n\nZero-knowledge end-to-end encryption keeps sensitive notes unreadable on the relay server.\n\n```rust\nlet keep_intact = true;\n```"
-            } else {
-                "# Bilingual Interleave Sample\n\nZero-knowledge end-to-end encryption keeps sensitive notes unreadable on the relay server.\n\n```rust\nlet keep_intact = true;\n```"
-            };
             let opt = |key: &str,
                        zh_label: &str,
                        en_label: &str,
@@ -39,7 +30,7 @@ pub(super) fn builtin_plugin_metadata_ext(
                         } else {
                             "Bidirectional Translate & Interleave".to_string()
                         },
-                        languages: vec!["markdown".into(), "text".into()],
+                        languages: vec!["markdown".into(), "md".into(), "text".into()],
                     },
                     PluginActionSpec {
                         slot: PluginSlot::Inspector,
@@ -49,7 +40,7 @@ pub(super) fn builtin_plugin_metadata_ext(
                         } else {
                             "Preview Bilingual Translation Diff".to_string()
                         },
-                        languages: vec!["markdown".into(), "text".into()],
+                        languages: vec!["markdown".into(), "md".into(), "text".into()],
                     },
                     PluginActionSpec {
                         slot: PluginSlot::Inspector,
@@ -59,7 +50,7 @@ pub(super) fn builtin_plugin_metadata_ext(
                         } else {
                             "Dictionary Lookup (Word / Phrase)".to_string()
                         },
-                        languages: vec!["markdown".into(), "text".into()],
+                        languages: vec!["markdown".into(), "md".into(), "text".into()],
                     },
                     PluginActionSpec {
                         slot: PluginSlot::Inspector,
@@ -69,43 +60,7 @@ pub(super) fn builtin_plugin_metadata_ext(
                         } else {
                             "Explain Grammar & Expressions".to_string()
                         },
-                        languages: vec!["markdown".into(), "text".into()],
-                    },
-                ],
-                vec![
-                    PluginScenarioStep {
-                        step_index: 0,
-                        title: if is_zh {
-                            "步骤 1：预览双语交错翻译差异".to_string()
-                        } else {
-                            "Step 1: Preview bilingual translation diff".to_string()
-                        },
-                        description: if is_zh {
-                            "在不改动原文的情况下预览按段交错结果，代码块与表格自动原样保留。".to_string()
-                        } else {
-                            "Preview paragraph-interleaved output without mutating source text; code fences and tables stay untouched.".to_string()
-                        },
-                        sample_lang: "markdown".to_string(),
-                        sample_content: sample_md.to_string(),
-                        slot: PluginSlot::Inspector,
-                        action_id: "preview-bi-diff".to_string(),
-                    },
-                    PluginScenarioStep {
-                        step_index: 1,
-                        title: if is_zh {
-                            "步骤 2：原地写入双语交错译文".to_string()
-                        } else {
-                            "Step 2: Apply interleaved translation in place".to_string()
-                        },
-                        description: if is_zh {
-                            "支持双向语种自动切换与重复执行幂等跳过，避免产生重复译文段落。".to_string()
-                        } else {
-                            "Supports bidirectional auto detection and idempotent re-runs to prevent duplicate translation paragraphs.".to_string()
-                        },
-                        sample_lang: "markdown".to_string(),
-                        sample_content: sample_md.to_string(),
-                        slot: PluginSlot::Transform,
-                        action_id: "interleave-translate".to_string(),
+                        languages: vec!["markdown".into(), "md".into(), "text".into()],
                     },
                 ],
                 vec![
@@ -372,10 +327,10 @@ pub(super) fn builtin_plugin_metadata_ext(
                         "drop_prefix",
                         "明文投递识别前缀",
                         "Plaintext Drop Prefix",
-                        "除标准 mynote-drop/v1 JSON 信封外额外识别的明文投递前缀。",
-                        "Plaintext prefix recognized alongside standard mynote-drop/v1 JSON envelopes.",
+                        "除标准 mynote-drop/v1 JSON 信封外额外识别的明文投递前缀（默认 [drop]）。",
+                        "Plaintext prefix recognized alongside standard mynote-drop/v1 JSON envelopes (default [drop]).",
                         PluginOptionKind::String,
-                        Some(serde_json::json!("@drop")),
+                        Some(serde_json::json!("[drop]")),
                     ),
                     opt(
                         "max_drops_per_min",
@@ -468,10 +423,10 @@ pub(super) fn builtin_plugin_metadata_ext(
                         "desktop_notify",
                         "接收端系统桌面通知",
                         "Passive OS Desktop Notification",
-                        "收到跨桌面瞬时接力内容时弹出零命令插值的原生系统通知。",
-                        "Emit a zero-shell-interpolation passive OS notification on receiving desktops when true.",
+                        "收到跨桌面瞬时接力内容时弹出零命令插值的原生系统通知（仅 macOS / Linux 生效，Windows 端静默跳过）。",
+                        "Emit a zero-shell-interpolation passive OS notification on receiving desktops when true (macOS/Linux only; no-op on Windows).",
                         PluginOptionKind::Boolean,
-                        Some(serde_json::json!(true)),
+                        Some(serde_json::json!(false)),
                     ),
                     opt(
                         "sender_label",
@@ -488,10 +443,10 @@ pub(super) fn builtin_plugin_metadata_ext(
                         "since_hours",
                         "默认回溯时长（小时）",
                         "Lookback Window (Hours)",
-                        "时间线聚合默认向前回溯的小时数（0.1..=720）。",
-                        "Default aggregation lookback window in hours (0.1..=720).",
+                        "时间线聚合默认向前回溯的小时数（0.1..=720，默认 2）。",
+                        "Default aggregation lookback window in hours (0.1..=720, default 2).",
                         PluginOptionKind::Number,
-                        Some(serde_json::json!(24)),
+                        Some(serde_json::json!(2)),
                     ),
                     opt(
                         "other_device_only",
@@ -515,10 +470,10 @@ pub(super) fn builtin_plugin_metadata_ext(
                         "max_blocks",
                         "单次最大扫描块数",
                         "Max Scanned Blocks",
-                        "单次运行最多扫描的近期活跃与回收站块数量（1..=200）。",
-                        "Maximum number of recent active and trashed blocks scanned per run (1..=200).",
+                        "单次运行最多扫描的近期活跃与回收站块数量（1..=200，默认 30）。",
+                        "Maximum number of recent active and trashed blocks scanned per run (1..=200, default 30).",
                         PluginOptionKind::Number,
-                        Some(serde_json::json!(50)),
+                        Some(serde_json::json!(30)),
                     ),
                 ],
                 "query-runner" => vec![
@@ -535,19 +490,19 @@ pub(super) fn builtin_plugin_metadata_ext(
                         "http_timeout_sec",
                         "HTTP 请求超时（秒）",
                         "HTTP Timeout (Seconds)",
-                        "单次 HTTP 连接与读取超时秒数（1..=25）。",
-                        "Per-request HTTP connect and read timeout in seconds (1..=25).",
+                        "单次 HTTP 连接与读取超时秒数（1..=25，默认 10）。",
+                        "Per-request HTTP connect and read timeout in seconds (1..=25, default 10).",
                         PluginOptionKind::Number,
-                        Some(serde_json::json!(15)),
+                        Some(serde_json::json!(10)),
                     ),
                     opt(
                         "max_response_bytes",
                         "最大响应字节数",
                         "Max HTTP Response Bytes",
-                        "HTTP 响应体截断前的最大读取字节数（1024..=1048576）。",
-                        "Maximum HTTP response body bytes to read before truncation (1024..=1048576).",
+                        "HTTP 响应体截断前的最大读取字节数（1024..=1048576，默认 262144）。",
+                        "Maximum HTTP response body bytes to read before truncation (1024..=1048576, default 262144).",
                         PluginOptionKind::Number,
-                        Some(serde_json::json!(131072)),
+                        Some(serde_json::json!(262144)),
                     ),
                     opt(
                         "use_hurl_if_available",
@@ -580,10 +535,10 @@ pub(super) fn builtin_plugin_metadata_ext(
                         "max_sql_rows",
                         "SQL 最大返回行数",
                         "Max SQL Rows",
-                        "单条 SQL 查询最多返回的结果行数（1..=1000）。",
-                        "Maximum result rows returned per SQL query (1..=1000).",
+                        "单条 SQL 查询最多返回的结果行数（1..=1000，默认 200）。",
+                        "Maximum result rows returned per SQL query (1..=1000, default 200).",
                         PluginOptionKind::Number,
-                        Some(serde_json::json!(100)),
+                        Some(serde_json::json!(200)),
                     ),
                 ],
                 "ahub-routines" => vec![
@@ -617,8 +572,8 @@ pub(super) fn builtin_plugin_metadata_ext(
                 ],
                 _ => Vec::new(),
             };
-            (Vec::new(), Vec::new(), opts)
+            (Vec::new(), opts)
         }
-        _ => (Vec::new(), Vec::new(), Vec::new()),
+        _ => (Vec::new(), Vec::new()),
     }
 }
