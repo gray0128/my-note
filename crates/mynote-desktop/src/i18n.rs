@@ -368,6 +368,8 @@ pub struct CopyStrings {
     pub clip_toast_undone: &'static str,
     pub clip_toast_pruned: &'static str,
     pub clip_toast_cleared: &'static str,
+    pub clip_toast_saved: &'static str,
+    pub clip_save_failed: &'static str,
 
     // History
     pub history_title: &'static str,
@@ -1068,6 +1070,8 @@ const EN_STRINGS: CopyStrings = CopyStrings {
     clip_toast_undone: "Restored previous system clipboard",
     clip_toast_pruned: "Cleaned {count} clipboard item(s) ({bytes} freed)",
     clip_toast_cleared: "Cleared clipboard history",
+    clip_toast_saved: "Saved clipboard item to {path}",
+    clip_save_failed: "Failed saving clipboard item: {err}",
 
     history_title: "History",
     history_title_with_block: "History · {lang}",
@@ -1760,6 +1764,8 @@ const ZH_CN_STRINGS: CopyStrings = CopyStrings {
     clip_toast_undone: "已恢复上一条系统剪贴板",
     clip_toast_pruned: "已清理 {count} 条剪贴板（释放 {bytes}）",
     clip_toast_cleared: "已清空剪贴板历史",
+    clip_toast_saved: "已保存剪贴板条目到 {path}",
+    clip_save_failed: "保存剪贴板条目失败：{err}",
 
     history_title: "版本历史",
     history_title_with_block: "历史 · {lang}",
@@ -2531,6 +2537,8 @@ mod tests {
             s.clip_toast_undone,
             s.clip_toast_pruned,
             s.clip_toast_cleared,
+            s.clip_toast_saved,
+            s.clip_save_failed,
             s.history_title,
             s.history_title_with_block,
             s.history_loading,

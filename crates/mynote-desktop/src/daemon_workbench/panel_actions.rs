@@ -1,11 +1,75 @@
 use super::*;
 
 impl DaemonWorkbenchView {
+    pub(super) fn trigger_clip_save_as(
+        &mut self,
+        clip_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(item) = self
+            .drawers
+            .clipboard_drawer
+            .items
+            .iter()
+            .find(|i| i.clip_id == clip_id)
+        else {
+            let msg = format_placeholders(
+                t(self.prefs.locale).clip_save_failed,
+                &[("err", "clipboard item not found")],
+            );
+            self.push_typed_toast(crate::platform_shell::HudTone::Error, msg, window, cx);
+            return;
+        };
+        let is_image = item.kind == "image";
+        let suggested =
+            match crate::workbench_panels::suggested_clip_filename(&item.clip_id, &item.kind, &item.mime) {
+                Ok(name) => name,
+                Err(err) => {
+                    let msg = format_placeholders(t(self.prefs.locale).clip_save_failed, &[("err", err)]);
+                    self.push_typed_toast(crate::platform_shell::HudTone::Error, msg, window, cx);
+                    return;
+                }
+            };
+        let initial_dir = std::env::var_os("HOME")
+            .filter(|v| !v.is_empty())
+            .or_else(|| std::env::var_os("USERPROFILE").filter(|v| !v.is_empty()))
+            .map(std::path::PathBuf::from)
+            .map(|home| {
+                let dl = home.join("Downloads");
+                if dl.is_dir() { dl } else { home }
+            })
+            .or_else(|| std::env::current_dir().ok())
+            .unwrap_or_else(|| std::path::PathBuf::from("/"));
+        let rx = cx.prompt_for_new_path(&initial_dir, Some(&suggested));
+        let locale = self.prefs.locale;
+        cx.spawn_in(window, async move |this, cx| {
+            let picked = rx.await;
+            let _ = this.update_in(cx, |this, window, cx| match picked {
+                Ok(Ok(Some(dest))) => {
+                    this.bridge.send(BgCommand::ClipSaveAs {
+                        clip_id,
+                        dest,
+                        is_image,
+                    });
+                }
+                Ok(Ok(None)) => {}
+                Ok(Err(err)) => {
+                    let msg = format_placeholders(t(locale).clip_save_failed, &[("err", &err.to_string())]);
+                    this.push_typed_toast(crate::platform_shell::HudTone::Error, msg, window, cx);
+                }
+                Err(_) => {}
+            });
+        })
+        .detach();
+    }
+
     pub(super) fn build_clipboard_panel_actions(&self, cx: &mut Context<Self>) -> ClipboardPanelActions {
         let e1 = cx.entity().clone();
         let e2 = cx.entity().clone();
         let e3 = cx.entity().clone();
         let e4 = cx.entity().clone();
+        let e_save = cx.entity().clone();
         let e5 = cx.entity().clone();
         let e6 = cx.entity().clone();
         let e7 = cx.entity().clone();
@@ -67,6 +131,11 @@ impl DaemonWorkbenchView {
                         cx.write_to_clipboard(ClipboardItem::new_string(txt.clone()));
                     }
                     this.bridge.send(BgCommand::ClipApply { clip_id });
+                });
+            })),
+            on_save_as: Some(Rc::new(move |clip_id, win, cx| {
+                e_save.update(cx, |this, cx| {
+                    this.trigger_clip_save_as(clip_id, win, cx);
                 });
             })),
             on_delete: Some(Rc::new(move |clip_id, _win, cx| {

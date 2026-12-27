@@ -18,7 +18,9 @@ impl DaemonWorkbenchView {
                     let e_close = cx.entity().clone();
                     let e_close_btn = cx.entity().clone();
                     let e_copy_btn = cx.entity().clone();
+                    let e_save_btn = cx.entity().clone();
                     let copy_clip_id = clip_id.clone();
+                    let save_clip_id = clip_id.clone();
                     let item_meta = self
                         .drawers
                         .clipboard_drawer
@@ -137,6 +139,21 @@ impl DaemonWorkbenchView {
                                                                     this.bridge.send(BgCommand::ClipApply {
                                                                         clip_id: cid,
                                                                     });
+                                                                });
+                                                            }),
+                                                    )
+                                                    .child(
+                                                        UiButton::new("clip-lb-save-as")
+                                                            .secondary()
+                                                            .compact()
+                                                            .icon(IconName::Download)
+                                                            .label(s.clip_save_as)
+                                                            .on_click(move |_, window, cx| {
+                                                                let cid = save_clip_id.clone();
+                                                                e_save_btn.update(cx, |this, cx| {
+                                                                    this.trigger_clip_save_as(
+                                                                        cid, window, cx,
+                                                                    );
                                                                 });
                                                             }),
                                                     )

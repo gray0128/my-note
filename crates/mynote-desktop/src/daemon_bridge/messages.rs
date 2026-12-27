@@ -175,6 +175,11 @@ pub(crate) enum BgCommand {
     ClipApply {
         clip_id: String,
     },
+    ClipSaveAs {
+        clip_id: String,
+        dest: std::path::PathBuf,
+        is_image: bool,
+    },
     ClipDelete {
         clip_id: String,
     },
@@ -457,6 +462,12 @@ pub(crate) enum BgEvent {
     },
     ClipboardMutated {
         notice: String,
+    },
+    ClipSaved {
+        path: String,
+    },
+    ClipSaveErr {
+        message: String,
     },
     ClipboardWatchUpdated {
         watch: ClipWatchConfigDto,
