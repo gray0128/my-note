@@ -1,5 +1,19 @@
 use super::*;
 
+pub(super) const fn collapsible_heading_top_pad_px(
+    emitted_any: bool,
+    prev_was_heading_only: bool,
+    margin_top_px: f32,
+) -> f32 {
+    if !emitted_any {
+        0.0
+    } else if prev_was_heading_only {
+        GAP_ROW_PX
+    } else {
+        margin_top_px
+    }
+}
+
 impl DaemonWorkbenchView {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn render_collapsed_block_card(
@@ -114,7 +128,7 @@ impl DaemonWorkbenchView {
                             .py(px(1.0))
                             .rounded(px(4.0))
                             .bg(pal.bg_inset)
-                            .text_xs()
+                            .text_size(px(SIZE_MICRO))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(pal.text_secondary)
                             .child(lang_display_name(&entry.confirmed.lang)),
@@ -126,7 +140,7 @@ impl DaemonWorkbenchView {
                                 .flex()
                                 .items_center()
                                 .gap_1()
-                                .text_xs()
+                                .text_size(px(SIZE_MICRO))
                                 .text_color(pal.amber)
                                 .child(
                                     Icon::new(IconName::ShieldCheck)
@@ -145,7 +159,8 @@ impl DaemonWorkbenchView {
                             .overflow_hidden()
                             .text_ellipsis()
                             .whitespace_nowrap()
-                            .text_sm()
+                            .text_size(px(SIZE_UI))
+                            .line_height(relative(LH_UI))
                             .text_color(if is_empty_summary {
                                 pal.text_muted
                             } else {
@@ -162,12 +177,18 @@ impl DaemonWorkbenchView {
                     .gap_2()
                     .when_some(quiet_status, |el, (label, color, is_vault)| {
                         el.when(!is_vault, |r| {
-                            r.child(div().text_xs().whitespace_nowrap().text_color(color).child(label))
+                            r.child(
+                                div()
+                                    .text_size(px(SIZE_MICRO))
+                                    .whitespace_nowrap()
+                                    .text_color(color)
+                                    .child(label),
+                            )
                         })
                     })
                     .child(
                         div()
-                            .text_xs()
+                            .text_size(px(SIZE_MICRO))
                             .whitespace_nowrap()
                             .text_color(pal.text_muted)
                             .font_features(tnum_features())
@@ -230,7 +251,7 @@ impl DaemonWorkbenchView {
             .rounded_none()
             .py(px(BLOCK_BODY_PY))
             .text_size(cx.theme().mono_font_size)
-            .line_height(relative(1.5));
+            .line_height(relative(LH_CODE));
         if show_ln {
             inner_code_style = inner_code_style
                 .pl(px(12.0))
@@ -281,7 +302,7 @@ impl DaemonWorkbenchView {
                         .text_right()
                         .font_family(cx.theme().mono_font_family.clone())
                         .text_size(cx.theme().mono_font_size)
-                        .line_height(relative(1.5))
+                        .line_height(relative(LH_CODE))
                         .text_color(pal.text_muted)
                         .font_features(tnum_features())
                         .child(nums),
@@ -401,7 +422,7 @@ impl DaemonWorkbenchView {
                 draft,
                 self.blocks.mermaid_cache.clone(),
                 self.blocks.security_audit.clone(),
-                pal.is_dark,
+                pal,
                 self.prefs.locale,
                 piclist_resolver,
             )
@@ -420,6 +441,7 @@ impl DaemonWorkbenchView {
         let visible = compute_visible_sections(&parsed.sections, collapsed_set);
         let mut col = div().w_full().min_w_0().flex().flex_col();
         let mut emitted_any = false;
+        let mut prev_was_heading_only = false;
 
         if let Some(fm) = parsed.frontmatter {
             let has_body = parsed.preamble.is_some() || !parsed.sections.is_empty();
@@ -442,6 +464,7 @@ impl DaemonWorkbenchView {
                 cx,
             ));
             emitted_any = true;
+            prev_was_heading_only = false;
         }
 
         if let Some((pre_start, pre_md)) = parsed.preamble {
@@ -450,7 +473,7 @@ impl DaemonWorkbenchView {
                 pre_md,
                 self.blocks.mermaid_cache.clone(),
                 self.blocks.security_audit.clone(),
-                pal.is_dark,
+                pal,
                 self.prefs.locale,
                 piclist_resolver.clone(),
             )
@@ -463,10 +486,15 @@ impl DaemonWorkbenchView {
                 cx,
             ));
             emitted_any = true;
+            prev_was_heading_only = false;
         }
 
         for vis in visible {
             let sec = vis.section;
+            let hm = heading_metrics(sec.level);
+            let has_expanded_body = !vis.is_collapsed && !sec.body_markdown.trim().is_empty();
+            let top_pad_px =
+                collapsible_heading_top_pad_px(emitted_any, prev_was_heading_only, hm.margin_top_px);
             let h_line = sec.heading_line;
             let b_tog = block_id.clone();
             let b_pill = block_id.clone();
@@ -478,7 +506,7 @@ impl DaemonWorkbenchView {
                 sec.heading_markdown.clone(),
                 self.blocks.mermaid_cache.clone(),
                 self.blocks.security_audit.clone(),
-                pal.is_dark,
+                pal,
                 self.prefs.locale,
                 None,
             )
@@ -490,14 +518,15 @@ impl DaemonWorkbenchView {
                 .flex()
                 .items_start()
                 .gap(px(4.0))
-                .when(emitted_any, |el| el.pt(px(8.0)))
+                .when(top_pad_px > 0.0, |el| el.pt(px(top_pad_px)))
+                .when(has_expanded_body, |el| el.pb(px(hm.margin_bottom_px)))
                 .child(
                     div()
                         .id(SharedString::from(format!("{id_prefix}-sec-tog-{seed}-{h_line}")))
                         .debug_selector(move || tog_debug.clone())
-                        .w(px(20.0))
-                        .h(px(22.0))
-                        .mt(px(2.0))
+                        .w(px(COLLAPSIBLE_CHEVRON_BOX_PX))
+                        .h(px(COLLAPSIBLE_CHEVRON_BOX_PX))
+                        .mt(px(hm.chevron_top_px))
                         .flex_shrink_0()
                         .flex()
                         .items_center()
@@ -538,7 +567,7 @@ impl DaemonWorkbenchView {
                             .py(px(1.0))
                             .rounded(px(4.0))
                             .bg(pal.bg_inset)
-                            .text_xs()
+                            .text_size(px(SIZE_MICRO))
                             .text_color(pal.text_muted)
                             .font_features(tnum_features())
                             .cursor_pointer()
@@ -555,13 +584,13 @@ impl DaemonWorkbenchView {
                 });
             col = col.child(heading_row);
 
-            if !vis.is_collapsed && !sec.body_markdown.trim().is_empty() {
+            if has_expanded_body {
                 let body_tv = build_safe_markdown_view_with_piclist(
                     SharedString::from(format!("{id_prefix}-sec-body-{seed}-{h_line}")),
                     sec.body_markdown.clone(),
                     self.blocks.mermaid_cache.clone(),
                     self.blocks.security_audit.clone(),
-                    pal.is_dark,
+                    pal,
                     self.prefs.locale,
                     piclist_resolver.clone(),
                 )
@@ -581,8 +610,32 @@ impl DaemonWorkbenchView {
                 );
             }
             emitted_any = true;
+            prev_was_heading_only = !has_expanded_body;
         }
 
         col.into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn collapsible_heading_spacing_tightens_consecutive_headings_and_keeps_full_gap_after_body() {
+        let h2 = heading_metrics(2);
+        assert_eq!(
+            collapsible_heading_top_pad_px(false, false, h2.margin_top_px),
+            0.0
+        );
+        assert_eq!(
+            collapsible_heading_top_pad_px(true, false, h2.margin_top_px),
+            h2.margin_top_px
+        );
+        assert_eq!(
+            collapsible_heading_top_pad_px(true, true, h2.margin_top_px),
+            GAP_ROW_PX
+        );
+        assert!(GAP_ROW_PX < h2.margin_top_px);
     }
 }

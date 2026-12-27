@@ -37,7 +37,7 @@ impl DaemonWorkbenchView {
                     .py_2()
                     .child(
                         div()
-                            .text_xs()
+                            .text_size(px(SIZE_CAPTION))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(pal.text_muted)
                             .child(s.sidebar_title),
@@ -122,7 +122,7 @@ impl DaemonWorkbenchView {
                                     .overflow_hidden()
                                     .text_ellipsis()
                                     .whitespace_nowrap()
-                                    .text_sm()
+                                    .text_size(px(SIZE_UI))
                                     .font_weight(if is_active {
                                         FontWeight::MEDIUM
                                     } else {
@@ -224,7 +224,7 @@ impl DaemonWorkbenchView {
                                     )
                                     .child(
                                         div()
-                                            .text_xs()
+                                            .text_size(px(SIZE_MICRO))
                                             .text_color(pal.text_muted)
                                             .font_features(tnum_features())
                                             .child(count.to_string()),
@@ -300,7 +300,7 @@ impl DaemonWorkbenchView {
                                 )
                                 .child(
                                     div()
-                                        .text_sm()
+                                        .text_size(px(SIZE_UI))
                                         .font_weight(if active {
                                             FontWeight::MEDIUM
                                         } else {
@@ -313,7 +313,7 @@ impl DaemonWorkbenchView {
                         .when_some(badge, |el, b| {
                             el.child(
                                 div()
-                                    .text_xs()
+                                    .text_size(px(SIZE_MICRO))
                                     .font_features(tnum_features())
                                     .text_color(if badge_warn { pal.amber } else { pal.text_muted })
                                     .child(b),

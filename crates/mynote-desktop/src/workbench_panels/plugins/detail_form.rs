@@ -4,6 +4,7 @@
 //! and validates Number fields before invoking `on_save_options`.
 
 use gpui_kit::component::Icon;
+use gpui_kit::relative;
 
 use super::catalog_list::render_option_label_row;
 use super::*;
@@ -12,6 +13,7 @@ use crate::plugin_catalog::{
     OptionControlKind, OptionEnumChoice, OptionTier, OptionUiMeta, is_plugin_option_customized,
     option_ui_meta,
 };
+use crate::typography::{GAP_GROUP_PX, GAP_ITEM_PX, GAP_PAIR_PX, LH_HEADING, LH_UI, SIZE_CAPTION, SIZE_UI};
 
 struct FormCtx<'a> {
     id_seed: u64,
@@ -52,7 +54,7 @@ pub(super) fn render_options_section(
         .w_full()
         .flex()
         .flex_col()
-        .gap_2p5()
+        .gap(px(GAP_ITEM_PX))
         .p_3()
         .rounded(px(R_INSET))
         .bg(pal.bg_card)
@@ -61,7 +63,8 @@ pub(super) fn render_options_section(
         .shadow(shadow_card_rest(pal))
         .child(
             div()
-                .text_xs()
+                .text_size(px(SIZE_UI))
+                .line_height(relative(LH_HEADING))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(pal.text_secondary)
                 .child(s.plugins_section_options),
@@ -71,7 +74,8 @@ pub(super) fn render_options_section(
         return opts_section
             .child(
                 div()
-                    .text_xs()
+                    .text_size(px(SIZE_CAPTION))
+                    .line_height(relative(LH_UI))
                     .text_color(pal.text_muted)
                     .child(s.plugins_options_empty),
             )
@@ -172,7 +176,7 @@ fn append_advanced_disclosure(
                     )
                     .child(
                         div()
-                            .text_xs()
+                            .text_size(px(SIZE_UI))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(pal.text_secondary)
                             .font_features(tnum_features())
@@ -194,7 +198,7 @@ fn append_advanced_disclosure(
             .w_full()
             .flex()
             .flex_col()
-            .gap_2p5()
+            .gap(px(GAP_ITEM_PX))
             .p_2p5()
             .rounded(px(8.0))
             .bg(pal.bg_elev)
@@ -221,10 +225,9 @@ fn append_grouped_option_rows(
             container = container.child(
                 div()
                     .w_full()
-                    .when(has_prev, |d| {
-                        d.pt_2().mt_0p5().border_t_1().border_color(ctx.pal.border_subtle)
-                    })
-                    .text_xs()
+                    .when(has_prev, |d| d.pt(px(GAP_GROUP_PX)))
+                    .text_size(px(SIZE_CAPTION))
+                    .line_height(relative(LH_HEADING))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(ctx.pal.text_muted)
                     .child(sec_label),
@@ -264,7 +267,7 @@ fn render_single_option_row(
                         .min_w_0()
                         .flex()
                         .flex_col()
-                        .gap_0p5()
+                        .gap(px(GAP_PAIR_PX))
                         .child(render_option_label_row(
                             &opt_label,
                             opt.required,
@@ -274,7 +277,13 @@ fn render_single_option_row(
                             ctx.is_zh,
                         ))
                         .when_some(opt_desc, |d, desc| {
-                            d.child(div().text_xs().text_color(pal.text_muted).child(desc))
+                            d.child(
+                                div()
+                                    .text_size(px(SIZE_CAPTION))
+                                    .line_height(relative(LH_UI))
+                                    .text_color(pal.text_muted)
+                                    .child(desc),
+                            )
                         }),
                 )
                 .child(
@@ -325,7 +334,7 @@ fn render_single_option_row(
                 .w_full()
                 .flex()
                 .flex_col()
-                .gap_1()
+                .gap(px(GAP_PAIR_PX))
                 .child(
                     div()
                         .w_full()
@@ -365,7 +374,13 @@ fn render_single_option_row(
                     d.child(Input::new(inp).small().cleanable(true))
                 })
                 .when_some(opt_desc, |d, desc| {
-                    d.child(div().text_xs().text_color(pal.text_muted).child(desc))
+                    d.child(
+                        div()
+                            .text_size(px(SIZE_CAPTION))
+                            .line_height(relative(LH_UI))
+                            .text_color(pal.text_muted)
+                            .child(desc),
+                    )
                 })
                 .into_any_element()
         }
@@ -426,7 +441,7 @@ fn render_single_option_row(
                 .w_full()
                 .flex()
                 .flex_col()
-                .gap_1()
+                .gap(px(GAP_PAIR_PX))
                 .child(render_option_label_row(
                     &opt_label,
                     opt.required,
@@ -437,7 +452,13 @@ fn render_single_option_row(
                 ))
                 .child(control_el)
                 .when_some(opt_desc, |d, desc| {
-                    d.child(div().text_xs().text_color(pal.text_muted).child(desc))
+                    d.child(
+                        div()
+                            .text_size(px(SIZE_CAPTION))
+                            .line_height(relative(LH_UI))
+                            .text_color(pal.text_muted)
+                            .child(desc),
+                    )
                 })
                 .into_any_element()
         }

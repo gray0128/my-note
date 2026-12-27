@@ -1071,7 +1071,7 @@ impl DaemonWorkbenchView {
                 ed = ed
                     .font_family(cx.theme().font_family.clone())
                     .text_base()
-                    .line_height(relative(1.6));
+                    .line_height(relative(LH_BODY));
             }
             let gutter_side = crate::editor_pool::editor_gutter_side(
                 &entry.confirmed.lang,
@@ -1139,7 +1139,7 @@ impl DaemonWorkbenchView {
                         .py(px(BLOCK_BODY_PY))
                         .cursor_text()
                         .text_base()
-                        .line_height(relative(1.6))
+                        .line_height(relative(LH_BODY))
                         .text_color(pal.text_muted)
                         .on_mouse_down(
                             MouseButton::Left,
@@ -1161,7 +1161,7 @@ impl DaemonWorkbenchView {
                         full_md,
                         self.blocks.mermaid_cache.clone(),
                         self.blocks.security_audit.clone(),
-                        pal.is_dark,
+                        pal,
                         self.prefs.locale,
                         None,
                     )
@@ -1180,7 +1180,7 @@ impl DaemonWorkbenchView {
                         .py(px(BLOCK_BODY_PY))
                         .cursor_text()
                         .text_base()
-                        .line_height(relative(1.6))
+                        .line_height(relative(LH_BODY))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| {
                             cx.stop_propagation();
                         })
@@ -1205,7 +1205,7 @@ impl DaemonWorkbenchView {
                         .py(px(BLOCK_BODY_PY))
                         .cursor_text()
                         .text_base()
-                        .line_height(relative(1.6))
+                        .line_height(relative(LH_BODY))
                         .text_color(pal.text)
                         .on_mouse_down(
                             MouseButton::Left,
@@ -1292,13 +1292,14 @@ impl DaemonWorkbenchView {
 
         if lang_lower == "mermaid" {
             let wrapped = wrap_fenced_code("mermaid", &draft);
-            let tv = build_safe_markdown_view_themed_localized(
+            let tv = build_safe_markdown_view_with_palette(
                 ("d-preview", seed),
                 wrapped,
                 self.blocks.mermaid_cache.clone(),
                 self.blocks.security_audit.clone(),
-                pal.is_dark,
+                pal,
                 self.prefs.locale,
+                false,
             )
             .selectable(is_focused)
             .into_any_element();
@@ -1312,7 +1313,7 @@ impl DaemonWorkbenchView {
                         .px(px(BLOCK_BODY_PX))
                         .py(px(BLOCK_BODY_PY))
                         .text_base()
-                        .line_height(relative(1.6)),
+                        .line_height(relative(LH_BODY)),
                     click_id,
                     cx,
                 ),
@@ -1329,7 +1330,7 @@ impl DaemonWorkbenchView {
                 .rounded_none()
                 .p(px(0.0))
                 .text_size(cx.theme().mono_font_size)
-                .line_height(relative(1.5));
+                .line_height(relative(LH_CODE));
             let tv_style = gpui_kit::base::text::TextViewStyle::default()
                 .with_foreground(pal.text)
                 .with_muted_foreground(pal.text_muted)
@@ -1373,7 +1374,7 @@ impl DaemonWorkbenchView {
                     .px(px(BLOCK_BODY_PX))
                     .py(px(BLOCK_BODY_PY))
                     .text_base()
-                    .line_height(relative(1.6)),
+                    .line_height(relative(LH_BODY)),
                 click_id,
                 cx,
             ),
