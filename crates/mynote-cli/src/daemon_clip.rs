@@ -9,7 +9,7 @@ use crate::clip_watch::{
 };
 use crate::clipboard::{
     detect_image_mime_from_bytes_and_path, inspect_image_dimensions, is_svg_bytes, make_thumbnail,
-    send_clip_notification, ClipboardPayload, ClipboardWriteOpts, ReadClipboardResult,
+    ClipboardPayload, ClipboardWriteOpts, ReadClipboardResult,
 };
 use crate::local_ipc::{ClipEphemeralPayload, ClipReceivedPayload};
 use crate::sync_client::{
@@ -607,11 +607,6 @@ impl DaemonState {
                 text,
             },
         ));
-
-        send_clip_notification(
-            "my-note ephemeral clip",
-            "Sensitive clip copied to clipboard (auto-clears in 60s; zero disk storage)",
-        );
 
         // Spawn safe auto-clear timer: ONLY clears if clipboard still holds our exact BLAKE3 digest!
         let clip_handle = Arc::clone(&self.clipboard);

@@ -2785,49 +2785,6 @@ pub fn default_system_clipboard() -> Arc<dyn SystemClipboard> {
     Arc::new(NativeSystemClipboard)
 }
 
-// ---------------------------------------------------------------------------
-// Lightweight Best-Effort OS Notification
-// ---------------------------------------------------------------------------
-
-/// Best-effort non-blocking desktop notification (disabled in tests or when `MYNOTE_NO_NOTIFY=1`).
-pub fn send_clip_notification(title: &str, body: &str) {
-    if cfg!(test) || std::env::var("MYNOTE_NO_NOTIFY").as_deref() == Ok("1") {
-        return;
-    }
-    #[cfg(target_os = "macos")]
-    {
-        let _ = std::process::Command::new("/usr/bin/osascript")
-            .args([
-                "-e",
-                "on run argv",
-                "-e",
-                "display notification (item 2 of argv) with title (item 1 of argv)",
-                "-e",
-                "end run",
-                "--",
-                title,
-                body,
-            ])
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn();
-    }
-    #[cfg(target_os = "linux")]
-    {
-        let _ = std::process::Command::new("notify-send")
-            .args(["--app-name=mynote", "--", title, body])
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn();
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-    {
-        let _ = (title, body);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
