@@ -120,6 +120,37 @@ pub(super) async fn handle_aux_command(cmd: BgCommand, ctx: &BgCtx<'_>) {
                 }
             });
         }
+        BgCommand::ClipSaveAs {
+            clip_id,
+            dest,
+            is_image,
+        } => {
+            let c = client.clone();
+            let tx = evt_tx.clone();
+            tokio::spawn(async move {
+                let res = match c.get_clip_blob(&clip_id).await {
+                    Ok((mime, bytes)) => {
+                        let d = dest.clone();
+                        tokio::task::spawn_blocking(move || {
+                            crate::workbench_panels::write_clip_export_file(&d, is_image, &mime, &bytes)
+                        })
+                        .await
+                        .unwrap_or_else(|e| Err(e.to_string()))
+                    }
+                    Err(e) => Err(e.to_string()),
+                };
+                match res {
+                    Ok(()) => {
+                        let _ = tx.send(BgEvent::ClipSaved {
+                            path: dest.display().to_string(),
+                        });
+                    }
+                    Err(message) => {
+                        let _ = tx.send(BgEvent::ClipSaveErr { message });
+                    }
+                }
+            });
+        }
         BgCommand::ClipDelete { clip_id } => {
             let c = client.clone();
             let tx = evt_tx.clone();

@@ -1,9 +1,24 @@
 use super::*;
 
 fn is_svg_bytes_prefix(raw_bytes: &[u8]) -> bool {
-    let head = &raw_bytes[..raw_bytes.len().min(512)];
-    let lower = String::from_utf8_lossy(head).trim_start().to_ascii_lowercase();
-    lower.starts_with("<svg") || (lower.starts_with("<?xml") && lower.contains("<svg"))
+    let head = &raw_bytes[..raw_bytes.len().min(1024)];
+    let lower = String::from_utf8_lossy(head)
+        .trim_start_matches('\u{feff}')
+        .trim_start()
+        .to_ascii_lowercase();
+    lower.starts_with("<svg")
+        || lower.starts_with("<!doctype svg")
+        || ((lower.starts_with("<?xml") || lower.starts_with("<!--")) && lower.contains("<svg"))
+}
+
+fn matches_bitmap_magic(base_mime: &str, bytes: &[u8]) -> bool {
+    match base_mime {
+        "image/png" => bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
+        "image/jpeg" => bytes.len() >= 3 && bytes.starts_with(&[0xFF, 0xD8, 0xFF]),
+        "image/webp" => bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP",
+        "image/gif" => bytes.len() >= 6 && (&bytes[0..6] == b"GIF87a" || &bytes[0..6] == b"GIF89a"),
+        _ => false,
+    }
 }
 
 fn decode_bgra_render_image(raw_bytes: &[u8]) -> Option<(Arc<RenderImage>, u32, u32)> {
@@ -24,6 +39,82 @@ fn decode_bgra_render_image(raw_bytes: &[u8]) -> Option<(Arc<RenderImage>, u32, 
     let bgra_img = RgbaImage::from_raw(width, height, bgra)?;
     let render_image = Arc::new(RenderImage::new(vec![Frame::new(bgra_img)]));
     Some((render_image, width, height))
+}
+
+/// Return a safe, traversal-free suggested filename for exporting a clipboard item.
+/// Image items pass the strict lowercase bitmap MIME whitelist (rejecting `image/svg+xml`).
+pub fn suggested_clip_filename(clip_id: &str, kind: &str, mime: &str) -> Result<String, &'static str> {
+    let ext = if kind == "image" {
+        let base_mime = mime.split(';').next().unwrap_or("").trim();
+        mynote_core::clip::validate_clip_image_mime(base_mime).map_err(|_| "unsupported clip image MIME")?;
+        match base_mime {
+            "image/png" => "png",
+            "image/jpeg" => "jpg",
+            "image/webp" => "webp",
+            "image/gif" => "gif",
+            _ => return Err("unsupported clip image MIME"),
+        }
+    } else if kind == "text" {
+        "txt"
+    } else {
+        return Err("unsupported clip kind");
+    };
+
+    let safe_id: String = clip_id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .take(64)
+        .collect();
+    let stem = if safe_id.is_empty() { "clip" } else { &safe_id };
+    Ok(format!("mynote-clip-{stem}.{ext}"))
+}
+
+/// Write an exported clipboard payload atomically to `dest` (`0o600` on Unix), enforcing the
+/// lowercase bitmap MIME whitelist, SVG rejection, and exact magic-byte match for image items.
+pub fn write_clip_export_file(
+    dest: &std::path::Path,
+    is_image: bool,
+    mime: &str,
+    bytes: &[u8],
+) -> Result<(), String> {
+    if is_image {
+        let base_mime = mime.split(';').next().unwrap_or("").trim();
+        mynote_core::clip::validate_clip_image_mime(base_mime)
+            .map_err(|e| format!("unsupported clip image MIME: {e}"))?;
+        if bytes.is_empty() || is_svg_bytes_prefix(bytes) || !matches_bitmap_magic(base_mime, bytes) {
+            return Err("refused to save empty, SVG, or mismatched image payload".to_string());
+        }
+    }
+    let parent = dest
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| std::path::Path::new("."));
+    static SAVE_TMP_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = SAVE_TMP_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp = parent.join(format!(
+        ".mynote-clip-save-{}-{nanos}-{seq}.tmp",
+        std::process::id()
+    ));
+    let write_res = (|| -> std::io::Result<()> {
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
+        let mut file = opts.open(&tmp)?;
+        std::io::Write::write_all(&mut file, bytes)?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&tmp, dest)
+    })();
+    if let Err(err) = write_res {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err.to_string());
+    }
+    Ok(())
 }
 
 /// Decode full-resolution clipboard bitmap bytes (`image/{png,jpeg,webp,gif}`) into a GPUI
@@ -261,6 +352,7 @@ pub struct ClipboardPanelActions {
     pub on_load_more: Option<Rc<dyn Fn(String, &mut Window, &mut App)>>,
     pub on_promote: Option<Rc<dyn Fn(String, &mut Window, &mut App)>>,
     pub on_apply_copy: Option<Rc<dyn Fn(String, &mut Window, &mut App)>>,
+    pub on_save_as: Option<Rc<dyn Fn(String, &mut Window, &mut App)>>,
     pub on_delete: Option<Rc<dyn Fn(String, &mut Window, &mut App)>>,
     pub on_undo: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
     pub on_toggle_watch_enabled: Option<Rc<dyn Fn(bool, &mut Window, &mut App)>>,
@@ -573,9 +665,11 @@ impl RenderOnce for ClipboardPanelElement {
                 };
 
                 let apply_cb = actions.on_apply_copy.clone();
+                let save_as_cb = actions.on_save_as.clone();
                 let promote_cb = actions.on_promote.clone();
                 let delete_cb = actions.on_delete.clone();
                 let id_copy = clip_id.clone();
+                let id_save_as = clip_id.clone();
                 let id_promote = clip_id.clone();
                 let id_delete = clip_id.clone();
                 let fallback_text = item.text_preview.clone().unwrap_or_default();
@@ -652,6 +746,7 @@ impl RenderOnce for ClipboardPanelElement {
                         div()
                             .w_full()
                             .flex()
+                            .flex_wrap()
                             .items_center()
                             .justify_end()
                             .gap_1p5()
@@ -670,6 +765,17 @@ impl RenderOnce for ClipboardPanelElement {
                                         }
                                     }),
                             )
+                            .when_some(save_as_cb, |d, save_cb| {
+                                d.child(
+                                    UiButton::new(SharedString::from(format!("clip-save-{id_seed}-{idx}")))
+                                        .ghost()
+                                        .compact()
+                                        .label(s.clip_save_as)
+                                        .on_click(move |_, window, cx| {
+                                            save_cb(id_save_as.clone(), window, cx);
+                                        }),
+                                )
+                            })
                             .child(
                                 UiButton::new(SharedString::from(format!("clip-promote-{id_seed}-{idx}")))
                                     .ghost()

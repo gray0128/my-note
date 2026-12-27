@@ -524,6 +524,14 @@ impl DaemonWorkbenchView {
                     append: false,
                 });
             }
+            BgEvent::ClipSaved { path } => {
+                let msg = format_placeholders(t(self.prefs.locale).clip_toast_saved, &[("path", &path)]);
+                self.push_toast(msg, window, cx);
+            }
+            BgEvent::ClipSaveErr { message } => {
+                let msg = format_placeholders(t(self.prefs.locale).clip_save_failed, &[("err", &message)]);
+                self.push_typed_toast(crate::platform_shell::HudTone::Error, msg, window, cx);
+            }
             BgEvent::ClipboardWatchUpdated { watch } => {
                 self.drawers.clipboard_drawer.watch = watch;
             }
