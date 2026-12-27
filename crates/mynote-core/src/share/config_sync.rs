@@ -10,7 +10,9 @@
 use crate::crypto::{pad256, unpad256, WIRE_VERSION};
 use crate::error::{CoreError, ErrorCode};
 use crate::ids::SmkKid;
-use crate::share::{strip_url_fragment, ShareDriverKind, ShareLifecycleStatus, ShareProtectionMode, ShareStorageBackend};
+use crate::share::{
+    strip_url_fragment, ShareDriverKind, ShareLifecycleStatus, ShareProtectionMode, ShareStorageBackend,
+};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64U;
 use base64::Engine;
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
@@ -169,7 +171,10 @@ fn normalize_synced_share(mut s: SyncedBlockShareV1) -> Result<SyncedBlockShareV
     s.revision = s.revision.max(1);
     s.manage_token = clean_opt_secret(s.manage_token);
     s.master_key_b64u = clean_opt_secret(s.master_key_b64u);
-    if matches!(s.status, ShareLifecycleStatus::Revoked | ShareLifecycleStatus::Expired) {
+    if matches!(
+        s.status,
+        ShareLifecycleStatus::Revoked | ShareLifecycleStatus::Expired
+    ) {
         s.manage_token = None;
         s.master_key_b64u = None;
     } else if s.protection_mode == ShareProtectionMode::Public {
@@ -183,7 +188,10 @@ fn normalize_synced_share_lossy(mut s: SyncedBlockShareV1) -> SyncedBlockShareV1
     s.revision = s.revision.max(1);
     s.manage_token = clean_opt_secret(s.manage_token);
     s.master_key_b64u = clean_opt_secret(s.master_key_b64u);
-    if matches!(s.status, ShareLifecycleStatus::Revoked | ShareLifecycleStatus::Expired) {
+    if matches!(
+        s.status,
+        ShareLifecycleStatus::Revoked | ShareLifecycleStatus::Expired
+    ) {
         s.manage_token = None;
         s.master_key_b64u = None;
     } else if s.protection_mode == ShareProtectionMode::Public {
@@ -660,7 +668,10 @@ pub fn merge_share_state_plaintexts(
                 } else {
                     (b.clone(), a)
                 };
-                if matches!(win.status, ShareLifecycleStatus::Revoked | ShareLifecycleStatus::Expired) {
+                if matches!(
+                    win.status,
+                    ShareLifecycleStatus::Revoked | ShareLifecycleStatus::Expired
+                ) {
                     win.manage_token = None;
                     win.master_key_b64u = None;
                     win.revoked_at_ms = match (win.revoked_at_ms, lose.revoked_at_ms) {

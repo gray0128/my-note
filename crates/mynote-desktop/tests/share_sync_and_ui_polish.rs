@@ -1,4 +1,6 @@
-use gpui_kit::{Context, Hsla, IntoElement, ParentElement, Render, Rgba, Styled, TestAppContext, Window, div};
+use gpui_kit::{
+    Context, Hsla, IntoElement, ParentElement, Render, Rgba, Styled, TestAppContext, Window, div,
+};
 use mynote_core::share::{ShareDriverKind, ShareLifecycleStatus, ShareProtectionMode, ShareStorageBackend};
 use mynote_desktop::prefs::{Locale, ThemePalette, ThemePreference};
 use mynote_desktop::protocol::{

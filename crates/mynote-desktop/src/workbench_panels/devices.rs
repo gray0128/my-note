@@ -274,11 +274,7 @@ impl RenderOnce for DevicesPanelElement {
             super::devices_upgrade::render_upgrade_section(id_seed, &state, &actions, &pal, &mono_font);
 
         let mut pinned_top_items: Vec<AnyElement> = Vec::new();
-        let mut body = div()
-            .w_full()
-            .flex()
-            .flex_col()
-            .gap_2();
+        let mut body = div().w_full().flex().flex_col().gap_2();
 
         if state.loading && state.devices_json.is_none() && !state.unclaimed_fresh {
             body = body.child(
@@ -971,14 +967,7 @@ impl RenderOnce for DevicesPanelElement {
         let has_top_section =
             upgrade_card.is_some() || pending_confirm_card.is_some() || !pinned_top_items.is_empty();
         let top_section = has_top_section.then(|| {
-            let mut s_div = div()
-                .w_full()
-                .px_5()
-                .pt_4()
-                .pb_2()
-                .flex()
-                .flex_col()
-                .gap_2p5();
+            let mut s_div = div().w_full().px_5().pt_4().pb_2().flex().flex_col().gap_2p5();
             if let Some(c) = upgrade_card {
                 s_div = s_div.child(c);
             }

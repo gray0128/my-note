@@ -43,31 +43,25 @@ pub const R_PILL: f32 = 999.0;
 // Halved-Sigma Multi-Layer Optical Elevation Shadows
 // ---------------------------------------------------------------------------
 
+fn bs(y: f32, blur: f32, spread: f32, color: Hsla) -> BoxShadow {
+    BoxShadow::new(px(0.0), px(y), color)
+        .blur_radius(px(blur))
+        .spread_radius(px(spread))
+}
+
 /// Resting paper card elevation: crisp translucent rim + tight contact + gentle ambient lift.
 pub fn shadow_card_rest(pal: &EditorialPalette) -> Vec<BoxShadow> {
     if pal.is_dark {
         vec![
-            BoxShadow::new(px(0.0), px(1.0), pal.glass_specular.alpha(0.14))
-                .blur_radius(px(0.0))
-                .inset(),
-            BoxShadow::new(px(0.0), px(1.0), pal.shadow_ink.alpha(0.36))
-                .blur_radius(px(1.5))
-                .spread_radius(px(0.0)),
-            BoxShadow::new(px(0.0), px(4.0), pal.shadow_ink.alpha(0.28))
-                .blur_radius(px(6.5))
-                .spread_radius(px(-2.0)),
+            bs(1.0, 0.0, 0.0, pal.glass_specular.alpha(0.14)).inset(),
+            bs(1.0, 1.5, 0.0, pal.shadow_ink.alpha(0.36)),
+            bs(4.0, 6.5, -2.0, pal.shadow_ink.alpha(0.28)),
         ]
     } else {
         vec![
-            BoxShadow::new(px(0.0), px(1.0), pal.glass_specular.alpha(0.85))
-                .blur_radius(px(0.0))
-                .inset(),
-            BoxShadow::new(px(0.0), px(1.0), pal.shadow_ink.alpha(0.045))
-                .blur_radius(px(1.2))
-                .spread_radius(px(0.0)),
-            BoxShadow::new(px(0.0), px(3.0), pal.shadow_ink.alpha(0.04))
-                .blur_radius(px(5.0))
-                .spread_radius(px(-2.0)),
+            bs(1.0, 0.0, 0.0, pal.glass_specular.alpha(0.85)).inset(),
+            bs(1.0, 1.2, 0.0, pal.shadow_ink.alpha(0.045)),
+            bs(3.0, 5.0, -2.0, pal.shadow_ink.alpha(0.04)),
         ]
     }
 }
@@ -76,27 +70,15 @@ pub fn shadow_card_rest(pal: &EditorialPalette) -> Vec<BoxShadow> {
 pub fn shadow_card_hover(pal: &EditorialPalette) -> Vec<BoxShadow> {
     if pal.is_dark {
         vec![
-            BoxShadow::new(px(0.0), px(1.0), pal.glass_specular.alpha(0.18))
-                .blur_radius(px(0.0))
-                .inset(),
-            BoxShadow::new(px(0.0), px(2.0), pal.shadow_ink.alpha(0.42))
-                .blur_radius(px(2.5))
-                .spread_radius(px(0.0)),
-            BoxShadow::new(px(0.0), px(6.0), pal.shadow_ink.alpha(0.32))
-                .blur_radius(px(8.5))
-                .spread_radius(px(-3.0)),
+            bs(1.0, 0.0, 0.0, pal.glass_specular.alpha(0.18)).inset(),
+            bs(2.0, 2.5, 0.0, pal.shadow_ink.alpha(0.42)),
+            bs(6.0, 8.5, -3.0, pal.shadow_ink.alpha(0.32)),
         ]
     } else {
         vec![
-            BoxShadow::new(px(0.0), px(1.0), pal.glass_specular.alpha(0.92))
-                .blur_radius(px(0.0))
-                .inset(),
-            BoxShadow::new(px(0.0), px(1.5), pal.shadow_ink.alpha(0.06))
-                .blur_radius(px(2.0))
-                .spread_radius(px(0.0)),
-            BoxShadow::new(px(0.0), px(5.0), pal.shadow_ink.alpha(0.055))
-                .blur_radius(px(7.0))
-                .spread_radius(px(-3.0)),
+            bs(1.0, 0.0, 0.0, pal.glass_specular.alpha(0.92)).inset(),
+            bs(1.5, 2.0, 0.0, pal.shadow_ink.alpha(0.06)),
+            bs(5.0, 7.0, -3.0, pal.shadow_ink.alpha(0.055)),
         ]
     }
 }
@@ -106,29 +88,17 @@ pub fn shadow_card_focus(pal: &EditorialPalette) -> Vec<BoxShadow> {
     let halo = pal.border_focus.alpha(if pal.is_dark { 0.24 } else { 0.18 });
     if pal.is_dark {
         vec![
-            BoxShadow::new(px(0.0), px(0.0), halo)
-                .blur_radius(px(0.0))
-                .spread_radius(px(1.5)),
-            BoxShadow::new(px(0.0), px(1.0), pal.glass_specular.alpha(0.13))
-                .blur_radius(px(0.0))
-                .inset(),
-            BoxShadow::new(px(0.0), px(2.0), pal.shadow_ink.alpha(0.42)).blur_radius(px(3.0)),
-            BoxShadow::new(px(0.0), px(8.0), pal.shadow_ink.alpha(0.38))
-                .blur_radius(px(10.0))
-                .spread_radius(px(-3.0)),
+            bs(0.0, 0.0, 1.5, halo),
+            bs(1.0, 0.0, 0.0, pal.glass_specular.alpha(0.13)).inset(),
+            bs(2.0, 3.0, 0.0, pal.shadow_ink.alpha(0.42)),
+            bs(8.0, 10.0, -3.0, pal.shadow_ink.alpha(0.38)),
         ]
     } else {
         vec![
-            BoxShadow::new(px(0.0), px(0.0), halo)
-                .blur_radius(px(0.0))
-                .spread_radius(px(1.5)),
-            BoxShadow::new(px(0.0), px(1.0), pal.glass_specular.alpha(0.95))
-                .blur_radius(px(0.0))
-                .inset(),
-            BoxShadow::new(px(0.0), px(2.0), pal.shadow_ink.alpha(0.06)).blur_radius(px(2.5)),
-            BoxShadow::new(px(0.0), px(7.0), pal.shadow_ink.alpha(0.075))
-                .blur_radius(px(9.5))
-                .spread_radius(px(-3.0)),
+            bs(0.0, 0.0, 1.5, halo),
+            bs(1.0, 0.0, 0.0, pal.glass_specular.alpha(0.95)).inset(),
+            bs(2.0, 2.5, 0.0, pal.shadow_ink.alpha(0.06)),
+            bs(7.0, 9.5, -3.0, pal.shadow_ink.alpha(0.075)),
         ]
     }
 }
@@ -137,29 +107,17 @@ pub fn shadow_card_focus(pal: &EditorialPalette) -> Vec<BoxShadow> {
 pub fn shadow_vault_card(pal: &EditorialPalette) -> Vec<BoxShadow> {
     if pal.is_dark {
         vec![
-            BoxShadow::new(px(0.0), px(1.0), pal.amber.alpha(0.22))
-                .blur_radius(px(0.0))
-                .inset(),
-            BoxShadow::new(px(0.0), px(-1.0), pal.shadow_ink.alpha(0.30))
-                .blur_radius(px(0.0))
-                .inset(),
-            BoxShadow::new(px(0.0), px(2.0), pal.shadow_ink.alpha(0.34)).blur_radius(px(2.5)),
-            BoxShadow::new(px(0.0), px(6.0), pal.shadow_ink.alpha(0.28))
-                .blur_radius(px(8.0))
-                .spread_radius(px(-2.0)),
+            bs(1.0, 0.0, 0.0, pal.amber.alpha(0.22)).inset(),
+            bs(-1.0, 0.0, 0.0, pal.shadow_ink.alpha(0.30)).inset(),
+            bs(2.0, 2.5, 0.0, pal.shadow_ink.alpha(0.34)),
+            bs(6.0, 8.0, -2.0, pal.shadow_ink.alpha(0.28)),
         ]
     } else {
         vec![
-            BoxShadow::new(px(0.0), px(1.0), pal.glass_specular.alpha(0.90))
-                .blur_radius(px(0.0))
-                .inset(),
-            BoxShadow::new(px(0.0), px(-1.0), pal.amber.alpha(0.10))
-                .blur_radius(px(0.0))
-                .inset(),
-            BoxShadow::new(px(0.0), px(1.0), pal.shadow_ink.alpha(0.05)).blur_radius(px(1.5)),
-            BoxShadow::new(px(0.0), px(4.0), pal.amber.alpha(0.06))
-                .blur_radius(px(6.5))
-                .spread_radius(px(-2.0)),
+            bs(1.0, 0.0, 0.0, pal.glass_specular.alpha(0.90)).inset(),
+            bs(-1.0, 0.0, 0.0, pal.amber.alpha(0.10)).inset(),
+            bs(1.0, 1.5, 0.0, pal.shadow_ink.alpha(0.05)),
+            bs(4.0, 6.5, -2.0, pal.amber.alpha(0.06)),
         ]
     }
 }
@@ -168,20 +126,14 @@ pub fn shadow_vault_card(pal: &EditorialPalette) -> Vec<BoxShadow> {
 pub fn shadow_control(pal: &EditorialPalette) -> Vec<BoxShadow> {
     if pal.is_dark {
         vec![
-            BoxShadow::new(px(0.0), px(1.0), pal.glass_specular.alpha(0.11))
-                .blur_radius(px(0.0))
-                .inset(),
-            BoxShadow::new(px(0.0), px(1.0), pal.shadow_ink.alpha(0.30)).blur_radius(px(1.2)),
+            bs(1.0, 0.0, 0.0, pal.glass_specular.alpha(0.11)).inset(),
+            bs(1.0, 1.2, 0.0, pal.shadow_ink.alpha(0.30)),
         ]
     } else {
         vec![
-            BoxShadow::new(px(0.0), px(1.0), pal.glass_specular.alpha(0.95))
-                .blur_radius(px(0.0))
-                .inset(),
-            BoxShadow::new(px(0.0), px(1.0), pal.shadow_ink.alpha(0.06)).blur_radius(px(1.2)),
-            BoxShadow::new(px(0.0), px(2.0), pal.shadow_ink.alpha(0.035))
-                .blur_radius(px(2.5))
-                .spread_radius(px(-1.0)),
+            bs(1.0, 0.0, 0.0, pal.glass_specular.alpha(0.95)).inset(),
+            bs(1.0, 1.2, 0.0, pal.shadow_ink.alpha(0.06)),
+            bs(2.0, 2.5, -1.0, pal.shadow_ink.alpha(0.035)),
         ]
     }
 }
@@ -189,31 +141,21 @@ pub fn shadow_control(pal: &EditorialPalette) -> Vec<BoxShadow> {
 pub fn shadow_control_hover(pal: &EditorialPalette) -> Vec<BoxShadow> {
     if pal.is_dark {
         vec![
-            BoxShadow::new(px(0.0), px(1.0), pal.glass_specular.alpha(0.16))
-                .blur_radius(px(0.0))
-                .inset(),
-            BoxShadow::new(px(0.0), px(1.5), pal.shadow_ink.alpha(0.36)).blur_radius(px(2.0)),
+            bs(1.0, 0.0, 0.0, pal.glass_specular.alpha(0.16)).inset(),
+            bs(1.5, 2.0, 0.0, pal.shadow_ink.alpha(0.36)),
         ]
     } else {
         vec![
-            BoxShadow::new(px(0.0), px(1.0), pal.glass_specular.alpha(0.98))
-                .blur_radius(px(0.0))
-                .inset(),
-            BoxShadow::new(px(0.0), px(1.5), pal.shadow_ink.alpha(0.08)).blur_radius(px(1.8)),
-            BoxShadow::new(px(0.0), px(3.0), pal.shadow_ink.alpha(0.05))
-                .blur_radius(px(3.5))
-                .spread_radius(px(-1.0)),
+            bs(1.0, 0.0, 0.0, pal.glass_specular.alpha(0.98)).inset(),
+            bs(1.5, 1.8, 0.0, pal.shadow_ink.alpha(0.08)),
+            bs(3.0, 3.5, -1.0, pal.shadow_ink.alpha(0.05)),
         ]
     }
 }
 
 pub fn shadow_control_active(pal: &EditorialPalette) -> Vec<BoxShadow> {
     let press = pal.shadow_ink.alpha(if pal.is_dark { 0.42 } else { 0.12 });
-    vec![
-        BoxShadow::new(px(0.0), px(1.0), press)
-            .blur_radius(px(1.2))
-            .inset(),
-    ]
+    vec![bs(1.0, 1.2, 0.0, press).inset()]
 }
 
 /// Tinted optical glass Primary CTA shadow: curved white top rim + subtle dark base + restrained accent lift.
@@ -226,25 +168,15 @@ pub fn shadow_primary_cta(pal: &EditorialPalette, tint: Hsla) -> Vec<BoxShadow> 
     };
     let bot_rim = pal.shadow_ink.alpha(if pal.is_dark { 0.32 } else { 0.14 });
     vec![
-        BoxShadow::new(px(0.0), px(1.0), top_rim)
-            .blur_radius(px(0.0))
-            .inset(),
-        BoxShadow::new(px(0.0), px(-1.0), bot_rim)
-            .blur_radius(px(0.0))
-            .inset(),
-        BoxShadow::new(
-            px(0.0),
-            px(1.0),
+        bs(1.0, 0.0, 0.0, top_rim).inset(),
+        bs(-1.0, 0.0, 0.0, bot_rim).inset(),
+        bs(
+            1.0,
+            1.0,
+            0.0,
             pal.shadow_ink.alpha(if pal.is_dark { 0.34 } else { 0.09 }),
-        )
-        .blur_radius(px(1.0)),
-        BoxShadow::new(
-            px(0.0),
-            px(2.5),
-            tint.alpha(if pal.is_dark { 0.28 } else { 0.18 }),
-        )
-        .blur_radius(px(4.0))
-        .spread_radius(px(-1.5)),
+        ),
+        bs(2.5, 4.0, -1.5, tint.alpha(if pal.is_dark { 0.28 } else { 0.18 })),
     ]
 }
 
@@ -257,36 +189,26 @@ pub fn shadow_primary_cta_hover(pal: &EditorialPalette, tint: Hsla) -> Vec<BoxSh
     };
     let bot_rim = pal.shadow_ink.alpha(if pal.is_dark { 0.28 } else { 0.14 });
     vec![
-        BoxShadow::new(px(0.0), px(1.0), top_rim)
-            .blur_radius(px(0.0))
-            .inset(),
-        BoxShadow::new(px(0.0), px(-1.0), bot_rim)
-            .blur_radius(px(0.0))
-            .inset(),
-        BoxShadow::new(
-            px(0.0),
-            px(1.5),
+        bs(1.0, 0.0, 0.0, top_rim).inset(),
+        bs(-1.0, 0.0, 0.0, bot_rim).inset(),
+        bs(
+            1.5,
+            1.5,
+            0.0,
             pal.shadow_ink.alpha(if pal.is_dark { 0.38 } else { 0.12 }),
-        )
-        .blur_radius(px(1.5)),
-        BoxShadow::new(
-            px(0.0),
-            px(4.0),
-            tint.alpha(if pal.is_dark { 0.36 } else { 0.24 }),
-        )
-        .blur_radius(px(5.5))
-        .spread_radius(px(-1.5)),
+        ),
+        bs(4.0, 5.5, -1.5, tint.alpha(if pal.is_dark { 0.36 } else { 0.24 })),
     ]
 }
 
 pub fn shadow_primary_cta_active(pal: &EditorialPalette) -> Vec<BoxShadow> {
     vec![
-        BoxShadow::new(
-            px(0.0),
-            px(1.5),
+        bs(
+            1.5,
+            1.8,
+            0.0,
             pal.shadow_ink.alpha(if pal.is_dark { 0.48 } else { 0.28 }),
         )
-        .blur_radius(px(1.8))
         .inset(),
     ]
 }
@@ -294,12 +216,12 @@ pub fn shadow_primary_cta_active(pal: &EditorialPalette) -> Vec<BoxShadow> {
 /// Recessed segmented-track trough shadow.
 pub fn shadow_inset_track(pal: &EditorialPalette) -> Vec<BoxShadow> {
     vec![
-        BoxShadow::new(
-            px(0.0),
-            px(1.0),
+        bs(
+            1.0,
+            1.2,
+            0.0,
             pal.shadow_ink.alpha(if pal.is_dark { 0.34 } else { 0.075 }),
         )
-        .blur_radius(px(1.2))
         .inset(),
     ]
 }
@@ -308,20 +230,14 @@ pub fn shadow_inset_track(pal: &EditorialPalette) -> Vec<BoxShadow> {
 pub fn shadow_segmented_lens(pal: &EditorialPalette) -> Vec<BoxShadow> {
     if pal.is_dark {
         vec![
-            BoxShadow::new(px(0.0), px(1.0), pal.glass_specular.alpha(0.18))
-                .blur_radius(px(0.0))
-                .inset(),
-            BoxShadow::new(px(0.0), px(1.0), pal.shadow_ink.alpha(0.42)).blur_radius(px(1.5)),
+            bs(1.0, 0.0, 0.0, pal.glass_specular.alpha(0.18)).inset(),
+            bs(1.0, 1.5, 0.0, pal.shadow_ink.alpha(0.42)),
         ]
     } else {
         vec![
-            BoxShadow::new(px(0.0), px(1.0), pal.glass_specular.alpha(0.98))
-                .blur_radius(px(0.0))
-                .inset(),
-            BoxShadow::new(px(0.0), px(1.0), pal.shadow_ink.alpha(0.09)).blur_radius(px(1.5)),
-            BoxShadow::new(px(0.0), px(2.0), pal.shadow_ink.alpha(0.05))
-                .blur_radius(px(2.0))
-                .spread_radius(px(-1.0)),
+            bs(1.0, 0.0, 0.0, pal.glass_specular.alpha(0.98)).inset(),
+            bs(1.0, 1.5, 0.0, pal.shadow_ink.alpha(0.09)),
+            bs(2.0, 2.0, -1.0, pal.shadow_ink.alpha(0.05)),
         ]
     }
 }
@@ -330,39 +246,19 @@ pub fn shadow_segmented_lens(pal: &EditorialPalette) -> Vec<BoxShadow> {
 pub fn shadow_popover(pal: &EditorialPalette) -> Vec<BoxShadow> {
     if pal.is_dark {
         vec![
-            BoxShadow::new(px(0.0), px(0.0), pal.glass_rim)
-                .blur_radius(px(0.0))
-                .spread_radius(px(1.0)),
-            BoxShadow::new(px(0.0), px(1.0), pal.glass_specular)
-                .blur_radius(px(0.0))
-                .inset(),
-            BoxShadow::new(px(0.0), px(-1.0), pal.glass_caustic)
-                .blur_radius(px(0.0))
-                .inset(),
-            BoxShadow::new(px(0.0), px(4.0), pal.shadow_ink.alpha(0.48))
-                .blur_radius(px(5.0))
-                .spread_radius(px(-1.0)),
-            BoxShadow::new(px(0.0), px(12.0), pal.shadow_ink.alpha(0.44))
-                .blur_radius(px(14.0))
-                .spread_radius(px(-4.0)),
+            bs(0.0, 0.0, 1.0, pal.glass_rim),
+            bs(1.0, 0.0, 0.0, pal.glass_specular).inset(),
+            bs(-1.0, 0.0, 0.0, pal.glass_caustic).inset(),
+            bs(4.0, 5.0, -1.0, pal.shadow_ink.alpha(0.48)),
+            bs(12.0, 14.0, -4.0, pal.shadow_ink.alpha(0.44)),
         ]
     } else {
         vec![
-            BoxShadow::new(px(0.0), px(0.0), pal.glass_rim)
-                .blur_radius(px(0.0))
-                .spread_radius(px(1.0)),
-            BoxShadow::new(px(0.0), px(1.0), pal.glass_specular)
-                .blur_radius(px(0.0))
-                .inset(),
-            BoxShadow::new(px(0.0), px(-1.0), pal.glass_caustic)
-                .blur_radius(px(0.0))
-                .inset(),
-            BoxShadow::new(px(0.0), px(3.0), pal.shadow_ink.alpha(0.08))
-                .blur_radius(px(4.0))
-                .spread_radius(px(-1.0)),
-            BoxShadow::new(px(0.0), px(10.0), pal.shadow_ink.alpha(0.10))
-                .blur_radius(px(12.0))
-                .spread_radius(px(-3.0)),
+            bs(0.0, 0.0, 1.0, pal.glass_rim),
+            bs(1.0, 0.0, 0.0, pal.glass_specular).inset(),
+            bs(-1.0, 0.0, 0.0, pal.glass_caustic).inset(),
+            bs(3.0, 4.0, -1.0, pal.shadow_ink.alpha(0.08)),
+            bs(10.0, 12.0, -3.0, pal.shadow_ink.alpha(0.10)),
         ]
     }
 }
@@ -371,50 +267,26 @@ pub fn shadow_popover(pal: &EditorialPalette) -> Vec<BoxShadow> {
 pub fn shadow_modal(pal: &EditorialPalette) -> Vec<BoxShadow> {
     if pal.is_dark {
         vec![
-            BoxShadow::new(px(0.0), px(0.0), pal.glass_rim)
-                .blur_radius(px(0.0))
-                .spread_radius(px(1.0)),
-            BoxShadow::new(px(0.0), px(1.0), pal.glass_specular)
-                .blur_radius(px(0.0))
-                .inset(),
-            BoxShadow::new(px(0.0), px(-1.0), pal.glass_caustic)
-                .blur_radius(px(0.0))
-                .inset(),
-            BoxShadow::new(px(0.0), px(6.0), pal.shadow_ink.alpha(0.54))
-                .blur_radius(px(7.0))
-                .spread_radius(px(-2.0)),
-            BoxShadow::new(px(0.0), px(20.0), pal.shadow_ink.alpha(0.56))
-                .blur_radius(px(22.0))
-                .spread_radius(px(-6.0)),
+            bs(0.0, 0.0, 1.0, pal.glass_rim),
+            bs(1.0, 0.0, 0.0, pal.glass_specular).inset(),
+            bs(-1.0, 0.0, 0.0, pal.glass_caustic).inset(),
+            bs(6.0, 7.0, -2.0, pal.shadow_ink.alpha(0.54)),
+            bs(20.0, 22.0, -6.0, pal.shadow_ink.alpha(0.56)),
         ]
     } else {
         vec![
-            BoxShadow::new(px(0.0), px(0.0), pal.glass_rim)
-                .blur_radius(px(0.0))
-                .spread_radius(px(1.0)),
-            BoxShadow::new(px(0.0), px(1.0), pal.glass_specular)
-                .blur_radius(px(0.0))
-                .inset(),
-            BoxShadow::new(px(0.0), px(-1.0), pal.glass_caustic)
-                .blur_radius(px(0.0))
-                .inset(),
-            BoxShadow::new(px(0.0), px(4.0), pal.shadow_ink.alpha(0.08))
-                .blur_radius(px(6.0))
-                .spread_radius(px(-2.0)),
-            BoxShadow::new(px(0.0), px(16.0), pal.shadow_ink.alpha(0.14))
-                .blur_radius(px(18.0))
-                .spread_radius(px(-5.0)),
+            bs(0.0, 0.0, 1.0, pal.glass_rim),
+            bs(1.0, 0.0, 0.0, pal.glass_specular).inset(),
+            bs(-1.0, 0.0, 0.0, pal.glass_caustic).inset(),
+            bs(4.0, 6.0, -2.0, pal.shadow_ink.alpha(0.08)),
+            bs(16.0, 18.0, -5.0, pal.shadow_ink.alpha(0.14)),
         ]
     }
 }
 
 /// Luminous status dot halo shadow (reproduces HTML `.sync-dot` halo ring).
 pub fn shadow_status_dot(halo: Hsla) -> Vec<BoxShadow> {
-    vec![
-        BoxShadow::new(px(0.0), px(0.0), halo)
-            .blur_radius(px(0.0))
-            .spread_radius(px(2.5)),
-    ]
+    vec![bs(0.0, 0.0, 2.5, halo)]
 }
 
 // ---------------------------------------------------------------------------
@@ -463,12 +335,23 @@ pub fn ui_modal_surface(width_px: f32, pal: &EditorialPalette) -> Div {
 pub fn ui_keycap(label: impl Into<SharedString>, pal: &EditorialPalette) -> Div {
     let bg = if pal.is_dark { pal.bg_hover } else { pal.bg_inset };
     div()
-        .h(px(18.0)).min_w(px(18.0)).px(px(5.0)).rounded(px(4.5))
-        .bg(bg).border_1().border_color(pal.border_subtle)
-        .flex().items_center().justify_center()
-        .text_size(px(10.5)).line_height(px(10.5)).font_weight(FontWeight::MEDIUM)
-        .text_color(pal.text_muted).font_features(tnum_features())
-        .whitespace_nowrap().child(label.into())
+        .h(px(18.0))
+        .min_w(px(18.0))
+        .px(px(5.0))
+        .rounded(px(4.5))
+        .bg(bg)
+        .border_1()
+        .border_color(pal.border_subtle)
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_size(px(10.5))
+        .line_height(px(10.5))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(pal.text_muted)
+        .font_features(tnum_features())
+        .whitespace_nowrap()
+        .child(label.into())
 }
 
 /// Concentric capsule keycap for pill controls (`28px` pill, `5px` inset -> `9px` radius).

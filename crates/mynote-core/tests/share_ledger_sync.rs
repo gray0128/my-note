@@ -4,8 +4,8 @@ use mynote_core::share::{
     decode_share_config_material, encode_share_config_material, merge_share_state_plaintexts,
     seal_share_config_material, seal_share_state_material, unseal_share_config_material,
     unseal_share_state_material, unseal_share_state_material_with_keyring, ShareConfigPlaintextV1,
-    ShareDriverKind, ShareLifecycleStatus, ShareProtectionMode, ShareStatePlaintextV1,
-    ShareStorageBackend, SyncedBlockShareV1, SyncedShareTargetV1,
+    ShareDriverKind, ShareLifecycleStatus, ShareProtectionMode, ShareStatePlaintextV1, ShareStorageBackend,
+    SyncedBlockShareV1, SyncedShareTargetV1,
 };
 use std::collections::BTreeMap;
 use zeroize::Zeroizing;
@@ -50,8 +50,11 @@ fn sample_share(
         created_at_ms: 1_000,
         updated_at_ms,
         expires_at_ms: Some(9_000_000),
-        revoked_at_ms: matches!(status, ShareLifecycleStatus::Revoked | ShareLifecycleStatus::Expired)
-            .then_some(updated_at_ms),
+        revoked_at_ms: matches!(
+            status,
+            ShareLifecycleStatus::Revoked | ShareLifecycleStatus::Expired
+        )
+        .then_some(updated_at_ms),
         status,
         revocation_json: format!(r#"{{"share_id":"{id}","endpoint":"https://share.example.com"}}"#),
         content_sha256: "deadbeef".to_string(),
@@ -164,9 +167,23 @@ fn share_state_roundtrip_wire_compat_and_secret_scrubbing() {
 fn merge_share_state_is_commutative_associative_idempotent_and_monotonic() {
     let s1_a = sample_share("sh1", ShareLifecycleStatus::Active, 1, 100, Some("mt1"), None);
     let s1_b = sample_share("sh1", ShareLifecycleStatus::Active, 1, 100, None, Some("mk1"));
-    let s1_c = sample_share("sh1", ShareLifecycleStatus::Active, 2, 200, Some("mt1"), Some("mk1"));
+    let s1_c = sample_share(
+        "sh1",
+        ShareLifecycleStatus::Active,
+        2,
+        200,
+        Some("mt1"),
+        Some("mk1"),
+    );
 
-    let s2_a = sample_share("sh2", ShareLifecycleStatus::Active, 1, 100, Some("mt2"), Some("mk2"));
+    let s2_a = sample_share(
+        "sh2",
+        ShareLifecycleStatus::Active,
+        1,
+        100,
+        Some("mt2"),
+        Some("mk2"),
+    );
     let s2_b = sample_share("sh2", ShareLifecycleStatus::Revoking, 1, 150, Some("mt2"), None);
     let s2_c = sample_share("sh2", ShareLifecycleStatus::Revoked, 1, 200, None, None);
 

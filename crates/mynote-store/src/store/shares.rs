@@ -637,10 +637,18 @@ impl LocalStore {
             )
             .map_err(|e| db_err(format!("failed upserting synced share: {e}")))?;
 
-        if matches!(rec.status, ShareLifecycleStatus::Revoked | ShareLifecycleStatus::Expired) {
+        if matches!(
+            rec.status,
+            ShareLifecycleStatus::Revoked | ShareLifecycleStatus::Expired
+        ) {
             self.delete_all_share_secrets_for(&rec.share_id);
         } else {
-            if let Some(tok) = rec.manage_token.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            if let Some(tok) = rec
+                .manage_token
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
                 self.save_share_secret(&share_manage_token_key(&rec.share_id), tok)?;
             }
             if rec.protection_mode != ShareProtectionMode::Public {

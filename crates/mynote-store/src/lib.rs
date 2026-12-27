@@ -27,7 +27,6 @@ pub use store::{
     BlockDetailDto, BlockHistoryContentDto, BlockShareRecord, HistoryEntryDto, LocalStore,
     NewBlockShareInput, ReadOnlyVersionHints, ResolvedRevertTarget, RestoreSummaryDto, RevertPreviewDto,
     ShareConfigSyncApplyOutcome, ShareDriverProfileRecord, ShareListFilter, ShareStateSyncApplyOutcome,
-    SpaceRecoveryInitInput,
-    Tier2OpInput, TrashActionKeys, UpdateBlockShareSyncInput, VaultHeaderDto, WriteReceipt,
-    SHARE_SECRET_PLUGIN_ID,
+    SpaceRecoveryInitInput, Tier2OpInput, TrashActionKeys, UpdateBlockShareSyncInput, VaultHeaderDto,
+    WriteReceipt, SHARE_SECRET_PLUGIN_ID,
 };

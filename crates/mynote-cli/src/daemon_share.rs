@@ -85,10 +85,22 @@ pub(super) fn spawn_share_sweeper(
 
 fn spawn_share_config_push(state: Arc<DaemonState>) {
     tokio::spawn(async move {
-        let Some(creds) = state.creds_tx.borrow().clone() else { return };
-        if creds.scope != "read-write" { return }
-        let Ok(client) = RelayClient::from_credentials(&creds) else { return };
-        let _ = crate::share_config_sync::sync_share_config_serialized(&state.share_sync_lock, &client, &state.store, false).await;
+        let Some(creds) = state.creds_tx.borrow().clone() else {
+            return;
+        };
+        if creds.scope != "read-write" {
+            return;
+        }
+        let Ok(client) = RelayClient::from_credentials(&creds) else {
+            return;
+        };
+        let _ = crate::share_config_sync::sync_share_config_serialized(
+            &state.share_sync_lock,
+            &client,
+            &state.store,
+            false,
+        )
+        .await;
     });
 }
 
@@ -210,7 +222,11 @@ async fn sweep_expired_shares_once(state: &Arc<DaemonState>) -> serde_json::Valu
         }
     }
     if swept > 0 {
-        let _ = state.store.lock().unwrap().mark_share_ledger_locally_mutated(None);
+        let _ = state
+            .store
+            .lock()
+            .unwrap()
+            .mark_share_ledger_locally_mutated(None);
         emit_shares_changed_and_push(state);
     }
     serde_json::json!({ "swept": swept, "failed": failed })
@@ -240,7 +256,13 @@ async fn handle_list_shares(
         let creds_opt = state.creds_tx.borrow().clone();
         if let Some(creds) = creds_opt.filter(|c| c.scope == "read-write") {
             if let Ok(client) = RelayClient::from_credentials(&creds) {
-                let _ = crate::share_config_sync::sync_share_config_serialized(&state.share_sync_lock, &client, &state.store, false).await;
+                let _ = crate::share_config_sync::sync_share_config_serialized(
+                    &state.share_sync_lock,
+                    &client,
+                    &state.store,
+                    false,
+                )
+                .await;
             }
         }
     }
@@ -919,10 +941,14 @@ async fn handle_destroy_all_shares(State(state): State<Arc<DaemonState>>) -> Res
                 n += 1;
             }
         }
-        if n > 0 { let _ = store.mark_share_ledger_locally_mutated(None); }
+        if n > 0 {
+            let _ = store.mark_share_ledger_locally_mutated(None);
+        }
         n
     };
-    if local_revoked > 0 { emit_shares_changed_and_push(&state); }
+    if local_revoked > 0 {
+        emit_shares_changed_and_push(&state);
+    }
     ok_json(serde_json::json!({
         "ok": failed_targets.is_empty(),
         "destroyed_count": destroyed_count,
@@ -944,11 +970,17 @@ async fn handle_delete_share_record(
 ) -> Response {
     let res = {
         let store = state.store.lock().unwrap();
-        store.purge_inactive_share_record(&share_id, q.force_abandon)
-            .map(|()| { let _ = store.mark_share_ledger_locally_mutated(Some((&share_id, now_epoch_ms()))); })
+        store
+            .purge_inactive_share_record(&share_id, q.force_abandon)
+            .map(|()| {
+                let _ = store.mark_share_ledger_locally_mutated(Some((&share_id, now_epoch_ms())));
+            })
     };
     match res {
-        Ok(()) => { emit_shares_changed_and_push(&state); ok_json(serde_json::json!({ "deleted": share_id })) }
+        Ok(()) => {
+            emit_shares_changed_and_push(&state);
+            ok_json(serde_json::json!({ "deleted": share_id }))
+        }
         Err(e) => core_err_to_response(e),
     }
 }
