@@ -30,7 +30,12 @@ fn nested_lists_and_continuous_ordered_lists_render_hierarchically() {
     let rendered = render_share_body(md, "markdown", false);
     // Must produce ONE ordered list containing all 4 numbered items, not 4 separate <ol> tags.
     assert_eq!(rendered.html.matches("<ol>").count(), 1, "html={}", rendered.html);
-    assert_eq!(rendered.html.matches("</ol>").count(), 1, "html={}", rendered.html);
+    assert_eq!(
+        rendered.html.matches("</ol>").count(),
+        1,
+        "html={}",
+        rendered.html
+    );
     // Nested sub-bullets must sit inside parent <li> items (3 levels: ol > li > ul > li > ul).
     assert!(
         rendered.html.contains("<ul><li>A：完整的现有指令/文档</li><li>B：精简后的指令/仅领域相关指令</li><li>C：仅保留最精简的根目录指令</li></ul></li><li>每个条件运行 3 次复现实验</li></ul>"),
@@ -81,7 +86,9 @@ fn heading_inline_markdown_stripped_in_toc_and_inner_links_use_about_srcdoc() {
         toc_item.text
     );
     assert!(
-        rendered.html.contains("<code class=\"mn-ic\">ego-browser nodejs</code>"),
+        rendered
+            .html
+            .contains("<code class=\"mn-ic\">ego-browser nodejs</code>"),
         "heading body should still render inline code"
     );
     assert!(
@@ -90,9 +97,9 @@ fn heading_inline_markdown_stripped_in_toc_and_inner_links_use_about_srcdoc() {
         rendered.html
     );
     assert!(
-        rendered
-            .html
-            .contains("<a href=\"https://example.com#frag\" target=\"_blank\" rel=\"noopener noreferrer\">外部文档</a>"),
+        rendered.html.contains(
+            "<a href=\"https://example.com#frag\" target=\"_blank\" rel=\"noopener noreferrer\">外部文档</a>"
+        ),
         "external link must keep target=_blank rel=noopener noreferrer"
     );
 
@@ -109,13 +116,8 @@ fn heading_inline_markdown_stripped_in_toc_and_inner_links_use_about_srcdoc() {
     assert!(!inner_html.contains("href=\"#"));
     assert!(!inner_html.contains("`ego-browser nodejs`"));
 
-    let (public_html, _) = build_public_showcase_html(
-        md,
-        "markdown",
-        ShareThemePreset::Auto,
-        1_760_000_000_000,
-        None,
-    );
+    let (public_html, _) =
+        build_public_showcase_html(md, "markdown", ShareThemePreset::Auto, 1_760_000_000_000, None);
     assert!(public_html.contains("meta name=\"color-scheme\" content=\"light dark\""));
     assert!(public_html.contains("href=\"#已知取舍-4\""));
     assert!(!public_html.contains("about:srcdoc#"));
@@ -202,7 +204,10 @@ fn public_raw_md_json_roundtrips_html_special_chars_and_csp_hash_matches_cloud_s
         "cdn.jsdelivr.net",
         "unpkg.com",
     ] {
-        assert!(!SHOWCASE_CSS.contains(forbidden), "forbidden CSS token: {forbidden}");
+        assert!(
+            !SHOWCASE_CSS.contains(forbidden),
+            "forbidden CSS token: {forbidden}"
+        );
     }
 
     // Verify cloud-share/src/viewer.ts trusts the exact SHA-256 hash of PUBLIC_VIEWER_JS.

@@ -179,10 +179,7 @@ fn truncate_title_clean(raw: &str, max_chars: usize) -> String {
     }
     let mut cut = max_chars;
     // Avoid cutting in the middle of an ASCII word when a clean boundary exists nearby.
-    if cut < chars.len()
-        && chars[cut - 1].is_ascii_alphanumeric()
-        && chars[cut].is_ascii_alphanumeric()
-    {
+    if cut < chars.len() && chars[cut - 1].is_ascii_alphanumeric() && chars[cut].is_ascii_alphanumeric() {
         if let Some(pos) = (cut.saturating_sub(16)..cut)
             .rev()
             .find(|&idx| !chars[idx].is_ascii_alphanumeric())
@@ -190,10 +187,13 @@ fn truncate_title_clean(raw: &str, max_chars: usize) -> String {
             cut = pos;
         }
     }
+    const TRIM_PUNCT: &[char] = &[
+        '、', ',', '，', ';', '；', ':', '：', '(', '（', '[', '【', '/', '-',
+    ];
     let prefix: String = chars[..cut]
         .iter()
         .collect::<String>()
-        .trim_end_matches(|c: char| c.is_whitespace() || matches!(c, '、' | ',' | '，' | ';' | '；' | ':' | '：' | '(' | '（' | '[' | '【' | '/' | '-'))
+        .trim_end_matches(|c: char| c.is_whitespace() || TRIM_PUNCT.contains(&c))
         .to_string();
     let base = if prefix.is_empty() {
         chars[..max_chars].iter().collect()
