@@ -352,14 +352,11 @@ fn ghash(h: u128, aad: &[u8], ct: &[u8]) -> u128 {
     let mut y = 0u128;
 
     let mut feed_chunks = |data: &[u8]| {
-        let mut iter = data.chunks_exact(16);
-        for chunk in &mut iter {
-            let mut blk = [0u8; 16];
-            blk.copy_from_slice(chunk);
+        let (chunks, rem) = data.as_chunks::<16>();
+        for &blk in chunks {
             y ^= u128::from_be_bytes(blk);
             y = gf128_mul(y, h);
         }
-        let rem = iter.remainder();
         if !rem.is_empty() {
             let mut blk = [0u8; 16];
             blk[..rem.len()].copy_from_slice(rem);

@@ -2,6 +2,13 @@ name: Deploy Cloudflare Sync Relay
 
 on:
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      ref:
+        description: "Git ref (tag or commit) to check out and deploy"
+        required: false
+        type: string
+        default: ""
   push:
     tags:
       - "cloud-v*"
@@ -9,20 +16,21 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: deploy-cloud-production
-  cancel-in-progress: false
-
 jobs:
   verify-and-deploy:
     name: Verify & Deploy cloud-cf Worker + Mobile Read-Only PWA (CI-only Scoped Token)
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    concurrency:
+      group: deploy-cloud-production
+      cancel-in-progress: false
     environment: production
     env:
       CARGO_INCREMENTAL: "0"
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref || github.sha }}
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown

@@ -11,7 +11,7 @@
 		```
 	2. Confirm [`wrangler.jsonc`](./wrangler.jsonc) keeps `"ALLOW_LEGACY_PRIMARY": "1"` so existing `"primary"` devices keep syncing. `deploy-cloud.yml` stamps `LATEST_CLIENT_VERSION` from `Cargo.toml` automatically. Raise `MIN_CLIENT_VERSION` only for a breaking wire change.
 	3. Confirm the R2 lifecycle rules below are active on `mynote-archive`.
-	4. Trigger `.github/workflows/deploy-cloud.yml` (`workflow_dispatch` or a `cloud-v*` tag).
+	4. Stable `v*` releases auto-trigger `.github/workflows/deploy-cloud.yml` after publish; deploy manually via `workflow_dispatch` or a `cloud-v*` tag.
 
 ## Issuing offline space invites
 

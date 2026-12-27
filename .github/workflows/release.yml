@@ -413,3 +413,12 @@ jobs:
           fi
           git commit -m "mynote ${TAG}"
           git push origin HEAD
+
+  deploy-cloud-relay:
+    name: Deploy Cloud Relay (Update Latest Version)
+    needs: [resolve-tag, publish-release]
+    if: github.event_name == 'push' && !contains(needs.resolve-tag.outputs.tag, '-')
+    uses: ./.github/workflows/deploy-cloud.yml
+    with:
+      ref: ${{ needs.resolve-tag.outputs.tag }}
+    secrets: inherit
