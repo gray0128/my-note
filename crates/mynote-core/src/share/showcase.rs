@@ -274,6 +274,7 @@ th { background: var(--bg-elev); font-weight: 600; color: var(--text-secondary);
 }
 .mn-unlock-card h1 { font-size: 1.15rem; margin: 0 0 8px; font-weight: 600; }
 .mn-unlock-meta { margin: 0 0 18px; font-size: 13px; color: var(--text-secondary); line-height: 1.55; }
+.mn-unlock-times { display: flex; flex-direction: column; gap: 4px; margin: 0 0 16px; padding: 9px 12px; border-radius: var(--radius-md); border: 1px solid var(--border); background: var(--bg-elev); font-size: 12px; color: var(--text-muted); font-variant-numeric: tabular-nums; }
 .mn-field-row { display: flex; gap: 8px; }
 .mn-input {
   flex: 1; min-width: 0; height: 34px; padding: 0 11px; border-radius: 7px;
@@ -306,6 +307,51 @@ const PUBLIC_VIEWER_JS: &str = r#"(function(){
   var btnCopyMd = document.getElementById("mn-copy-md");
   var btnDownload = document.getElementById("mn-download-md");
   var rawEl = document.getElementById("mn-raw-md");
+  function pad2(n){ return n < 10 ? "0" + n : String(n); }
+  function resolveIanaTz(){
+    try {
+      if (typeof Intl !== "undefined" && Intl.DateTimeFormat) {
+        return Intl.DateTimeFormat().resolvedOptions().timeZone || "";
+      }
+    } catch (_e) {}
+    return "";
+  }
+  function fmtLocalTs(ms){
+    var num = Number(ms);
+    if (!isFinite(num) || num <= 0) return null;
+    var d = new Date(num);
+    if (isNaN(d.getTime())) return null;
+    var iana = resolveIanaTz();
+    var offRaw = d.getTimezoneOffset();
+    if (!isFinite(offRaw)) {
+      return d.getUTCFullYear() + "-" + pad2(d.getUTCMonth() + 1) + "-" + pad2(d.getUTCDate()) + " " + pad2(d.getUTCHours()) + ":" + pad2(d.getUTCMinutes()) + " UTC";
+    }
+    var east = -offRaw;
+    var sign = east >= 0 ? "+" : "-";
+    var abs = Math.abs(east);
+    var offStr = "UTC" + sign + pad2(Math.floor(abs / 60)) + ":" + pad2(abs % 60);
+    var local = d.getFullYear() + "-" + pad2(d.getMonth() + 1) + "-" + pad2(d.getDate()) + " " + pad2(d.getHours()) + ":" + pad2(d.getMinutes());
+    var isUtc = /^(?:UTC|Etc\/UTC|Etc\/GMT|Etc\/Universal|GMT)$/i.test(iana);
+    if (iana && !isUtc) return local + " (" + iana + ", " + offStr + ")";
+    if (east === 0) return local + " (UTC)";
+    return local + " (" + offStr + ")";
+  }
+  function hydrateTimestamps(){
+    document.querySelectorAll("[data-mn-ts]").forEach(function(el){
+      var f = fmtLocalTs(el.getAttribute("data-mn-ts"));
+      if (!f) return;
+      var p = el.getAttribute("data-mn-ts-prefix") || "";
+      el.textContent = (p ? p + " " : "") + f;
+    });
+    document.querySelectorAll(".mn-meta-row .mn-tnum:not([data-mn-ts])").forEach(function(el){
+      var m = (el.textContent || "").trim().match(/^(Shared|Published|Updated|Expires)\s+(\d{4})-(\d{2})-(\d{2})\s+(\d{2}):(\d{2})\s+UTC$/);
+      if (!m) return;
+      var ms = Date.UTC(+m[2], +m[3] - 1, +m[4], +m[5], +m[6]);
+      var f = fmtLocalTs(ms);
+      if (f) el.textContent = m[1] + " " + f;
+    });
+  }
+  hydrateTimestamps();
   function readRawMd(){
     if (!rawEl) return "";
     var txt = rawEl.textContent || "";
@@ -361,6 +407,8 @@ const CAPSULE_UNLOCK_JS: &str = r##"(function(){
   var root = document.documentElement;
   var unlockStage = document.getElementById("mn-unlock-stage");
   var viewerStage = document.getElementById("mn-viewer-stage");
+  var unlockTimesEl = document.getElementById("mn-unlock-times");
+  var viewerTimeEl = document.getElementById("mn-viewer-time");
   var passRow = document.getElementById("mn-pass-row");
   var passInput = document.getElementById("mn-pass-input");
   var unlockBtn = document.getElementById("mn-unlock-btn");
@@ -376,6 +424,57 @@ const CAPSULE_UNLOCK_JS: &str = r##"(function(){
   var decryptedHtmlTemplate = "";
   var darkMedia = window.matchMedia ? window.matchMedia("(prefers-color-scheme: dark)") : null;
 
+  function pad2(n){ return n < 10 ? "0" + n : String(n); }
+  function resolveIanaTz(){
+    try {
+      if (typeof Intl !== "undefined" && Intl.DateTimeFormat) {
+        return Intl.DateTimeFormat().resolvedOptions().timeZone || "";
+      }
+    } catch (_e) {}
+    return "";
+  }
+  function fmtLocalTs(ms){
+    var num = Number(ms);
+    if (!isFinite(num) || num <= 0) return null;
+    var d = new Date(num);
+    if (isNaN(d.getTime())) return null;
+    var iana = resolveIanaTz();
+    var offRaw = d.getTimezoneOffset();
+    if (!isFinite(offRaw)) {
+      return d.getUTCFullYear() + "-" + pad2(d.getUTCMonth() + 1) + "-" + pad2(d.getUTCDate()) + " " + pad2(d.getUTCHours()) + ":" + pad2(d.getUTCMinutes()) + " UTC";
+    }
+    var east = -offRaw;
+    var sign = east >= 0 ? "+" : "-";
+    var abs = Math.abs(east);
+    var offStr = "UTC" + sign + pad2(Math.floor(abs / 60)) + ":" + pad2(abs % 60);
+    var local = d.getFullYear() + "-" + pad2(d.getMonth() + 1) + "-" + pad2(d.getDate()) + " " + pad2(d.getHours()) + ":" + pad2(d.getMinutes());
+    var isUtc = /^(?:UTC|Etc\/UTC|Etc\/GMT|Etc\/Universal|GMT)$/i.test(iana);
+    if (iana && !isUtc) return local + " (" + iana + ", " + offStr + ")";
+    if (east === 0) return local + " (UTC)";
+    return local + " (" + offStr + ")";
+  }
+  function escHtml(s){
+    return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  }
+  function localizeHtmlTimestamps(html){
+    var out = String(html || "").replace(
+      /<time\b([^>]*?)\bdata-mn-ts="(-?\d+)"([^>]*)>[\s\S]*?<\/time>/gi,
+      function(full, pre, tsStr, post){
+        var f = fmtLocalTs(Number(tsStr));
+        if (!f) return full;
+        var pm = (pre + " " + post).match(/\bdata-mn-ts-prefix="([^"]*)"/i);
+        var pref = pm ? pm[1] : "";
+        return "<time" + pre + 'data-mn-ts="' + tsStr + '"' + post + ">" + escHtml((pref ? pref + " " : "") + f) + "</time>";
+      }
+    );
+    return out.replace(
+      /(<span\b[^>]*class="[^"]*\bmn-tnum\b[^"]*"[^>]*>)(Shared|Published|Updated|Expires)\s+(\d{4})-(\d{2})-(\d{2})\s+(\d{2}):(\d{2})\s+UTC(<\/span>)/gi,
+      function(full, openTag, prefix, y, mo, da, hh, mm, closeTag){
+        var f = fmtLocalTs(Date.UTC(+y, +mo - 1, +da, +hh, +mm));
+        return f ? (openTag + escHtml(prefix + " " + f) + closeTag) : full;
+      }
+    );
+  }
   function showErr(m){ statusEl.textContent = m; statusEl.hidden = false; }
   function clearErr(){ statusEl.textContent = ""; statusEl.hidden = true; }
   function effectiveTheme(th){
@@ -417,7 +516,7 @@ const CAPSULE_UNLOCK_JS: &str = r##"(function(){
     if (!decryptedHtmlTemplate) return;
     var pal = root.getAttribute("data-palette") || "warm";
     var eff = effectiveTheme(root.getAttribute("data-theme") || "auto");
-    var patched = rewriteFragmentLinks(decryptedHtmlTemplate).replace(/<html\b[^>]*>/i, function(tag){
+    var patched = localizeHtmlTimestamps(rewriteFragmentLinks(decryptedHtmlTemplate)).replace(/<html\b[^>]*>/i, function(tag){
       var t = tag;
       t = /data-palette=/i.test(t) ? t.replace(/data-palette="(?:warm|quartz)"/i, 'data-palette="' + pal + '"') : t.replace(/>$/, ' data-palette="' + pal + '">');
       t = /data-theme=/i.test(t) ? t.replace(/data-theme="(?:auto|light|dark)"/i, 'data-theme="' + eff + '"') : t.replace(/>$/, ' data-theme="' + eff + '">');
@@ -430,13 +529,31 @@ const CAPSULE_UNLOCK_JS: &str = r##"(function(){
       if ((root.getAttribute("data-theme") || "auto") === "auto") applyThemeToFrame();
     });
   }
+  var env;
+  try { env = JSON.parse(payloadEl.textContent || "{}"); } catch (_e) { showErr("Corrupted share envelope."); return; }
+  var aadMeta = {};
+  try { aadMeta = JSON.parse(env.aad_json || "{}"); } catch (_e) { aadMeta = {}; }
+  var createdFmt = fmtLocalTs(aadMeta.created_at_ms);
+  var expiresMs = env.expires_at_ms || aadMeta.expires_at_ms;
+  var expiresFmt = fmtLocalTs(expiresMs);
+  if (unlockTimesEl) {
+    var rows = [];
+    if (createdFmt) rows.push("Shared " + createdFmt);
+    if (expiresFmt) rows.push("Expires " + expiresFmt);
+    if (rows.length > 0) {
+      unlockTimesEl.innerHTML = rows.map(function(r){ return "<div>" + escHtml(r) + "</div>"; }).join("");
+      unlockTimesEl.hidden = false;
+    }
+  }
+  if (viewerTimeEl && createdFmt) {
+    viewerTimeEl.textContent = "Shared " + createdFmt;
+    viewerTimeEl.hidden = false;
+  }
   if (!window.crypto || !window.crypto.subtle) {
     showErr("WebCrypto API is unavailable. Open this page over HTTPS in a modern browser.");
     if (unlockBtn) unlockBtn.disabled = true;
     return;
   }
-  var env;
-  try { env = JSON.parse(payloadEl.textContent || "{}"); } catch (_e) { showErr("Corrupted share envelope."); return; }
   var masterKey = parseFragmentKey();
   if (!masterKey || masterKey.length !== 32) {
     showErr("Missing decryption key in URL fragment (#k=...). Make sure the full link was copied.");
@@ -444,8 +561,8 @@ const CAPSULE_UNLOCK_JS: &str = r##"(function(){
     if (passInput) passInput.disabled = true;
     return;
   }
-  if (env.expires_at_ms && Date.now() >= env.expires_at_ms) {
-    showErr("This shared link has expired.");
+  if (expiresMs && Date.now() >= expiresMs) {
+    showErr(expiresFmt ? ("This shared link expired at " + expiresFmt + ".") : "This shared link has expired.");
     if (unlockBtn) unlockBtn.disabled = true;
     if (passInput) passInput.disabled = true;
     return;
@@ -588,13 +705,10 @@ pub fn build_inner_showcase_html(
         ShareProtectionMode::Password => "<span class=\"mn-badge mn-badge-amber\">Password encrypted</span>",
     };
     let expiry_text = match expires_at_ms {
-        Some(ts) => format!("<span class=\"mn-tnum\">Expires {}</span>", format_utc_short(ts)),
+        Some(ts) => render_timestamp_tag("Expires", ts),
         None => "<span>No automatic expiry</span>".to_string(),
     };
-    let created_text = format!(
-        "<span class=\"mn-tnum\">Shared {}</span>",
-        format_utc_short(created_at_ms)
-    );
+    let created_text = render_timestamp_tag("Shared", created_at_ms);
     let lang_badge = if lang.trim().is_empty() {
         "markdown".to_string()
     } else {
@@ -645,13 +759,10 @@ pub fn build_public_showcase_html(
     let layout_cls = if has_toc { "mn-layout has-toc" } else { "mn-layout" };
     let toc_html = render_toc_rail(&rendered.toc, false);
     let expiry_text = match expires_at_ms {
-        Some(ts) => format!("<span class=\"mn-tnum\">Expires {}</span>", format_utc_short(ts)),
+        Some(ts) => render_timestamp_tag("Expires", ts),
         None => "<span>No automatic expiry</span>".to_string(),
     };
-    let created_text = format!(
-        "<span class=\"mn-tnum\">Shared {}</span>",
-        format_utc_short(created_at_ms)
-    );
+    let created_text = render_timestamp_tag("Shared", created_at_ms);
     let lang_badge = if lang.trim().is_empty() {
         "markdown".to_string()
     } else {
@@ -751,6 +862,7 @@ pub fn build_encrypted_capsule_shell_html(
     <section class=\"mn-unlock-card\" aria-labelledby=\"mn-unlock-title\">\n\
       <h1 id=\"mn-unlock-title\">{heading}</h1>\n\
       <p class=\"mn-unlock-meta\">{subtitle}</p>\n\
+      <div id=\"mn-unlock-times\" class=\"mn-unlock-times\" hidden></div>\n\
       <div id=\"mn-pass-row\" class=\"mn-field-row\" hidden>\n\
         <input id=\"mn-pass-input\" class=\"mn-input\" type=\"password\" autocomplete=\"off\" placeholder=\"Enter share password\" aria-label=\"Share password\">\n\
         <button id=\"mn-unlock-btn\" type=\"button\" class=\"mn-btn mn-btn-primary\">Unlock</button>\n\
@@ -761,7 +873,7 @@ pub fn build_encrypted_capsule_shell_html(
   </main>\n\
   <section id=\"mn-viewer-stage\" class=\"mn-viewer-shell\" hidden>\n\
     <header class=\"mn-topbar\">\n\
-      <div class=\"mn-brand\"><span class=\"mn-brand-mark\">mn</span><span id=\"mn-viewer-title\" class=\"mn-brand-title\">Shared Note</span><span class=\"mn-badge mn-badge-green\">Decrypted locally</span></div>\n\
+      <div class=\"mn-brand\"><span class=\"mn-brand-mark\">mn</span><span id=\"mn-viewer-title\" class=\"mn-brand-title\">Shared Note</span><span class=\"mn-badge mn-badge-green\">Decrypted locally</span><span id=\"mn-viewer-time\" class=\"mn-badge mn-tnum\" hidden></span></div>\n\
       <div class=\"mn-actions\">\n\
         <button type=\"button\" id=\"mn-toggle-palette\" class=\"mn-btn\">{pal_label}</button>\n\
         <button type=\"button\" id=\"mn-toggle-theme\" class=\"mn-btn\">Theme</button>\n\
@@ -778,12 +890,21 @@ pub fn build_encrypted_capsule_shell_html(
     )
 }
 
-fn format_utc_short(epoch_ms: i64) -> String {
+fn render_timestamp_tag(prefix: &str, epoch_ms: i64) -> String {
+    let utc_short = format_utc_short(epoch_ms);
+    let utc_iso = format_utc_iso(epoch_ms);
+    format!(
+        "<time class=\"mn-tnum\" datetime=\"{utc_iso}\" title=\"{prefix} {utc_short}\" data-mn-ts=\"{epoch_ms}\" data-mn-ts-prefix=\"{prefix}\">{prefix} {utc_short}</time>"
+    )
+}
+
+fn civil_utc_parts(epoch_ms: i64) -> (i64, u64, u64, u64, u64, u64) {
     let secs = (epoch_ms.max(0) / 1000) as u64;
     let days = secs / 86_400;
     let rem = secs % 86_400;
     let hour = rem / 3_600;
     let min = (rem % 3_600) / 60;
+    let sec = rem % 60;
     // Howard Hinnant civil-from-days algorithm (pure integer, zero chrono dependency).
     let z = days as i64 + 719_468;
     let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
@@ -795,6 +916,16 @@ fn format_utc_short(epoch_ms: i64) -> String {
     let d = doy - (153 * mp + 2) / 5 + 1;
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let year = if m <= 2 { y + 1 } else { y };
+    (year, m, d, hour, min, sec)
+}
+
+fn format_utc_iso(epoch_ms: i64) -> String {
+    let (year, m, d, hour, min, sec) = civil_utc_parts(epoch_ms);
+    format!("{year:04}-{m:02}-{d:02}T{hour:02}:{min:02}:{sec:02}Z")
+}
+
+fn format_utc_short(epoch_ms: i64) -> String {
+    let (year, m, d, hour, min, _) = civil_utc_parts(epoch_ms);
     format!("{year:04}-{m:02}-{d:02} {hour:02}:{min:02} UTC")
 }
 

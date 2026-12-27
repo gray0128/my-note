@@ -13,6 +13,17 @@ pub(super) struct TitleBarProps {
     pub(super) bio_enrolled_ready: bool,
 }
 
+pub(super) struct FocusTitleBarProps {
+    pub(super) toc_mode: ReaderTocMode,
+    pub(super) toc_popover_open: bool,
+    pub(super) active_toc_pos: usize,
+    pub(super) toc_len: usize,
+    pub(super) active_heading_title: String,
+    pub(super) docked_rail_cap_width: f32,
+    pub(super) actions_menu_open: bool,
+    pub(super) modal_open: bool,
+}
+
 impl DaemonWorkbenchView {
     pub(super) fn render_title_bar(
         &self,
@@ -112,6 +123,7 @@ impl DaemonWorkbenchView {
                             .child(attach_test_card_probe(
                                 div()
                                     .id("tb-cmd-pill")
+                                    .debug_selector(|| "tb-cmd-pill".to_string())
                                     .flex_1()
                                     .min_w(px(120.0))
                                     .max_w(px(284.0))
@@ -196,6 +208,7 @@ impl DaemonWorkbenchView {
                                             .child(
                                                 div()
                                                     .id("tb-sync-pill")
+                                                    .debug_selector(|| "tb-sync-pill".to_string())
                                                     .max_w(px(if compact_topbar { 28.0 } else { 120.0 }))
                                                     .min_w_0()
                                                     .flex()
@@ -445,6 +458,7 @@ impl DaemonWorkbenchView {
                                             let cta_shadow_active = shadow_primary_cta_active(pal);
                                             div()
                                                 .id("tb-new-block-wrap")
+                                                .debug_selector(|| "tb-new-block".to_string())
                                                 .relative()
                                                 .flex_shrink_0()
                                                 .h(px(28.0))
@@ -592,6 +606,7 @@ impl DaemonWorkbenchView {
                                     )
                                     .child({
                                         let mut btn = UiButton::new("tb-clip-toggle")
+                                            .debug_selector(|| "tb-clip-toggle".to_string())
                                             .ghost()
                                             .medium()
                                             .selected(self.drawers.active_drawer == ActiveDrawer::Clipboard)
@@ -679,5 +694,147 @@ impl DaemonWorkbenchView {
                             ),
                     ),
             )
+    }
+
+    pub(super) fn render_focus_title_bar(
+        &self,
+        props: FocusTitleBarProps,
+        pal: &EditorialPalette,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let s = t(self.prefs.locale);
+        let FocusTitleBarProps {
+            toc_mode,
+            toc_popover_open,
+            active_toc_pos,
+            toc_len,
+            active_heading_title,
+            docked_rail_cap_width,
+            actions_menu_open,
+            modal_open,
+        } = props;
+        let suppress_tips = modal_open || toc_popover_open || actions_menu_open;
+        let actions_tip = SharedString::from(format!(
+            "{} ({})",
+            s.reader_actions_tooltip,
+            format_shortcut("Mod+K")
+        ));
+
+        TitleBar::new().h(px(36.0)).bg(pal.bg).border_b_0().child(
+            div()
+                .id("focus-title-bar")
+                .debug_selector(|| "focus-title-bar".to_string())
+                .w_full()
+                .h_full()
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .h_full()
+                        .flex()
+                        .items_center()
+                        .when(
+                            toc_mode == ReaderTocMode::Docked && docked_rail_cap_width > 0.5,
+                            |el| {
+                                el.w(px(docked_rail_cap_width))
+                                    .flex_shrink_0()
+                                    .border_r_1()
+                                    .border_color(pal.border_subtle)
+                            },
+                        )
+                        .when(toc_mode == ReaderTocMode::Popover, |el| {
+                            el.pl_1().child(
+                                UiButton::new("reader-toc-trigger")
+                                    .tone(if toc_popover_open {
+                                        ActionTone::SoftAccent
+                                    } else {
+                                        ActionTone::Ghost
+                                    })
+                                    .compact()
+                                    .icon(IconName::PanelLeftOpen)
+                                    .trailing_icon(IconName::ChevronDown)
+                                    .in_titlebar()
+                                    .debug_selector(|| "reader-toc-trigger".to_string())
+                                    .tooltip_opt(
+                                        (!suppress_tips).then(|| SharedString::from(s.reader_toc_show)),
+                                    )
+                                    .child_el(
+                                        div()
+                                            .max_w(px(180.0))
+                                            .min_w_0()
+                                            .overflow_hidden()
+                                            .text_ellipsis()
+                                            .whitespace_nowrap()
+                                            .child(active_heading_title),
+                                    )
+                                    .child_el(
+                                        div()
+                                            .flex_shrink_0()
+                                            .text_size(px(11.0))
+                                            .text_color(if toc_popover_open {
+                                                pal.accent
+                                            } else {
+                                                pal.text_muted
+                                            })
+                                            .font_features(tnum_features())
+                                            .child(format!("{}/{}", active_toc_pos + 1, toc_len)),
+                                    )
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.overlays.reader.close_actions_menu();
+                                        if this.overlays.reader.toc_popover_open {
+                                            this.overlays.reader.close_toc_popover();
+                                        } else {
+                                            this.overlays.reader.toc_popover_open = true;
+                                            this.overlays.reader.toc_popover_selected = Some(active_toc_pos);
+                                            this.overlays
+                                                .reader
+                                                .toc_scroll_handle
+                                                .scroll_to_item(active_toc_pos);
+                                        }
+                                        cx.notify();
+                                    })),
+                            )
+                        }),
+                )
+                .child(
+                    div()
+                        .h_full()
+                        .pr_2p5()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .child(
+                            UiButton::new("reader-actions-btn")
+                                .ghost()
+                                .compact()
+                                .selected(actions_menu_open)
+                                .icon(IconName::Ellipsis)
+                                .in_titlebar()
+                                .debug_selector(|| "reader-actions-btn".to_string())
+                                .tooltip_opt((!suppress_tips).then_some(actions_tip))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    let next = !this.overlays.reader.actions_menu_open;
+                                    this.overlays.reader.close_toc_popover();
+                                    this.overlays.reader.actions_menu_open = next;
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            UiButton::new("reader-exit-btn")
+                                .ghost()
+                                .compact()
+                                .icon(IconName::X)
+                                .in_titlebar()
+                                .debug_selector(|| "reader-exit-btn".to_string())
+                                .tooltip_opt(
+                                    (!suppress_tips).then(|| SharedString::from(s.reader_exit_tooltip)),
+                                )
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.toggle_reader_mode(window, cx);
+                                })),
+                        ),
+                ),
+        )
     }
 }

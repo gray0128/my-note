@@ -1,6 +1,10 @@
 use super::*;
 use crate::reader_capture::{ReaderSegment, TocEntry};
 
+pub(super) const fn reader_segment_child_offset(has_segments: bool, has_plugin_output: bool) -> usize {
+    (has_segments as usize) + (has_plugin_output as usize)
+}
+
 pub(super) fn normalize_toc_depths(levels: &[u8]) -> Vec<u8> {
     let Some(min_level) = levels.iter().copied().min() else {
         return Vec::new();
@@ -256,6 +260,19 @@ impl DaemonWorkbenchView {
                     cx.notify();
                 }),
             ));
+        } else {
+            actions = actions.child(
+                UiButton::new("reader-toc-toggle")
+                    .ghost()
+                    .compact()
+                    .icon(IconName::PanelLeftClose)
+                    .debug_selector(|| "reader-toc-toggle".to_string())
+                    .tooltip_opt((!opts.modal_open).then(|| SharedString::from(s.reader_toc_hide)))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.overlays.reader.set_toc_collapsed(true);
+                        cx.notify();
+                    })),
+            );
         }
 
         div()
@@ -411,9 +428,11 @@ impl DaemonWorkbenchView {
             .vertical_scrollbar(&self.overlays.reader.toc_scroll_handle)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn render_reader_article_viewport(
         &self,
         block_id: &str,
+        article_header: Option<AnyElement>,
         segments: &[ReaderSegment],
         toc_seg_indices: Vec<usize>,
         has_plugin_output: bool,
@@ -421,19 +440,24 @@ impl DaemonWorkbenchView {
         cx: &mut Context<Self>,
     ) -> gpui_kit::Stateful<gpui_kit::Div> {
         let s = t(self.prefs.locale);
-        let segment_child_offset = usize::from(has_plugin_output);
+        let segment_child_offset = reader_segment_child_offset(article_header.is_some(), has_plugin_output);
         let mut article_scroll = div()
             .id(SharedString::from(format!("focus-reader-scroll-{block_id}")))
             .size_full()
             .flex()
             .flex_col()
-            .gap_5()
-            .pt_6()
+            .gap_4()
+            .pt_4()
             .overflow_y_scroll()
             .track_scroll(&self.overlays.reader.article_scroll_handle);
 
+        if let Some(hdr) = article_header {
+            article_scroll = article_scroll.child(centered_reader_row(hdr));
+        }
+
         if let Some((ref plugin_id, ref result)) = self.overlays.reader.plugin_output {
             let reader_key = "__reader__".to_string();
+            let e_rep = cx.entity().clone();
             let e_dis = cx.entity().clone();
             let e_cpy = cx.entity().clone();
             let e_diff = cx.entity().clone();
@@ -443,7 +467,39 @@ impl DaemonWorkbenchView {
             let r_key_diff = reader_key.clone();
             let r_key_exp = reader_key.clone();
             let reader_block_id = block_id.to_string();
+            let rep_block_id = block_id.to_string();
             let callbacks = PluginActionCallbacks::default()
+                .with_apply_replace(move |new_content, new_lang, window, cx| {
+                    let target = rep_block_id.clone();
+                    e_rep.update(cx, |this, cx| {
+                        let is_zh = matches!(this.prefs.locale, Locale::ZhCn);
+                        if this.sync.on_local_edit(&target, new_content.clone()) {
+                            if let Some(&lid) = this.blocks.id_map.get(&target)
+                                && let Some(ed) = this.blocks.editor_pool.get(lid).cloned()
+                            {
+                                ed.update(cx, |st, cx| st.set_value(new_content, window, cx));
+                            }
+                            this.dispatch_save_for_block(&target);
+                        }
+                        if let Some(ref lang) = new_lang {
+                            this.bridge.send(BgCommand::PatchBlockLang {
+                                block_id: target.clone(),
+                                lang: lang.clone(),
+                            });
+                        }
+                        this.overlays.reader.plugin_output = None;
+                        this.dismiss_block_plugin_footer(&target, cx);
+                        this.push_toast(
+                            if is_zh {
+                                "已应用替换内容"
+                            } else {
+                                "Applied replacement"
+                            },
+                            window,
+                            cx,
+                        );
+                    });
+                })
                 .with_dismiss(move |_, cx| {
                     e_dis.update(cx, |this, cx| {
                         this.overlays.reader.plugin_output = None;
@@ -509,7 +565,7 @@ impl DaemonWorkbenchView {
                 block_lang: Some("markdown".to_string()),
             };
             article_scroll =
-                article_scroll.child(centered_reader_row(div().w_full().max_w(px(720.0)).child(
+                article_scroll.child(centered_reader_row(div().w_full().max_w(px(720.0)).px_3().child(
                     crate::plugin_view::render_declarative_plugin_result_with_state(
                         0x5245_4144_4552_0001u64,
                         plugin_id,
@@ -726,27 +782,18 @@ impl DaemonWorkbenchView {
             .vertical_scrollbar(&self.overlays.reader.article_scroll_handle)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn render_focus_reader_surface(
         &self,
         notebook_title: &str,
         entry: &BlockSyncEntry,
+        projection: &crate::reader_capture::ReaderProjection,
         viewport_w: f32,
         viewport_h: f32,
         pal: &EditorialPalette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let s = t(self.prefs.locale);
-        let projection = Self::project_reader_entry(entry);
         let block_id = entry.confirmed.id.clone();
-        let block_title = projection
-            .toc
-            .first()
-            .map(|e| e.clean_title.clone())
-            .or_else(|| {
-                crate::frontmatter::parse_leading_frontmatter(&entry.draft_text)
-                    .and_then(|fm| crate::frontmatter::frontmatter_primary_title(&fm))
-            })
-            .unwrap_or_else(|| lang_display_name(&entry.confirmed.lang).to_string());
 
         let toc_mode = ReaderTocMode::resolve(
             projection.toc.len(),
@@ -754,8 +801,9 @@ impl DaemonWorkbenchView {
             self.overlays.reader.toc_collapsed,
         );
         let popover_open = toc_mode == ReaderTocMode::Popover && self.overlays.reader.toc_popover_open;
+        let actions_menu_open = self.overlays.reader.actions_menu_open;
         let modal_open = self.overlays.active_modal != ActiveModal::None;
-        let suppress_underlying_tips = modal_open || popover_open;
+        let suppress_underlying_tips = modal_open || popover_open || actions_menu_open;
 
         let active_toc_pos = projection
             .toc
@@ -763,249 +811,17 @@ impl DaemonWorkbenchView {
             .position(|e| e.block_idx == self.overlays.reader.active_section)
             .unwrap_or(0);
         let first_toc_section = projection.toc.first().map(|e| e.block_idx).unwrap_or(0);
-        let active_heading_title = projection
-            .toc
-            .get(active_toc_pos)
-            .map(|e| e.clean_title.clone())
-            .unwrap_or_else(|| s.reader_toc_label.to_string());
         let levels: Vec<u8> = projection.toc.iter().map(|e| e.level).collect();
         let depths = normalize_toc_depths(&levels);
         let toc_seg_indices: Vec<usize> = projection.toc.iter().map(|e| e.block_idx).collect();
-        let toc_rc = Rc::new(projection.toc);
+        let toc_rc = Rc::new(projection.toc.clone());
         let has_plugin_output = self.overlays.reader.plugin_output.is_some();
 
-        let html_capsule_installed = self
-            .drawers
-            .plugin_manager
-            .catalog
-            .iter()
-            .any(|p| p.summary.id == "html-capsule");
-        let can_export_html =
-            html_capsule_installed && !projection.has_tier2_blocks && !projection.segments.is_empty();
-        let export_markdown = can_export_html.then(|| {
-            projection
-                .segments
-                .iter()
-                .filter_map(|seg| match seg {
-                    ReaderSegment::Markdown { markdown, .. } => Some(markdown.as_str()),
-                    ReaderSegment::CodeBlock { fenced_markdown, .. } => Some(fenced_markdown.as_str()),
-                    ReaderSegment::Tier2Placeholder { .. } => None,
-                })
-                .collect::<Vec<_>>()
-                .join("\n\n")
-        });
-
-        let bid_edit_hdr = block_id.clone();
-        let bid_share_hdr = block_id.clone();
-        let header_bar = div()
-            .w_full()
-            .px_4()
-            .py_2()
-            .bg(pal.bg_elev)
-            .border_b_1()
-            .border_color(pal.border_subtle)
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap_3()
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .when(toc_mode == ReaderTocMode::Docked, |el| {
-                        el.child(
-                            UiButton::new("reader-toc-toggle")
-                                .ghost()
-                                .compact()
-                                .selected(true)
-                                .icon(IconName::PanelLeftClose)
-                                .debug_selector(|| "reader-toc-toggle".to_string())
-                                .tooltip_opt(
-                                    (!suppress_underlying_tips)
-                                        .then(|| SharedString::from(s.reader_toc_hide)),
-                                )
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.overlays.reader.set_toc_collapsed(true);
-                                    cx.notify();
-                                })),
-                        )
-                    })
-                    .when(toc_mode == ReaderTocMode::Popover, |el| {
-                        let toc_len = toc_rc.len();
-                        el.child(
-                            UiButton::new("reader-toc-trigger")
-                                .tone(if popover_open {
-                                    ActionTone::SoftAccent
-                                } else {
-                                    ActionTone::Secondary
-                                })
-                                .compact()
-                                .icon(IconName::Menu)
-                                .trailing_icon(IconName::ChevronDown)
-                                .debug_selector(|| "reader-toc-trigger".to_string())
-                                .tooltip_opt(
-                                    (!popover_open && !modal_open)
-                                        .then(|| SharedString::from(s.reader_toc_show)),
-                                )
-                                .child_el(
-                                    div()
-                                        .max_w(px(180.0))
-                                        .min_w_0()
-                                        .overflow_hidden()
-                                        .text_ellipsis()
-                                        .whitespace_nowrap()
-                                        .child(active_heading_title.clone()),
-                                )
-                                .child_el(
-                                    div()
-                                        .flex_shrink_0()
-                                        .text_size(px(11.0))
-                                        .text_color(if popover_open { pal.accent } else { pal.text_muted })
-                                        .font_features(tnum_features())
-                                        .child(format!("{}/{}", active_toc_pos + 1, toc_len)),
-                                )
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if this.overlays.reader.toc_popover_open {
-                                        this.overlays.reader.close_toc_popover();
-                                    } else {
-                                        this.overlays.reader.toc_popover_open = true;
-                                        this.overlays.reader.toc_popover_selected = Some(active_toc_pos);
-                                        this.overlays
-                                            .reader
-                                            .toc_scroll_handle
-                                            .scroll_to_item(active_toc_pos);
-                                    }
-                                    cx.notify();
-                                })),
-                        )
-                    })
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .max_w(px(160.0))
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .whitespace_nowrap()
-                            .text_sm()
-                            .text_color(pal.text_muted)
-                            .child(notebook_title.to_string()),
-                    )
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .text_sm()
-                            .text_color(pal.text_muted)
-                            .child("·"),
-                    )
-                    .child(
-                        div()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .whitespace_nowrap()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(pal.text)
-                            .child(block_title),
-                    )
-                    .when(viewport_w >= 860.0, |el| {
-                        el.child(
-                            div()
-                                .flex_shrink_0()
-                                .px_2()
-                                .py(px(2.0))
-                                .rounded(px(4.0))
-                                .bg(pal.bg_inset)
-                                .text_xs()
-                                .text_color(pal.accent)
-                                .child(s.reader_header_badge),
-                        )
-                    }),
-            )
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .when(viewport_w >= 1120.0, |el| {
-                        el.child(
-                            div()
-                                .text_xs()
-                                .text_color(pal.text_muted)
-                                .child(s.reader_double_click_hint),
-                        )
-                    })
-                    .when(can_export_html, |el| {
-                        let combined_md = export_markdown.clone().unwrap_or_default();
-                        el.child(
-                            UiButton::new("reader-export-html")
-                                .secondary()
-                                .compact()
-                                .label(s.reader_export_html)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.flush_dirty_blocks();
-                                    this.overlays.reader.plugin_output = None;
-                                    let req_seq = this.next_plugin_req_seq();
-                                    this.bridge.send(BgCommand::InvokeTier1Plugin {
-                                        req_seq,
-                                        plugin_id: "html-capsule".to_string(),
-                                        block_id: None,
-                                        slot: PluginSlot::Command,
-                                        action: "export-html".to_string(),
-                                        content: Some(combined_md.clone()),
-                                        lang: Some("markdown".to_string()),
-                                        expected_heads: Vec::new(),
-                                    });
-                                    cx.notify();
-                                })),
-                        )
-                    })
-                    .when(!projection.has_tier2_blocks || !self.vault.is_locked(), |el| {
-                        el.child(
-                            UiButton::new("reader-share-btn")
-                                .secondary()
-                                .compact()
-                                .icon(IconName::Share2)
-                                .label(if self.prefs.locale == Locale::ZhCn {
-                                    "分享"
-                                } else {
-                                    "Share"
-                                })
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.open_share_block_modal(bid_share_hdr.clone(), cx);
-                                })),
-                        )
-                    })
-                    .when(!projection.has_tier2_blocks, |el| {
-                        el.child(
-                            UiButton::new("reader-edit-btn")
-                                .secondary()
-                                .compact()
-                                .icon(IconName::SquarePen)
-                                .label(s.reader_edit_block)
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.exit_reader_and_edit_block(&bid_edit_hdr, window, cx);
-                                })),
-                        )
-                    })
-                    .child(
-                        UiButton::new("reader-exit-btn")
-                            .ghost()
-                            .compact()
-                            .icon(IconName::X)
-                            .label(s.topbar_reader_exit)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.toggle_reader_mode(window, cx);
-                            })),
-                    ),
-            );
+        let article_header = self.render_reader_article_header(notebook_title, entry, projection, pal, cx);
 
         let article_viewport = self.render_reader_article_viewport(
             &block_id,
+            article_header,
             &projection.segments,
             toc_seg_indices,
             has_plugin_output,
@@ -1024,7 +840,7 @@ impl DaemonWorkbenchView {
                     popover_selected: None,
                     close_popover_on_click: false,
                     has_plugin_output,
-                    suppress_tooltips: modal_open,
+                    suppress_tooltips: suppress_underlying_tips,
                 },
                 pal,
                 cx,
@@ -1036,7 +852,7 @@ impl DaemonWorkbenchView {
                     first_toc_section,
                     is_popover: false,
                     can_dock: false,
-                    modal_open,
+                    modal_open: suppress_underlying_tips,
                 },
                 pal,
                 cx,
@@ -1050,7 +866,7 @@ impl DaemonWorkbenchView {
                     .flex_shrink_0()
                     .flex()
                     .flex_col()
-                    .bg(pal.bg_elev)
+                    .bg(pal.bg)
                     .border_r_1()
                     .border_color(pal.border_subtle)
                     .child(rail_header)
@@ -1091,7 +907,7 @@ impl DaemonWorkbenchView {
             let popover_card = ui_popover_surface("reader-toc-popover", R_POPOVER, pal)
                 .debug_selector(|| "reader-toc-popover".to_string())
                 .absolute()
-                .top(px(8.0))
+                .top(px(4.0))
                 .left(px(16.0))
                 .w(px(popover_w))
                 .flex()
@@ -1121,15 +937,19 @@ impl DaemonWorkbenchView {
                 .child(popover_card);
         }
 
+        if actions_menu_open {
+            reader_body = self.attach_focus_reader_actions_overlay(reader_body, entry, projection, pal, cx);
+        }
+
         div()
             .id("focus-reader-root")
+            .debug_selector(|| "focus-reader-root".to_string())
             .flex_1()
             .w_full()
             .min_h_0()
             .flex()
             .flex_col()
             .bg(pal.bg)
-            .child(header_bar)
             .child(reader_body)
             .into_any_element()
     }

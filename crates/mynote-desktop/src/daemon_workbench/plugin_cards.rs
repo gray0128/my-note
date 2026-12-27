@@ -826,6 +826,9 @@ impl DaemonWorkbenchView {
 
         if let Some(bid) = block_id {
             self.plugins.plugin_errors.remove(&bid);
+            if self.overlays.reader.block_id.as_deref() == Some(bid.as_str()) {
+                self.overlays.reader.plugin_output = Some((plugin_id.clone(), result.clone()));
+            }
             self.plugins
                 .tier1_plugin_outputs
                 .insert(bid.clone(), (plugin_id, result));

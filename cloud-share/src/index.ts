@@ -28,7 +28,12 @@ import {
   randomTokenHex,
   sha256Hex,
 } from "./types";
-import { buildPublicHtmlCsp, goneResponse, renderViewerShellResponse } from "./viewer";
+import {
+  buildPublicHtmlCsp,
+  goneResponse,
+  renderViewerShellResponse,
+  upgradePublicHtmlForViewer,
+} from "./viewer";
 
 export { ShareLedgerDO };
 
@@ -491,6 +496,8 @@ async function handleRequest(req: Request, env: Env): Promise<Response> {
           views: authRes.row.views,
           max_views: authRes.row.max_views,
           revision: authRes.row.revision,
+          created_at_ms: authRes.row.created_at_ms,
+          updated_at_ms: authRes.row.updated_at_ms,
           expires_at_ms: authRes.row.expires_at_ms,
         });
       }
@@ -503,6 +510,8 @@ async function handleRequest(req: Request, env: Env): Promise<Response> {
         views: authRes.row.views,
         max_views: authRes.row.max_views,
         revision: authRes.row.revision,
+        created_at_ms: authRes.row.created_at_ms,
+        updated_at_ms: authRes.row.updated_at_ms,
         expires_at_ms: authRes.row.expires_at_ms,
       });
     }
@@ -540,7 +549,13 @@ async function handleRequest(req: Request, env: Env): Promise<Response> {
         await ledger.deleteRow(shareId);
         return goneResponse(SEC_HEADERS);
       }
-      return new Response(new TextDecoder().decode(htmlBytes), {
+      const upgradedHtml = upgradePublicHtmlForViewer(new TextDecoder().decode(htmlBytes), {
+        created_at_ms: row.created_at_ms,
+        updated_at_ms: row.updated_at_ms,
+        expires_at_ms: row.expires_at_ms,
+        revision: row.revision,
+      });
+      return new Response(upgradedHtml, {
         status: 200,
         headers: {
           "content-type": "text/html; charset=utf-8",
@@ -559,6 +574,8 @@ async function handleRequest(req: Request, env: Env): Promise<Response> {
       iv_b64: row.iv_b64,
       aad_json: row.aad_json,
       revision: row.revision,
+      created_at_ms: row.created_at_ms,
+      updated_at_ms: row.updated_at_ms,
       expires_at_ms: row.expires_at_ms,
       max_views: row.max_views,
       views: row.views,

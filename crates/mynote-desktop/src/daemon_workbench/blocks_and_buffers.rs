@@ -220,6 +220,10 @@ impl DaemonWorkbenchView {
             self.menus.new_block_menu_open = false;
             changed = true;
         }
+        if self.overlays.reader.actions_menu_open {
+            self.overlays.reader.actions_menu_open = false;
+            changed = true;
+        }
         changed
     }
 
@@ -467,11 +471,20 @@ impl DaemonWorkbenchView {
 
     pub(super) fn recompute_find_matches(&mut self) {
         let locked_vault = self.vault.is_locked();
+        let active_reader_bid = self
+            .is_reader_open()
+            .then(|| self.overlays.reader.block_id.clone())
+            .flatten();
         let pairs: Vec<(String, String)> = self
             .sync
             .ordered_blocks()
             .into_iter()
-            .filter(|e| !(e.is_locked() && locked_vault))
+            .filter(|e| {
+                !(e.is_locked() && locked_vault)
+                    && active_reader_bid
+                        .as_deref()
+                        .is_none_or(|rid| e.confirmed.id == rid)
+            })
             .map(|e| (e.confirmed.id.clone(), e.draft_text.clone()))
             .collect();
         self.overlays
@@ -489,6 +502,9 @@ impl DaemonWorkbenchView {
             self.overlays.find_bar.step_prev().cloned()
         };
         if let Some(m) = target {
+            if self.is_reader_open() {
+                self.close_reader_mode();
+            }
             self.blocks.collapsed_blocks.remove(&m.block_id);
             // If the hit block is in pure Preview mode, switch to Split so the match is visible
             // without losing the preview context, while NEVER stealing focus away from find_input.
@@ -571,6 +587,9 @@ impl DaemonWorkbenchView {
         };
         if entry.is_locked() {
             return;
+        }
+        if self.overlays.reader.block_id.as_deref() == Some(block_id) {
+            self.close_reader_mode();
         }
         if !self.vault.has_vault_header() || self.vault.is_locked() {
             self.menus.pending_vault_action_after_unlock = Some(PendingVaultAction::LockExisting {

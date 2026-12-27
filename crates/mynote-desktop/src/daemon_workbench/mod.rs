@@ -116,6 +116,7 @@ mod render_chrome;
 mod render_main;
 mod render_modals;
 mod render_reader;
+mod render_reader_chrome;
 mod render_titlebar;
 mod share_actions;
 mod state;
@@ -131,7 +132,7 @@ pub use plugin_cards::{
     classify_plugin_error_needs_config, ordered_overflow_submenu_actions, partition_overflow_submenu_actions,
     plugin_language_matches,
 };
-use render_titlebar::TitleBarProps;
+use render_titlebar::{FocusTitleBarProps, TitleBarProps};
 use state::*;
 
 pub struct DaemonWorkbenchView {

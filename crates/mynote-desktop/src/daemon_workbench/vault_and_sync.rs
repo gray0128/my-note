@@ -268,8 +268,8 @@ impl DaemonWorkbenchView {
 
     pub fn open_drawer(&mut self, drawer: ActiveDrawer, cx: &mut Context<Self>) {
         self.note_activity();
-        self.clear_overflow_menu_state();
-        self.menus.sidebar_menu_buffer_id = None;
+        self.dismiss_menus();
+        self.overlays.reader.close_toc_popover();
         if drawer == ActiveDrawer::DevicesAndSpace {
             // Devices & Sync is a centered Modal (matching Web), not a narrow right drawer.
             if self.overlays.active_modal == ActiveModal::DevicesAndSpace {

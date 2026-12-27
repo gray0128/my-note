@@ -91,6 +91,8 @@ export interface SharePublicMeta {
   iv_b64: string | null;
   aad_json: string | null;
   revision: number;
+  created_at_ms?: number | null;
+  updated_at_ms?: number | null;
   expires_at_ms: number | null;
   max_views: number | null;
   views: number;

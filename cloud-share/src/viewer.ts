@@ -4,11 +4,380 @@
 import { SharePublicMeta, bytesToB64 } from "./types";
 
 // SHA-256 hashes of `crates/mynote-core/src/share/showcase.rs::PUBLIC_VIEWER_JS`
-// (current + legacy v0.7.23 so already-published public R2 blobs keep working).
-export const TRUSTED_PUBLIC_SCRIPT_HASHES: readonly string[] = [
+// (current local-timezone hydrator + legacy v0.7.23 hashes so already-published public R2 blobs keep working).
+export const CURRENT_PUBLIC_VIEWER_JS_HASH = "jthlMApp/Y65+9/0871973ODILJth9VHi2cPw50ej1c=";
+export const LEGACY_PUBLIC_SCRIPT_HASHES: readonly string[] = [
   "73VekI8UBbZeQXsWgnXVVgmqEC//MEOPDF+e0hZPRLk=",
   "QeDGlSKXSLGqXRH9NDRiUOquW7WHoyHBCOiDFJT0xJ0=",
 ];
+export const TRUSTED_PUBLIC_SCRIPT_HASHES: readonly string[] = [
+  CURRENT_PUBLIC_VIEWER_JS_HASH,
+  ...LEGACY_PUBLIC_SCRIPT_HASHES,
+];
+
+// Byte-for-byte mirror of `crates/mynote-core/src/share/showcase.rs::PUBLIC_VIEWER_JS`
+// used to upgrade legacy pre-timezone public R2/S3 HTML snapshots transparently on `GET /s/:id`.
+export const CURRENT_PUBLIC_VIEWER_JS = `(function(){
+  "use strict";
+  var root = document.documentElement;
+  var btnTheme = document.getElementById("mn-toggle-theme");
+  var btnPal = document.getElementById("mn-toggle-palette");
+  var btnCopyMd = document.getElementById("mn-copy-md");
+  var btnDownload = document.getElementById("mn-download-md");
+  var rawEl = document.getElementById("mn-raw-md");
+  function pad2(n){ return n < 10 ? "0" + n : String(n); }
+  function resolveIanaTz(){
+    try {
+      if (typeof Intl !== "undefined" && Intl.DateTimeFormat) {
+        return Intl.DateTimeFormat().resolvedOptions().timeZone || "";
+      }
+    } catch (_e) {}
+    return "";
+  }
+  function fmtLocalTs(ms){
+    var num = Number(ms);
+    if (!isFinite(num) || num <= 0) return null;
+    var d = new Date(num);
+    if (isNaN(d.getTime())) return null;
+    var iana = resolveIanaTz();
+    var offRaw = d.getTimezoneOffset();
+    if (!isFinite(offRaw)) {
+      return d.getUTCFullYear() + "-" + pad2(d.getUTCMonth() + 1) + "-" + pad2(d.getUTCDate()) + " " + pad2(d.getUTCHours()) + ":" + pad2(d.getUTCMinutes()) + " UTC";
+    }
+    var east = -offRaw;
+    var sign = east >= 0 ? "+" : "-";
+    var abs = Math.abs(east);
+    var offStr = "UTC" + sign + pad2(Math.floor(abs / 60)) + ":" + pad2(abs % 60);
+    var local = d.getFullYear() + "-" + pad2(d.getMonth() + 1) + "-" + pad2(d.getDate()) + " " + pad2(d.getHours()) + ":" + pad2(d.getMinutes());
+    var isUtc = /^(?:UTC|Etc\\/UTC|Etc\\/GMT|Etc\\/Universal|GMT)$/i.test(iana);
+    if (iana && !isUtc) return local + " (" + iana + ", " + offStr + ")";
+    if (east === 0) return local + " (UTC)";
+    return local + " (" + offStr + ")";
+  }
+  function hydrateTimestamps(){
+    document.querySelectorAll("[data-mn-ts]").forEach(function(el){
+      var f = fmtLocalTs(el.getAttribute("data-mn-ts"));
+      if (!f) return;
+      var p = el.getAttribute("data-mn-ts-prefix") || "";
+      el.textContent = (p ? p + " " : "") + f;
+    });
+    document.querySelectorAll(".mn-meta-row .mn-tnum:not([data-mn-ts])").forEach(function(el){
+      var m = (el.textContent || "").trim().match(/^(Shared|Published|Updated|Expires)\\s+(\\d{4})-(\\d{2})-(\\d{2})\\s+(\\d{2}):(\\d{2})\\s+UTC$/);
+      if (!m) return;
+      var ms = Date.UTC(+m[2], +m[3] - 1, +m[4], +m[5], +m[6]);
+      var f = fmtLocalTs(ms);
+      if (f) el.textContent = m[1] + " " + f;
+    });
+  }
+  hydrateTimestamps();
+  function readRawMd(){
+    if (!rawEl) return "";
+    var txt = rawEl.textContent || "";
+    if (rawEl.getAttribute("type") === "application/json") {
+      try { var v = JSON.parse(txt); return typeof v === "string" ? v : txt; } catch (_e) { return txt; }
+    }
+    return txt;
+  }
+  function copyText(text, btn, idleLabel){
+    if (!navigator.clipboard || !navigator.clipboard.writeText) {
+      btn.textContent = "Copy unavailable";
+      setTimeout(function(){ btn.textContent = idleLabel; }, 1600);
+      return;
+    }
+    navigator.clipboard.writeText(text).then(function(){
+      btn.textContent = "Copied";
+      setTimeout(function(){ btn.textContent = idleLabel; }, 1600);
+    }).catch(function(){
+      btn.textContent = "Copy failed";
+      setTimeout(function(){ btn.textContent = idleLabel; }, 1600);
+    });
+  }
+  if (btnTheme) btnTheme.addEventListener("click", function(){
+    var cur = root.getAttribute("data-theme") || "auto";
+    var next = cur === "dark" ? "light" : (cur === "light" ? "dark" : (window.matchMedia("(prefers-color-scheme: dark)").matches ? "light" : "dark"));
+    root.setAttribute("data-theme", next);
+  });
+  if (btnPal) btnPal.addEventListener("click", function(){
+    var next = (root.getAttribute("data-palette") || "warm") === "warm" ? "quartz" : "warm";
+    root.setAttribute("data-palette", next);
+    btnPal.textContent = next === "warm" ? "Warm" : "Quartz";
+  });
+  if (btnCopyMd && rawEl) btnCopyMd.addEventListener("click", function(){
+    copyText(readRawMd(), btnCopyMd, "Copy Markdown");
+  });
+  if (btnDownload && rawEl) btnDownload.addEventListener("click", function(){
+    var blob = new Blob([readRawMd()], { type: "text/markdown;charset=utf-8" });
+    var a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = "shared-note.md";
+    a.click();
+    setTimeout(function(){ URL.revokeObjectURL(a.href); }, 1000);
+  });
+  document.querySelectorAll(".mn-copy-code").forEach(function(btn){
+    btn.addEventListener("click", function(){
+      copyText(btn.getAttribute("data-copy-code") || "", btn, "Copy");
+    });
+  });
+})();`;
+
+export interface LocalTimeFormatOptions {
+  /** Optional explicit IANA timezone (used for deterministic cross-timezone verification). */
+  timeZone?: string;
+  /** Simulate environments where `Intl` is unavailable. */
+  disableIntl?: boolean;
+  /** Simulate privacy-hardened browsers where IANA timezone name is blank/omitted. */
+  disableIanaName?: boolean;
+  /** Simulate extreme environments where `Date#getTimezoneOffset` is non-finite. */
+  forceUtcFallback?: boolean;
+}
+
+export interface ShareTimestampPatchMeta {
+  created_at_ms?: number | null;
+  updated_at_ms?: number | null;
+  expires_at_ms?: number | null;
+  revision?: number | null;
+}
+
+function pad2Num(n: number): string {
+  return n < 10 ? `0${n}` : String(n);
+}
+
+function escapeHtmlText(raw: string): string {
+  return raw
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function isUtcZoneAlias(tz: string): boolean {
+  return /^(?:UTC|Etc\/UTC|Etc\/GMT|Etc\/Universal|GMT)$/i.test(tz.trim());
+}
+
+function formatUtcOffsetLabel(eastMinutes: number): string {
+  const sign = eastMinutes >= 0 ? "+" : "-";
+  const abs = Math.abs(eastMinutes);
+  return `UTC${sign}${pad2Num(Math.floor(abs / 60))}:${pad2Num(abs % 60)}`;
+}
+
+export function formatUtcShortFallback(epochMs: number): string {
+  const d = new Date(epochMs);
+  return `${d.getUTCFullYear()}-${pad2Num(d.getUTCMonth() + 1)}-${pad2Num(d.getUTCDate())} ${pad2Num(d.getUTCHours())}:${pad2Num(d.getUTCMinutes())} UTC`;
+}
+
+export function formatUtcIsoTimestamp(epochMs: number): string {
+  const d = new Date(epochMs);
+  return `${d.getUTCFullYear()}-${pad2Num(d.getUTCMonth() + 1)}-${pad2Num(d.getUTCDate())}T${pad2Num(d.getUTCHours())}:${pad2Num(d.getUTCMinutes())}:${pad2Num(d.getUTCSeconds())}Z`;
+}
+
+/**
+ * Format an epoch-millisecond timestamp in the viewer's local timezone with explicit timezone label:
+ * - Tier 1 (IANA + UTC offset): `YYYY-MM-DD HH:MM (Asia/Shanghai, UTC+08:00)` or `YYYY-MM-DD HH:MM (UTC)`
+ * - Tier 2 (Offset-only fallback when IANA unavailable): `YYYY-MM-DD HH:MM (UTC+08:00)`
+ * - Tier 3 (UTC fallback when local offset unavailable): `YYYY-MM-DD HH:MM UTC`
+ */
+export function formatShareLocalTimestamp(
+  epochMs: number,
+  opts?: LocalTimeFormatOptions,
+): string | null {
+  const num = Number(epochMs);
+  if (!Number.isFinite(num) || num <= 0) return null;
+  const d = new Date(num);
+  if (Number.isNaN(d.getTime())) return null;
+
+  if (opts?.forceUtcFallback) {
+    return formatUtcShortFallback(num);
+  }
+
+  if (opts?.timeZone && !opts.disableIntl && typeof Intl !== "undefined" && Intl.DateTimeFormat) {
+    try {
+      const fmt = new Intl.DateTimeFormat("en-CA", {
+        timeZone: opts.timeZone,
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit",
+        hourCycle: "h23",
+      });
+      const parts = fmt.formatToParts(d);
+      const getPart = (type: string) => parts.find((p) => p.type === type)?.value ?? "";
+      const y = getPart("year");
+      const mo = getPart("month");
+      const da = getPart("day");
+      const hhRaw = getPart("hour");
+      const hh = hhRaw === "24" ? "00" : hhRaw;
+      const mm = getPart("minute");
+      const ss = getPart("second") || "00";
+      if (y && mo && da && hh && mm) {
+        const asUtcMs = Date.UTC(+y, +mo - 1, +da, +hh, +mm, +ss);
+        const truncUtcMs = Math.floor(num / 1000) * 1000;
+        const eastMin = Math.round((asUtcMs - truncUtcMs) / 60_000);
+        const localStr = `${y}-${mo}-${da} ${hh}:${mm}`;
+        const offStr = formatUtcOffsetLabel(eastMin);
+        const iana = opts.disableIanaName ? "" : opts.timeZone.trim();
+        if (iana && !isUtcZoneAlias(iana)) {
+          return `${localStr} (${iana}, ${offStr})`;
+        }
+        return eastMin === 0 ? `${localStr} (UTC)` : `${localStr} (${offStr})`;
+      }
+    } catch {
+      /* fall through to system Date offset path */
+    }
+  }
+
+  let iana = "";
+  if (!opts?.disableIntl && !opts?.disableIanaName) {
+    try {
+      if (typeof Intl !== "undefined" && Intl.DateTimeFormat) {
+        iana = Intl.DateTimeFormat().resolvedOptions().timeZone || "";
+      }
+    } catch {
+      iana = "";
+    }
+  }
+
+  const offRaw = d.getTimezoneOffset();
+  if (!Number.isFinite(offRaw)) {
+    return formatUtcShortFallback(num);
+  }
+  const eastMin = -offRaw;
+  const localStr = `${d.getFullYear()}-${pad2Num(d.getMonth() + 1)}-${pad2Num(d.getDate())} ${pad2Num(d.getHours())}:${pad2Num(d.getMinutes())}`;
+  const offStr = formatUtcOffsetLabel(eastMin);
+  if (iana && !isUtcZoneAlias(iana)) {
+    return `${localStr} (${iana}, ${offStr})`;
+  }
+  return eastMin === 0 ? `${localStr} (UTC)` : `${localStr} (${offStr})`;
+}
+
+function buildTimeTagHtml(prefix: string, epochMs: number, renderedText?: string): string {
+  const utcShort = formatUtcShortFallback(epochMs);
+  const utcIso = formatUtcIsoTimestamp(epochMs);
+  const body = escapeHtmlText(renderedText ?? `${prefix} ${utcShort}`);
+  const titleAttr = escapeHtmlText(`${prefix} ${utcShort}`);
+  return `<time class="mn-tnum" datetime="${utcIso}" title="${titleAttr}" data-mn-ts="${epochMs}" data-mn-ts-prefix="${escapeHtmlText(prefix)}">${body}</time>`;
+}
+
+function shouldShowUpdatedTimestamp(meta?: ShareTimestampPatchMeta): meta is ShareTimestampPatchMeta & { updated_at_ms: number } {
+  if (!meta || typeof meta.updated_at_ms !== "number" || !Number.isFinite(meta.updated_at_ms) || meta.updated_at_ms <= 0) {
+    return false;
+  }
+  const rev = Number(meta.revision ?? 1);
+  if (rev > 1) return true;
+  if (typeof meta.created_at_ms === "number" && Number.isFinite(meta.created_at_ms) && meta.created_at_ms > 0) {
+    return meta.updated_at_ms > meta.created_at_ms + 1000;
+  }
+  return false;
+}
+
+function patchMetaRowStructure(rawHtml: string, meta?: ShareTimestampPatchMeta): string {
+  if (!meta) return rawHtml;
+  return rawHtml.replace(
+    /(<header\s+class="mn-meta-row"[^>]*>)([\s\S]*?)(<\/header>)/i,
+    (_full, openTag: string, inner: string, closeTag: string) => {
+      let row = inner;
+
+      if (shouldShowUpdatedTimestamp(meta) && !/data-mn-ts-prefix="Updated"/i.test(row) && !/>Updated\s+\d{4}-\d{2}-\d{2}/i.test(row)) {
+        const updatedTag = buildTimeTagHtml("Updated", meta.updated_at_ms);
+        if (/(<time\b[^>]*data-mn-ts-prefix="Shared"[^>]*>[\s\S]*?<\/time>)/i.test(row)) {
+          row = row.replace(
+            /(<time\b[^>]*data-mn-ts-prefix="Shared"[^>]*>[\s\S]*?<\/time>)/i,
+            `$1${updatedTag}`,
+          );
+        } else if (/(<span\b[^>]*class="[^"]*\bmn-tnum\b[^"]*"[^>]*>Shared\s+[\s\S]*?<\/span>)/i.test(row)) {
+          row = row.replace(
+            /(<span\b[^>]*class="[^"]*\bmn-tnum\b[^"]*"[^>]*>Shared\s+[\s\S]*?<\/span>)/i,
+            `$1${updatedTag}`,
+          );
+        } else {
+          row = `${updatedTag}${row}`;
+        }
+      }
+
+      if (meta.expires_at_ms !== undefined) {
+        const nextExpiryHtml =
+          meta.expires_at_ms === null
+            ? "<span>No automatic expiry</span>"
+            : typeof meta.expires_at_ms === "number" && meta.expires_at_ms > 0
+              ? buildTimeTagHtml("Expires", meta.expires_at_ms)
+              : null;
+        if (nextExpiryHtml !== null) {
+          if (/<time\b[^>]*data-mn-ts-prefix="Expires"[^>]*>[\s\S]*?<\/time>/i.test(row)) {
+            row = row.replace(/<time\b[^>]*data-mn-ts-prefix="Expires"[^>]*>[\s\S]*?<\/time>/i, nextExpiryHtml);
+          } else if (/<span\b[^>]*class="[^"]*\bmn-tnum\b[^"]*"[^>]*>Expires\s+[\s\S]*?<\/span>/i.test(row)) {
+            row = row.replace(
+              /<span\b[^>]*class="[^"]*\bmn-tnum\b[^"]*"[^>]*>Expires\s+[\s\S]*?<\/span>/i,
+              nextExpiryHtml,
+            );
+          } else if (/<span>No automatic expiry<\/span>/i.test(row)) {
+            row = row.replace(/<span>No automatic expiry<\/span>/i, nextExpiryHtml);
+          }
+        }
+      }
+
+      return `${openTag}${row}${closeTag}`;
+    },
+  );
+}
+
+/**
+ * Localize both structured `<time data-mn-ts="...">` tags and legacy `<span class="mn-tnum">... UTC</span>`
+ * metadata timestamps inside a showcase HTML string.
+ */
+export function localizeShareHtmlTimestamps(
+  rawHtml: string,
+  meta?: ShareTimestampPatchMeta,
+  opts?: LocalTimeFormatOptions,
+): string {
+  let html = patchMetaRowStructure(rawHtml, meta);
+  html = html.replace(
+    /<time\b([^>]*?)\bdata-mn-ts="(-?\d+)"([^>]*)>[\s\S]*?<\/time>/gi,
+    (full, pre: string, tsStr: string, post: string) => {
+      const formatted = formatShareLocalTimestamp(Number(tsStr), opts);
+      if (!formatted) return full;
+      const pm = `${pre} ${post}`.match(/\bdata-mn-ts-prefix="([^"]*)"/i);
+      const prefix = pm ? pm[1] : "";
+      const label = escapeHtmlText(prefix ? `${prefix} ${formatted}` : formatted);
+      return `<time${pre}data-mn-ts="${tsStr}"${post}>${label}</time>`;
+    },
+  );
+  html = html.replace(
+    /(<span\b[^>]*class="[^"]*\bmn-tnum\b[^"]*"[^>]*>)(Shared|Published|Updated|Expires)\s+(\d{4})-(\d{2})-(\d{2})\s+(\d{2}):(\d{2})\s+UTC(<\/span>)/gi,
+    (full, openTag: string, prefix: string, y: string, mo: string, da: string, hh: string, mm: string, closeTag: string) => {
+      const ms = Date.UTC(+y, +mo - 1, +da, +hh, +mm);
+      const formatted = formatShareLocalTimestamp(ms, opts);
+      return formatted ? `${openTag}${escapeHtmlText(`${prefix} ${formatted}`)}${closeTag}` : full;
+    },
+  );
+  return html;
+}
+
+/**
+ * Upgrade already-published direct public share HTML (`mode === "public" && max_views === null`)
+ * on `GET /s/:id` so legacy pre-timezone R2/S3 blobs and re-synced revisions hydrate in local timezone
+ * while preserving exact `<meta http-equiv="Content-Security-Policy">` SHA-256 parity.
+ */
+export function upgradePublicHtmlForViewer(
+  rawHtml: string,
+  meta?: ShareTimestampPatchMeta,
+): string {
+  let html = patchMetaRowStructure(rawHtml, meta);
+  let touchesLegacyHash = false;
+  for (const legacyHash of LEGACY_PUBLIC_SCRIPT_HASHES) {
+    if (html.includes(`sha256-${legacyHash}`)) {
+      touchesLegacyHash = true;
+      html = html.split(`sha256-${legacyHash}`).join(`sha256-${CURRENT_PUBLIC_VIEWER_JS_HASH}`);
+    }
+  }
+  if (touchesLegacyHash) {
+    html = html.replace(
+      /<script>(?!\s*\{)[\s\S]*?<\/script>(?=\s*<\/body>)/i,
+      () => `<script>${CURRENT_PUBLIC_VIEWER_JS}</script>`,
+    );
+  }
+  return html;
+}
 
 export function buildPublicHtmlCsp(): string {
   const scriptSrc = TRUSTED_PUBLIC_SCRIPT_HASHES.map((h) => `'sha256-${h}'`).join(" ");
@@ -27,12 +396,14 @@ export function buildPublicHtmlCsp(): string {
 const LEGACY_IFRAME_STYLE_FIX =
   "html{scroll-behavior:smooth}@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}.mn-article{overflow-wrap:anywhere}.mn-article :is(h1,h2,h3,h4,h5,h6)[id]{scroll-margin-top:24px}.mn-toc-rail{top:24px;max-height:calc(100vh - 48px);overflow-y:auto}.mn-toc-list a{overflow-wrap:anywhere}.mn-article li>ul,.mn-article li>ol{margin:.35em 0 .2em}.mn-article li.mn-task{flex-wrap:wrap;gap:0 8px}.mn-article li.mn-task>ul,.mn-article li.mn-task>ol{flex-basis:100%}";
 
-// Pure transform keeping iframe srcdoc anchors, theme, embedded topbar, and legacy TOC CSS correct.
+// Pure transform keeping iframe srcdoc anchors, theme, embedded topbar, local-timezone timestamps, and legacy TOC CSS correct.
 export function prepareIframeSrcdoc(
   rawHtml: string,
   palette: "warm" | "quartz",
   effectiveTheme: "light" | "dark",
   isPublicEmbedded = false,
+  timeMeta?: ShareTimestampPatchMeta,
+  timeOpts?: LocalTimeFormatOptions,
 ): string {
   let html = rawHtml;
   if (isPublicEmbedded) {
@@ -40,6 +411,7 @@ export function prepareIframeSrcdoc(
       .replace(/<header\s+class="mn-topbar"[^>]*>[\s\S]*?<\/header>/i, "")
       .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, "");
   }
+  html = localizeShareHtmlTimestamps(html, timeMeta, timeOpts);
   html = html.replace(
     /<a\b([^>]*?)\bhref="#([^"]*)"([^>]*)>/gi,
     (_m, pre: string, frag: string, post: string) => {
@@ -190,6 +562,7 @@ function buildInlineViewerScript(shareId: string): string {
   var root = document.documentElement;
   var meta = JSON.parse(document.getElementById("mn-meta").textContent || "{}");
   var unlockEl = document.getElementById("mn-unlock");
+  var unlockTimesEl = document.getElementById("mn-unlock-times");
   var viewEl = document.getElementById("mn-view");
   var ctrlEl = document.getElementById("mn-controls");
   var pwdEl = document.getElementById("mn-pwd");
@@ -200,6 +573,7 @@ function buildInlineViewerScript(shareId: string): string {
   var titleEl = document.getElementById("mn-title");
   var revEl = document.getElementById("mn-rev");
   var modeBadgeEl = document.getElementById("mn-mode-badge");
+  var shellTimeEl = document.getElementById("mn-shell-time");
   var btnPal = document.getElementById("mn-toggle-palette");
   var btnTheme = document.getElementById("mn-toggle-theme");
   var btnDownload = document.getElementById("mn-download-md");
@@ -211,6 +585,133 @@ function buildInlineViewerScript(shareId: string): string {
   var currentRawMd = "";
   var currentTitle = "Shared Note";
   var legacyStyleFix = ${legacyStyleJson};
+  var aadMeta = {};
+  try { if (meta.aad_json) aadMeta = JSON.parse(meta.aad_json); } catch (_e) { aadMeta = {}; }
+  var activeTimeMeta = {
+    created_at_ms: meta.created_at_ms || aadMeta.created_at_ms || null,
+    updated_at_ms: meta.updated_at_ms || null,
+    expires_at_ms: meta.expires_at_ms !== undefined ? meta.expires_at_ms : (aadMeta.expires_at_ms !== undefined ? aadMeta.expires_at_ms : null),
+    revision: meta.revision || aadMeta.revision || 1
+  };
+  function pad2(n){ return n < 10 ? "0" + n : String(n); }
+  function escHtml(s){ return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;"); }
+  function resolveIanaTz(){
+    try {
+      if (typeof Intl !== "undefined" && Intl.DateTimeFormat) {
+        return Intl.DateTimeFormat().resolvedOptions().timeZone || "";
+      }
+    } catch (_e) {}
+    return "";
+  }
+  function fmtUtcShort(ms){
+    var d = new Date(ms);
+    return d.getUTCFullYear() + "-" + pad2(d.getUTCMonth() + 1) + "-" + pad2(d.getUTCDate()) + " " + pad2(d.getUTCHours()) + ":" + pad2(d.getUTCMinutes()) + " UTC";
+  }
+  function fmtUtcIso(ms){
+    var d = new Date(ms);
+    return d.getUTCFullYear() + "-" + pad2(d.getUTCMonth() + 1) + "-" + pad2(d.getUTCDate()) + "T" + pad2(d.getUTCHours()) + ":" + pad2(d.getUTCMinutes()) + ":" + pad2(d.getUTCSeconds()) + "Z";
+  }
+  function fmtLocalTs(ms){
+    var num = Number(ms);
+    if (!isFinite(num) || num <= 0) return null;
+    var d = new Date(num);
+    if (isNaN(d.getTime())) return null;
+    var iana = resolveIanaTz();
+    var offRaw = d.getTimezoneOffset();
+    if (!isFinite(offRaw)) return fmtUtcShort(num);
+    var east = -offRaw;
+    var sign = east >= 0 ? "+" : "-";
+    var abs = Math.abs(east);
+    var offStr = "UTC" + sign + pad2(Math.floor(abs / 60)) + ":" + pad2(abs % 60);
+    var local = d.getFullYear() + "-" + pad2(d.getMonth() + 1) + "-" + pad2(d.getDate()) + " " + pad2(d.getHours()) + ":" + pad2(d.getMinutes());
+    var isUtc = /^(?:UTC|Etc\\/UTC|Etc\\/GMT|Etc\\/Universal|GMT)$/i.test(iana);
+    if (iana && !isUtc) return local + " (" + iana + ", " + offStr + ")";
+    if (east === 0) return local + " (UTC)";
+    return local + " (" + offStr + ")";
+  }
+  function hasDistinctUpdate(tm){
+    if (!tm || typeof tm.updated_at_ms !== "number" || !isFinite(tm.updated_at_ms) || tm.updated_at_ms <= 0) return false;
+    if (Number(tm.revision || 1) > 1) return true;
+    if (typeof tm.created_at_ms === "number" && isFinite(tm.created_at_ms) && tm.created_at_ms > 0) {
+      return tm.updated_at_ms > tm.created_at_ms + 1000;
+    }
+    return false;
+  }
+  function buildTimeTag(prefix, ms){
+    var uShort = fmtUtcShort(ms);
+    return '<time class="mn-tnum" datetime="' + fmtUtcIso(ms) + '" title="' + escHtml(prefix + " " + uShort) + '" data-mn-ts="' + String(ms) + '" data-mn-ts-prefix="' + escHtml(prefix) + '">' + escHtml(prefix + " " + uShort) + "</time>";
+  }
+  function localizeSrcdocTimestamps(rawHtml, tm){
+    var html = String(rawHtml || "");
+    if (tm) {
+      html = html.replace(/(<header\\s+class="mn-meta-row"[^>]*>)([\\s\\S]*?)(<\\/header>)/i, function(_f, openT, inner, closeT){
+        var row = inner;
+        if (hasDistinctUpdate(tm) && !/data-mn-ts-prefix="Updated"/i.test(row) && !/>Updated\\s+\\d{4}-\\d{2}-\\d{2}/i.test(row)) {
+          var uTag = buildTimeTag("Updated", tm.updated_at_ms);
+          if (/(<time\\b[^>]*data-mn-ts-prefix="Shared"[^>]*>[\\s\\S]*?<\\/time>)/i.test(row)) {
+            row = row.replace(/(<time\\b[^>]*data-mn-ts-prefix="Shared"[^>]*>[\\s\\S]*?<\\/time>)/i, "$1" + uTag);
+          } else if (/(<span\\b[^>]*class="[^"]*\\bmn-tnum\\b[^"]*"[^>]*>Shared\\s+[\\s\\S]*?<\\/span>)/i.test(row)) {
+            row = row.replace(/(<span\\b[^>]*class="[^"]*\\bmn-tnum\\b[^"]*"[^>]*>Shared\\s+[\\s\\S]*?<\\/span>)/i, "$1" + uTag);
+          } else {
+            row = uTag + row;
+          }
+        }
+        if (tm.expires_at_ms !== undefined) {
+          var expHtml = tm.expires_at_ms === null ? "<span>No automatic expiry</span>" : (typeof tm.expires_at_ms === "number" && tm.expires_at_ms > 0 ? buildTimeTag("Expires", tm.expires_at_ms) : null);
+          if (expHtml !== null) {
+            if (/<time\\b[^>]*data-mn-ts-prefix="Expires"[^>]*>[\\s\\S]*?<\\/time>/i.test(row)) {
+              row = row.replace(/<time\\b[^>]*data-mn-ts-prefix="Expires"[^>]*>[\\s\\S]*?<\\/time>/i, expHtml);
+            } else if (/<span\\b[^>]*class="[^"]*\\bmn-tnum\\b[^"]*"[^>]*>Expires\\s+[\\s\\S]*?<\\/span>/i.test(row)) {
+              row = row.replace(/<span\\b[^>]*class="[^"]*\\bmn-tnum\\b[^"]*"[^>]*>Expires\\s+[\\s\\S]*?<\\/span>/i, expHtml);
+            } else if (/<span>No automatic expiry<\\/span>/i.test(row)) {
+              row = row.replace(/<span>No automatic expiry<\\/span>/i, expHtml);
+            }
+          }
+        }
+        return openT + row + closeT;
+      });
+    }
+    html = html.replace(/<time\\b([^>]*?)\\bdata-mn-ts="(-?\\d+)"([^>]*)>[\\s\\S]*?<\\/time>/gi, function(full, pre, tsStr, post){
+      var f = fmtLocalTs(Number(tsStr));
+      if (!f) return full;
+      var pm = (pre + " " + post).match(/\\bdata-mn-ts-prefix="([^"]*)"/i);
+      var pref = pm ? pm[1] : "";
+      return "<time" + pre + 'data-mn-ts="' + tsStr + '"' + post + ">" + escHtml((pref ? pref + " " : "") + f) + "</time>";
+    });
+    html = html.replace(/(<span\\b[^>]*class="[^"]*\\bmn-tnum\\b[^"]*"[^>]*>)(Shared|Published|Updated|Expires)\\s+(\\d{4})-(\\d{2})-(\\d{2})\\s+(\\d{2}):(\\d{2})\\s+UTC(<\\/span>)/gi, function(full, openT, pref, y, mo, da, hh, mm, closeT){
+      var f = fmtLocalTs(Date.UTC(+y, +mo - 1, +da, +hh, +mm));
+      return f ? (openT + escHtml(pref + " " + f) + closeT) : full;
+    });
+    return html;
+  }
+  function renderShellTimestamps(tm){
+    var createdFmt = fmtLocalTs(tm.created_at_ms);
+    var updatedFmt = hasDistinctUpdate(tm) ? fmtLocalTs(tm.updated_at_ms) : null;
+    var expiresFmt = tm.expires_at_ms ? fmtLocalTs(tm.expires_at_ms) : null;
+    var lines = [];
+    if (createdFmt) lines.push("Shared " + createdFmt);
+    if (updatedFmt) lines.push("Updated " + updatedFmt);
+    if (expiresFmt) lines.push("Expires " + expiresFmt);
+    if (unlockTimesEl) {
+      if (lines.length > 0) {
+        unlockTimesEl.innerHTML = lines.map(function(l){ return "<div>" + escHtml(l) + "</div>"; }).join("");
+        unlockTimesEl.hidden = false;
+      } else {
+        unlockTimesEl.hidden = true;
+      }
+    }
+    if (shellTimeEl) {
+      var primary = updatedFmt ? ("Updated " + updatedFmt) : (createdFmt ? ("Shared " + createdFmt) : (expiresFmt ? ("Expires " + expiresFmt) : ""));
+      if (primary) {
+        shellTimeEl.textContent = primary;
+        shellTimeEl.title = lines.join(" \\u00b7 ");
+        shellTimeEl.hidden = false;
+      } else {
+        shellTimeEl.hidden = true;
+      }
+    }
+  }
+  renderShellTimestamps(activeTimeMeta);
   function showErr(m){ errEl.textContent = m; errEl.hidden = false; }
   function effectiveTheme(th){
     if (th === "light" || th === "dark") return th;
@@ -229,6 +730,7 @@ function buildInlineViewerScript(shareId: string): string {
     if (isPubEmb) {
       html = html.replace(/<header\\s+class="mn-topbar"[^>]*>[\\s\\S]*?<\\/header>/i, "").replace(/<script\\b[^>]*>[\\s\\S]*?<\\/script>/gi, "");
     }
+    html = localizeSrcdocTimestamps(html, activeTimeMeta);
     html = html.replace(/<a\\b([^>]*?)\\bhref="#([^"]*)"([^>]*)>/gi, function(_m, pre, frag, post){
       var attrs = (pre + " " + post).replace(/\\s*\\b(?:target|rel)=(?:"[^"]*"|'[^']*'|[^\\s>]+)/gi, "").trim();
       return "<a" + (attrs ? " " + attrs : "") + ' href="about:srcdoc#' + frag + '">';
@@ -275,6 +777,7 @@ function buildInlineViewerScript(shareId: string): string {
     document.title = currentTitle + " \\u00b7 my-note";
     revEl.textContent = "v" + String(opts.revision || meta.revision || 1);
     if (modeBadgeEl) modeBadgeEl.textContent = embeddedPublic ? "Public snapshot" : "Decrypted locally";
+    renderShellTimestamps(activeTimeMeta);
     var hasRaw = currentRawMd.length > 0;
     if (btnCopyMd) btnCopyMd.hidden = !hasRaw;
     if (btnDownload) btnDownload.hidden = !hasRaw;
@@ -367,6 +870,10 @@ function buildInlineViewerScript(shareId: string): string {
         if (!pubParsed.ok) { showErr("Unable to reach share service (HTTP " + String(pubResp.status) + ")."); goBtn.disabled = false; goBtn.textContent = "Reveal"; return; }
         var pubData = pubParsed.data;
         if (!pubResp.ok || !pubData.ok) { showErr(pubResp.status === 410 ? "This link has expired or was revoked." : "Unable to open shared note."); goBtn.disabled = false; goBtn.textContent = "Reveal"; return; }
+        if (pubData.created_at_ms) activeTimeMeta.created_at_ms = pubData.created_at_ms;
+        if (pubData.updated_at_ms) activeTimeMeta.updated_at_ms = pubData.updated_at_ms;
+        if (pubData.expires_at_ms !== undefined) activeTimeMeta.expires_at_ms = pubData.expires_at_ms;
+        if (pubData.revision) activeTimeMeta.revision = pubData.revision;
         var pm = parsePublicMeta(pubData.public_html || "");
         applyViewerState({ title: pm.title, rawMd: pm.rawMd, html: pubData.public_html || "", revision: pubData.revision, isPublicEmbedded: true });
         return;
@@ -396,6 +903,14 @@ function buildInlineViewerScript(shareId: string): string {
       var aesKey = await crypto.subtle.importKey("raw", dekBits, { name: "AES-GCM" }, false, ["decrypt"]);
       var plainBuf = await crypto.subtle.decrypt({ name: "AES-GCM", iv: b64ToBytes(data.iv_b64), additionalData: enc.encode(data.aad_json), tagLength: 128 }, aesKey, b64ToBytes(data.ct_b64));
       var payload = JSON.parse(dec.decode(plainBuf));
+      try {
+        var decAad = JSON.parse(data.aad_json || "{}");
+        if (!activeTimeMeta.created_at_ms && decAad.created_at_ms) activeTimeMeta.created_at_ms = decAad.created_at_ms;
+      } catch (_e) {}
+      if (data.created_at_ms) activeTimeMeta.created_at_ms = data.created_at_ms;
+      if (data.updated_at_ms) activeTimeMeta.updated_at_ms = data.updated_at_ms;
+      if (data.expires_at_ms !== undefined) activeTimeMeta.expires_at_ms = data.expires_at_ms;
+      if (data.revision) activeTimeMeta.revision = data.revision;
       pwdEl.value = "";
       applyViewerState({ title: payload.title || "Shared Note", rawMd: payload.raw_md || "", html: payload.inner_html || "", revision: data.revision, isPublicEmbedded: false });
       if (meta.max_views === 1 && history.replaceState) { history.replaceState(null, "", location.pathname); }
@@ -483,6 +998,7 @@ export async function renderViewerShellResponse(
     .unlock-btn:hover { background: var(--accent-hover); }
     .unlock-btn:disabled { opacity: 0.55; cursor: not-allowed; }
     .err { margin-top: 12px; padding: 9px 12px; border-radius: 8px; border: 1px solid var(--red); background: var(--red-bg); color: var(--red); font-size: 12.5px; }
+    .meta-times { display: flex; flex-direction: column; gap: 4px; margin: 0 0 16px; padding: 9px 12px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg-elev); color: var(--text-muted); font-size: 12px; line-height: 1.45; font-variant-numeric: tabular-nums; }
     .notice { margin: 16px 0 0; padding: 9px 12px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg-elev); color: var(--text-muted); font-size: 12px; line-height: 1.5; }
     .viewer { height: 100vh; height: 100dvh; display: flex; flex-direction: column; overflow: hidden; }
     .topbar { flex-shrink: 0; height: 48px; padding: 0 20px; display: flex; align-items: center; justify-content: space-between; gap: 12px; background: var(--bg-elev); border-bottom: 1px solid var(--border); font-size: 13px; }
@@ -496,6 +1012,9 @@ export async function renderViewerShellResponse(
     .btn-primary { background: var(--accent); border-color: var(--accent); color: #fff; }
     .btn-primary:hover { background: var(--accent-hover); color: #fff; }
     iframe { flex: 1; min-height: 0; width: 100%; border: 0; display: block; background: var(--bg); }
+    @media (max-width: 820px) {
+      #mn-shell-time { display: none; }
+    }
     @media (max-width: 640px) {
       .topbar { padding: 0 12px; gap: 8px; }
       .brand-mark, #mn-mode-badge, #mn-toggle-palette { display: none; }
@@ -508,6 +1027,7 @@ export async function renderViewerShellResponse(
     <section class="card">
       <h1 id="mn-h">Shared Note</h1>
       <p id="mn-sub">Decrypting locally in your browser using the URL fragment key (#k=...).</p>
+      <div id="mn-unlock-times" class="meta-times" hidden></div>
       <div id="mn-controls" class="row" hidden>
         <input id="mn-pwd" type="password" autocomplete="off" placeholder="Enter share password" hidden>
         <button id="mn-go" class="unlock-btn" type="button">Reveal</button>
@@ -523,6 +1043,7 @@ export async function renderViewerShellResponse(
         <span id="mn-title" class="brand-title">Shared Note</span>
         <span id="mn-rev" class="pill">v1</span>
         <span id="mn-mode-badge" class="pill">Decrypted locally</span>
+        <span id="mn-shell-time" class="pill" hidden></span>
       </div>
       <div class="actions">
         <button type="button" id="mn-toggle-palette" class="btn">Warm</button>

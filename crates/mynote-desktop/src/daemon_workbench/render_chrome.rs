@@ -18,6 +18,7 @@ impl DaemonWorkbenchView {
         let sidebar_w = self.prefs.sidebar_width.clamp(180.0, 320.0);
         div()
             .id("editorial-sidebar")
+            .debug_selector(|| "editorial-sidebar".to_string())
             .w(px(sidebar_w))
             .h_full()
             .flex_shrink_0()

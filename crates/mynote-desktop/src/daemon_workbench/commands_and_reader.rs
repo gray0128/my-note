@@ -12,8 +12,8 @@ impl DaemonWorkbenchView {
     pub(super) fn open_command_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.note_activity();
         self.overlays.recording_hotkey_slot = None;
-        self.clear_overflow_menu_state();
-        self.menus.sidebar_menu_buffer_id = None;
+        self.dismiss_menus();
+        self.overlays.reader.close_toc_popover();
         let target_entry = self.target_block_for_palette();
         let focused_lang = target_entry.map(|e| e.confirmed.lang.as_str());
         let focused_locked = target_entry.is_some_and(|e| e.is_locked());
@@ -41,8 +41,8 @@ impl DaemonWorkbenchView {
     pub(super) fn open_buffer_switcher(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.note_activity();
         self.overlays.recording_hotkey_slot = None;
-        self.clear_overflow_menu_state();
-        self.menus.sidebar_menu_buffer_id = None;
+        self.dismiss_menus();
+        self.overlays.reader.close_toc_popover();
         self.overlays.buffer_switcher.query.clear();
         let active_id = self.sync.active_buffer_id().map(str::to_string);
         let ranked = self.overlays.buffer_switcher.rank_buffers(self.sync.buffers());
@@ -59,6 +59,10 @@ impl DaemonWorkbenchView {
     }
 
     pub(super) fn restore_editor_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_reader_open() {
+            self.focus_handle.focus(window, cx);
+            return;
+        }
         if let Some(bid) = self.blocks.focused_block_id.clone() {
             if self
                 .sync
@@ -458,8 +462,8 @@ impl DaemonWorkbenchView {
     }
 
     pub(super) fn toggle_find_bar_action(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.clear_overflow_menu_state();
-        self.menus.sidebar_menu_buffer_id = None;
+        self.dismiss_menus();
+        self.overlays.reader.close_toc_popover();
         if !self.overlays.find_bar.open {
             self.overlays.find_bar.open = true;
             self.recompute_find_matches();
@@ -513,8 +517,8 @@ impl DaemonWorkbenchView {
 
     pub(super) fn open_plugins_modal(&mut self, cx: &mut Context<Self>) {
         self.overlays.recording_hotkey_slot = None;
-        self.clear_overflow_menu_state();
-        self.menus.sidebar_menu_buffer_id = None;
+        self.dismiss_menus();
+        self.overlays.reader.close_toc_popover();
         self.drawers.plugin_manager.error_message = None;
         self.drawers.plugin_manager.status_message = None;
         self.overlays.active_modal = ActiveModal::PluginsManager;
@@ -730,16 +734,28 @@ impl DaemonWorkbenchView {
         self.overlays.reader.toc_popover_open
     }
 
+    pub fn reader_actions_menu_open(&self) -> bool {
+        self.overlays.reader.actions_menu_open
+    }
+
     pub fn reader_scroll_offset_y(&self) -> f32 {
         f32::from(self.overlays.reader.article_scroll_handle.offset().y)
     }
 
     pub(super) fn is_reader_open(&self) -> bool {
-        self.overlays.reader.block_id.is_some()
+        self.overlays
+            .reader
+            .block_id
+            .as_deref()
+            .and_then(|bid| self.sync.block(bid))
+            .is_some_and(|entry| !entry.is_locked())
     }
 
     pub(super) fn close_reader_mode(&mut self) {
-        let _ = self.overlays.reader.close();
+        let was_open = self.overlays.reader.close().is_some();
+        if was_open && self.overlays.find_bar.open {
+            self.recompute_find_matches();
+        }
     }
 
     pub fn open_reader_for_block(&mut self, block_id: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -752,7 +768,11 @@ impl DaemonWorkbenchView {
             return;
         }
         self.flush_dirty_blocks();
+        if self.blocks.vim.enabled {
+            self.blocks.vim.mode = VimMode::Normal;
+        }
         self.overlays.find_bar.open = false;
+        self.drawers.active_drawer = ActiveDrawer::None;
         self.blocks.focused_block_id = Some(block_id.to_string());
         self.overlays.reader.open(block_id.to_string());
         self.focus_handle.focus(window, cx);
@@ -762,6 +782,9 @@ impl DaemonWorkbenchView {
     pub fn toggle_reader_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.dismiss_menus();
         if let Some(prev_bid) = self.overlays.reader.close() {
+            if self.overlays.find_bar.open {
+                self.recompute_find_matches();
+            }
             self.blocks.focused_block_id = Some(prev_bid);
             self.restore_editor_focus(window, cx);
             cx.notify();
@@ -850,7 +873,8 @@ impl DaemonWorkbenchView {
         if close_popover {
             self.overlays.reader.close_toc_popover();
         }
-        let child_ix = usize::from(has_plugin_output) + target_section;
+        self.overlays.reader.close_actions_menu();
+        let child_ix = render_reader::reader_segment_child_offset(true, has_plugin_output) + target_section;
         let handle = &self.overlays.reader.article_scroll_handle;
         let bounds = handle.bounds();
         if bounds.size.height > px(1.0)
@@ -899,6 +923,7 @@ impl DaemonWorkbenchView {
     }
 
     pub(super) fn toggle_reader_toc(&mut self, cx: &mut Context<Self>) {
+        self.overlays.reader.close_actions_menu();
         let Some(projection) = self.active_reader_projection() else {
             return;
         };
@@ -936,7 +961,38 @@ impl DaemonWorkbenchView {
         self.scroll_reader_to_section(next_sec, &projection.toc, has_plugin, false, cx);
     }
 
-    pub(super) fn handle_reader_key_down(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
+    pub(super) fn step_reader_adjacent_block(
+        &mut self,
+        delta: isize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(cur_id) = self.overlays.reader.block_id.clone() else {
+            return;
+        };
+        let unlocked_ids: Vec<String> = self
+            .sync
+            .ordered_blocks()
+            .into_iter()
+            .filter(|e| !e.is_locked())
+            .map(|e| e.confirmed.id.clone())
+            .collect();
+        let Some(pos) = unlocked_ids.iter().position(|id| id == &cur_id) else {
+            return;
+        };
+        let next_pos =
+            (pos as isize + delta).clamp(0, (unlocked_ids.len().saturating_sub(1)) as isize) as usize;
+        if next_pos != pos {
+            self.open_reader_for_block(&unlocked_ids[next_pos], window, cx);
+        }
+    }
+
+    pub(super) fn handle_reader_key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if !self.is_reader_open()
             || self.overlays.active_modal != ActiveModal::None
             || self.overlays.find_bar.open
@@ -989,6 +1045,12 @@ impl DaemonWorkbenchView {
                 "o" if !m.shift => {
                     self.toggle_reader_toc(cx);
                     return true;
+                }
+                "e" if !m.shift && !self.overlays.reader.actions_menu_open => {
+                    if let Some(bid) = self.overlays.reader.block_id.clone() {
+                        self.exit_reader_and_edit_block(&bid, window, cx);
+                        return true;
+                    }
                 }
                 "[" => {
                     self.step_reader_toc_section(-1, cx);

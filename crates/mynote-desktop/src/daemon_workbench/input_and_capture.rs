@@ -357,8 +357,12 @@ impl DaemonWorkbenchView {
     pub(super) fn handle_dismiss_top_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.note_activity();
         // 9-layer Escape dismissal stack:
-        // 1) Vim Visual/Insert -> Normal
-        if self.blocks.vim.enabled && !matches!(self.blocks.vim.mode, VimMode::Normal) {
+        // 1) Vim Visual/Insert -> Normal (only when actively editing in stream, never intercepting modals or Focus Reader)
+        if self.blocks.vim.enabled
+            && !self.is_reader_open()
+            && self.overlays.active_modal == ActiveModal::None
+            && !matches!(self.blocks.vim.mode, VimMode::Normal)
+        {
             self.blocks.vim.mode = VimMode::Normal;
             cx.notify();
             return;
@@ -377,11 +381,8 @@ impl DaemonWorkbenchView {
             cx.notify();
             return;
         }
-        // 2b) Inline block overflow menu, sidebar buffer menu & new-block type menu
-        if self.clear_overflow_menu_state()
-            || self.menus.sidebar_menu_buffer_id.take().is_some()
-            || std::mem::take(&mut self.menus.new_block_menu_open)
-        {
+        // 2b) Inline block overflow menu, sidebar buffer menu, new-block type menu & Focus Reader actions menu
+        if self.dismiss_menus() {
             self.restore_editor_focus(window, cx);
             cx.notify();
             return;
@@ -421,15 +422,7 @@ impl DaemonWorkbenchView {
                 self.overlays.recording_hotkey_slot = None;
                 self.overlays.active_modal = ActiveModal::None;
             }
-            if let Some(bid) = self.blocks.focused_block_id.clone() {
-                if let Some(&lid) = self.blocks.id_map.get(&bid)
-                    && let Some(ed) = self.blocks.editor_pool.get(lid).cloned()
-                {
-                    ed.update(cx, |st, cx| st.focus(window, cx));
-                }
-            } else {
-                self.focus_handle.focus(window, cx);
-            }
+            self.restore_editor_focus(window, cx);
             cx.notify();
             return;
         }
@@ -454,6 +447,11 @@ impl DaemonWorkbenchView {
         // 8a) Focus Reader floating TOC popover -> close popover while keeping Focus Reader open
         if self.is_reader_toc_popover_visible() {
             self.overlays.reader.close_toc_popover();
+            cx.notify();
+            return;
+        }
+        // 8a2) Focus Reader inline plugin output -> dismiss output card while keeping Focus Reader open
+        if self.is_reader_open() && self.overlays.reader.plugin_output.take().is_some() {
             cx.notify();
             return;
         }
@@ -610,7 +608,7 @@ impl DaemonWorkbenchView {
             && self.drawers.active_drawer == ActiveDrawer::None
             && self.is_reader_open()
         {
-            if self.handle_reader_key_down(event, cx) {
+            if self.handle_reader_key_down(event, window, cx) {
                 cx.stop_propagation();
             }
             return;

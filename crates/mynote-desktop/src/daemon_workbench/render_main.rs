@@ -9,39 +9,63 @@ impl Render for DaemonWorkbenchView {
         self.measure.last_viewport_width = viewport_w;
         self.measure.last_rem_size_x10 = (f32::from(window.rem_size()) * 10.0).round() as u32;
 
+        let reader_entry_valid = self.overlays.reader.block_id.as_deref().is_some_and(|bid| {
+            self.sync
+                .ordered_blocks()
+                .into_iter()
+                .any(|e| e.confirmed.id == bid && !e.is_locked())
+        });
+        if self.overlays.reader.block_id.is_some() && !reader_entry_valid {
+            self.close_reader_mode();
+        }
+
         let active_buf = self.sync.active_buffer_id().map(ToOwned::to_owned);
         let buffers = self.sync.buffers().to_vec();
         let ordered = self.sync.ordered_blocks();
-        let sidebar_visible = self.sidebar_open && !self.is_reader_open() && viewport_w >= 860.0;
+        let active_reader_entry = self.overlays.reader.block_id.as_deref().and_then(|bid| {
+            ordered
+                .iter()
+                .copied()
+                .find(|e| e.confirmed.id == bid && !e.is_locked())
+        });
+        let active_reader_projection = active_reader_entry.map(Self::project_reader_entry);
+        let in_focus_mode = active_reader_entry.is_some();
+        let sidebar_visible = self.sidebar_open && !in_focus_mode && viewport_w >= 860.0;
         let pane_w = self.compute_center_pane_width(viewport_w);
 
-        let mut sizes: Vec<Size<Pixels>> = ordered
-            .iter()
-            .map(|entry| {
-                let vm = self.effective_view_mode(entry);
-                let is_sealed_locked = entry.is_locked() && self.vault.is_locked();
-                let is_focused = self.blocks.focused_block_id.as_deref() == Some(entry.confirmed.id.as_str());
-                let is_ov = self.menus.overflow_menu_block_id.as_deref() == Some(entry.confirmed.id.as_str());
-                let has_header_bar = (is_focused || is_ov) && !is_sealed_locked;
-                let has_plugin = self.has_block_plugin_footer(&entry.confirmed.id, is_sealed_locked);
-                let (_, height_px) = self.resolve_card_height(
-                    entry,
-                    vm,
-                    pane_w,
-                    is_sealed_locked,
-                    is_focused,
-                    has_header_bar,
-                    has_plugin,
-                    pal.is_dark,
-                    cx,
-                );
-                size(px(pane_w), px(height_px))
-            })
-            .collect();
-        if !ordered.is_empty() {
-            sizes.push(size(px(pane_w), px(48.0)));
-        }
-        let item_sizes: Rc<Vec<Size<Pixels>>> = Rc::new(sizes);
+        let item_sizes: Rc<Vec<Size<Pixels>>> = if in_focus_mode {
+            Rc::new(Vec::new())
+        } else {
+            let mut sizes: Vec<Size<Pixels>> = ordered
+                .iter()
+                .map(|entry| {
+                    let vm = self.effective_view_mode(entry);
+                    let is_sealed_locked = entry.is_locked() && self.vault.is_locked();
+                    let is_focused =
+                        self.blocks.focused_block_id.as_deref() == Some(entry.confirmed.id.as_str());
+                    let is_ov =
+                        self.menus.overflow_menu_block_id.as_deref() == Some(entry.confirmed.id.as_str());
+                    let has_header_bar = (is_focused || is_ov) && !is_sealed_locked;
+                    let has_plugin = self.has_block_plugin_footer(&entry.confirmed.id, is_sealed_locked);
+                    let (_, height_px) = self.resolve_card_height(
+                        entry,
+                        vm,
+                        pane_w,
+                        is_sealed_locked,
+                        is_focused,
+                        has_header_bar,
+                        has_plugin,
+                        pal.is_dark,
+                        cx,
+                    );
+                    size(px(pane_w), px(height_px))
+                })
+                .collect();
+            if !ordered.is_empty() {
+                sizes.push(size(px(pane_w), px(48.0)));
+            }
+            Rc::new(sizes)
+        };
 
         let sync_dto = self.sync.sync_status();
         let sync_state = sync_dto.sync_state.clone();
@@ -153,28 +177,67 @@ impl Render for DaemonWorkbenchView {
             });
 
         let compact_topbar = viewport_w < 920.0;
+        let fullscreen_extra = if window.is_fullscreen() && !cfg!(target_os = "linux") {
+            f32::from(window.rem_size()) * 0.75
+        } else {
+            0.0
+        };
 
-        let title_bar = self.render_title_bar(
-            TitleBarProps {
-                active_buf_pill,
-                sidebar_visible,
-                sidebar_tb_width,
-                compact_topbar,
-                is_local_only,
-                sync_dot_color,
-                sync_dot_halo,
-                sync_label,
-                vault_locked_callout,
-                bio_enrolled_ready,
-            },
-            &pal,
-            cx,
-        );
+        let title_bar: AnyElement = if let Some(ref proj) = active_reader_projection {
+            let toc_mode =
+                ReaderTocMode::resolve(proj.toc.len(), viewport_w, self.overlays.reader.toc_collapsed);
+            let active_toc_pos = proj
+                .toc
+                .iter()
+                .position(|e| e.block_idx == self.overlays.reader.active_section)
+                .unwrap_or(0);
+            let active_heading_title = proj
+                .toc
+                .get(active_toc_pos)
+                .map(|e| e.clean_title.clone())
+                .unwrap_or_else(|| s.reader_toc_label.to_string());
+            let docked_rail_cap_width =
+                (READER_TOC_RAIL_WIDTH - (titlebar_left_inset + fullscreen_extra)).max(0.0);
+            self.render_focus_title_bar(
+                FocusTitleBarProps {
+                    toc_mode,
+                    toc_popover_open: toc_mode == ReaderTocMode::Popover
+                        && self.overlays.reader.toc_popover_open,
+                    active_toc_pos,
+                    toc_len: proj.toc.len(),
+                    active_heading_title,
+                    docked_rail_cap_width,
+                    actions_menu_open: self.overlays.reader.actions_menu_open,
+                    modal_open: self.overlays.active_modal != ActiveModal::None,
+                },
+                &pal,
+                cx,
+            )
+            .into_any_element()
+        } else {
+            self.render_title_bar(
+                TitleBarProps {
+                    active_buf_pill,
+                    sidebar_visible,
+                    sidebar_tb_width,
+                    compact_topbar,
+                    is_local_only,
+                    sync_dot_color,
+                    sync_dot_halo,
+                    sync_label,
+                    vault_locked_callout,
+                    bio_enrolled_ready,
+                },
+                &pal,
+                cx,
+            )
+            .into_any_element()
+        };
 
         // Main Center Column (Banners + FindBar + Stream)
         let mut center_col = div().flex_1().h_full().min_w_0().flex().flex_col();
 
-        if self.sync.upgrade_required() {
+        if !in_focus_mode && self.sync.upgrade_required() {
             let e_copy = cx.entity().clone();
             let e_open = cx.entity().clone();
             let rec_cmd = self
@@ -253,7 +316,7 @@ impl Render for DaemonWorkbenchView {
             );
         }
 
-        if self.sync.trash_pending_confirm() > 0 {
+        if !in_focus_mode && self.sync.trash_pending_confirm() > 0 {
             center_col = center_col.child(
                 div()
                     .w_full()
@@ -283,7 +346,7 @@ impl Render for DaemonWorkbenchView {
             );
         }
 
-        if let Some(nudge_bid) = self.blocks.secret_nudge_block_id.clone() {
+        if !in_focus_mode && let Some(nudge_bid) = self.blocks.secret_nudge_block_id.clone() {
             let bid_lock = nudge_bid.clone();
             let bid_dis = nudge_bid;
             center_col = center_col.child(
@@ -413,7 +476,7 @@ impl Render for DaemonWorkbenchView {
                 cx,
             ));
         } else {
-            if let Some(guidance) = &self.conn.offline_guidance {
+            if !in_focus_mode && let Some(guidance) = &self.conn.offline_guidance {
                 center_col = center_col.child(
                     div()
                         .w_full()
@@ -440,16 +503,12 @@ impl Render for DaemonWorkbenchView {
                 );
             }
 
-            let active_reader_entry = self.overlays.reader.block_id.as_deref().and_then(|bid| {
-                ordered
-                    .iter()
-                    .copied()
-                    .find(|e| e.confirmed.id == bid && !e.is_locked())
-            });
-            if let Some(reader_entry) = active_reader_entry {
+            if let (Some(reader_entry), Some(proj)) = (active_reader_entry, active_reader_projection.as_ref())
+            {
                 center_col = center_col.child(self.render_focus_reader_surface(
                     &active_buf_name,
                     reader_entry,
+                    proj,
                     viewport_w,
                     viewport_h,
                     &pal,
@@ -542,108 +601,112 @@ impl Render for DaemonWorkbenchView {
             }
         }
 
-        // Minimal 26px StatusBar scoped to center column (allows full-height sidebar divider)
-        let block_count_text = if ordered.len() == 1 {
-            s.sidebar_block_count_one.to_string()
-        } else {
-            format_count(s.sidebar_block_count, ordered.len())
-        };
-
-        let exit_diag = if self.prefs.show_diagnostics {
-            let exit_label: String = match self.exit_guard() {
-                ExitGuard::Clean => "clean".to_string(),
-                ExitGuard::PendingInFlight { count } => format!("in_flight:{count}"),
-                ExitGuard::PendingSealedCommits { count } => format!("sealed:{count}"),
-                ExitGuard::UnsavedDrafts { block_ids } => format!("drafts:{}", block_ids.len()),
+        if !in_focus_mode {
+            // Minimal 26px StatusBar scoped to center column (hidden in Focus Mode)
+            let block_count_text = if ordered.len() == 1 {
+                s.sidebar_block_count_one.to_string()
+            } else {
+                format_count(s.sidebar_block_count, ordered.len())
             };
-            Some(format!(
-                " · WS Δ {} · Refetch {} · {exit_label}",
-                self.sync.ws_delta_merges(),
-                self.sync.full_refetch_count()
-            ))
-        } else {
-            None
-        };
 
-        let footer_hint = if !self.blocks.vim.enabled && self.conn.status_note.is_empty() {
-            let k_sc = format_shortcut("Mod+K");
-            let qc_sc = format_shortcut("Mod+Shift+N");
-            let enter_sc = format_shortcut("Mod+Enter");
-            format_placeholders(
-                t(self.prefs.locale).empty_stream_shortcuts_hint,
-                &[("cmd", &k_sc), ("qc", &qc_sc), ("enter", &enter_sc)],
-            )
-        } else {
-            String::new()
-        };
+            let exit_diag = if self.prefs.show_diagnostics {
+                let exit_label: String = match self.exit_guard() {
+                    ExitGuard::Clean => "clean".to_string(),
+                    ExitGuard::PendingInFlight { count } => format!("in_flight:{count}"),
+                    ExitGuard::PendingSealedCommits { count } => format!("sealed:{count}"),
+                    ExitGuard::UnsavedDrafts { block_ids } => format!("drafts:{}", block_ids.len()),
+                };
+                Some(format!(
+                    " · WS Δ {} · Refetch {} · {exit_label}",
+                    self.sync.ws_delta_merges(),
+                    self.sync.full_refetch_count()
+                ))
+            } else {
+                None
+            };
 
-        let status_bar = div()
-            .w_full()
-            .h(px(26.0))
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap_3()
-            .px_4()
-            .bg(pal.bg_elev)
-            .border_t_1()
-            .border_color(pal.border_subtle)
-            .text_xs()
-            .text_color(pal.text_muted)
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .text_ellipsis()
-                    .whitespace_nowrap()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .when(self.blocks.vim.enabled, |el| {
-                        let op = self.blocks.vim.pending_operator();
-                        let label = if let Some(ch) = op {
-                            format!("{} · {ch}", self.blocks.vim.mode.label())
-                        } else {
-                            self.blocks.vim.mode.label().to_string()
-                        };
-                        el.child(
-                            div()
-                                .flex_shrink_0()
-                                .px(px(6.0))
-                                .py(px(1.0))
-                                .rounded(px(4.0))
-                                .bg(pal.bg_active)
-                                .text_color(pal.accent)
-                                .font_weight(FontWeight::MEDIUM)
-                                .child(label),
-                        )
-                    })
-                    .when(!self.conn.status_note.is_empty(), |el| {
-                        el.child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .overflow_hidden()
-                                .text_ellipsis()
-                                .whitespace_nowrap()
-                                .child(self.conn.status_note.clone()),
-                        )
-                    })
-                    .when(!footer_hint.is_empty(), |el| el.child(footer_hint)),
-            )
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .font_features(tnum_features())
-                    .child(block_count_text)
-                    .when_some(exit_diag, |el, diag| el.child(diag)),
-            );
+            let footer_hint = if !self.blocks.vim.enabled && self.conn.status_note.is_empty() {
+                let k_sc = format_shortcut("Mod+K");
+                let qc_sc = format_shortcut("Mod+Shift+N");
+                let enter_sc = format_shortcut("Mod+Enter");
+                format_placeholders(
+                    t(self.prefs.locale).empty_stream_shortcuts_hint,
+                    &[("cmd", &k_sc), ("qc", &qc_sc), ("enter", &enter_sc)],
+                )
+            } else {
+                String::new()
+            };
 
-        center_col = center_col.child(status_bar);
+            let status_bar = div()
+                .id("workbench-status-bar")
+                .debug_selector(|| "workbench-status-bar".to_string())
+                .w_full()
+                .h(px(26.0))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_3()
+                .px_4()
+                .bg(pal.bg_elev)
+                .border_t_1()
+                .border_color(pal.border_subtle)
+                .text_xs()
+                .text_color(pal.text_muted)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .whitespace_nowrap()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .when(self.blocks.vim.enabled, |el| {
+                            let op = self.blocks.vim.pending_operator();
+                            let label = if let Some(ch) = op {
+                                format!("{} · {ch}", self.blocks.vim.mode.label())
+                            } else {
+                                self.blocks.vim.mode.label().to_string()
+                            };
+                            el.child(
+                                div()
+                                    .flex_shrink_0()
+                                    .px(px(6.0))
+                                    .py(px(1.0))
+                                    .rounded(px(4.0))
+                                    .bg(pal.bg_active)
+                                    .text_color(pal.accent)
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(label),
+                            )
+                        })
+                        .when(!self.conn.status_note.is_empty(), |el| {
+                            el.child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .whitespace_nowrap()
+                                    .child(self.conn.status_note.clone()),
+                            )
+                        })
+                        .when(!footer_hint.is_empty(), |el| el.child(footer_hint)),
+                )
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .font_features(tnum_features())
+                        .child(block_count_text)
+                        .when_some(exit_diag, |el, diag| el.child(diag)),
+                );
+
+            center_col = center_col.child(status_bar);
+        }
 
         // Workspace = Full-Height Left Sidebar + Center Stream + Optional Interactive Right Drawer
         let mut workspace = div().flex_1().w_full().flex().min_h_0();
@@ -678,6 +741,8 @@ impl Render for DaemonWorkbenchView {
         if let Some(drawer) = right_drawer {
             workspace = workspace.child(
                 div()
+                    .id("workbench-right-drawer")
+                    .debug_selector(|| "workbench-right-drawer".to_string())
                     .w(px(420.0))
                     .h_full()
                     .flex_shrink_0()
@@ -857,7 +922,13 @@ impl Render for DaemonWorkbenchView {
                 }
             }))
             .on_action(cx.listener(|this, _: &CycleViewMode, window, cx| {
-                if this.overlays.active_modal != ActiveModal::None || this.is_reader_open() {
+                if this.overlays.active_modal != ActiveModal::None {
+                    return;
+                }
+                if this.is_reader_open() {
+                    if let Some(bid) = this.overlays.reader.block_id.clone() {
+                        this.exit_reader_and_edit_block(&bid, window, cx);
+                    }
                     return;
                 }
                 this.set_or_cycle_focused_block_view_mode(None, false, window, cx);
@@ -921,10 +992,18 @@ impl Render for DaemonWorkbenchView {
                 if this.overlays.active_modal != ActiveModal::None {
                     return;
                 }
+                if this.is_reader_open() {
+                    this.step_reader_adjacent_block(-1, window, cx);
+                    return;
+                }
                 this.focus_adjacent_block(-1, window, cx);
             }))
             .on_action(cx.listener(|this, _: &FocusNextBlock, window, cx| {
                 if this.overlays.active_modal != ActiveModal::None {
+                    return;
+                }
+                if this.is_reader_open() {
+                    this.step_reader_adjacent_block(1, window, cx);
                     return;
                 }
                 this.focus_adjacent_block(1, window, cx);

@@ -476,6 +476,7 @@ pub(super) struct FocusReaderState {
     pub(super) frontmatter_collapsed: bool,
     pub(super) toc_popover_open: bool,
     pub(super) toc_popover_selected: Option<usize>,
+    pub(super) actions_menu_open: bool,
     pub(super) pending_scroll_section: Option<usize>,
     pub(super) scroll_spy_locked_y: Option<Pixels>,
     pub(super) scrolled_past_top: bool,
@@ -494,6 +495,7 @@ impl FocusReaderState {
             frontmatter_collapsed: false,
             toc_popover_open: false,
             toc_popover_selected: None,
+            actions_menu_open: false,
             pending_scroll_section: None,
             scroll_spy_locked_y: None,
             scrolled_past_top: false,
@@ -509,6 +511,7 @@ impl FocusReaderState {
         self.frontmatter_collapsed = false;
         self.toc_popover_open = false;
         self.toc_popover_selected = None;
+        self.actions_menu_open = false;
         self.pending_scroll_section = None;
         self.scroll_spy_locked_y = None;
         self.scrolled_past_top = false;
@@ -520,6 +523,7 @@ impl FocusReaderState {
 
     pub(super) fn open(&mut self, block_id: String) {
         self.block_id = Some(block_id);
+        self.toc_collapsed = false;
         self.reset_transient();
     }
 
@@ -534,13 +538,18 @@ impl FocusReaderState {
         self.toc_popover_selected = None;
     }
 
+    pub(super) fn close_actions_menu(&mut self) {
+        self.actions_menu_open = false;
+    }
+
     pub(super) fn set_toc_collapsed(&mut self, collapsed: bool) {
         self.toc_collapsed = collapsed;
         self.close_toc_popover();
+        self.close_actions_menu();
     }
 
     pub(super) fn reset_for_buffer_switch(&mut self) {
-        self.reset_transient();
+        let _ = self.close();
     }
 }
 
