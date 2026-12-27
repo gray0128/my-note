@@ -9,8 +9,8 @@
       "id": "P1",
       "name": "Paper for Content, Optical Chrome for Controls",
       "zh": "纸面归纸面，透镜归浮层",
-      "summary": "Long-session reading and writing blocks remain calm, 100% opaque paper/obsidian cards; only floating chrome (topbar, popovers, command palette, modals, segmented lens) applies optical depth, curved native `.inset()` top specular rims, concentric radii, and airy scrims.",
-      "enforced_by": ["UX-01", "UX-03"],
+      "summary": "Long-session reading and writing blocks remain calm, 100% opaque paper/obsidian cards with equal-sided 1px blockquote framing across GPUI, Mobile PWA, and Share Showcase (zero left accent bars); only floating chrome (topbar, popovers, command palette, modals, segmented lens) applies optical depth, curved native `.inset()` top specular rims, concentric radii, and airy scrims.",
+      "enforced_by": ["UX-01", "UX-03", "UX-07"],
       "rejected_alternatives": [
         "Translucent frosted content cards that reduce reading contrast or leak GPUI drop shadows through interiors",
         "Raw Tailwind shadow_sm/md/lg/xl/2xl in GPUI (blur_radius is Gaussian sigma = CSS/2, causing 2x light grey haze)",
@@ -33,8 +33,8 @@
       "id": "P3",
       "name": "WCAG 2.1 AA/AAA Legibility & Offline-First Typography",
       "zh": "WCAG 2.1 可读性底线与离线零外联排版",
-      "summary": "All 4 first-class themes (EditorialWarm Light/Dark, QuartzCool Light/Dark) maintain byte-exact 64-token parity across GPUI Desktop and Web/PWA, WCAG AAA (>=7.0:1) primary body text, WCAG AA (>=4.5:1) secondary/muted/solid-CTA/soft-pill ink, zero external font CDNs, and tabular numerals (`tnum`) for jitter-free counters.",
-      "enforced_by": ["UX-01", "UX-02", "UX-04"],
+      "summary": "All 4 first-class themes (EditorialWarm Light/Dark, QuartzCool Light/Dark) maintain byte-exact 64-token parity across GPUI Desktop and Web/PWA, WCAG AAA (>=7.0:1) primary body text, WCAG AA (>=4.5:1) secondary/muted/solid-CTA/soft-pill/inline-code ink, integer rem-independent desktop type scale (11/12/13/14/15/22px), asymmetric heading proximity (>=3x top/bottom, H4-H6>=1.0x body), offline CJK/mono font stacks with text-autospace and 40ic prose measure, zero external font CDNs across all three surfaces, and tabular numerals (`tnum`) for jitter-free counters and tables.",
+      "enforced_by": ["UX-01", "UX-02", "UX-04", "UX-07"],
       "rejected_alternatives": [
         "Hover or top-gradient CTA stops that dip below 4.5:1 AA contrast",
         "External web-font CDNs that violate offline-first startup and strict CSP"
@@ -44,8 +44,8 @@
       "id": "P4",
       "name": "Keyboard-First, Calm Focus, IME-Safe & Zero-Loss Live Switching",
       "zh": "键盘优先、聚焦无噪、IME 零干扰与原地无损切换",
-      "summary": "Fast keyboard workflows (global hotkeys, Cmd+K plugins-first palette, Cmd+P 5-tier CJK fuzzy switcher, Cmd+E mode cycle, Esc layered dismiss) pair with a centered reading spine, LRU-bounded editors pinning dirty/focused drafts, strict CJK IME yield in Vim mode, and in-place theme/locale switching without remounting editors or locking RAM Vault.",
-      "enforced_by": ["UX-06"],
+      "summary": "Fast keyboard workflows (global hotkeys, Cmd+K plugins-first palette, Cmd+P 5-tier CJK fuzzy switcher, Cmd+E mode cycle, Esc layered dismiss) pair with a streamlined Focus Reader (TOC + article metadata only, responsive mobile share header/frontmatter without collisions), proximity-grouped panels replacing 1px section dividers, LRU-bounded editors pinning dirty/focused drafts, strict CJK IME yield in Vim mode, and in-place theme/locale switching without remounting editors or locking RAM Vault.",
+      "enforced_by": ["UX-06", "UX-07"],
       "rejected_alternatives": [
         "Modal Vim/navigation hotkeys intercepting CJK IME composition",
         "Remounting editors or dropping Vault RAM when toggling theme or language"
@@ -55,8 +55,8 @@
       "id": "P5",
       "name": "Legible Security Boundaries & Frictioned Destructive UX",
       "zh": "安全边界可感知与破坏性操作物理防误触",
-      "summary": "Locked Tier 2 Vault cards carry dedicated warm amber visual encoding; hide/lock executes a 4-step synchronous zero-residue scrub; network/local errors surface explicit retry states instead of infinite spinners; irreversible deletions and space/device mutations require recoverable Trash first or session-bound two-phase `confirm_nonce` confirmation.",
-      "enforced_by": ["UX-06"],
+      "summary": "Locked Tier 2 Vault cards carry dedicated warm amber visual encoding and suppress Focus Reader article headers/draft reads; encrypted share outer shells stay lang=\"en\" to prevent language leakage; hide/lock executes a 4-step synchronous zero-residue scrub; network/local errors surface explicit retry states instead of infinite spinners; irreversible deletions and space/device mutations require recoverable Trash first or session-bound two-phase `confirm_nonce` confirmation.",
+      "enforced_by": ["UX-06", "UX-07"],
       "rejected_alternatives": [
         "Single-click permanent deletion or CLI destructive bypasses without UI confirmation",
         "Silent loading spinners trapping local-only or offline users"
@@ -113,7 +113,23 @@
       "fonts.gstatic.com",
       "cdn.jsdelivr.net",
       "unpkg.com"
-    ]
+    ],
+    "typography_bounds": {
+      "desktop_type_scale_order": [
+        ["SIZE_MICRO", 11.0],
+        ["SIZE_CAPTION", 12.0],
+        ["SIZE_UI", 13.0],
+        ["SIZE_BODY", 14.0],
+        ["SIZE_READER", 15.0],
+        ["SIZE_DISPLAY", 22.0]
+      ],
+      "desktop_line_height_order": ["LH_DISPLAY", "LH_HEADING", "LH_UI", "LH_CODE", "LH_BODY", "LH_READER"],
+      "desktop_proximity_gap_order": ["GAP_PAIR_PX", "GAP_ROW_PX", "GAP_ITEM_PX", "GAP_GROUP_PX"],
+      "reader_prose_measure_range_px": [600.0, 700.0],
+      "heading_min_top_to_bottom_ratio": 3.0,
+      "heading_min_body_scale": 1.0,
+      "heading_max_line_height": 1.40
+    }
   },
   "layer3_visual_review_rubric": {
     "execution_mode": "on_demand_fresh_context_screenshot_audit",
@@ -128,7 +144,9 @@
       "CommandPalette",
       "DevicesAndSpaceModal",
       "PluginManagerModal",
-      "VaultDialog"
+      "VaultDialog",
+      "FocusReader",
+      "ShareShowcase (1280x900 Desktop + 390x844 Mobile)"
     ],
     "checks": [
       {
@@ -170,6 +188,11 @@
         "id": "VR-08",
         "title": "Honest local/offline error states without infinite spinners",
         "criterion": "Unconfigured or offline panels (e.g., Devices & Space without relay) exit loading cleanly and display an actionable message and Retry button."
+      },
+      {
+        "id": "VR-09",
+        "title": "Three-surface editorial typography, asymmetric heading proximity, equal-sided quote borders, and zero 390px mobile topbar/frontmatter collision",
+        "criterion": "GPUI Desktop, Mobile PWA, and Share Showcase show 40ic/660px prose measures, >=3x heading top-to-bottom proximity, equal-sided 1px blockquote cards (no left accent bars), and clean wrapping on 390x844 mobile viewports without overlapping badges or frontmatter pills."
       }
     ]
   }

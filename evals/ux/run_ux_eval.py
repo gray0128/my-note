@@ -12,10 +12,13 @@ Audits real repository source files against the frozen UX contract in `evals/ux/
          zero forbidden UI emojis across GPUI & Web, zero external font CDNs).
 - UX-05: Interactive affordance & geometry invariants (`cursor_pointer`, `cursor_not_allowed`,
          titlebar `window.prevent_default()`, constant segmented border, concentric radius & hit-height bounds).
-- UX-06: Calm-focus & security-legible UX anchors (CJK IME yield in Vim, external/SVG image blocking,
-         Web/PWA anti-FOUC `theme-init.js` parity, `confirm_nonce` two-phase destructive gates).
+- UX-06: Calm-focus, IME safety, external/SVG image blocking, Web/PWA anti-FOUC `theme-init.js` parity,
+         Focus Reader Tier 2 article-header redaction, and encrypted share shell `lang="en"` zero-leak.
+- UX-07: Three-surface editorial typography (rem-independent integer desktop type scale, asymmetric heading
+         proximity, equal-sided 1px blockquote framing, proximity-grouped panels, offline CJK/mono autospace
+         and 40ic measure, zero `optimizeLegibility`, and responsive mobile share header/frontmatter rules).
 
-Includes `--selftest` planted-mutant verification (`MUX-01`..`MUX-08`) per `eval-harness` Law 3.
+Includes `--selftest` planted-mutant verification (`MUX-01`..`MUX-12`) per `eval-harness` Law 3.
 Zero external dependencies (Python 3.10+ standard library).
 """
 
@@ -177,7 +180,7 @@ def parse_fn_bodies(src: str, prefix: str) -> dict[str, str]:
 
 
 def evaluate_repo(repo: Path, spec: dict[str, Any]) -> tuple[list[tuple[str, str]], dict[str, Any]]:
-    """Run UX-01..UX-06 checks against `repo`; return `(failures, metrics)`."""
+    """Run UX-01..UX-07 checks against `repo`; return `(failures, metrics)`."""
     failures: list[tuple[str, str]] = []
     contracts = spec["contracts"]
     metrics: dict[str, Any] = {
@@ -426,6 +429,28 @@ def evaluate_repo(repo: Path, spec: dict[str, Any]) -> tuple[list[tuple[str, str
         if html.is_file() and cdn_rx.search(html.read_text(encoding="utf-8", errors="ignore")):
             failures.append(("UX-04", f"{html.relative_to(repo).as_posix()} references forbidden external font/style CDN"))
 
+    share_ts_dir = repo / "cloud-share" / "src"
+    if share_ts_dir.is_dir():
+        for sp in (p for p in iter_files(share_ts_dir) if p.suffix == ".ts"):
+            rel = sp.relative_to(repo).as_posix()
+            txt = sp.read_text(encoding="utf-8", errors="ignore")
+            for emo in forbidden_emojis:
+                if emo in txt:
+                    failures.append(("UX-04", f"{rel} contains forbidden UI emoji {emo}"))
+            if cdn_rx.search(txt):
+                failures.append(("UX-04", f"{rel} references forbidden external font/style CDN"))
+
+    core_share_dir = repo / "crates" / "mynote-core" / "src" / "share"
+    if core_share_dir.is_dir():
+        for rs in (p for p in iter_files(core_share_dir) if p.suffix == ".rs"):
+            rel = rs.relative_to(repo).as_posix()
+            prod = strip_rust_tests_and_comments(rs.read_text(encoding="utf-8", errors="ignore"))
+            for emo in forbidden_emojis:
+                if emo in prod:
+                    failures.append(("UX-04", f"{rel} contains forbidden UI emoji {emo}"))
+            if cdn_rx.search(prod):
+                failures.append(("UX-04", f"{rel} references forbidden external font/style CDN"))
+
     # UX-05: Interactive affordance, titlebar protection, concentric radius & hit-height geometry
     if ui_prod:
         for req_tok, label in (
@@ -500,6 +525,206 @@ def evaluate_repo(repo: Path, spec: dict[str, Any]) -> tuple[list[tuple[str, str
     if "colors.secondary = p.bg_control;" not in strip_rust_tests_and_comments(theme_src):
         failures.append(("UX-06", "theme.rs must map `colors.secondary = p.bg_control` (never sunken `bg_inset`)"))
 
+    reader_rs = desk_src / "daemon_workbench" / "render_reader.rs"
+    if not reader_rs.is_file():
+        failures.append(("UX-06", "missing crates/mynote-desktop/src/daemon_workbench/render_reader.rs"))
+    else:
+        reader_prod = strip_rust_tests_and_comments(reader_rs.read_text(encoding="utf-8"))
+        m_rh = re.search(
+            r"fn\s+reader_has_article_header\s*\([^)]*\)\s*->\s*bool\s*\{([\s\S]*?)\}",
+            reader_prod,
+        )
+        if not m_rh or "has_tier2_blocks" not in m_rh.group(1) or "!has_tier2_blocks" not in m_rh.group(1):
+            failures.append(
+                ("UX-06", "render_reader.rs `reader_has_article_header` must reject locked Tier 2 blocks (`!has_tier2_blocks`)")
+            )
+
+    showcase_rs = repo / "crates" / "mynote-core" / "src" / "share" / "showcase.rs"
+    if not showcase_rs.is_file():
+        failures.append(("UX-06", "missing crates/mynote-core/src/share/showcase.rs"))
+        showcase_src = ""
+        showcase_prod = ""
+    else:
+        showcase_src = showcase_rs.read_text(encoding="utf-8")
+        showcase_prod = strip_rust_tests_and_comments(showcase_src)
+        m_shell = re.search(
+            r"pub fn build_encrypted_capsule_shell_html\b([\s\S]*?)(?:\npub fn |\Z)",
+            showcase_prod,
+        )
+        if not m_shell:
+            failures.append(("UX-06", "showcase.rs missing `build_encrypted_capsule_shell_html`"))
+        else:
+            shell_body = m_shell.group(1)
+            if '<html lang=\\"en\\"' not in shell_body and '<html lang="en"' not in shell_body:
+                failures.append(("UX-06", "showcase.rs encrypted outer shell must stay `<html lang=\"en\"`"))
+            if 'lang=\\"zh-CN\\"' in shell_body or 'lang="zh-CN"' in shell_body:
+                failures.append(("UX-06", "showcase.rs encrypted outer shell must never leak `lang=\"zh-CN\"`"))
+
+    # UX-07: Three-surface editorial typography, asymmetric proximity, equal-sided quote framing & mobile share hygiene
+    typo_bounds = contracts.get("typography_bounds", {})
+    typo_rs = desk_src / "typography.rs"
+    if not typo_rs.is_file():
+        failures.append(("UX-07", "missing crates/mynote-desktop/src/typography.rs"))
+    else:
+        typo_prod = strip_rust_tests_and_comments(typo_rs.read_text(encoding="utf-8"))
+        t_consts = parse_f32_consts(typo_prod)
+        scale_spec = typo_bounds.get("desktop_type_scale_order", [])
+        scale_vals: list[float] = []
+        for const_name, expected_val in scale_spec:
+            got_val = t_consts.get(const_name)
+            if got_val is None:
+                failures.append(("UX-07", f"typography.rs missing `{const_name}`"))
+            else:
+                if not got_val.is_integer() or got_val != float(expected_val):
+                    failures.append(
+                        ("UX-07", f"typography.rs `{const_name}`={got_val} must equal integer {expected_val}")
+                    )
+                scale_vals.append(got_val)
+        if len(scale_vals) == len(scale_spec):
+            for a, b in zip(scale_vals, scale_vals[1:]):
+                if not (a < b):
+                    failures.append(("UX-07", f"desktop type scale must strictly ascend: {scale_vals}"))
+
+        lh_names = typo_bounds.get("desktop_line_height_order", [])
+        lh_vals = [t_consts.get(n) for n in lh_names]
+        if any(v is None for v in lh_vals):
+            failures.append(("UX-07", f"typography.rs missing line-height constant(s): {lh_names}"))
+        else:
+            for a, b in zip(lh_vals, lh_vals[1:]):
+                if not (a < b):  # type: ignore[operator]
+                    failures.append(("UX-07", f"desktop role line-heights must strictly ascend: {lh_vals}"))
+
+        gap_names = typo_bounds.get("desktop_proximity_gap_order", [])
+        gap_vals = [t_consts.get(n) for n in gap_names]
+        if any(v is None for v in gap_vals):
+            failures.append(("UX-07", f"typography.rs missing proximity gap constant(s): {gap_names}"))
+        else:
+            for a, b in zip(gap_vals, gap_vals[1:]):
+                if not (a < b):  # type: ignore[operator]
+                    failures.append(("UX-07", f"desktop proximity gaps must strictly ascend: {gap_vals}"))
+
+        lo_m, hi_m = typo_bounds.get("reader_prose_measure_range_px", [600.0, 700.0])
+        prose_m = t_consts.get("MEASURE_READER_PROSE_PX")
+        wide_m = t_consts.get("MEASURE_READER_WIDE_PX")
+        if prose_m is None or wide_m is None:
+            failures.append(("UX-07", "typography.rs missing Focus Reader measure constants"))
+        elif not (lo_m <= prose_m <= hi_m and prose_m < wide_m):
+            failures.append(
+                ("UX-07", f"Focus Reader measure out of bounds: prose={prose_m} wide={wide_m} range=[{lo_m}, {hi_m}]")
+            )
+
+        min_ratio = float(typo_bounds.get("heading_min_top_to_bottom_ratio", 3.0))
+        min_scale = float(typo_bounds.get("heading_min_body_scale", 1.0))
+        max_h_lh = float(typo_bounds.get("heading_max_line_height", 1.40))
+        m_hm = re.search(r"pub const fn heading_metrics\b[\s\S]*?match level\s*\{([\s\S]*?)\n    \}\n\}", typo_prod)
+        if not m_hm:
+            failures.append(("UX-07", "typography.rs missing `heading_metrics` match arms"))
+        else:
+            arms = re.findall(r"(1|2|3|_)\s*=>\s*HeadingMetrics\s*\{([\s\S]*?)\}", m_hm.group(1))
+            parsed_arms: dict[str, dict[str, float]] = {}
+            for arm_k, arm_body in arms:
+                kv = {
+                    mk.group(1): float(mk.group(2))
+                    for mk in re.finditer(r"(font_scale|line_height|margin_top_px|margin_bottom_px):\s*([0-9.]+)", arm_body)
+                }
+                parsed_arms[arm_k] = kv
+            if set(parsed_arms.keys()) != {"1", "2", "3", "_"}:
+                failures.append(("UX-07", f"typography.rs `heading_metrics` missing arms: got {sorted(parsed_arms)}"))
+            else:
+                scales = [parsed_arms[k]["font_scale"] for k in ("1", "2", "3", "_")]
+                if not (scales[0] > scales[1] > scales[2] > scales[3] >= min_scale):
+                    failures.append(
+                        ("UX-07", f"heading_metrics font_scale must strictly descend with floor >= {min_scale}: {scales}")
+                    )
+                for arm_k in ("1", "2", "3", "_"):
+                    kv = parsed_arms[arm_k]
+                    if kv["line_height"] > max_h_lh:
+                        failures.append(
+                            ("UX-07", f"heading_metrics arm `{arm_k}` line_height {kv['line_height']} > {max_h_lh}")
+                        )
+                    if kv["margin_bottom_px"] <= 0 or kv["margin_top_px"] < min_ratio * kv["margin_bottom_px"]:
+                        failures.append(
+                            (
+                                "UX-07",
+                                f"heading_metrics arm `{arm_k}` violates asymmetric proximity: "
+                                f"top={kv['margin_top_px']} < {min_ratio} * bottom={kv['margin_bottom_px']}",
+                            )
+                        )
+
+        m_bq = re.search(r"pub fn markdown_blockquote_style\b[^{]*\{([\s\S]*?)\n\}", typo_prod)
+        if not m_bq or ".border_1()" not in m_bq.group(1) or ".border_l" in m_bq.group(1):
+            failures.append(
+                ("UX-07", "typography.rs `markdown_blockquote_style` must use equal-sided `.border_1()` without `.border_l`")
+            )
+
+    if md_rs.is_file():
+        md_prod = strip_rust_tests_and_comments(md_rs.read_text(encoding="utf-8"))
+        if ".with_blockquote_style(" not in md_prod:
+            failures.append(("UX-07", "crates/mynote-desktop/src/markdown.rs must wire `.with_blockquote_style(...)`"))
+
+    popover_rs = desk_src / "workbench_overlays" / "popover.rs"
+    if popover_rs.is_file():
+        pop_prod = strip_rust_tests_and_comments(popover_rs.read_text(encoding="utf-8"))
+        if "GAP_GROUP_PX" not in pop_prod or "h(px(1.0)).bg(pal.border_subtle)" in pop_prod:
+            failures.append(
+                ("UX-07", "popover.rs must group sections with `GAP_GROUP_PX` and omit `h(px(1.0)).bg(pal.border_subtle)` dividers")
+            )
+
+    detail_form_rs = desk_src / "workbench_panels" / "plugins" / "detail_form.rs"
+    if detail_form_rs.is_file():
+        df_prod = strip_rust_tests_and_comments(detail_form_rs.read_text(encoding="utf-8"))
+        if "GAP_GROUP_PX" not in df_prod or ".border_t_1()" in df_prod:
+            failures.append(
+                ("UX-07", "plugins/detail_form.rs must group sections with `GAP_GROUP_PX` and omit `.border_t_1()` dividers")
+            )
+
+    tokens_css = tokens_path.read_text(encoding="utf-8") if tokens_path.is_file() else ""
+    pwa_css_path = repo / "web" / "src" / "pwa" / "pwa.css"
+    pwa_css = pwa_css_path.read_text(encoding="utf-8") if pwa_css_path.is_file() else ""
+    viewer_ts_path = repo / "cloud-share" / "src" / "viewer.ts"
+    viewer_ts = viewer_ts_path.read_text(encoding="utf-8") if viewer_ts_path.is_file() else ""
+    viewer_no_comments = re.sub(r"(?m)^\s*//.*$", "", viewer_ts)
+
+    m_sc_css = re.search(r'pub const SHOWCASE_CSS: &str = r#"([\s\S]*?)"#;', showcase_src)
+    showcase_css = m_sc_css.group(1) if m_sc_css else ""
+    if not showcase_css:
+        failures.append(("UX-07", "showcase.rs missing `pub const SHOWCASE_CSS` raw block"))
+
+    for label, text in (
+        ("web/src/tokens.css", tokens_css),
+        ("web/src/pwa/pwa.css", pwa_css),
+        ("showcase.rs SHOWCASE_CSS", showcase_css),
+        ("cloud-share/src/viewer.ts", viewer_no_comments),
+    ):
+        for req_tok in ("font-kerning: normal;", "text-autospace: normal;", "text-autospace: no-autospace;"):
+            if req_tok not in text:
+                failures.append(("UX-07", f"{label} missing typography token `{req_tok}`"))
+
+    for label, text in (("web/src/pwa/pwa.css", pwa_css), ("showcase.rs SHOWCASE_CSS", showcase_css)):
+        for req_tok in ("max-width: min(100%, 40ic);", "tabular-nums"):
+            if req_tok not in text:
+                failures.append(("UX-07", f"{label} missing reading/numeral token `{req_tok}`"))
+
+    for label, text in (("web/src/tokens.css", tokens_css), ("showcase.rs SHOWCASE_CSS", showcase_css)):
+        if "text-rendering: optimizeLegibility" in text:
+            failures.append(("UX-07", f"{label} must not use `text-rendering: optimizeLegibility` on body prose"))
+
+    if "var(--text-sec)" in pwa_css:
+        failures.append(("UX-07", "web/src/pwa/pwa.css contains undefined `var(--text-sec)` (use `var(--text-secondary)`)"))
+
+    for label, text in (
+        ("web/src/pwa/pwa.css", pwa_css),
+        ("showcase.rs SHOWCASE_CSS", showcase_css),
+        ("cloud-share/src/viewer.ts", viewer_no_comments),
+    ):
+        for bad_b in ("border-left", "border-inline-start"):
+            if bad_b in text:
+                failures.append(("UX-07", f"{label} must use equal-sided 1px borders, forbidden `{bad_b}` found"))
+
+    for mobile_guard in (".mn-topbar .mn-badge { display: none; }", ".mn-fm-pills { display: none; }"):
+        if mobile_guard not in showcase_css:
+            failures.append(("UX-07", f"showcase.rs SHOWCASE_CSS missing 390px mobile overlap guard `{mobile_guard}`"))
+
     return failures, metrics
 
 
@@ -510,7 +735,14 @@ def copy_ux_fixture(src_repo: Path, dst: Path) -> None:
         "crates/mynote-desktop/src/vim.rs",
         "crates/mynote-desktop/src/markdown.rs",
         "crates/mynote-desktop/src/prefs.rs",
+        "crates/mynote-desktop/src/typography.rs",
+        "crates/mynote-desktop/src/workbench_overlays/popover.rs",
+        "crates/mynote-desktop/src/workbench_panels/plugins/detail_form.rs",
+        "crates/mynote-desktop/src/daemon_workbench/render_reader.rs",
+        "crates/mynote-core/src/share/showcase.rs",
+        "cloud-share/src/viewer.ts",
         "web/src/tokens.css",
+        "web/src/pwa/pwa.css",
         "web/pwa.html",
         "web/public-pwa/theme-init.js",
     ]
@@ -523,7 +755,7 @@ def copy_ux_fixture(src_repo: Path, dst: Path) -> None:
 
 
 def run_selftest(src_repo: Path, spec: dict[str, Any]) -> int:
-    """Mutant-first verification (`MUX-01`..`MUX-08`): every planted UX regression must fail with exact code."""
+    """Mutant-first verification (`MUX-01`..`MUX-12`): every planted UX regression must fail with exact code."""
     base_tmp = Path(tempfile.mkdtemp(prefix="mynote-ux-eval-selftest-"))
     try:
         clean = base_tmp / "clean"
@@ -604,6 +836,49 @@ def run_selftest(src_repo: Path, spec: dict[str, Any]) -> int:
                 "UX-06",
                 lambda r: (r / "web/public-pwa/theme-init.js").write_text("// drifted\n", encoding="utf-8"),
             ),
+            (
+                "MUX-09",
+                "UX-04",
+                lambda r: (r / "cloud-share/src/viewer.ts").write_text(
+                    (r / "cloud-share/src/viewer.ts").read_text(encoding="utf-8")
+                    + '\n// https://fonts.googleapis.com/css2?family=Inter\n',
+                    encoding="utf-8",
+                ),
+            ),
+            (
+                "MUX-10",
+                "UX-06",
+                lambda r: (r / "crates/mynote-core/src/share/showcase.rs").write_text(
+                    (r / "crates/mynote-core/src/share/showcase.rs")
+                    .read_text(encoding="utf-8")
+                    .replace('<html lang=\\"en\\" data-palette=\\"{palette}\\"', '<html lang=\\"zh-CN\\" data-palette=\\"{palette}\\"', 1),
+                    encoding="utf-8",
+                ),
+            ),
+            (
+                "MUX-11",
+                "UX-07",
+                lambda r: (r / "crates/mynote-desktop/src/typography.rs").write_text(
+                    (r / "crates/mynote-desktop/src/typography.rs")
+                    .read_text(encoding="utf-8")
+                    .replace("margin_top_px: 22.0", "margin_top_px: 8.0", 1),
+                    encoding="utf-8",
+                ),
+            ),
+            (
+                "MUX-12",
+                "UX-07",
+                lambda r: (r / "crates/mynote-core/src/share/showcase.rs").write_text(
+                    (r / "crates/mynote-core/src/share/showcase.rs")
+                    .read_text(encoding="utf-8")
+                    .replace(
+                        ".mn-quote {",
+                        ".mn-quote { border-left: 3px solid red;",
+                        1,
+                    ),
+                    encoding="utf-8",
+                ),
+            ),
         ]
 
         for mutant_id, expected_code, mutate in mutants:
@@ -626,9 +901,9 @@ def run_selftest(src_repo: Path, spec: dict[str, Any]) -> int:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Run frozen Plane-A UX philosophy & design-system evals (UX-01..UX-06).")
+    parser = argparse.ArgumentParser(description="Run frozen Plane-A UX philosophy & design-system evals (UX-01..UX-07).")
     parser.add_argument("--repo", default=str(ROOT), help="Target repository root")
-    parser.add_argument("--selftest", action="store_true", help="Run MUX-01..MUX-08 planted-mutant self-tests")
+    parser.add_argument("--selftest", action="store_true", help="Run MUX-01..MUX-12 planted-mutant self-tests")
     parser.add_argument("--json", action="store_true", dest="as_json", help="Emit structured JSON summary")
     args = parser.parse_args()
 
@@ -661,7 +936,7 @@ def main() -> int:
         return 1
 
     print(
-        f"[ux-eval] PASS UX-01..UX-06 ("
+        f"[ux-eval] PASS UX-01..UX-07 ("
         f"{metrics['palettes_checked']} palettes, "
         f"{metrics['parity_tokens_checked']} cross-surface parity tokens, "
         f"{metrics['wcag_pairs_checked']} WCAG pairs: "
