@@ -12,7 +12,7 @@ import json
 import sys
 from pathlib import Path
 
-DOMAIN_KEYS = ("run_web", "run_cloud", "run_rust", "run_desktop", "run_e2e")
+DOMAIN_KEYS = ("run_web", "run_cloud", "run_share", "run_rust", "run_desktop", "run_e2e")
 
 GLOBAL_ALL_PREFIXES = (
     ".github/",
@@ -98,6 +98,8 @@ def classify_paths(
             flags["run_web"] = True
             flags["run_cloud"] = True
             flags["run_e2e"] = True
+        elif path.startswith("cloud-share/"):
+            flags["run_share"] = True
         elif path.startswith("tests/e2e/"):
             flags["run_web"] = True
             flags["run_e2e"] = True
@@ -119,35 +121,42 @@ def run_selftest() -> int:
             ["README.md", "docs/threat-model.md", "skill/SKILL.md"],
             "pull_request",
             "docs: update readme",
-            {"run_all": False, "run_web": False, "run_cloud": False, "run_rust": False, "run_desktop": False, "run_e2e": False},
+            {"run_all": False, "run_web": False, "run_cloud": False, "run_share": False, "run_rust": False, "run_desktop": False, "run_e2e": False},
         ),
         (
             "web-only PR runs web, cloud, e2e",
             ["web/src/pwa/pwaApp.ts"],
             "pull_request",
             "fix(web): button style",
-            {"run_all": False, "run_web": True, "run_cloud": True, "run_rust": False, "run_desktop": False, "run_e2e": True},
+            {"run_all": False, "run_web": True, "run_cloud": True, "run_share": False, "run_rust": False, "run_desktop": False, "run_e2e": True},
         ),
         (
             "cloud-cf PR runs web (dist-pwa), cloud, e2e",
             ["cloud-cf/src/index.ts"],
             "pull_request",
             "fix(cloud): handle header",
-            {"run_all": False, "run_web": True, "run_cloud": True, "run_rust": False, "run_desktop": False, "run_e2e": True},
+            {"run_all": False, "run_web": True, "run_cloud": True, "run_share": False, "run_rust": False, "run_desktop": False, "run_e2e": True},
+        ),
+        (
+            "cloud-share-only PR runs cloud-share",
+            ["cloud-share/src/viewer.ts"],
+            "pull_request",
+            "fix(share): viewer shell",
+            {"run_all": False, "run_web": False, "run_cloud": False, "run_share": True, "run_rust": False, "run_desktop": False, "run_e2e": False},
         ),
         (
             "desktop-only PR runs rust + desktop",
             ["crates/mynote-desktop/src/ui.rs"],
             "pull_request",
             "feat(desktop): tweak button",
-            {"run_all": False, "run_web": False, "run_cloud": False, "run_rust": True, "run_desktop": True, "run_e2e": False},
+            {"run_all": False, "run_web": False, "run_cloud": False, "run_share": False, "run_rust": True, "run_desktop": True, "run_e2e": False},
         ),
         (
             "cli PR fans out to rust + desktop + e2e",
             ["crates/mynote-cli/src/daemon.rs"],
             "pull_request",
             "fix(daemon): retry logic",
-            {"run_all": False, "run_web": False, "run_cloud": False, "run_rust": True, "run_desktop": True, "run_e2e": True},
+            {"run_all": False, "run_web": False, "run_cloud": False, "run_share": False, "run_rust": True, "run_desktop": True, "run_e2e": True},
         ),
         (
             "core PR fans out to all domains",
@@ -196,7 +205,7 @@ def run_selftest() -> int:
             ["deploy/ios-shortcuts/mynote-clip-push.js"],
             "pull_request",
             "fix(ios): payload",
-            {"run_all": False, "run_web": True, "run_cloud": False, "run_rust": True, "run_desktop": False, "run_e2e": False},
+            {"run_all": False, "run_web": True, "run_cloud": False, "run_share": False, "run_rust": True, "run_desktop": False, "run_e2e": False},
         ),
     ]
 

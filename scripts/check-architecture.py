@@ -418,15 +418,22 @@ def audit_repo(repo: Path) -> list[tuple[str, str]]:
                             ("ARCH-06", f"{wp.relative_to(repo).as_posix()} contains forbidden UI emoji {emo}")
                         )
 
-    # ARCH-07: Version parity across Cargo.toml, web/package.json, cloud-cf/package.json & D13 client constants
+    # ARCH-07: Version parity across Cargo.toml, web/package.json, cloud-cf/package.json, cloud-share/package.json & D13 client constants
     root_toml = repo / "Cargo.toml"
     web_pkg = repo / "web" / "package.json"
     cf_pkg = repo / "cloud-cf" / "package.json"
-    if root_toml.is_file() and web_pkg.is_file() and cf_pkg.is_file():
+    share_pkg = repo / "cloud-share" / "package.json"
+    if root_toml.is_file() and web_pkg.is_file() and cf_pkg.is_file() and share_pkg.is_file():
         v_cargo = parse_cargo_workspace_version(root_toml.read_text(encoding="utf-8"))
         v_web = json.loads(web_pkg.read_text(encoding="utf-8")).get("version")
         v_cf = json.loads(cf_pkg.read_text(encoding="utf-8")).get("version")
-        seen_versions: dict[str, str | None] = {"Cargo": v_cargo, "web": v_web, "cloud-cf": v_cf}
+        v_share = json.loads(share_pkg.read_text(encoding="utf-8")).get("version")
+        seen_versions: dict[str, str | None] = {
+            "Cargo": v_cargo,
+            "web": v_web,
+            "cloud-cf": v_cf,
+            "cloud-share": v_share,
+        }
         web_ver_ts = repo / "web" / "src" / "version.ts"
         if web_ver_ts.is_file():
             m = re.search(r'CLIENT_VERSION\s*=\s*"([^"]+)"', web_ver_ts.read_text(encoding="utf-8"))
@@ -442,7 +449,7 @@ def audit_repo(repo: Path) -> list[tuple[str, str]]:
         if not v_cargo or len(set(seen_versions.values())) != 1:
             failures.append(("ARCH-07", f"version drift across manifests/constants: {seen_versions}"))
     else:
-        failures.append(("ARCH-07", "missing root Cargo.toml, web/package.json, or cloud-cf/package.json"))
+        failures.append(("ARCH-07", "missing root Cargo.toml, web/package.json, cloud-cf/package.json, or cloud-share/package.json"))
 
     # ARCH-08: CI Immutable Verifier Guard gates downstream jobs and pins evals/
     ci_yml = repo / ".github" / "workflows" / "ci.yml"
@@ -841,8 +848,32 @@ def audit_repo(repo: Path) -> list[tuple[str, str]]:
                     )
                 )
 
+    share_ts_dir = repo / "cloud-share" / "src"
+    if share_ts_dir.is_dir():
+        for sp in iter_source_files(share_ts_dir):
+            if sp.suffix == ".ts":
+                rel = sp.relative_to(repo).as_posix()
+                txt = sp.read_text(encoding="utf-8", errors="ignore")
+                for emo in FORBIDDEN_UI_EMOJIS:
+                    if emo in txt:
+                        failures.append(("ARCH-15", f"{rel} contains forbidden UI emoji {emo}; use vector icons"))
+                if FORBIDDEN_FONT_CDN_RE.search(txt):
+                    failures.append(("ARCH-15", f"{rel} references external font/style CDN; keep typography offline-first"))
+
+    core_share_dir = repo / "crates" / "mynote-core" / "src" / "share"
+    if core_share_dir.is_dir():
+        for rs in iter_source_files(core_share_dir):
+            if rs.suffix == ".rs":
+                rel = rs.relative_to(repo).as_posix()
+                prod = re.sub(r"(?m)^\s*//.*$", "", strip_rust_cfg_test_tail(rs.read_text(encoding="utf-8", errors="ignore")))
+                for emo in FORBIDDEN_UI_EMOJIS:
+                    if emo in prod:
+                        failures.append(("ARCH-15", f"{rel} contains forbidden UI emoji {emo}; use vector icons"))
+                if FORBIDDEN_FONT_CDN_RE.search(prod):
+                    failures.append(("ARCH-15", f"{rel} references external font/style CDN; keep typography offline-first"))
+
     # ARCH-16: Monotonic shrink-only production source LOC ratchet (hard cap for new files, baseline ceiling for legacy)
-    for base_rel in ("crates", "web/src", "cloud-cf/src"):
+    for base_rel in ("crates", "web/src", "cloud-cf/src", "cloud-share/src"):
         base_dir = repo / base_rel
         if not base_dir.is_dir():
             continue
@@ -904,6 +935,8 @@ def copy_minimal_fixture(src_repo: Path, dst: Path) -> None:
         "crates/mynote-desktop/src/ui.rs",
         "cloud-cf/package.json",
         "cloud-cf/wrangler.jsonc",
+        "cloud-share/package.json",
+        "crates/mynote-core/src/share/showcase.rs",
         "deploy/ios-shortcuts/mynote-clip-push.js",
         "web/package.json",
         "web/pwa.html",
@@ -937,6 +970,13 @@ def copy_minimal_fixture(src_repo: Path, dst: Path) -> None:
     if cf_src.is_dir():
         for sp in iter_source_files(cf_src):
             if sp.suffix in {".ts", ".mts", ".js", ".mjs"}:
+                dp = dst / sp.relative_to(src_repo)
+                dp.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(sp, dp)
+    share_src = src_repo / "cloud-share" / "src"
+    if share_src.is_dir():
+        for sp in iter_source_files(share_src):
+            if sp.suffix == ".ts":
                 dp = dst / sp.relative_to(src_repo)
                 dp.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(sp, dp)
@@ -1136,9 +1176,24 @@ def run_selftest(src_repo: Path) -> int:
                 ),
             ),
             (
+                "ARCH-15",
+                lambda r: (r / "cloud-share/src/viewer.ts").write_text(
+                    (r / "cloud-share/src/viewer.ts").read_text(encoding="utf-8")
+                    + '\n// https://fonts.googleapis.com/css2?family=Inter\n',
+                    encoding="utf-8",
+                ),
+            ),
+            (
                 "ARCH-16",
                 lambda r: (r / "crates/mynote-core/src/bloat_new.rs").write_text(
                     "pub fn x() {}\n" * (SOURCE_LOC_HARD_CAP + 1),
+                    encoding="utf-8",
+                ),
+            ),
+            (
+                "ARCH-16",
+                lambda r: (r / "cloud-share/src/bloat.ts").write_text(
+                    "export const x = 1;\n" * (SOURCE_LOC_HARD_CAP + 1),
                     encoding="utf-8",
                 ),
             ),

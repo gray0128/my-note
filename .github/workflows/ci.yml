@@ -27,6 +27,7 @@ jobs:
       run_all: ${{ steps.classify.outputs.run_all }}
       run_web: ${{ steps.classify.outputs.run_web }}
       run_cloud: ${{ steps.classify.outputs.run_cloud }}
+      run_share: ${{ steps.classify.outputs.run_share }}
       run_rust: ${{ steps.classify.outputs.run_rust }}
       run_desktop: ${{ steps.classify.outputs.run_desktop }}
       run_e2e: ${{ steps.classify.outputs.run_e2e }}
@@ -234,6 +235,34 @@ jobs:
         run: pnpm --dir cloud-cf typecheck
       - name: Run workerd contract & shared scenario tests
         run: pnpm --dir cloud-cf test
+
+  cloud-share-checks:
+    name: Cloudflare Block Share (workerd lifecycle + security + typography)
+    needs: [immutable-verifier-guard]
+    if: needs.immutable-verifier-guard.outputs.run_share == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: ${{ github.event_name == 'pull_request' && '0' || '1' }}
+      - name: Pin evals/ to PR base commit on non-[eval-only] PRs
+        if: github.event_name == 'pull_request' && !startsWith(github.event.pull_request.title, '[eval-only]')
+        run: rm -rf evals/ && git checkout "${{ github.event.pull_request.base.sha }}" -- evals/
+      - uses: pnpm/action-setup@v6
+        with:
+          version: "12"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: "pnpm"
+          cache-dependency-path: cloud-share/pnpm-lock.yaml
+      - name: Install cloud-share dependencies
+        run: pnpm --dir cloud-share install --frozen-lockfile --prefer-offline
+      - name: Typecheck cloud-share
+        run: pnpm --dir cloud-share typecheck
+      - name: Run cloud-share workerd contract tests
+        run: pnpm --dir cloud-share test
 
   rust-checks:
     name: Rust (${{ matrix.os }})
@@ -493,7 +522,7 @@ jobs:
 
   ci-gate:
     name: CI Gate
-    needs: [immutable-verifier-guard, web-checks, cloud-cf-checks, rust-checks, m2-e2e-security]
+    needs: [immutable-verifier-guard, web-checks, cloud-cf-checks, cloud-share-checks, rust-checks, m2-e2e-security]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -504,11 +533,13 @@ jobs:
           R_GUARD: ${{ needs.immutable-verifier-guard.result }}
           R_WEB: ${{ needs.web-checks.result }}
           R_CLOUD: ${{ needs.cloud-cf-checks.result }}
+          R_SHARE: ${{ needs.cloud-share-checks.result }}
           R_RUST: ${{ needs.rust-checks.result }}
           R_E2E: ${{ needs.m2-e2e-security.result }}
           O_ALL: ${{ needs.immutable-verifier-guard.outputs.run_all }}
           O_WEB: ${{ needs.immutable-verifier-guard.outputs.run_web }}
           O_CLOUD: ${{ needs.immutable-verifier-guard.outputs.run_cloud }}
+          O_SHARE: ${{ needs.immutable-verifier-guard.outputs.run_share }}
           O_RUST: ${{ needs.immutable-verifier-guard.outputs.run_rust }}
           O_DESK: ${{ needs.immutable-verifier-guard.outputs.run_desktop }}
           O_E2E: ${{ needs.immutable-verifier-guard.outputs.run_e2e }}
@@ -520,6 +551,7 @@ jobs:
             echo "| immutable-verifier-guard | true | ${R_GUARD} |"
             echo "| web-checks | ${O_WEB:-unknown} | ${R_WEB} |"
             echo "| cloud-cf-checks | ${O_CLOUD:-unknown} | ${R_CLOUD} |"
+            echo "| cloud-share-checks | ${O_SHARE:-unknown} | ${R_SHARE} |"
             echo "| rust-checks | ${O_RUST:-unknown} (desktop=${O_DESK:-unknown}) | ${R_RUST} |"
             echo "| m2-e2e-security | ${O_E2E:-unknown} | ${R_E2E} |"
             echo ""
@@ -530,7 +562,7 @@ jobs:
             echo "ERROR: immutable-verifier-guard did not succeed ($R_GUARD)" >&2
             exit 1
           fi
-          for pair in "web-checks:$R_WEB" "cloud-cf-checks:$R_CLOUD" "rust-checks:$R_RUST" "m2-e2e-security:$R_E2E"; do
+          for pair in "web-checks:$R_WEB" "cloud-cf-checks:$R_CLOUD" "cloud-share-checks:$R_SHARE" "rust-checks:$R_RUST" "m2-e2e-security:$R_E2E"; do
             job="${pair%%:*}"
             res="${pair#*:}"
             if [ "$res" != "success" ] && [ "$res" != "skipped" ]; then
