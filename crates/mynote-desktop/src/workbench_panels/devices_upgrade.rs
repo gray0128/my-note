@@ -28,13 +28,15 @@ pub(super) fn render_upgrade_section(
     let job = status.and_then(|st| st.job.as_ref());
     let active_job = job.is_some_and(|j| j.is_active());
     let has_failed_job = job.is_some_and(|j| j.phase == "failed");
-    let has_succeeded_job = job.is_some_and(|j| j.phase == "succeeded");
-
     let current_ver = status
         .map(|st| st.current_version.as_str())
         .filter(|v| !v.is_empty())
         .or(state.daemon_version.as_deref())
         .unwrap_or(env!("CARGO_PKG_VERSION"));
+    let has_succeeded_job = job.is_some_and(|j| {
+        j.phase == "succeeded"
+            && j.target_version.trim_start_matches('v') == current_ver.trim_start_matches('v')
+    });
     let latest_ver = status
         .and_then(|st| st.latest_client_version.as_deref())
         .or(state.upgrade_gate.latest_client_version.as_deref())
@@ -292,21 +294,33 @@ pub(super) fn render_upgrade_section(
         );
     }
 
+    let show_cmd_and_copy = !(has_succeeded_job
+        && !update_available
+        && !upgrade_required
+        && !daemon_mismatch
+        && !active_job
+        && !has_failed_job
+        && !state.upgrade_busy
+        && !state.upgrade_reconnecting
+        && state.upgrade_error.is_none());
+
     card = card
-        .child(
-            div()
-                .w_full()
-                .px_2p5()
-                .py_1p5()
-                .rounded(px(7.0))
-                .bg(pal.bg_inset)
-                .border_1()
-                .border_color(pal.border_subtle)
-                .font_family(mono_font.clone())
-                .text_xs()
-                .text_color(pal.text)
-                .child(recommended_cmd),
-        )
+        .when(show_cmd_and_copy, |c| {
+            c.child(
+                div()
+                    .w_full()
+                    .px_2p5()
+                    .py_1p5()
+                    .rounded(px(7.0))
+                    .bg(pal.bg_inset)
+                    .border_1()
+                    .border_color(pal.border_subtle)
+                    .font_family(mono_font.clone())
+                    .text_xs()
+                    .text_color(pal.text)
+                    .child(recommended_cmd),
+            )
+        })
         .child(
             div()
                 .w_full()
@@ -328,20 +342,23 @@ pub(super) fn render_upgrade_section(
                             }
                         }),
                 )
-                .child(
-                    UiButton::new(("dev-upg-copy", id_seed))
-                        .secondary()
-                        .compact()
-                        .icon(IconName::Copy)
-                        .label(s.sync_copy_upgrade_cmd)
-                        .on_click(move |_, window, cx| {
-                            if let Some(ref cb) = copy_cb {
-                                cb(copy_cmd.clone(), window, cx);
-                            } else {
-                                cx.write_to_clipboard(ClipboardItem::new_string(copy_cmd.clone()));
-                            }
-                        }),
-                )
+                .when(show_cmd_and_copy, |row| {
+                    row.child(
+                        UiButton::new(("dev-upg-copy", id_seed))
+                            .debug_selector(|| "devices-upgrade-copy-btn".to_string())
+                            .secondary()
+                            .compact()
+                            .icon(IconName::Copy)
+                            .label(s.sync_copy_upgrade_cmd)
+                            .on_click(move |_, window, cx| {
+                                if let Some(ref cb) = copy_cb {
+                                    cb(copy_cmd.clone(), window, cx);
+                                } else {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(copy_cmd.clone()));
+                                }
+                            }),
+                    )
+                })
                 .when(
                     can_self_upgrade && (update_available || upgrade_required) && !busy_or_active,
                     |row| {

@@ -185,7 +185,7 @@ CREATE INDEX IF NOT EXISTS idx_local_clip_created
 
 pub const SCHEMA_V1_DDL: &str = SCHEMA_DDL;
 
-fn migrate_v1_to_v2(conn: &Connection) -> Result<(), CoreError> {
+fn key_material_needs_share_config_migration(conn: &Connection) -> bool {
     let km_sql: Option<String> = conn
         .query_row(
             "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'key_material'",
@@ -193,10 +193,13 @@ fn migrate_v1_to_v2(conn: &Connection) -> Result<(), CoreError> {
             |r| r.get(0),
         )
         .ok();
-    let needs_km_rebuild = km_sql
+    km_sql
         .as_deref()
-        .is_some_and(|sql| !sql.contains("'share_config'"));
-    if needs_km_rebuild {
+        .is_some_and(|sql| !sql.contains("'share_config'"))
+}
+
+fn migrate_v1_to_v2(conn: &Connection) -> Result<(), CoreError> {
+    if key_material_needs_share_config_migration(conn) {
         conn.execute_batch("PRAGMA foreign_keys = OFF;").map_err(|e| {
             CoreError::new(
                 ErrorCode::IntegrityError,
@@ -288,8 +291,12 @@ pub fn init_connection(conn: &Connection, backups_dir: Option<&Path>) -> Result<
                 ));
             }
         }
-        // Already at current schema version: avoid acquiring SQLite write locks on read-only opens.
+        // Already at current schema version: avoid acquiring SQLite write locks on read-only opens,
+        // except when an older v2 DB predates the `share_config` CHECK expansion on `key_material`.
         if existing_ver >= CURRENT_SCHEMA_VERSION {
+            if key_material_needs_share_config_migration(conn) {
+                migrate_v1_to_v2(conn)?;
+            }
             return Ok(());
         }
         // Pre-migration VACUUM INTO consistency snapshot

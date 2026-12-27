@@ -11,13 +11,14 @@ use super::*;
 use crate::upgrade::{
     compiled_signing_pubkey_b64, inspect_install_environment, is_job_active, normalize_release_tag, now_ms,
     read_upgrade_status, release_notes_url, spawn_detached_staged_upgrade, stage_verified_installer,
-    VerificationMode, DEFAULT_RELEASES_BASE_URL,
+    upgrade_status_path, UpgradeJobPhase, VerificationMode, DEFAULT_RELEASES_BASE_URL,
 };
 use mynote_core::semver_cmp;
 use std::cmp::Ordering;
 use std::path::PathBuf;
 
 const UPGRADE_CONFIRM_TTL: Duration = Duration::from_secs(60);
+const SUCCEEDED_JOB_DISPLAY_TTL_MS: i64 = 10 * 60 * 1000;
 
 #[derive(Clone, Debug)]
 pub struct PendingUpgradeAction {
@@ -118,7 +119,22 @@ async fn handle_upgrade_status(State(state): State<Arc<DaemonState>>) -> Respons
         )
     };
     let env_info = inspect_install_environment(None);
-    let job = read_upgrade_status(&data_dir);
+    let job = read_upgrade_status(&data_dir).filter(|j| {
+        if j.phase != UpgradeJobPhase::Succeeded {
+            return true;
+        }
+        let cur_v = env_info.current_version.trim_start_matches('v');
+        let tgt_v = j.target_version.trim_start_matches('v');
+        let version_matches = semver_cmp(cur_v, tgt_v) == Some(Ordering::Equal);
+        let age_ms = now_ms().saturating_sub(j.finished_at_ms.unwrap_or(j.updated_at_ms));
+        let stale = !version_matches
+            || (!update_available && !upgrade_required && age_ms > SUCCEEDED_JOB_DISPLAY_TTL_MS);
+        if stale {
+            let _ = std::fs::remove_file(upgrade_status_path(&data_dir));
+            return false;
+        }
+        true
+    });
     let release_url = release_notes_url(latest_client_version.as_deref());
     ok_json(serde_json::json!({
         "current_version": env_info.current_version,

@@ -484,7 +484,7 @@ impl DaemonState {
         }
         self.broadcast_sync_and_trash();
 
-        if let Ok(sr) = crate::share_config_sync::sync_share_config_serialized(
+        if crate::share_config_sync::sync_share_config_best_effort(
             &self.share_sync_lock,
             &client,
             &self.store,
@@ -492,9 +492,7 @@ impl DaemonState {
         )
         .await
         {
-            if sr.applied_changes {
-                self.broadcast_json(serde_json::json!({ "type": "shares_changed" }));
-            }
+            self.broadcast_json(serde_json::json!({ "type": "shares_changed" }));
         }
 
         // Cross-epoch PITR reconciliation:

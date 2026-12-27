@@ -2657,13 +2657,16 @@ fn handle_sync(
                 "Local writes are safely persisted; configure Cloudflare relay via 'mynote device bootstrap' or retry once online",
             )?;
             let client = RelayClient::from_credentials(&creds)?;
-            let read_only = creds.scope != "read-write" || matches!(action, SyncCommand::Pull);
+            let device_read_only = creds.scope != "read-write";
+            let read_only = device_read_only || matches!(action, SyncCommand::Pull);
             let report =
                 run_async(client.run_sync_round(store, read_only)).map_err(|e| on_relay_err(store, e))?;
-            if !read_only {
-                let _ = run_async(crate::share_config_sync::sync_share_config_with_relay(
+            if !device_read_only {
+                if let Err(e) = run_async(crate::share_config_sync::sync_share_config_with_relay(
                     &client, store, false,
-                ));
+                )) {
+                    eprintln!("[mynote] share_config sync failed: {e}");
+                }
             }
             match mode {
                 OutputMode::Json | OutputMode::Jsonl => {

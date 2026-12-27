@@ -120,6 +120,22 @@ pub async fn sync_share_config_serialized(
     sync_share_config_with_mutex(client, store_mutex, false).await
 }
 
+/// Best-effort wrapper for daemon call sites: logs sync errors instead of swallowing silently.
+pub async fn sync_share_config_best_effort(
+    lock: &tokio::sync::Mutex<()>,
+    client: &RelayClient,
+    store_mutex: &Mutex<LocalStore>,
+    read_only: bool,
+) -> bool {
+    match sync_share_config_serialized(lock, client, store_mutex, read_only).await {
+        Ok(sr) => sr.applied_changes,
+        Err(e) => {
+            eprintln!("[mynote] share_config sync failed: {e}");
+            false
+        }
+    }
+}
+
 /// Mutex-safe `share_config` sync for Daemon async handlers (never holds mutex across `.await`).
 pub async fn sync_share_config_with_mutex(
     client: &RelayClient,

@@ -229,4 +229,58 @@ async fn devices_shares_and_keycaps_render_headless_across_palettes(cx: &mut Tes
             let _ = ui_keycap_pill("⌘K", &pal);
         });
     }
+
+    // Stale succeeded job (target 0.7.26 while current is 0.7.27) MUST NOT render upgrade card.
+    let mut stale_state = SpaceDevicePanelState::default();
+    stale_state.locale = Locale::ZhCn;
+    stale_state.upgrade_status = Some(UpgradeStatusResponse {
+        current_version: "0.7.27".to_string(),
+        latest_client_version: Some("0.7.27".to_string()),
+        verification_mode: "ed25519_sha256".to_string(),
+        job: Some(UpgradeJobStatusDto {
+            phase: "succeeded".to_string(),
+            from_version: "0.7.25".to_string(),
+            target_version: "0.7.26".to_string(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    });
+    let (_, svc1) = cx.add_window_view(|_w, _c| DevicesHost { state: stale_state });
+    svc1.update(|win, cx| {
+        win.refresh();
+        win.draw(cx).clear(cx);
+    });
+    assert!(
+        svc1.debug_bounds("devices-upgrade-card").is_none(),
+        "stale succeeded job from older version must stay hidden"
+    );
+
+    // Fresh succeeded job matching current version renders confirmation card WITHOUT copy command button.
+    let mut fresh_state = SpaceDevicePanelState::default();
+    fresh_state.locale = Locale::ZhCn;
+    fresh_state.upgrade_status = Some(UpgradeStatusResponse {
+        current_version: "0.7.27".to_string(),
+        latest_client_version: Some("0.7.27".to_string()),
+        verification_mode: "ed25519_sha256".to_string(),
+        job: Some(UpgradeJobStatusDto {
+            phase: "succeeded".to_string(),
+            from_version: "0.7.26".to_string(),
+            target_version: "0.7.27".to_string(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    });
+    let (_, svc2) = cx.add_window_view(|_w, _c| DevicesHost { state: fresh_state });
+    svc2.update(|win, cx| {
+        win.refresh();
+        win.draw(cx).clear(cx);
+    });
+    assert!(
+        svc2.debug_bounds("devices-upgrade-card").is_some(),
+        "fresh matching succeeded job should display confirmation card"
+    );
+    assert!(
+        svc2.debug_bounds("devices-upgrade-copy-btn").is_none(),
+        "already-upgraded confirmation card must omit redundant upgrade command copy button"
+    );
 }

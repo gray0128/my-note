@@ -64,7 +64,8 @@ export class SyncJournalDO extends DurableObject<Env> {
     if (!this.sql.exec(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'journal_meta' LIMIT 1`).toArray().length) return;
     const spaceInit = this.metaGet("space_initialized"), legacyEpoch = this.metaGet("journal_epoch");
     if (spaceInit !== "1" && !legacyEpoch) return;
-    if (spaceInit === "1" && legacyEpoch) { this.initialized = true; this.spaceId = this.metaGet("space_id") || "primary"; this.epoch = legacyEpoch; }
+    const kmSql = String(this.sql.exec(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'key_material'`).toArray()[0]?.sql ?? "");
+    if (spaceInit === "1" && legacyEpoch && kmSql.includes("'share_config'")) { this.initialized = true; this.spaceId = this.metaGet("space_id") || "primary"; this.epoch = legacyEpoch; }
     else this.initSchema(this.metaGet("space_id") || "primary");
     await this.rescheduleAlarm(this.nowMs());
   }

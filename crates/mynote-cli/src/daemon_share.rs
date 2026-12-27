@@ -94,7 +94,7 @@ fn spawn_share_config_push(state: Arc<DaemonState>) {
         let Ok(client) = RelayClient::from_credentials(&creds) else {
             return;
         };
-        let _ = crate::share_config_sync::sync_share_config_serialized(
+        let _ = crate::share_config_sync::sync_share_config_best_effort(
             &state.share_sync_lock,
             &client,
             &state.store,
@@ -256,7 +256,7 @@ async fn handle_list_shares(
         let creds_opt = state.creds_tx.borrow().clone();
         if let Some(creds) = creds_opt.filter(|c| c.scope == "read-write") {
             if let Ok(client) = RelayClient::from_credentials(&creds) {
-                let _ = crate::share_config_sync::sync_share_config_serialized(
+                let _ = crate::share_config_sync::sync_share_config_best_effort(
                     &state.share_sync_lock,
                     &client,
                     &state.store,
