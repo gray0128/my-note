@@ -185,3 +185,16 @@ pub fn inline_code_pill_style(pal: &EditorialPalette) -> StyleRefinement {
 pub fn markdown_table_cell_style() -> StyleRefinement {
     StyleRefinement::default().font_features(tnum_features())
 }
+
+/// Equal-sided `1px` framed blockquote card replacing `gpui-base`'s default left bar,
+/// matching the Share Showcase and Mobile PWA editorial paper blockquote style.
+pub fn markdown_blockquote_style(pal: &EditorialPalette) -> StyleRefinement {
+    StyleRefinement::default()
+        .border_1()
+        .border_color(pal.border)
+        .rounded(px(8.0))
+        .bg(pal.bg_elev)
+        .px(px(14.0))
+        .py(px(10.0))
+        .text_color(pal.text_secondary)
+}

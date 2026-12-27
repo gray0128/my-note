@@ -34,7 +34,9 @@ fn showcase_css_enforces_editorial_typography_and_cjk_polish() {
         "tab-size: 2;",
         "line-height: 1.48; font-variant-numeric: tabular-nums;",
         ".mn-article ol { font-variant-numeric: tabular-nums; }",
-        ".mn-meta-row > span, .mn-code-meta .mn-tnum { white-space: nowrap; }",
+        ".mn-meta-row > .mn-tnum, .mn-code-meta .mn-tnum { white-space: nowrap; }",
+        ".mn-topbar .mn-badge { display: none; }",
+        ".mn-fm-pills { display: none; }",
         "letter-spacing: 0.08em;",
         "@media (max-width: 640px) { .mn-input { font-size: 16px; } }",
     ] {

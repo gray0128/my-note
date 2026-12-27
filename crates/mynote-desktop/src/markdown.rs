@@ -655,6 +655,7 @@ pub fn markdown_text_view_style_for_palette_with_body_px(
             ..Default::default()
         })
         .with_inline_code_style(crate::typography::inline_code_pill_style(pal))
+        .with_blockquote_style(crate::typography::markdown_blockquote_style(pal))
         .with_table_cell(crate::typography::markdown_table_cell_style());
     if suppress_code_block_actions {
         let flat_code_style = gpui_kit::StyleRefinement::default()

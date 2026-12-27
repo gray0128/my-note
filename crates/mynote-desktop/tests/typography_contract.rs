@@ -263,6 +263,21 @@ fn markdown_text_view_style_distinguishes_quartz_cool_and_populates_typography_h
                 "{name} dark={is_dark} inline code pill contrast {cr:.2}:1 fell below WCAG AA 4.5:1"
             );
 
+            let quote = style.blockquote_style();
+            assert_eq!(
+                quote.border_widths.top,
+                Some(gpui_kit::px(1.0).into()),
+                "{name} dark={is_dark} blockquote must use equal-sided 1px top border"
+            );
+            assert_eq!(
+                quote.border_widths.left, quote.border_widths.top,
+                "{name} dark={is_dark} blockquote must not use a thick left stripe"
+            );
+            assert_eq!(quote.border_widths.right, quote.border_widths.top);
+            assert_eq!(quote.border_widths.bottom, quote.border_widths.top);
+            assert!(quote.background.is_some());
+            assert!(quote.corner_radii.top_left.is_some());
+
             let cell_features = style
                 .table_cell()
                 .text
