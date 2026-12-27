@@ -13,8 +13,10 @@ help:
 	@echo "  make eval-all       Full local gate (eval-contract + eval-ui)"
 
 eval-selftest:
+	$(PYTHON) scripts/classify-ci-paths.py --selftest
 	$(PYTHON) scripts/check-context.py --selftest
 	$(PYTHON) scripts/check-architecture.py --selftest
+	./evals/ux/run_ux_eval.sh --selftest
 	@if grep -q -- '--selftest' evals/golden/run_golden.py; then \
 		./evals/golden/run_golden.sh --selftest; \
 	fi
@@ -22,6 +24,7 @@ eval-selftest:
 eval-fast: eval-selftest
 	$(PYTHON) scripts/check-context.py
 	$(PYTHON) scripts/check-architecture.py
+	./evals/ux/run_ux_eval.sh
 	$(AEL) --no-daemon check --strict $(AEL_FLAGS)
 	cargo fmt --all -- --check
 	(cd crates/mynote-desktop && cargo fmt --check)
@@ -31,8 +34,10 @@ eval-contract: eval-fast
 	pnpm --dir web typecheck && pnpm --dir web test
 	pnpm --dir web build:pwa
 	pnpm --dir cloud-cf typecheck && pnpm --dir cloud-cf test
+	pnpm --dir cloud-share typecheck && pnpm --dir cloud-share test
 	cargo clippy --workspace --all-targets -- -D warnings
 	(cd crates/mynote-desktop && cargo clippy --all-targets -- -D warnings)
+	(cd crates/mynote-desktop && cargo test --locked --test ux_contract --test typography_contract --test share_ui_contract --test share_entry_and_setup_ux --test focus_mode_ux)
 	MYNOTE_DST_SEEDS=$${MYNOTE_DST_SEEDS:-100} cargo test --workspace
 	cargo check -p mynote-core --no-default-features
 	cargo check -p mynote-core --target wasm32-unknown-unknown

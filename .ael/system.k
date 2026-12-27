@@ -3,13 +3,13 @@ import ael.ref
 import ael.impl
 
 # ==============================================================================
-# 1. Components & Dependency Topology (15 Components, Zero Cycles)
+# 1. Components & Dependency Topology (14 Components, Zero Cycles)
 # ==============================================================================
 
 ael.Component("core") {
     runtime = "in_process_rust_sans_io"
     title = "Sans-I/O cryptographic, materialization, and sync domain core"
-    statement = "Pure deterministic Rust kernel implementing AEAD wire envelopes, full-DAG Path-gamma block materialization, 2P-Set key tables, mobile state snapshots, independent clipboard codecs, SemVer comparison, and dual-host plugin contracts with zero I/O or system clocks."
+    statement = "Pure deterministic Rust kernel implementing AEAD wire envelopes (including MNSC E2EE share-target configuration sync), Editorial Paper share showcase HTML compilation, full-DAG Path-gamma block materialization, 2P-Set key tables, mobile state snapshots, independent clipboard codecs, SemVer comparison, and dual-host plugin contracts with zero I/O or system clocks."
     implements = [
         ref.interface("aead_wire_envelopes")
         ref.interface("core_wasm_plugin_abi")
@@ -35,6 +35,8 @@ ael.Component("core") {
         ref.invariant("clipboard_physical_isolation")
         ref.invariant("zero_import_wasm_and_tier2_exec_ban")
         ref.invariant("sync_core_loc_budget")
+        ref.invariant("share_origin_isolation_and_blob_destruction")
+        ref.invariant("ux_design_system_and_accessibility_parity")
     ]
 }
 impl.Bind(ref.component("core")) {
@@ -100,6 +102,7 @@ ael.Component("store") {
         ref.invariant("shred_liveness_and_forensic_scrub")
         ref.invariant("clipboard_physical_isolation")
         ref.invariant("non_destructive_revocation_and_upgrade_gate")
+        ref.invariant("share_origin_isolation_and_blob_destruction")
     ]
 }
 impl.Bind(ref.component("store")) {
@@ -144,6 +147,7 @@ ael.Component("cli_daemon") {
         ref.invariant("anti_302_and_non_destructive_cli_fuses")
         ref.invariant("zero_import_wasm_and_tier2_exec_ban")
         ref.invariant("non_destructive_revocation_and_upgrade_gate")
+        ref.invariant("share_origin_isolation_and_blob_destruction")
     ]
 }
 impl.Bind(ref.component("cli_daemon")) {
@@ -160,7 +164,7 @@ impl.Bind(ref.component("cli_daemon")) {
 ael.Component("desktop_gpui") {
     runtime = "native_gpui_desktop_process"
     title = "Native GPUI desktop workbench with process-isolated Vault and Tier 2 wasmi sandbox"
-    statement = "Dedicated native GPUI desktop binary physically isolated from the headless CLI/Daemon process, connecting strictly over LocalIpc + SEC-05 localhost HTTP/WS, sharing mynote-core VaultSession and in-memory Layer 1 formatting, enforcing the 4-step synchronous hide/lock atomic sequence, and executing Tier 2 WASM plugins on a dedicated zero-import <=16 MiB wasmi thread."
+    statement = "Dedicated native GPUI desktop binary physically isolated from the headless CLI/Daemon process, connecting strictly over LocalIpc + SEC-05 localhost HTTP/WS, sharing mynote-core VaultSession and in-memory Layer 1 formatting, enforcing rem-independent integer desktop typography (typography.rs), equal-sided 1px blockquote framing, streamlined Focus Reader with Tier 2 metadata redaction, the 4-step synchronous hide/lock atomic sequence, and Tier 2 WASM plugins on a dedicated zero-import <=16 MiB wasmi thread."
     consumes = [
         ref.interface("local_daemon_http_ws_ipc")
         ref.interface("core_wasm_plugin_abi")
@@ -184,6 +188,7 @@ ael.Component("desktop_gpui") {
         ref.invariant("zero_import_wasm_and_tier2_exec_ban")
         ref.invariant("gpui_two_process_isolation")
         ref.invariant("ux_design_system_and_accessibility_parity")
+        ref.invariant("share_origin_isolation_and_blob_destruction")
     ]
 }
 impl.Bind(ref.component("desktop_gpui")) {
@@ -196,6 +201,9 @@ impl.Bind(ref.component("desktop_gpui")) {
         impl.symbol("DesktopPlatformPolicy")
         impl.symbol("EditorialPalette")
         impl.symbol("UiButton")
+        impl.symbol("HeadingMetrics")
+        impl.symbol("heading_metrics")
+        impl.symbol("markdown_blockquote_style")
     ]
 }
 
@@ -308,6 +316,7 @@ ael.Component("cloud_relay") {
         ref.invariant("shred_liveness_and_forensic_scrub")
         ref.invariant("clipboard_physical_isolation")
         ref.invariant("cloud_cf_loc_budget")
+        ref.invariant("share_origin_isolation_and_blob_destruction")
     ]
 }
 impl.Bind(ref.component("cloud_relay")) {
@@ -352,7 +361,10 @@ ael.Component("cloud_share") {
         ael.Forbid(ref.component("cloud_relay")) { reason = "Public share traffic stays physically isolated from SyncJournalDO blind relay." }
         ael.Forbid(ref.component("cloud_admin")) { reason = "Share Worker never imports space invite issuer scripts." }
     ]
-    preserves = [ref.invariant("share_origin_isolation_and_blob_destruction")]
+    preserves = [
+        ref.invariant("share_origin_isolation_and_blob_destruction")
+        ref.invariant("ux_design_system_and_accessibility_parity")
+    ]
 }
 impl.Bind(ref.component("cloud_share")) {
     owns = [impl.glob("cloud-share/src/**")]
@@ -444,7 +456,7 @@ ael.Interface("aead_wire_envelopes") {
     mechanism = "format"
     compatibility = "Immutable v1 binary layouts and byte-exact AADs across Rust, WASM, and iOS Shortcuts JS; old SMK generations retained forever so append-only op archives stay decryptable."
     title = "AEAD wire envelopes and canonical AADs"
-    statement = "256-byte bijective-padded XChaCha20-Poly1305 envelopes (MNB1 entity content, MNS1 sync op binding original author device_id and 16 zero bytes when key_id is absent, MNR1/MNW1/MNVH/MNRS key hierarchy, MNP1 mobile snapshot, MNA1/MNKS R2 archives, and MNC1/MNCK isolated clipboard frames)."
+    statement = "256-byte bijective-padded XChaCha20-Poly1305 envelopes (MNB1 entity content, MNS1 sync op binding original author device_id and 16 zero bytes when key_id is absent, MNR1/MNW1/MNVH/MNRS key hierarchy, MNP1 mobile snapshot, MNA1/MNKS R2 archives, MNSC v1 E2EE share target configuration sealed under SMK, and MNC1/MNCK isolated clipboard frames)."
     preserves = [
         ref.invariant("immutable_author_aad_and_compile_time_write_guard")
         ref.invariant("clipboard_physical_isolation")
@@ -456,12 +468,14 @@ impl.Bind(ref.interface("aead_wire_envelopes")) {
         impl.symbol("aad_mns1", file="crates/mynote-core/src/crypto.rs")
         impl.symbol("aad_mnc1", file="crates/mynote-core/src/clip.rs")
         impl.symbol("aad_mnp1_header", file="crates/mynote-core/src/snapshot.rs")
+        impl.symbol("aad_mnsc", file="crates/mynote-core/src/share/config_sync.rs")
         impl.file("deploy/ios-shortcuts/mynote-clip-push.js")
     ]
     verified_by = [
         impl.symbol("v1_aad_binds_the_original_author_and_pads_absent_keys")
         impl.symbol("all_envelopes_roundtrip_and_reject_tampering_or_aad_swap")
         impl.symbol("s_clip_1_embedded_golden_vectors_match_byte_for_byte")
+        impl.file("crates/mynote-core/tests/share_config_sync.rs")
         impl.file("web/test/ios_shortcuts.test.ts")
     ]
 }
@@ -513,7 +527,7 @@ ael.Interface("local_daemon_http_ws_ipc") {
     mechanism = "api"
     compatibility = "Loopback http://localhost:<port> REST/WS guarded by Host/Origin/HttpOnly-Cookie plus single-writer NDJSON LocalIpc over 0600 UDS or Windows Owner-SDDL Named Pipe."
     title = "Local Daemon SEC-05 REST/WS and single-writer LocalIpc"
-    statement = "Serializes concurrent CLI and plugin writes through LocalIpc, serves Tier 2 ciphertext envelopes (never plaintext or VKEK) to Desktop Web UI, and requires session-bound confirm_nonce for irreversible trash and device actions."
+    statement = "Serializes concurrent CLI and plugin writes through LocalIpc, serves Tier 2 ciphertext envelopes (never plaintext or VKEK) to the isolated GPUI mynote-desktop client, and requires session-bound confirm_nonce for irreversible trash and device actions."
     preserves = [
         ref.invariant("daemon_zero_tier2_plaintext")
         ref.invariant("localhost_sec05_and_local_ipc_isolation")
@@ -536,7 +550,7 @@ impl.Bind(ref.interface("local_daemon_http_ws_ipc")) {
 ael.Interface("cloud_blind_relay_api") {
     mechanism = "wire"
     compatibility = "Edge X-MyNote-Client-Version negotiation (426 gate, non-101 response headers; headerless allowed only while MIN_CLIENT_VERSION <= 0.6.0) and self-routing mnt_<space_id>_<64hex> / legacy primary bearer tokens."
-    delivery = "Idempotent append-only op push preserving op.device_id, pull-driven watermark progression, 2P-Set key/shred sync, streaming R2 clip blobs, and WebSocket Hibernation wake/ephemeral frames."
+    delivery = "Idempotent append-only op push preserving op.device_id, pull-driven watermark progression, 2P-Set key/shred sync, read-write-only MNSC key_material.share_config monotonic-gen CAS excluded from keys_digest, streaming R2 clip blobs, and WebSocket Hibernation wake/ephemeral frames."
     title = "Cloud blind sync, clipboard, space, and device HTTPS/WSS API"
     statement = "Zero-plaintext `/v1/*` wire contract between desktop/mobile/iOS clients and Cloudflare Worker + SyncJournalDO."
     preserves = [
@@ -556,13 +570,14 @@ impl.Bind(ref.interface("cloud_blind_relay_api")) {
         impl.file("cloud-cf/test/contract.test.ts")
         impl.file("cloud-cf/test/multitenant.test.ts")
         impl.file("cloud-cf/test/version.test.ts")
+        impl.file("cloud-cf/test/share_config_sync.test.ts")
         impl.file("crates/mynote-cli/tests/d13_version_negotiation.rs")
     ]
 }
 
 ael.Interface("cloud_share_publish_api") {
     mechanism = "wire"
-    compatibility = "Standalone Cloudflare Worker REST contract (POST /v1/shares, PUT /v1/shares/:id same-URL re-sync with fresh IV, DELETE /v1/shares/:id physical blob destruction, DELETE /v1/shares destroy-all, GET /s/:id SHA-256 CSP viewer shell, POST /v1/shares/:id/consume raw fetch_auth_b64 gate)."
+    compatibility = "Standalone Cloudflare Worker REST contract (POST /v1/shares, PUT /v1/shares/:id same-URL re-sync with fresh IV, DELETE /v1/shares/:id physical blob destruction, DELETE /v1/shares destroy-all, GET /s/:id pinned TRUSTED_PUBLIC_SCRIPT_HASHES SHA-256 CSP viewer shell with about:srcdoc# fragment isolation, local-timezone timestamps, and <html lang=\"en\"> outer encrypted shell zero-leak, POST /v1/shares/:id/consume raw fetch_auth_b64 gate)."
     title = "Cloudflare Block Share 3-plane HTTP API"
     statement = "Origin-isolated HTTPS publishing and viewer contract decoupling Cloudflare Worker presentation, ShareLedgerDO metadata/TTL lifecycle, and private R2/S3 blob storage."
     preserves = [ref.invariant("share_origin_isolation_and_blob_destruction")]
@@ -576,6 +591,9 @@ impl.Bind(ref.interface("cloud_share_publish_api")) {
         impl.file("cloud-share/test/share.lifecycle.test.ts")
         impl.file("cloud-share/test/share.security.test.ts")
         impl.file("cloud-share/test/share.s3_storage.test.ts")
+        impl.file("cloud-share/test/share.viewer.test.ts")
+        impl.file("cloud-share/test/share.timezone.test.ts")
+        impl.file("cloud-share/test/share.typography.test.ts")
         impl.file("crates/mynote-cli/tests/share_lifecycle_and_drivers.rs")
     ]
 }
@@ -1126,44 +1144,60 @@ impl.Bind(ref.invariant("non_destructive_revocation_and_upgrade_gate")) {
 
 ael.Invariant("ux_design_system_and_accessibility_parity") {
     category = "consistency"
-    title = "Unified editorial paper & optical chrome UX, WCAG 2.1 AA parity, and closed tactile controls (D15)"
-    statement = "GPUI Desktop and Web/PWA share byte-exact 64-token parity across all 4 (EditorialWarm|QuartzCool) x (Light|Dark) palettes with WCAG AAA (>= 7.0:1) body text and WCAG AA (>= 4.5:1) UI/CTA/soft-pill ink; GPUI shadowed surfaces stay 100% opaque with halved-sigma shadows, native .inset() curved specular rims, airy light scrim (<= 0.25), and ascending dark luminance ladder; desktop controls route exclusively through UiButton/ui_close_button/ui_segmented_*/ui_keycap (zero Button::new, zero rogue *Palette, zero raw Tailwind shadow_*, zero UI emojis across GPUI/Web, zero external font CDNs) with pointer/not-allowed cursors, distinct Rest/Hover/Active states, titlebar prevent_default(), CJK IME yield, in-place theme/locale switch, and two-phase destructive confirmation."
+    title = "Unified editorial paper, optical chrome, three-surface typography, and closed tactile controls (D15)"
+    statement = "GPUI Desktop, Web/PWA, and Share Showcase share byte-exact 64-token parity across all 4 (EditorialWarm|QuartzCool) x (Light|Dark) palettes with WCAG AAA (>= 7.0:1) body text and WCAG AA (>= 4.5:1) UI/CTA/soft-pill/inline-code ink; GPUI shadowed surfaces stay 100% opaque with halved-sigma shadows, native .inset() curved specular rims, airy light scrim (<= 0.25), and ascending dark luminance ladder; desktop controls route exclusively through UiButton/ui_close_button/ui_segmented_*/ui_keycap (zero Button::new, zero rogue *Palette, zero raw Tailwind shadow_*, zero UI emojis across GPUI/Web/Share, zero external font CDNs) with integer rem-independent type scale (11/12/13/14/15/22px), asymmetric heading proximity (>=3x top/bottom, H4-H6>=1.0x body), proximity-grouped panels replacing 1px dividers, tnum tables, streamlined Focus Reader (TOC + metadata only, Tier 2 header redaction), offline CJK/mono stacks with text-autospace and 40ic prose measure, equal-sided 1px blockquote framing (zero border-left/border-inline-start accent bars), responsive 390px mobile share layout, pointer/not-allowed cursors, distinct Rest/Hover/Active states, titlebar prevent_default(), CJK IME yield, in-place theme/locale switch, and two-phase destructive confirmation."
     scope = [
+        ref.component("core")
         ref.component("desktop_gpui")
         ref.component("web_shared")
         ref.component("mobile_pwa")
+        ref.component("cloud_share")
     ]
 }
 impl.Bind(ref.invariant("ux_design_system_and_accessibility_parity")) {
     verified_by = [
         impl.file("scripts/check-architecture.py")
         impl.file("crates/mynote-desktop/tests/ux_contract.rs")
+        impl.file("crates/mynote-desktop/tests/typography_contract.rs")
+        impl.file("crates/mynote-desktop/tests/focus_mode_ux.rs")
         impl.file("evals/ux/run_ux_eval.py")
         impl.file("web/test/theme_i18n.test.ts")
+        impl.file("web/test/typography_contract.test.ts")
+        impl.file("crates/mynote-core/tests/share_typography.rs")
+        impl.file("cloud-share/test/share.typography.test.ts")
         impl.file("tests/e2e/test_ui_pwa_webkit_geometry.py")
     ]
 }
 
 ael.Invariant("share_origin_isolation_and_blob_destruction") {
     category = "security"
-    title = "Share origin isolation, zero #k= in SQLite, raw fetch_auth_b64 gate, and blob-first destruction"
-    statement = "Public block share pages run on standalone cloud-share isolated from the Mobile PWA origin; ShareLedgerDO stores metadata only with zero plaintext/ciphertext blobs; #k= master keys never enter SQLite and Tier 2 blocks are sealed/re-sealed strictly in client RAM; password shares enforce PBKDF2 600k..=2M while secret_link shares accept pure HKDF kdf_iterations=0; revocation, max_views exhaustion, destroy-all, and TTL alarms physically delete Plane 3 blobs before deleting ledger rows."
+    title = "Share origin isolation, MNSC E2EE config sync, CSP isolation, zero #k= in SQLite, and blob-first destruction"
+    statement = "Public block share pages run on standalone cloud-share isolated from the Mobile PWA origin; ShareLedgerDO stores metadata only with zero plaintext/ciphertext blobs; #k= master keys never enter SQLite and Tier 2 blocks are sealed/re-sealed strictly in client RAM; MNSC v1 E2EE share target configs (including publish tokens) sync via SMK-sealed key_material.share_config strictly on read-write desktop tokens (excluded from keys_digest) and portable mynote-share-cfg:v1: setup codes; public HTML enforces pinned SHA-256 CSP with about:srcdoc# iframe fragment isolation and encrypted outer shells stay <html lang=\"en\">; password shares enforce PBKDF2 600k..=2M while secret_link shares accept pure HKDF kdf_iterations=0; revocation, max_views exhaustion, destroy-all, and TTL alarms physically delete Plane 3 blobs before deleting ledger rows."
     scope = [
         ref.component("core")
         ref.component("store")
         ref.component("cli_daemon")
         ref.component("desktop_gpui")
+        ref.component("cloud_relay")
         ref.component("cloud_share")
     ]
 }
 impl.Bind(ref.invariant("share_origin_isolation_and_blob_destruction")) {
     verified_by = [
+        impl.file("cloud-cf/test/share_config_sync.test.ts")
         impl.file("cloud-share/test/share.lifecycle.test.ts")
         impl.file("cloud-share/test/share.security.test.ts")
         impl.file("cloud-share/test/share.s3_storage.test.ts")
+        impl.file("cloud-share/test/share.viewer.test.ts")
+        impl.file("cloud-share/test/share.timezone.test.ts")
         impl.file("crates/mynote-core/tests/share_capsule_and_crypto.rs")
+        impl.file("crates/mynote-core/tests/share_config_sync.rs")
+        impl.file("crates/mynote-core/tests/share_markdown_and_toc.rs")
+        impl.file("crates/mynote-core/tests/share_local_timezone.rs")
         impl.file("crates/mynote-cli/tests/share_lifecycle_and_drivers.rs")
+        impl.file("crates/mynote-cli/tests/share_config_e2ee_sync.rs")
         impl.file("crates/mynote-desktop/tests/share_ui_contract.rs")
+        impl.file("crates/mynote-desktop/tests/share_entry_and_setup_ux.rs")
     ]
 }
 
@@ -1209,7 +1243,7 @@ ael.Decision("d3_path_gamma_full_payload_dag") {
 
 ael.Decision("d5_d9_single_binary_localhost_and_windows_parity") {
     title = "Unified CLI + localhost daemon across macOS, Linux, and Windows without Tauri (D5'/D5'', D9)"
-    statement = "All three desktop platforms share one native mynote binary serving embedded HTML on http://localhost:<port> over 0600 UDS or Windows Owner-SDDL Named Pipe, paired with an optional zero-dependency pure-Swift WKWebView shell on macOS."
+    statement = "All three desktop platforms share one native headless mynote CLI/daemon binary serving SEC-05 http://localhost:<port> REST/WS over 0600 UDS or Windows Owner-SDDL Named Pipe to the isolated native GPUI mynote-desktop client."
     rationale = "Eliminates Tauri custom-protocol auth branches and multi-megabyte WebView wrapper toolchains while preserving 5-8 ms macOS hotkey toggle and hardened Windows Job Object / DACL isolation."
     rejected_alternatives = {
         "tauri_shell_or_127_0_0_1_host" = "Tauri custom origins bifurcate SEC-05 cookie/CSP auth, and allowing 127.0.0.1 splits cookies while weakening DNS-rebinding defenses."
@@ -1280,28 +1314,34 @@ ael.Decision("d15_editorial_paper_and_optical_chrome_ux") {
         "raw_tailwind_gpui_shadows_and_emoji_ui_chrome" = "Unhalved Tailwind blur creates 2x grey wash because GPUI blur_radius is Gaussian sigma (CSS/2), and platform emojis clash with editorial typography."
         "ime_hijacking_or_remount_on_theme_switch" = "Intercepting keys during CJK IME composition corrupts input, and remounting editors on theme/locale toggle drops drafts and RAM Vault state."
         "single_click_permanent_delete_or_non_deterministic_ci_visual_judge" = "Single-click destructive actions risk irreversible note loss, and stochastic visual model gates violate D6 deterministic CI (fresh-context screenshot rubric stays on-demand in evals/ux/ux_principles.json)."
+        "left_accent_bars_and_optimize_legibility" = "Thick border-left/border-inline-start emphasis bars break equal-sided paper framing, and text-rendering: optimizeLegibility hurts body-prose rendering performance across platforms."
+        "fractional_rem_sizes_and_artificial_dividers" = "Fractional Tailwind rem text steps blur crisp desktop glyphs and 1px section dividers add clutter compared to integer px scales and asymmetric proximity spacing."
     }
     governs = [
+        ref.component("core")
         ref.component("desktop_gpui")
         ref.component("web_shared")
         ref.component("mobile_pwa")
+        ref.component("cloud_share")
     ]
 }
 
 ael.Decision("d16_three_plane_cloudflare_block_sharing") {
     title = "3-plane Cloudflare-first block sharing isolated from cloud-cf sync relay (D16)"
-    statement = "Splits block sharing into Plane 1 Presentation (cloud-share Worker SHA-256 CSP Editorial Paper shell + WebCrypto decryption), Plane 2 Link/Lifecycle Persistence (metadata-only ShareLedgerDO SQLite Durable Object with TTL alarms and destroy-all), and Plane 3 File Persistence (pluggable private BlobStore supporting Cloudflare R2 binding and standard S3 SigV4), with explicit same-URL revision re-sync and blob-first physical destruction."
-    rationale = "Preserves cloud-cf <= 1,250 LOC budget and prevents public share HTML from sharing an origin with Mobile Read-Only PWA IndexedDB while allowing private R2 or any S3-compatible bucket without public ACLs or CORS."
+    statement = "Splits block sharing into Plane 1 Presentation (cloud-share Worker pinned SHA-256 CSP Editorial Paper shell + about:srcdoc# fragment isolation + local-timezone timestamps + <html lang=\"en\"> outer encrypted shell + WebCrypto decryption), Plane 2 Link/Lifecycle Persistence (metadata-only ShareLedgerDO SQLite Durable Object with TTL alarms and destroy-all), and Plane 3 File Persistence (pluggable private BlobStore supporting Cloudflare R2 binding and standard S3 SigV4), with explicit same-URL revision re-sync, MNSC v1 read-write-only E2EE share target config sync on /v1/keys, and blob-first physical destruction."
+    rationale = "Preserves cloud-cf <= 1,250 LOC budget and prevents public share HTML from sharing an origin with Mobile Read-Only PWA IndexedDB while allowing private R2 or any S3-compatible bucket without public ACLs or CORS and synchronizing share publish tokens strictly to read-write desktops."
     rejected_alternatives = {
         "merging_into_cloud_cf_pwa_origin" = "Breaches cloud-cf LOC budget and exposes Mobile PWA IndexedDB to same-origin share HTML risk."
         "client_side_multi_cloud_static_dump" = "Pushes WebDAV/PicList/local-dir fallback complexity onto clients without server-enforced TTL, rate-limiting, or physical destroy-all."
         "storing_ciphertext_in_do_sqlite" = "Inflates DO SQLite storage and couples large share blobs to DO PITR retention instead of immediate R2/S3 physical deletion."
+        "unencrypted_or_mobile_exposed_share_publish_tokens" = "Exposing publish tokens to plaintext relays or read/read+clip mobile tokens violates least privilege; MNSC v1 seals configs under SMK exclusively for read-write desktop tokens and excludes them from keys_digest."
     }
     governs = [
         ref.component("core")
         ref.component("store")
         ref.component("cli_daemon")
         ref.component("desktop_gpui")
+        ref.component("cloud_relay")
         ref.component("cloud_share")
     ]
 }
