@@ -28,7 +28,7 @@ import {
   randomTokenHex,
   sha256Hex,
 } from "./types";
-import { goneResponse, renderViewerShellResponse } from "./viewer";
+import { buildPublicHtmlCsp, goneResponse, renderViewerShellResponse } from "./viewer";
 
 export { ShareLedgerDO };
 
@@ -544,8 +544,7 @@ async function handleRequest(req: Request, env: Env): Promise<Response> {
         status: 200,
         headers: {
           "content-type": "text/html; charset=utf-8",
-          "content-security-policy":
-            "default-src 'none'; style-src 'unsafe-inline'; img-src data:; frame-ancestors 'none'; base-uri 'none'; object-src 'none'; form-action 'none'",
+          "content-security-policy": buildPublicHtmlCsp(),
           ...SEC_HEADERS,
         },
       });

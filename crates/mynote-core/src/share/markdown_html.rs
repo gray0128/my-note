@@ -60,6 +60,149 @@ fn is_safe_url(raw: &str) -> bool {
         || trimmed.starts_with('#')
 }
 
+fn is_cjk_char(ch: char) -> bool {
+    matches!(ch as u32,
+        0x2E80..=0x2EFF | 0x3000..=0x303F | 0x3040..=0x30FF | 0x31C0..=0x31EF
+        | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xAC00..=0xD7AF | 0xF900..=0xFAFF
+        | 0x20000..=0x2A6DF | 0x2A700..=0x2EBEF | 0x30000..=0x3134F
+    )
+}
+
+fn is_cjk_word_char(ch: char) -> bool {
+    is_cjk_char(ch) && !matches!(ch as u32, 0x3000..=0x303F)
+}
+
+fn count_words(text: &str) -> usize {
+    let mut count = 0usize;
+    let mut in_word = false;
+    for ch in text.chars() {
+        if is_cjk_word_char(ch) {
+            if in_word {
+                count += 1;
+                in_word = false;
+            }
+            count += 1;
+        } else if ch.is_alphanumeric() || ch == '_' {
+            in_word = true;
+        } else if in_word {
+            count += 1;
+            in_word = false;
+        }
+    }
+    if in_word {
+        count += 1;
+    }
+    count
+}
+
+fn strip_inline_markdown(raw: &str) -> String {
+    let chars: Vec<char> = raw.chars().collect();
+    let len = chars.len();
+    let mut i = 0usize;
+    let mut out = String::with_capacity(raw.len());
+    while i < len {
+        let ch = chars[i];
+        if ch == '`' {
+            let mut ticks = 0usize;
+            while i + ticks < len && chars[i + ticks] == '`' {
+                ticks += 1;
+            }
+            let start = i + ticks;
+            let mut pos = start;
+            let mut found = None;
+            while pos + ticks <= len {
+                if (0..ticks).all(|k| chars[pos + k] == '`')
+                    && (pos + ticks == len || chars[pos + ticks] != '`')
+                {
+                    found = Some(pos);
+                    break;
+                }
+                pos += 1;
+            }
+            if let Some(end) = found {
+                let code: String = chars[start..end].iter().collect();
+                out.push_str(&code);
+                i = end + ticks;
+                continue;
+            }
+        }
+        if ch == '!' && i + 1 < len && chars[i + 1] == '[' {
+            if let Some((alt, _url, next_i)) = parse_bracket_link(&chars, i + 1) {
+                out.push_str(alt.trim());
+                i = next_i;
+                continue;
+            }
+        }
+        if ch == '[' {
+            if let Some((label, _url, next_i)) = parse_bracket_link(&chars, i) {
+                out.push_str(&strip_inline_markdown(&label));
+                i = next_i;
+                continue;
+            }
+        }
+        if ch == '*' && i + 1 < len && chars[i + 1] == '*' {
+            if let Some(end) = find_delim(&chars, i + 2, "**") {
+                let inner: String = chars[i + 2..end].iter().collect();
+                out.push_str(&strip_inline_markdown(&inner));
+                i = end + 2;
+                continue;
+            }
+        }
+        if ch == '~' && i + 1 < len && chars[i + 1] == '~' {
+            if let Some(end) = find_delim(&chars, i + 2, "~~") {
+                let inner: String = chars[i + 2..end].iter().collect();
+                out.push_str(&strip_inline_markdown(&inner));
+                i = end + 2;
+                continue;
+            }
+        }
+        if ch == '*' {
+            if let Some(end) = find_single_delim(&chars, i + 1, '*') {
+                let inner: String = chars[i + 1..end].iter().collect();
+                out.push_str(&strip_inline_markdown(&inner));
+                i = end + 1;
+                continue;
+            }
+        }
+        if ch != '\0' {
+            out.push(ch);
+        }
+        i += 1;
+    }
+    out
+}
+
+fn truncate_title_clean(raw: &str, max_chars: usize) -> String {
+    let chars: Vec<char> = raw.trim().chars().collect();
+    if chars.len() <= max_chars {
+        return chars.into_iter().collect();
+    }
+    let mut cut = max_chars;
+    // Avoid cutting in the middle of an ASCII word when a clean boundary exists nearby.
+    if cut < chars.len()
+        && chars[cut - 1].is_ascii_alphanumeric()
+        && chars[cut].is_ascii_alphanumeric()
+    {
+        if let Some(pos) = (cut.saturating_sub(16)..cut)
+            .rev()
+            .find(|&idx| !chars[idx].is_ascii_alphanumeric())
+        {
+            cut = pos;
+        }
+    }
+    let prefix: String = chars[..cut]
+        .iter()
+        .collect::<String>()
+        .trim_end_matches(|c: char| c.is_whitespace() || matches!(c, '、' | ',' | '，' | ';' | '；' | ':' | '：' | '(' | '（' | '[' | '【' | '/' | '-'))
+        .to_string();
+    let base = if prefix.is_empty() {
+        chars[..max_chars].iter().collect()
+    } else {
+        prefix
+    };
+    format!("{base}…")
+}
+
 fn slugify_heading(raw: &str, idx: usize) -> String {
     let mut slug = String::new();
     let mut last_dash = false;
@@ -315,7 +458,6 @@ fn lang_keywords(lang: &str) -> &'static [&'static str] {
 
 fn highlight_code_line(line: &str, lang: &str) -> String {
     let norm = lang.trim().to_ascii_lowercase();
-    let kws = lang_keywords(&norm);
     let is_json = norm == "json";
     let is_hash_cmt = matches!(
         norm.as_str(),
@@ -337,6 +479,10 @@ fn highlight_code_line(line: &str, lang: &str) -> String {
             | "c"
             | "cpp"
     );
+    if !(is_json || is_hash_cmt || is_sql_cmt || is_slash_cmt) {
+        return escape_html(line);
+    }
+    let kws = lang_keywords(&norm);
 
     let bytes = line.as_bytes();
     let n = bytes.len();
@@ -465,11 +611,16 @@ pub fn render_code_card(code: &str, lang: &str, allow_copy_btn: bool) -> String 
     } else {
         String::new()
     };
+    let line_label = if line_count == 1 {
+        "1 line".to_string()
+    } else {
+        format!("{line_count} lines")
+    };
     format!(
         "<figure class=\"mn-code-card\" data-lang=\"{}\">\
 <figcaption class=\"mn-code-head\">\
 <span class=\"mn-code-lang\">{}</span>\
-<span class=\"mn-code-meta\"><span class=\"mn-tnum\">{line_count} lines</span>{copy_btn}</span>\
+<span class=\"mn-code-meta\"><span class=\"mn-tnum\">{line_label}</span>{copy_btn}</span>\
 </figcaption>\
 <pre class=\"mn-code-pre\"><code>{rows}</code></pre>\
 </figure>",
@@ -536,7 +687,14 @@ fn render_inline(raw: &str) -> String {
         // Link [label](url)
         if ch == '[' {
             if let Some((label, url, next_i)) = parse_bracket_link(&chars, i) {
-                if is_safe_url(&url) {
+                if url.starts_with('#') && is_safe_url(&url) {
+                    let _ = write!(
+                        out,
+                        "<a href=\"{}\">{}</a>",
+                        escape_attr(&url),
+                        render_inline(&label)
+                    );
+                } else if is_safe_url(&url) {
                     let _ = write!(
                         out,
                         "<a href=\"{}\" target=\"_blank\" rel=\"noopener noreferrer\">{}</a>",
@@ -618,10 +776,52 @@ fn parse_bracket_link(chars: &[char], start: usize) -> Option<(String, String, u
 }
 
 fn split_table_row(line: &str) -> Vec<String> {
-    let trimmed = line.trim();
-    let stripped = trimmed.strip_prefix('|').unwrap_or(trimmed);
-    let stripped = stripped.strip_suffix('|').unwrap_or(stripped);
-    stripped.split('|').map(|s| s.trim().to_string()).collect()
+    let mut t = line.trim();
+    if let Some(rest) = t.strip_prefix('|') {
+        t = rest;
+    }
+    if t.ends_with('|') && !t.ends_with("\\|") {
+        t = &t[..t.len() - 1];
+    }
+    let chars: Vec<char> = t.chars().collect();
+    let mut cells = Vec::new();
+    let mut cur = String::new();
+    let mut i = 0usize;
+    let mut in_ticks = 0usize;
+    while i < chars.len() {
+        let ch = chars[i];
+        if ch == '\\' && i + 1 < chars.len() && chars[i + 1] == '|' && in_ticks == 0 {
+            cur.push('|');
+            i += 2;
+            continue;
+        }
+        if ch == '`' {
+            let mut run = 0usize;
+            while i + run < chars.len() && chars[i + run] == '`' {
+                run += 1;
+            }
+            if in_ticks == 0 {
+                in_ticks = run;
+            } else if run == in_ticks {
+                in_ticks = 0;
+            }
+            for _ in 0..run {
+                cur.push('`');
+            }
+            i += run;
+            continue;
+        }
+        if ch == '|' && in_ticks == 0 {
+            cells.push(cur.trim().to_string());
+            cur.clear();
+            i += 1;
+            continue;
+        }
+        cur.push(ch);
+        i += 1;
+    }
+    cells.push(cur.trim().to_string());
+    cells
 }
 
 fn is_table_sep(line: &str) -> bool {
@@ -659,28 +859,149 @@ fn parse_heading(line: &str) -> Option<(u8, &str)> {
     Some((level as u8, line[level + 1..].trim()))
 }
 
-fn parse_bullet_line(line: &str) -> Option<(Option<bool>, &str)> {
-    let t = line.trim_start();
-    let rest = t
-        .strip_prefix("- ")
-        .or_else(|| t.strip_prefix("* "))
-        .or_else(|| t.strip_prefix("+ "))?;
-    if let Some(after) = rest.strip_prefix("[ ] ").or_else(|| rest.strip_prefix("[ ]")) {
-        return Some((Some(false), after.trim_start()));
-    }
-    if let Some(after) = rest.strip_prefix("[x] ").or_else(|| rest.strip_prefix("[X] ")) {
-        return Some((Some(true), after.trim_start()));
-    }
-    Some((None, rest))
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ListKind {
+    Unordered,
+    Task,
+    Ordered,
 }
 
-fn parse_ordered_line(line: &str) -> Option<&str> {
+struct ListMarker<'a> {
+    indent: usize,
+    kind: ListKind,
+    order_start: Option<u32>,
+    checked: Option<bool>,
+    body: &'a str,
+}
+
+fn leading_indent(line: &str) -> usize {
+    let mut col = 0usize;
+    for ch in line.chars() {
+        match ch {
+            ' ' => col += 1,
+            '\t' => col += 4,
+            _ => break,
+        }
+    }
+    col
+}
+
+fn parse_list_marker(line: &str) -> Option<ListMarker<'_>> {
+    let indent = leading_indent(line);
     let t = line.trim_start();
+    if let Some(rest) = t
+        .strip_prefix("- ")
+        .or_else(|| t.strip_prefix("* "))
+        .or_else(|| t.strip_prefix("+ "))
+    {
+        if let Some(after) = rest.strip_prefix("[ ] ").or_else(|| rest.strip_prefix("[ ]")) {
+            return Some(ListMarker {
+                indent,
+                kind: ListKind::Task,
+                order_start: None,
+                checked: Some(false),
+                body: after.trim_start(),
+            });
+        }
+        if let Some(after) = rest.strip_prefix("[x] ").or_else(|| rest.strip_prefix("[X] ")) {
+            return Some(ListMarker {
+                indent,
+                kind: ListKind::Task,
+                order_start: None,
+                checked: Some(true),
+                body: after.trim_start(),
+            });
+        }
+        return Some(ListMarker {
+            indent,
+            kind: ListKind::Unordered,
+            order_start: None,
+            checked: None,
+            body: rest,
+        });
+    }
     let dot = t.find(". ")?;
     if dot == 0 || dot > 6 || !t[..dot].bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
-    Some(t[dot + 2..].trim_start())
+    let num = t[..dot].parse::<u32>().ok()?;
+    Some(ListMarker {
+        indent,
+        kind: ListKind::Ordered,
+        order_start: Some(num),
+        checked: None,
+        body: t[dot + 2..].trim_start(),
+    })
+}
+
+fn next_non_blank(lines: &[&str], from: usize) -> Option<usize> {
+    (from..lines.len()).find(|&idx| !lines[idx].trim().is_empty())
+}
+
+fn render_list_block(lines: &[&str], i: &mut usize, base_indent: usize) -> String {
+    let Some(first) = parse_list_marker(lines[*i]) else {
+        return String::new();
+    };
+    let is_ordered = first.kind == ListKind::Ordered;
+    let start_num = first.order_start.unwrap_or(1);
+    let mut is_task_list = false;
+    let mut items = String::new();
+
+    while *i < lines.len() {
+        let Some(next_idx) = next_non_blank(lines, *i) else {
+            break;
+        };
+        let Some(marker) = parse_list_marker(lines[next_idx]) else {
+            break;
+        };
+        if marker.indent != base_indent || (marker.kind == ListKind::Ordered) != is_ordered {
+            break;
+        }
+        *i = next_idx + 1;
+        let mut item_html = String::new();
+        match marker.checked {
+            Some(checked) => {
+                is_task_list = true;
+                let attr = if checked { " checked" } else { "" };
+                let _ = write!(
+                    item_html,
+                    "<input type=\"checkbox\" disabled{attr}><span>{}</span>",
+                    render_inline(marker.body)
+                );
+            }
+            None => {
+                item_html.push_str(&render_inline(marker.body));
+            }
+        }
+        while let Some(child_idx) = next_non_blank(lines, *i) {
+            let Some(child) = parse_list_marker(lines[child_idx]) else {
+                break;
+            };
+            if child.indent <= base_indent {
+                break;
+            }
+            *i = child_idx;
+            item_html.push_str(&render_list_block(lines, i, child.indent));
+        }
+        let li_cls = if marker.checked.is_some() {
+            " class=\"mn-task\""
+        } else {
+            ""
+        };
+        let _ = write!(items, "<li{li_cls}>{item_html}</li>");
+    }
+
+    if is_ordered {
+        if start_num != 1 {
+            format!("<ol start=\"{start_num}\">{items}</ol>")
+        } else {
+            format!("<ol>{items}</ol>")
+        }
+    } else if is_task_list {
+        format!("<ul class=\"mn-task-list\">{items}</ul>")
+    } else {
+        format!("<ul>{items}</ul>")
+    }
 }
 
 /// Compile raw block content into safe escaped-first HTML, extracted title, and heading TOC.
@@ -697,7 +1018,7 @@ pub fn render_share_body(content: &str, lang: &str, allow_copy_btn: bool) -> Ren
 
     if !is_md {
         let html = render_code_card(&normalized, &norm_lang, allow_copy_btn);
-        let word_count = normalized.split_whitespace().count();
+        let word_count = count_words(&normalized);
         return RenderedShareBody {
             html,
             title: format!(
@@ -760,14 +1081,15 @@ pub fn render_share_body(content: &str, lang: &str, allow_copy_btn: bool) -> Ren
         }
         // Heading
         if let Some((level, text)) = parse_heading(trimmed) {
+            let plain = strip_inline_markdown(text);
             if first_heading.is_none() {
-                first_heading = Some(text.to_string());
+                first_heading = Some(plain.clone());
             }
-            let id = slugify_heading(text, toc.len() + 1);
+            let id = slugify_heading(&plain, toc.len() + 1);
             toc.push(TocEntry {
                 level,
                 id: id.clone(),
-                text: text.to_string(),
+                text: plain,
             });
             let _ = write!(
                 out,
@@ -823,45 +1145,9 @@ pub fn render_share_body(content: &str, lang: &str, allow_copy_btn: bool) -> Ren
             );
             continue;
         }
-        // Unordered / Task list
-        if parse_bullet_line(line).is_some() {
-            let mut items = String::new();
-            let mut is_task = false;
-            while i < lines.len() {
-                let Some((task_state, body)) = parse_bullet_line(lines[i]) else {
-                    break;
-                };
-                match task_state {
-                    Some(checked) => {
-                        is_task = true;
-                        let attr = if checked { " checked" } else { "" };
-                        let _ = write!(
-                            items,
-                            "<li class=\"mn-task\"><input type=\"checkbox\" disabled{attr}><span>{}</span></li>",
-                            render_inline(body)
-                        );
-                    }
-                    None => {
-                        let _ = write!(items, "<li>{}</li>", render_inline(body));
-                    }
-                }
-                i += 1;
-            }
-            let cls = if is_task { " class=\"mn-task-list\"" } else { "" };
-            let _ = write!(out, "<ul{cls}>{items}</ul>");
-            continue;
-        }
-        // Ordered list
-        if parse_ordered_line(line).is_some() {
-            let mut items = String::new();
-            while i < lines.len() {
-                let Some(body) = parse_ordered_line(lines[i]) else {
-                    break;
-                };
-                let _ = write!(items, "<li>{}</li>", render_inline(body));
-                i += 1;
-            }
-            let _ = write!(out, "<ol>{items}</ol>");
+        // Nested / Ordered / Unordered / Task list
+        if let Some(marker) = parse_list_marker(line) {
+            out.push_str(&render_list_block(&lines, &mut i, marker.indent));
             continue;
         }
         // Paragraph
@@ -875,8 +1161,7 @@ pub fn render_share_body(content: &str, lang: &str, allow_copy_btn: bool) -> Ren
                 || ct.starts_with('>')
                 || parse_heading(ct).is_some()
                 || is_hr_line(ct)
-                || parse_bullet_line(cur).is_some()
-                || parse_ordered_line(cur).is_some()
+                || parse_list_marker(cur).is_some()
                 || (i + 1 < lines.len() && ct.contains('|') && is_table_sep(lines[i + 1]))
             {
                 break;
@@ -894,16 +1179,13 @@ pub fn render_share_body(content: &str, lang: &str, allow_copy_btn: bool) -> Ren
         .map(str::trim)
         .find(|l| !l.is_empty())
         .map(|l| {
-            l.trim_start_matches('#')
-                .trim()
-                .chars()
-                .take(60)
-                .collect::<String>()
+            let plain = strip_inline_markdown(l.trim_start_matches('#').trim());
+            truncate_title_clean(&plain, 60)
         })
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "Shared Note".to_string());
     let title = fm_title.take().or(first_heading).unwrap_or(fallback_title);
-    let word_count = body_str.split_whitespace().count();
+    let word_count = count_words(body_str);
 
     RenderedShareBody {
         html: out,

@@ -120,6 +120,8 @@ pub const SHOWCASE_CSS: &str = r#"
   --radius-sm: 6px; --radius-md: 8px; --radius-lg: 10px; --radius-xl: 12px;
 }
 *, *::before, *::after { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
 html, body {
   margin: 0; padding: 0; background: var(--bg); color: var(--text);
   font-family: var(--sans); font-size: 15.5px; line-height: 1.72;
@@ -173,6 +175,9 @@ html, body {
   margin-bottom: 22px; padding-bottom: 14px; border-bottom: 1px solid var(--hairline);
   font-size: 12px; color: var(--text-muted);
 }
+.mn-article { overflow-wrap: anywhere; }
+.mn-article :is(h1, h2, h3, h4, h5, h6)[id] { scroll-margin-top: 24px; }
+.mn-topbar ~ .mn-layout .mn-article :is(h1, h2, h3, h4, h5, h6)[id] { scroll-margin-top: 72px; }
 .mn-article h1 { font-size: 1.82rem; line-height: 1.28; letter-spacing: -0.02em; font-weight: 650; margin: 0 0 0.7em; color: var(--text); }
 .mn-article h2 { font-size: 1.32rem; line-height: 1.32; letter-spacing: -0.015em; font-weight: 620; margin: 1.65em 0 0.55em; padding-bottom: 0.25em; border-bottom: 1px solid var(--hairline); color: var(--text); }
 .mn-article h3 { font-size: 1.08rem; line-height: 1.38; font-weight: 600; margin: 1.35em 0 0.45em; color: var(--text); }
@@ -182,7 +187,9 @@ html, body {
 .mn-article ul, .mn-article ol { margin: 0 0 1em; padding-left: 1.4em; }
 .mn-article ul.mn-task-list { list-style: none; padding-left: 0.2em; }
 .mn-article li { margin: 0.28em 0; }
-.mn-article li.mn-task { display: flex; align-items: baseline; gap: 8px; }
+.mn-article li > ul, .mn-article li > ol { margin: 0.35em 0 0.2em; }
+.mn-article li.mn-task { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; }
+.mn-article li.mn-task > ul, .mn-article li.mn-task > ol { flex-basis: 100%; }
 .mn-hr { border: 0; border-top: 1px solid var(--border); margin: 1.8em 0; }
 .mn-quote {
   margin: 1.15em 0; padding: 12px 16px; border: 1px solid var(--border);
@@ -249,10 +256,11 @@ table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
 th, td { padding: 8px 12px; text-align: left; border-bottom: 1px solid var(--hairline); }
 tr:last-child td { border-bottom: 0; }
 th { background: var(--bg-elev); font-weight: 600; color: var(--text-secondary); }
-.mn-toc-rail { position: sticky; top: 76px; align-self: start; padding-top: 8px; }
+.mn-toc-rail { position: sticky; top: 24px; max-height: calc(100vh - 48px); overflow-y: auto; align-self: start; padding-top: 8px; }
+.mn-topbar ~ .mn-layout .mn-toc-rail { top: 76px; max-height: calc(100vh - 96px); }
 .mn-toc-title { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-muted); margin-bottom: 8px; }
 .mn-toc-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 5px; }
-.mn-toc-list a { font-size: 12.5px; color: var(--text-secondary); text-decoration: none; line-height: 1.38; display: block; }
+.mn-toc-list a { font-size: 12.5px; color: var(--text-secondary); text-decoration: none; line-height: 1.38; display: block; overflow-wrap: anywhere; }
 .mn-toc-list a:hover { color: var(--text); }
 .mn-toc-l2 { padding-left: 10px; } .mn-toc-l3 { padding-left: 20px; }
 .mn-footer {
@@ -281,8 +289,8 @@ th { background: var(--bg-elev); font-weight: 600; color: var(--text-secondary);
   margin-top: 16px; padding: 9px 12px; border-radius: var(--radius-md);
   border: 1px solid var(--border); background: var(--bg-elev); color: var(--text-muted); font-size: 12px; line-height: 1.5;
 }
-.mn-viewer-shell { min-height: 100vh; display: flex; flex-direction: column; }
-#mn-frame { flex: 1; width: 100%; min-height: calc(100vh - 48px); border: 0; background: var(--bg); }
+.mn-viewer-shell { height: 100vh; height: 100dvh; display: flex; flex-direction: column; overflow: hidden; }
+#mn-frame { flex: 1; min-height: 0; width: 100%; border: 0; display: block; background: var(--bg); }
 @media print {
   .mn-topbar, .mn-toc-rail, .mn-copy-code { display: none !important; }
   .mn-layout, .mn-layout.has-toc { grid-template-columns: 1fr; padding: 0; }
@@ -298,6 +306,28 @@ const PUBLIC_VIEWER_JS: &str = r#"(function(){
   var btnCopyMd = document.getElementById("mn-copy-md");
   var btnDownload = document.getElementById("mn-download-md");
   var rawEl = document.getElementById("mn-raw-md");
+  function readRawMd(){
+    if (!rawEl) return "";
+    var txt = rawEl.textContent || "";
+    if (rawEl.getAttribute("type") === "application/json") {
+      try { var v = JSON.parse(txt); return typeof v === "string" ? v : txt; } catch (_e) { return txt; }
+    }
+    return txt;
+  }
+  function copyText(text, btn, idleLabel){
+    if (!navigator.clipboard || !navigator.clipboard.writeText) {
+      btn.textContent = "Copy unavailable";
+      setTimeout(function(){ btn.textContent = idleLabel; }, 1600);
+      return;
+    }
+    navigator.clipboard.writeText(text).then(function(){
+      btn.textContent = "Copied";
+      setTimeout(function(){ btn.textContent = idleLabel; }, 1600);
+    }).catch(function(){
+      btn.textContent = "Copy failed";
+      setTimeout(function(){ btn.textContent = idleLabel; }, 1600);
+    });
+  }
   if (btnTheme) btnTheme.addEventListener("click", function(){
     var cur = root.getAttribute("data-theme") || "auto";
     var next = cur === "dark" ? "light" : (cur === "light" ? "dark" : (window.matchMedia("(prefers-color-scheme: dark)").matches ? "light" : "dark"));
@@ -309,16 +339,10 @@ const PUBLIC_VIEWER_JS: &str = r#"(function(){
     btnPal.textContent = next === "warm" ? "Warm" : "Quartz";
   });
   if (btnCopyMd && rawEl) btnCopyMd.addEventListener("click", function(){
-    var text = rawEl.textContent || "";
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(text).then(function(){
-        btnCopyMd.textContent = "Copied";
-        setTimeout(function(){ btnCopyMd.textContent = "Copy Markdown"; }, 1600);
-      });
-    }
+    copyText(readRawMd(), btnCopyMd, "Copy Markdown");
   });
   if (btnDownload && rawEl) btnDownload.addEventListener("click", function(){
-    var blob = new Blob([rawEl.textContent || ""], { type: "text/markdown;charset=utf-8" });
+    var blob = new Blob([readRawMd()], { type: "text/markdown;charset=utf-8" });
     var a = document.createElement("a");
     a.href = URL.createObjectURL(blob);
     a.download = "shared-note.md";
@@ -327,18 +351,12 @@ const PUBLIC_VIEWER_JS: &str = r#"(function(){
   });
   document.querySelectorAll(".mn-copy-code").forEach(function(btn){
     btn.addEventListener("click", function(){
-      var code = btn.getAttribute("data-copy-code") || "";
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(code).then(function(){
-          btn.textContent = "Copied";
-          setTimeout(function(){ btn.textContent = "Copy"; }, 1400);
-        });
-      }
+      copyText(btn.getAttribute("data-copy-code") || "", btn, "Copy");
     });
   });
 })();"#;
 
-const CAPSULE_UNLOCK_JS: &str = r#"(function(){
+const CAPSULE_UNLOCK_JS: &str = r##"(function(){
   "use strict";
   var root = document.documentElement;
   var unlockStage = document.getElementById("mn-unlock-stage");
@@ -356,9 +374,14 @@ const CAPSULE_UNLOCK_JS: &str = r#"(function(){
   var btnDownload = document.getElementById("mn-download-md");
   var decryptedPayload = null;
   var decryptedHtmlTemplate = "";
+  var darkMedia = window.matchMedia ? window.matchMedia("(prefers-color-scheme: dark)") : null;
 
   function showErr(m){ statusEl.textContent = m; statusEl.hidden = false; }
   function clearErr(){ statusEl.textContent = ""; statusEl.hidden = true; }
+  function effectiveTheme(th){
+    if (th === "light" || th === "dark") return th;
+    return (darkMedia && darkMedia.matches) ? "dark" : "light";
+  }
   function b64uToBytes(s){
     var b64 = s.replace(/-/g, "+").replace(/_/g, "/");
     while (b64.length % 4) b64 += "=";
@@ -381,16 +404,31 @@ const CAPSULE_UNLOCK_JS: &str = r#"(function(){
     var h = (window.location.hash || "").replace(/^#/, "");
     if (!h) return null;
     var m = h.match(/(?:^|&)k=([A-Za-z0-9_-]+)/);
-    return m ? b64uToBytes(m[1]) : null;
+    if (!m) return null;
+    try { return b64uToBytes(m[1]); } catch (_e) { return null; }
+  }
+  function rewriteFragmentLinks(html){
+    return html.replace(/<a\b([^>]*?)\bhref="#([^"]*)"([^>]*)>/gi, function(_m, pre, frag, post){
+      var attrs = (pre + " " + post).replace(/\s+\b(?:target|rel)=(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "").trim();
+      return "<a" + (attrs ? " " + attrs : "") + ' href="about:srcdoc#' + frag + '">';
+    });
   }
   function applyThemeToFrame(){
     if (!decryptedHtmlTemplate) return;
     var pal = root.getAttribute("data-palette") || "warm";
-    var th = root.getAttribute("data-theme") || "auto";
-    var patched = decryptedHtmlTemplate
-      .replace(/data-palette="(?:warm|quartz)"/, 'data-palette="' + pal + '"')
-      .replace(/data-theme="(?:auto|light|dark)"/, 'data-theme="' + th + '"');
+    var eff = effectiveTheme(root.getAttribute("data-theme") || "auto");
+    var patched = rewriteFragmentLinks(decryptedHtmlTemplate).replace(/<html\b[^>]*>/i, function(tag){
+      var t = tag;
+      t = /data-palette=/i.test(t) ? t.replace(/data-palette="(?:warm|quartz)"/i, 'data-palette="' + pal + '"') : t.replace(/>$/, ' data-palette="' + pal + '">');
+      t = /data-theme=/i.test(t) ? t.replace(/data-theme="(?:auto|light|dark)"/i, 'data-theme="' + eff + '"') : t.replace(/>$/, ' data-theme="' + eff + '">');
+      return t;
+    });
     frame.setAttribute("srcdoc", patched);
+  }
+  if (darkMedia && darkMedia.addEventListener) {
+    darkMedia.addEventListener("change", function(){
+      if ((root.getAttribute("data-theme") || "auto") === "auto") applyThemeToFrame();
+    });
   }
   if (!window.crypto || !window.crypto.subtle) {
     showErr("WebCrypto API is unavailable. Open this page over HTTPS in a modern browser.");
@@ -443,7 +481,9 @@ const CAPSULE_UNLOCK_JS: &str = r#"(function(){
       decryptedPayload = JSON.parse(dec.decode(plainBuf));
       decryptedHtmlTemplate = decryptedPayload.inner_html || "";
       if (passInput) passInput.value = "";
-      if (titleEl) titleEl.textContent = decryptedPayload.title || "Shared Note";
+      var noteTitle = decryptedPayload.title || "Shared Note";
+      if (titleEl) titleEl.textContent = noteTitle;
+      document.title = noteTitle + " \u00b7 my-note";
       frame.setAttribute("sandbox", "allow-popups allow-popups-to-escape-sandbox");
       frame.setAttribute("referrerpolicy", "no-referrer");
       applyThemeToFrame();
@@ -456,9 +496,8 @@ const CAPSULE_UNLOCK_JS: &str = r#"(function(){
     }
   }
   if (btnTheme) btnTheme.addEventListener("click", function(){
-    var cur = root.getAttribute("data-theme") || "auto";
-    var next = cur === "dark" ? "light" : (cur === "light" ? "dark" : (window.matchMedia("(prefers-color-scheme: dark)").matches ? "light" : "dark"));
-    root.setAttribute("data-theme", next);
+    var eff = effectiveTheme(root.getAttribute("data-theme") || "auto");
+    root.setAttribute("data-theme", eff === "dark" ? "light" : "dark");
     applyThemeToFrame();
   });
   if (btnPal) btnPal.addEventListener("click", function(){
@@ -468,12 +507,14 @@ const CAPSULE_UNLOCK_JS: &str = r#"(function(){
     applyThemeToFrame();
   });
   if (btnCopyMd) btnCopyMd.addEventListener("click", function(){
-    if (decryptedPayload && navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(decryptedPayload.raw_md || "").then(function(){
-        btnCopyMd.textContent = "Copied";
-        setTimeout(function(){ btnCopyMd.textContent = "Copy Markdown"; }, 1600);
-      });
-    }
+    if (!decryptedPayload || !navigator.clipboard || !navigator.clipboard.writeText) return;
+    navigator.clipboard.writeText(decryptedPayload.raw_md || "").then(function(){
+      btnCopyMd.textContent = "Copied";
+      setTimeout(function(){ btnCopyMd.textContent = "Copy Markdown"; }, 1600);
+    }).catch(function(){
+      btnCopyMd.textContent = "Copy failed";
+      setTimeout(function(){ btnCopyMd.textContent = "Copy Markdown"; }, 1600);
+    });
   });
   if (btnDownload) btnDownload.addEventListener("click", function(){
     if (!decryptedPayload) return;
@@ -491,7 +532,7 @@ const CAPSULE_UNLOCK_JS: &str = r#"(function(){
   } else {
     void tryDecrypt(null);
   }
-})();"#;
+})();"##;
 
 pub fn script_sha256_csp_hash(script_body: &str) -> String {
     let mut hasher = Sha256::new();
@@ -499,10 +540,11 @@ pub fn script_sha256_csp_hash(script_body: &str) -> String {
     B64.encode(hasher.finalize())
 }
 
-fn render_toc_rail(toc: &[TocEntry]) -> String {
+fn render_toc_rail(toc: &[TocEntry], in_srcdoc_iframe: bool) -> String {
     if toc.len() < 3 {
         return String::new();
     }
+    let prefix = if in_srcdoc_iframe { "about:srcdoc#" } else { "#" };
     let mut items = String::new();
     for entry in toc {
         let cls = match entry.level {
@@ -512,12 +554,17 @@ fn render_toc_rail(toc: &[TocEntry]) -> String {
         };
         let _ = write!(
             items,
-            "<li class=\"{cls}\"><a href=\"#{}\">{}</a></li>",
+            "<li class=\"{cls}\"><a href=\"{prefix}{}\">{}</a></li>",
             escape_attr(&entry.id),
             escape_html(&entry.text)
         );
     }
     format!("<aside class=\"mn-toc-rail\" aria-label=\"Contents\"><div class=\"mn-toc-title\">Contents</div><ul class=\"mn-toc-list\">{items}</ul></aside>")
+}
+
+fn rewrite_inner_fragment_links(html: &str) -> String {
+    // Only `<a href="#...">` emitted by render_inline needs rewriting for about:srcdoc iframes.
+    html.replace("<a href=\"#", "<a href=\"about:srcdoc#")
 }
 
 /// Build the pure zero-script inner HTML document (used inside `<iframe sandbox>` for encrypted capsules).
@@ -533,7 +580,8 @@ pub fn build_inner_showcase_html(
     let (palette, mode) = theme.html_attrs_auto();
     let has_toc = rendered.toc.len() >= 3;
     let layout_cls = if has_toc { "mn-layout has-toc" } else { "mn-layout" };
-    let toc_html = render_toc_rail(&rendered.toc);
+    let toc_html = render_toc_rail(&rendered.toc, true);
+    let body_html = rewrite_inner_fragment_links(&rendered.html);
     let mode_badge = match protection {
         ShareProtectionMode::Public => "<span class=\"mn-badge\">Public snapshot</span>",
         ShareProtectionMode::SecretLink => "<span class=\"mn-badge mn-badge-accent\">E2EE link</span>",
@@ -560,6 +608,7 @@ pub fn build_inner_showcase_html(
 <head>\n\
   <meta charset=\"utf-8\">\n\
   <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n\
+  <meta name=\"color-scheme\" content=\"light dark\">\n\
   <meta name=\"referrer\" content=\"no-referrer\">\n\
   <meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'; img-src data: blob:; base-uri 'none'; form-action 'none'\">\n\
   <title>{}</title>\n\
@@ -569,15 +618,14 @@ pub fn build_inner_showcase_html(
   <main class=\"{layout_cls}\">\n\
     <article class=\"mn-paper\">\n\
       <header class=\"mn-meta-row\">{mode_badge}<span class=\"mn-badge\">{lang_badge}</span>{created_text}{expiry_text}<span class=\"mn-tnum\">{words} words</span></header>\n\
-      <div class=\"mn-article\">{}</div>\n\
+      <div class=\"mn-article\">{body_html}</div>\n\
       <footer class=\"mn-footer\"><span>{SHRED_NOTICE_TEXT}</span><span>my-note</span></footer>\n\
     </article>\n\
     {toc_html}\n\
   </main>\n\
 </body>\n\
 </html>\n",
-        escape_html(&rendered.title),
-        rendered.html
+        escape_html(&rendered.title)
     );
     (html, rendered.title)
 }
@@ -595,7 +643,7 @@ pub fn build_public_showcase_html(
     let pal_label = if palette == "warm" { "Warm" } else { "Quartz" };
     let has_toc = rendered.toc.len() >= 3;
     let layout_cls = if has_toc { "mn-layout has-toc" } else { "mn-layout" };
-    let toc_html = render_toc_rail(&rendered.toc);
+    let toc_html = render_toc_rail(&rendered.toc, false);
     let expiry_text = match expires_at_ms {
         Some(ts) => format!("<span class=\"mn-tnum\">Expires {}</span>", format_utc_short(ts)),
         None => "<span>No automatic expiry</span>".to_string(),
@@ -610,10 +658,9 @@ pub fn build_public_showcase_html(
         escape_html(&lang.trim().to_ascii_lowercase())
     };
     let words = rendered.word_count;
-    let raw_safe = content
-        .replace("</script", "<\\/script")
-        .replace("<", "&lt;")
-        .replace(">", "&gt;");
+    let raw_json_safe = serde_json::to_string(content)
+        .unwrap_or_else(|_| "\"\"".to_string())
+        .replace('<', "\\u003c");
     let script_hash = script_sha256_csp_hash(PUBLIC_VIEWER_JS);
     let csp = format!(
         "default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-{script_hash}'; img-src data:; base-uri 'none'; form-action 'none'"
@@ -625,6 +672,7 @@ pub fn build_public_showcase_html(
 <head>\n\
   <meta charset=\"utf-8\">\n\
   <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n\
+  <meta name=\"color-scheme\" content=\"light dark\">\n\
   <meta name=\"referrer\" content=\"no-referrer\">\n\
   <meta name=\"robots\" content=\"noindex, nofollow, noarchive, nosnippet\">\n\
   <meta property=\"og:title\" content=\"Shared Note\">\n\
@@ -650,7 +698,7 @@ pub fn build_public_showcase_html(
     </article>\n\
     {toc_html}\n\
   </main>\n\
-  <script id=\"mn-raw-md\" type=\"text/plain\">{raw_safe}</script>\n\
+  <script id=\"mn-raw-md\" type=\"application/json\">{raw_json_safe}</script>\n\
   <script>{PUBLIC_VIEWER_JS}</script>\n\
 </body>\n\
 </html>\n",
@@ -690,6 +738,7 @@ pub fn build_encrypted_capsule_shell_html(
 <head>\n\
   <meta charset=\"utf-8\">\n\
   <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n\
+  <meta name=\"color-scheme\" content=\"light dark\">\n\
   <meta name=\"referrer\" content=\"no-referrer\">\n\
   <meta name=\"robots\" content=\"noindex, nofollow, noarchive, nosnippet\">\n\
   <meta property=\"og:title\" content=\"Encrypted Shared Note\">\n\
