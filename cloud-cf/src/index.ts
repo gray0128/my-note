@@ -158,7 +158,7 @@ export class SyncJournalDO extends DurableObject<Env> {
       CREATE TABLE IF NOT EXISTS shred_marks (mark_id TEXT PRIMARY KEY, key_id TEXT NOT NULL REFERENCES block_keys(key_id), seen_seq INTEGER NOT NULL, requested_by TEXT NOT NULL, requested_at_ms INTEGER NOT NULL, grace_ms INTEGER NOT NULL, not_before_ms INTEGER, state TEXT NOT NULL CHECK (state IN ('pending_confirm', 'scheduled', 'cancelled', 'executed')), confirmed_at_ms INTEGER, cancelled_by TEXT, executed_at_ms INTEGER);
       CREATE INDEX IF NOT EXISTS idx_shred_marks_due ON shred_marks (not_before_ms) WHERE state = 'scheduled';
       CREATE INDEX IF NOT EXISTS idx_shred_marks_key ON shred_marks (key_id);
-      CREATE TABLE IF NOT EXISTS key_material (kind TEXT PRIMARY KEY CHECK (kind IN ('keyring', 'vault_header', 'clip_key')), gen INTEGER NOT NULL, blob BLOB NOT NULL, updated_at_ms INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS key_material (kind TEXT PRIMARY KEY CHECK (kind IN ('keyring', 'vault_header', 'clip_key', 'share_config')), gen INTEGER NOT NULL, blob BLOB NOT NULL, updated_at_ms INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS phone_snapshots (snapshot_id TEXT PRIMARY KEY, journal_epoch TEXT NOT NULL, covers_seq INTEGER NOT NULL, r2_key TEXT NOT NULL, created_by TEXT NOT NULL, created_at_ms INTEGER NOT NULL, UNIQUE (journal_epoch, covers_seq));
       CREATE TABLE IF NOT EXISTS clip_items (clip_id TEXT PRIMARY KEY, clip_kid TEXT NOT NULL, device_id TEXT NOT NULL, kind TEXT NOT NULL CHECK (kind IN ('text', 'image')), created_at_ms INTEGER NOT NULL, expires_at_ms INTEGER NOT NULL, meta_envelope BLOB NOT NULL, r2_key TEXT, blob_bytes INTEGER);
       CREATE INDEX IF NOT EXISTS idx_clip_items_expires ON clip_items (expires_at_ms);`);
@@ -168,7 +168,7 @@ export class SyncJournalDO extends DurableObject<Env> {
     this.createTables();
     const tableSql = (name: string): string => String(this.sql.exec(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?`, name).toArray()[0]?.sql ?? "");
     const needsScopeMig = !tableSql("devices").includes("'read+clip'") || !tableSql("pairing_tickets").includes("'read+clip'");
-    const needsKmMig = !tableSql("key_material").includes("'clip_key'");
+    const needsKmMig = !tableSql("key_material").includes("'share_config'");
     if (needsScopeMig || needsKmMig) {
       this.ctx.storage.transactionSync(() => {
         if (needsScopeMig) {
@@ -181,7 +181,7 @@ export class SyncJournalDO extends DurableObject<Env> {
             INSERT INTO pairing_tickets SELECT pair_id, kind, device_id, scope, ciphertext, created_by, expires_at_ms FROM pairing_tickets_tmp; DROP TABLE pairing_tickets_tmp;`);
         }
         if (needsKmMig) {
-          this.sql.exec(`CREATE TABLE key_material_m4 (kind TEXT PRIMARY KEY CHECK (kind IN ('keyring', 'vault_header', 'clip_key')), gen INTEGER NOT NULL, blob BLOB NOT NULL, updated_at_ms INTEGER NOT NULL);
+          this.sql.exec(`CREATE TABLE key_material_m4 (kind TEXT PRIMARY KEY CHECK (kind IN ('keyring', 'vault_header', 'clip_key', 'share_config')), gen INTEGER NOT NULL, blob BLOB NOT NULL, updated_at_ms INTEGER NOT NULL);
             INSERT INTO key_material_m4 SELECT kind, gen, blob, updated_at_ms FROM key_material; DROP TABLE key_material; ALTER TABLE key_material_m4 RENAME TO key_material;`);
         }
       });
@@ -208,12 +208,12 @@ export class SyncJournalDO extends DurableObject<Env> {
       mark_id: String(m.mark_id), key_id: String(m.key_id), seen_seq: Number(m.seen_seq), requested_by: String(m.requested_by), requested_at_ms: Number(m.requested_at_ms), grace_ms: Number(m.grace_ms),
       not_before_ms: m.not_before_ms === null ? null : Number(m.not_before_ms), state: String(m.state) as ShredMarkState, confirmed_at_ms: m.confirmed_at_ms === null ? null : Number(m.confirmed_at_ms), cancelled_by: m.cancelled_by === null ? null : String(m.cancelled_by), executed_at_ms: m.executed_at_ms === null ? null : Number(m.executed_at_ms),
     }));
-    let keyring: KeyMaterialEntry | null = null, vaultHeader: KeyMaterialEntry | null = null, clipKey: KeyMaterialEntry | null = null;
+    let keyring: KeyMaterialEntry | null = null, vaultHeader: KeyMaterialEntry | null = null, clipKey: KeyMaterialEntry | null = null, shareConfig: KeyMaterialEntry | null = null;
     for (const m of this.sql.exec(`SELECT kind, gen, blob FROM key_material`).toArray()) {
       const entry = { gen: Number(m.gen), blob: toU8(m.blob) };
-      if (m.kind === "keyring") keyring = entry; else if (m.kind === "vault_header") vaultHeader = entry; else if (m.kind === "clip_key") clipKey = entry;
+      if (m.kind === "keyring") keyring = entry; else if (m.kind === "vault_header") vaultHeader = entry; else if (m.kind === "clip_key") clipKey = entry; else if (m.kind === "share_config") shareConfig = entry;
     }
-    return { records, marks, keyring, vaultHeader, clipKey, digest: computeKeysDigest(records, marks, keyring, vaultHeader) };
+    return { records, marks, keyring, vaultHeader, clipKey, shareConfig, digest: computeKeysDigest(records, marks, keyring, vaultHeader) };
   }
 
   private upsertKeyRecord(rec: KeyRecIn, deviceId: string, now: number): void {
@@ -226,7 +226,7 @@ export class SyncJournalDO extends DurableObject<Env> {
     else if (rec.wrap_gen === curGen && !bytesEqual(toU8(cur.key_record), raw)) throw new RelayError(409, "INTEGRITY_ERROR", `conflicting key_record at wrap_gen=${curGen}`, false, { key_id: rec.key_id });
   }
 
-  private upsertKeyMaterial(kind: "keyring" | "vault_header" | "clip_key", gen: number, blobB64: string, now: number): number {
+  private upsertKeyMaterial(kind: "keyring" | "vault_header" | "clip_key" | "share_config", gen: number, blobB64: string, now: number): number {
     if (!Number.isSafeInteger(gen) || gen < 0) throw new RelayError(400, "INVALID_ARGUMENT", `invalid ${kind} gen`);
     const raw = b64ToBytes(blobB64), cur = this.sql.exec(`SELECT gen, blob FROM key_material WHERE kind = ?`, kind).toArray()[0];
     if (!cur) { this.sql.exec(`INSERT INTO key_material (kind, gen, blob, updated_at_ms) VALUES (?, ?, ?, ?)`, kind, gen, raw, now); return gen; }
@@ -634,10 +634,10 @@ export class SyncJournalDO extends DurableObject<Env> {
     }
 
     if (req.method === "GET" && path === "/v1/keys") {
-      const { records, marks, keyring, vaultHeader, clipKey, digest } = this.loadKeyState();
+      const { records, marks, keyring, vaultHeader, clipKey, shareConfig, digest } = this.loadKeyState();
       return jsonRes({
         ok: true,
-        key_material: { keyring: keyring ? { gen: keyring.gen, blob_b64: bytesToB64(keyring.blob) } : null, vault_header: vaultHeader ? { gen: vaultHeader.gen, blob_b64: bytesToB64(vaultHeader.blob) } : null, clip_key: clipKey ? { gen: clipKey.gen, blob_b64: bytesToB64(clipKey.blob) } : null },
+        key_material: { keyring: keyring ? { gen: keyring.gen, blob_b64: bytesToB64(keyring.blob) } : null, vault_header: vaultHeader ? { gen: vaultHeader.gen, blob_b64: bytesToB64(vaultHeader.blob) } : null, clip_key: clipKey ? { gen: clipKey.gen, blob_b64: bytesToB64(clipKey.blob) } : null, ...(auth.scope === "read-write" ? { share_config: shareConfig ? { gen: shareConfig.gen, blob_b64: bytesToB64(shareConfig.blob) } : null } : {}) },
         key_records: records.map((r) => ({ key_id: r.key_id, wrap_gen: r.wrap_gen, key_record_b64: r.key_record ? bytesToB64(r.key_record) : null, created_at_ms: r.created_at_ms })),
         shred_marks: marks, digest,
       });
@@ -691,14 +691,15 @@ export class SyncJournalDO extends DurableObject<Env> {
     }
 
     if (req.method === "POST" && path === "/v1/keys") {
-      const b = (await req.json()) as { key_records?: KeyRecIn[]; key_material?: { keyring?: { gen: number; blob_b64: string }; vault_header?: { gen: number; blob_b64: string }; clip_key?: { gen: number; blob_b64: string } }; clear_clips?: boolean; clear_clips_scope?: unknown };
+      const b = (await req.json()) as { key_records?: KeyRecIn[]; key_material?: { keyring?: { gen: number; blob_b64: string }; vault_header?: { gen: number; blob_b64: string }; clip_key?: { gen: number; blob_b64: string }; share_config?: { gen: number; blob_b64: string } }; clear_clips?: boolean; clear_clips_scope?: unknown };
       const clearClipsScope: ClipClearScope = b.clear_clips_scope === undefined ? "cloud" : (isClearScope(b.clear_clips_scope) ? b.clear_clips_scope : (() => { throw new RelayError(400, "INVALID_ARGUMENT", "clear_clips_scope must be 'cloud' or 'all'"); })());
-      const wasClean = this.isArchiveClean(), ackedKeyIds: string[] = [], matGens: { keyring?: number; vault_header?: number; clip_key?: number } = {}, clearedR2Keys: string[] = [];
+      const wasClean = this.isArchiveClean(), ackedKeyIds: string[] = [], matGens: { keyring?: number; vault_header?: number; clip_key?: number; share_config?: number } = {}, clearedR2Keys: string[] = [];
       this.ctx.storage.transactionSync(() => {
         for (const rec of b.key_records ?? []) { this.upsertKeyRecord(rec, auth.deviceId, now); ackedKeyIds.push(rec.key_id); }
         if (b.key_material?.keyring) matGens.keyring = this.upsertKeyMaterial("keyring", b.key_material.keyring.gen, b.key_material.keyring.blob_b64, now);
         if (b.key_material?.vault_header) matGens.vault_header = this.upsertKeyMaterial("vault_header", b.key_material.vault_header.gen, b.key_material.vault_header.blob_b64, now);
         if (b.key_material?.clip_key) matGens.clip_key = this.upsertKeyMaterial("clip_key", b.key_material.clip_key.gen, b.key_material.clip_key.blob_b64, now);
+        if (b.key_material?.share_config) matGens.share_config = this.upsertKeyMaterial("share_config", b.key_material.share_config.gen, b.key_material.share_config.blob_b64, now);
         if (b.clear_clips === true) {
           for (const r of this.sql.exec(`SELECT r2_key FROM clip_items WHERE r2_key IS NOT NULL`).toArray()) clearedR2Keys.push(String(r.r2_key));
           this.sql.exec(`DELETE FROM clip_items`);

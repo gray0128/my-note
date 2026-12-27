@@ -145,7 +145,7 @@ CREATE TABLE IF NOT EXISTS shred_marks (
 CREATE INDEX IF NOT EXISTS idx_shred_marks_key ON shred_marks (key_id);
 
 CREATE TABLE IF NOT EXISTS key_material (
-    kind           TEXT PRIMARY KEY CHECK (kind IN ('keyring', 'vault_header', 'clip_key')),
+    kind           TEXT PRIMARY KEY CHECK (kind IN ('keyring', 'vault_header', 'clip_key', 'share_config')),
     gen            INTEGER NOT NULL,
     blob           BLOB NOT NULL,
     updated_at_ms  INTEGER NOT NULL
@@ -193,7 +193,9 @@ fn migrate_v1_to_v2(conn: &Connection) -> Result<(), CoreError> {
             |r| r.get(0),
         )
         .ok();
-    let needs_km_rebuild = km_sql.as_deref().is_some_and(|sql| !sql.contains("'clip_key'"));
+    let needs_km_rebuild = km_sql
+        .as_deref()
+        .is_some_and(|sql| !sql.contains("'share_config'"));
     if needs_km_rebuild {
         conn.execute_batch("PRAGMA foreign_keys = OFF;").map_err(|e| {
             CoreError::new(
@@ -206,7 +208,7 @@ fn migrate_v1_to_v2(conn: &Connection) -> Result<(), CoreError> {
             "
             BEGIN IMMEDIATE;
             CREATE TABLE key_material_v2 (
-                kind           TEXT PRIMARY KEY CHECK (kind IN ('keyring', 'vault_header', 'clip_key')),
+                kind           TEXT PRIMARY KEY CHECK (kind IN ('keyring', 'vault_header', 'clip_key', 'share_config')),
                 gen            INTEGER NOT NULL,
                 blob           BLOB NOT NULL,
                 updated_at_ms  INTEGER NOT NULL

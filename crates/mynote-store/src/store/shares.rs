@@ -10,7 +10,11 @@
 use super::LocalStore;
 use crate::credentials::{delete_plugin_secret, load_plugin_secret, save_plugin_secret};
 use mynote_core::error::{CoreError, ErrorCode};
-use mynote_core::share::{ShareDriverKind, ShareLifecycleStatus, ShareProtectionMode};
+use mynote_core::share::{
+    decode_share_config_material, encode_share_config_material, merge_share_config_plaintexts,
+    seal_share_config_material, unseal_share_config_material_with_keyring, ShareConfigPlaintextV1,
+    ShareDriverKind, ShareLifecycleStatus, ShareProtectionMode, ShareStorageBackend, SyncedShareTargetV1,
+};
 use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -669,4 +673,206 @@ impl LocalStore {
         self.delete_all_share_secrets_for(share_id);
         Ok(())
     }
+
+    // ---------- E2EE multi-device share config sync (`MNSC` v1 in `key_material`) ----------
+
+    pub fn get_share_config_material(&self) -> Result<Option<(i64, Vec<u8>)>, CoreError> {
+        self.conn
+            .query_row(
+                "SELECT gen, blob FROM key_material WHERE kind = 'share_config'",
+                [],
+                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Vec<u8>>(1)?)),
+            )
+            .optional()
+            .map_err(|e| db_err(e.to_string()))
+    }
+
+    pub fn upsert_share_config_material(&self, gen: i64, blob: &[u8], now_ms: i64) -> Result<(), CoreError> {
+        let _ = decode_share_config_material(blob)?;
+        if let Some((cur_gen, cur_blob)) = self.get_share_config_material()? {
+            if gen < cur_gen {
+                return Err(CoreError::new(
+                    ErrorCode::CasMismatch,
+                    format!("stale share_config gen {gen} < local gen {cur_gen}"),
+                    "Fetch latest share_config from relay before retrying",
+                ));
+            }
+            if gen == cur_gen && cur_blob != blob {
+                return Err(CoreError::new(
+                    ErrorCode::IntegrityError,
+                    format!("conflicting share_config payload at gen={gen}"),
+                    "Reconcile share_config with relay",
+                ));
+            }
+            if gen == cur_gen {
+                return Ok(());
+            }
+        }
+        self.conn
+            .execute(
+                "INSERT OR REPLACE INTO key_material (kind, gen, blob, updated_at_ms)
+                 VALUES ('share_config', ?1, ?2, ?3)",
+                params![gen, blob, now_ms],
+            )
+            .map_err(|e| db_err(e.to_string()))?;
+        Ok(())
+    }
+
+    pub fn share_config_dirty(&self) -> bool {
+        self.get_local_meta("share_config_dirty").as_deref() == Some("1")
+    }
+
+    pub fn set_share_config_dirty(&self, dirty: bool) -> Result<(), CoreError> {
+        self.set_local_meta("share_config_dirty", if dirty { "1" } else { "0" })
+    }
+
+    pub fn load_share_target_tombstones(&self) -> BTreeMap<String, i64> {
+        self.get_local_meta("share_target_tombstones")
+            .and_then(|s| serde_json::from_str::<BTreeMap<String, i64>>(&s).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save_share_target_tombstones(&self, map: &BTreeMap<String, i64>) -> Result<(), CoreError> {
+        let json = serde_json::to_string(map).map_err(|e| db_err(e.to_string()))?;
+        self.set_local_meta("share_target_tombstones", &json)
+    }
+
+    /// Record a local user mutation so the next sync round seals and pushes `share_config`.
+    pub fn mark_share_config_locally_mutated(
+        &self,
+        deleted_profile: Option<(&str, i64)>,
+    ) -> Result<(), CoreError> {
+        let mut tombstones = self.load_share_target_tombstones();
+        if let Some((pid, deleted_at_ms)) = deleted_profile {
+            let cur = tombstones.get(pid).copied().unwrap_or(0);
+            tombstones.insert(pid.to_string(), cur.max(deleted_at_ms));
+            self.save_share_target_tombstones(&tombstones)?;
+        } else {
+            let live_ids: std::collections::BTreeSet<String> = self
+                .list_share_driver_profiles()?
+                .into_iter()
+                .map(|p| p.profile_id)
+                .collect();
+            let before = tombstones.len();
+            tombstones.retain(|pid, _| !live_ids.contains(pid));
+            if tombstones.len() != before {
+                self.save_share_target_tombstones(&tombstones)?;
+            }
+        }
+        self.set_share_config_dirty(true)
+    }
+
+    pub fn export_local_share_config_plaintext(&self) -> Result<ShareConfigPlaintextV1, CoreError> {
+        #[derive(Deserialize)]
+        struct RawCfg {
+            #[serde(default)]
+            endpoint: String,
+            #[serde(default)]
+            storage_backend: ShareStorageBackend,
+        }
+        let mut targets = Vec::new();
+        for p in self.list_share_driver_profiles()? {
+            let cfg: RawCfg = serde_json::from_str(&p.config_json).unwrap_or(RawCfg {
+                endpoint: String::new(),
+                storage_backend: ShareStorageBackend::Auto,
+            });
+            let api_token = self
+                .load_share_secret(&share_driver_secret_key(&p.profile_id, "api_token"))?
+                .map(|z| z.as_str().to_string());
+            targets.push(SyncedShareTargetV1 {
+                profile_id: p.profile_id,
+                driver_kind: p.driver_kind,
+                label: p.label,
+                endpoint: cfg.endpoint,
+                storage_backend: cfg.storage_backend,
+                api_token,
+                is_default: p.is_default,
+                updated_at_ms: p.updated_at_ms,
+            });
+        }
+        targets.sort_by(|a, b| a.profile_id.cmp(&b.profile_id));
+        Ok(ShareConfigPlaintextV1 {
+            v: 1,
+            targets,
+            deleted: self.load_share_target_tombstones(),
+        })
+    }
+
+    pub fn seal_share_config_material_local(
+        &self,
+        plaintext: &ShareConfigPlaintextV1,
+        gen: i64,
+    ) -> Result<Vec<u8>, CoreError> {
+        let smk = self.current_smk()?;
+        let mut nonce = [0u8; 24];
+        getrandom::fill(&mut nonce).map_err(|e| {
+            CoreError::new(
+                ErrorCode::IntegrityError,
+                format!("CSPRNG failed sealing share_config: {e}"),
+                "Retry",
+            )
+        })?;
+        let mat = seal_share_config_material(self.current_smk_kid, smk, gen, plaintext, nonce)?;
+        encode_share_config_material(&mat)
+    }
+
+    /// Apply merged share config targets to SQLite metadata + OS Keyring (never stores tokens in SQLite).
+    pub fn apply_merged_share_config(&self, merged: &ShareConfigPlaintextV1) -> Result<bool, CoreError> {
+        #[derive(Serialize)]
+        struct RawCfg<'a> {
+            endpoint: &'a str,
+            storage_backend: ShareStorageBackend,
+        }
+        let current = self.export_local_share_config_plaintext()?;
+        if &current == merged {
+            return Ok(false);
+        }
+        for pid in merged.deleted.keys() {
+            let _ = self.delete_share_driver_profile(pid)?;
+        }
+        for t in &merged.targets {
+            let cfg_json = serde_json::to_string(&RawCfg {
+                endpoint: &t.endpoint,
+                storage_backend: t.storage_backend,
+            })
+            .map_err(|e| db_err(e.to_string()))?;
+            let rec = ShareDriverProfileRecord {
+                profile_id: t.profile_id.clone(),
+                driver_kind: t.driver_kind,
+                label: t.label.clone(),
+                config_json: cfg_json,
+                is_default: t.is_default,
+                updated_at_ms: t.updated_at_ms,
+            };
+            self.upsert_share_driver_profile(&rec)?;
+            if let Some(tok) = t.api_token.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                self.save_share_secret(&share_driver_secret_key(&t.profile_id, "api_token"), tok)?;
+            }
+        }
+        self.save_share_target_tombstones(&merged.deleted)?;
+        Ok(true)
+    }
+
+    pub fn merge_and_apply_remote_share_config(
+        &self,
+        remote_blob: &[u8],
+    ) -> Result<ShareConfigSyncApplyOutcome, CoreError> {
+        let mat = decode_share_config_material(remote_blob)?;
+        let remote = unseal_share_config_material_with_keyring(&mat, &self.smks)?;
+        let local = self.export_local_share_config_plaintext()?;
+        let merged = merge_share_config_plaintexts(&local, &remote);
+        let applied_changes = self.apply_merged_share_config(&merged)?;
+        let needs_push_merged = merged != remote;
+        Ok(ShareConfigSyncApplyOutcome {
+            applied_changes,
+            merged,
+            needs_push_merged,
+        })
+    }
+}
+
+pub struct ShareConfigSyncApplyOutcome {
+    pub applied_changes: bool,
+    pub merged: ShareConfigPlaintextV1,
+    pub needs_push_merged: bool,
 }

@@ -527,8 +527,8 @@ mod version_and_state;
 
 pub use shares::{
     normalize_share_profile_id, share_driver_secret_key, share_manage_token_key, share_master_key_secret_key,
-    BlockShareRecord, NewBlockShareInput, ShareDriverProfileRecord, ShareListFilter,
-    UpdateBlockShareSyncInput, SHARE_SECRET_PLUGIN_ID,
+    BlockShareRecord, NewBlockShareInput, ShareConfigSyncApplyOutcome, ShareDriverProfileRecord,
+    ShareListFilter, UpdateBlockShareSyncInput, SHARE_SECRET_PLUGIN_ID,
 };
 
 use sync_apply::{

@@ -775,8 +775,11 @@ pub(super) async fn handle_aux_command(cmd: BgCommand, ctx: &BgCtx<'_>) {
             let tx = evt_tx.clone();
             tokio::spawn(async move {
                 match c.list_shares().await {
-                    Ok(snapshot) => {
-                        let _ = tx.send(BgEvent::SharesLoaded { snapshot });
+                    Ok((snapshot, sync_enabled)) => {
+                        let _ = tx.send(BgEvent::SharesLoaded {
+                            snapshot,
+                            sync_enabled,
+                        });
                     }
                     Err(e) => {
                         let _ = tx.send(BgEvent::ShareActionErr {
@@ -1073,6 +1076,53 @@ pub(super) async fn handle_aux_command(cmd: BgCommand, ctx: &BgCtx<'_>) {
                             } else {
                                 format!("Connected — available storage backends: {backends}")
                             },
+                        });
+                    }
+                    Err(e) => {
+                        let _ = tx.send(BgEvent::ShareActionErr {
+                            message: e.to_string(),
+                        });
+                    }
+                }
+            });
+        }
+        BgCommand::ExportShareTargetCode { profile_id } => {
+            let c = client.clone();
+            let tx = evt_tx.clone();
+            tokio::spawn(async move {
+                match c.export_share_target_code(&profile_id).await {
+                    Ok(v) => {
+                        if let Some(code) = v.get("setup_code").and_then(|x| x.as_str()) {
+                            let _ = tx.send(BgEvent::ShareSetupCodeReady {
+                                code: zeroize::Zeroizing::new(code.to_string()),
+                            });
+                        } else {
+                            let _ = tx.send(BgEvent::ShareActionErr {
+                                message: "missing setup_code in response".to_string(),
+                            });
+                        }
+                    }
+                    Err(e) => {
+                        let _ = tx.send(BgEvent::ShareActionErr {
+                            message: e.to_string(),
+                        });
+                    }
+                }
+            });
+        }
+        BgCommand::ImportShareTargetCode { setup_code } => {
+            let c = client.clone();
+            let tx = evt_tx.clone();
+            tokio::spawn(async move {
+                match c.import_share_target_code(setup_code.as_str()).await {
+                    Ok(_) => {
+                        let _ = tx.send(BgEvent::ShareStatusMsg {
+                            message: pick(
+                                is_zh,
+                                "已通过配置码导入 Cloudflare 分享目标",
+                                "Imported Cloudflare Share target from setup code",
+                            )
+                            .to_string(),
                         });
                     }
                     Err(e) => {

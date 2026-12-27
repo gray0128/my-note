@@ -402,6 +402,7 @@ pub enum LocalWsFrame {
     VaultHeaderChanged {
         vault_header: VaultHeaderDto,
     },
+    SharesChanged,
     SyncStatus {
         #[serde(default)]
         state: String,

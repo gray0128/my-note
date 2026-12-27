@@ -9,6 +9,7 @@ pub mod local_ipc;
 pub mod mcp;
 pub mod output;
 pub mod runner;
+pub mod share_config_sync;
 pub mod share_drivers;
 pub mod sync_client;
 pub mod upgrade;

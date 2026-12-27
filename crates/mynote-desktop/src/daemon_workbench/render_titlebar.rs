@@ -615,6 +615,38 @@ impl DaemonWorkbenchView {
                                         }
                                         btn
                                     })
+                                    .child({
+                                        let active_shares = self.drawers.shares_panel.active_total();
+                                        let mut btn = UiButton::new("tb-shares-toggle")
+                                            .ghost()
+                                            .medium()
+                                            .selected(matches!(
+                                                self.overlays.active_modal,
+                                                ActiveModal::SharesManager | ActiveModal::ShareBlock { .. }
+                                            ))
+                                            .icon(IconName::Share2)
+                                            .tooltip(if self.prefs.locale == Locale::ZhCn {
+                                                "分享管理"
+                                            } else {
+                                                "Shared Links"
+                                            })
+                                            .in_titlebar()
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.clear_overflow_menu_state();
+                                                this.menus.sidebar_menu_buffer_id = None;
+                                                this.open_shares_manager_modal(SharesManagerTab::Links, cx);
+                                            }));
+                                        if active_shares > 0 {
+                                            btn = btn.child_el(
+                                                div()
+                                                    .text_size(px(11.5))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .font_features(tnum_features())
+                                                    .child(format!("{active_shares}")),
+                                            );
+                                        }
+                                        btn
+                                    })
                                     .child(
                                         UiButton::new("tb-appearance")
                                             .debug_selector(|| "toggle-appearance-popover".to_string())

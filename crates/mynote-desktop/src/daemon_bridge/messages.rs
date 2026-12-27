@@ -321,6 +321,12 @@ pub(crate) enum BgCommand {
     TestShareTarget {
         profile_id: String,
     },
+    ExportShareTargetCode {
+        profile_id: String,
+    },
+    ImportShareTargetCode {
+        setup_code: Zeroizing<String>,
+    },
     Shutdown,
 }
 
@@ -588,6 +594,7 @@ pub(crate) enum BgEvent {
     },
     SharesLoaded {
         snapshot: crate::protocol::SharesSnapshotDto,
+        sync_enabled: bool,
     },
     ShareCreated {
         receipt: crate::protocol::ShareCreateReceiptDto,
@@ -600,6 +607,9 @@ pub(crate) enum BgEvent {
     },
     ShareActiveUrlReady {
         full_url: Zeroizing<String>,
+    },
+    ShareSetupCodeReady {
+        code: Zeroizing<String>,
     },
     ShareStatusMsg {
         message: String,

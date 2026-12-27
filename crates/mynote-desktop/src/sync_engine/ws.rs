@@ -144,6 +144,7 @@ impl SyncEngine {
                 effects.push(SyncEffect::VaultHeaderUpdated { header: vault_header });
             }
             LocalWsFrame::ClipChanged { .. } => {}
+            LocalWsFrame::SharesChanged => {}
             LocalWsFrame::UpgradeStatus { .. } => {}
             LocalWsFrame::SyncStatus {
                 state,

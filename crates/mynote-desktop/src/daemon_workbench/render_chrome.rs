@@ -359,7 +359,7 @@ impl DaemonWorkbenchView {
                     .child(
                         nav_row(
                             "sb-nav-shares",
-                            IconName::ShieldCheck,
+                            IconName::Share2,
                             if self.prefs.locale == Locale::ZhCn {
                                 "分享管理".to_string()
                             } else {
@@ -573,7 +573,7 @@ impl DaemonWorkbenchView {
                 el.child(
                     render_menu_item(
                         ("ov-share", lid.0),
-                        IconName::ShieldCheck,
+                        IconName::Share2,
                         if self.prefs.locale == Locale::ZhCn {
                             "分享内容块..."
                         } else {

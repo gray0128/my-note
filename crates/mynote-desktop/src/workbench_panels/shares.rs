@@ -34,6 +34,7 @@ pub struct SharesPanelState {
     pub shares: Vec<BlockShareDto>,
     pub targets: Vec<ShareTargetDto>,
     pub active_counts_by_block: BTreeMap<String, usize>,
+    pub sync_enabled: bool,
     pub loading: bool,
     pub busy: bool,
     pub destroy_all_armed: bool,
@@ -57,6 +58,7 @@ pub struct SharesPanelState {
     pub cf_label_input: Option<Entity<InputState>>,
     pub cf_endpoint_input: Option<Entity<InputState>>,
     pub cf_token_input: Option<Entity<InputState>>,
+    pub cf_import_code_input: Option<Entity<InputState>>,
 }
 
 impl Default for SharesPanelState {
@@ -67,6 +69,7 @@ impl Default for SharesPanelState {
             shares: Vec::new(),
             targets: Vec::new(),
             active_counts_by_block: BTreeMap::new(),
+            sync_enabled: false,
             loading: false,
             busy: false,
             destroy_all_armed: false,
@@ -86,6 +89,7 @@ impl Default for SharesPanelState {
             cf_label_input: None,
             cf_endpoint_input: None,
             cf_token_input: None,
+            cf_import_code_input: None,
         }
     }
 }
@@ -142,6 +146,8 @@ pub struct SharesManagerActions {
     pub on_save_target: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
     pub on_test_target: Option<Rc<dyn Fn(String, &mut Window, &mut App)>>,
     pub on_delete_target: Option<Rc<dyn Fn(String, &mut Window, &mut App)>>,
+    pub on_export_target_code: Option<Rc<dyn Fn(String, &mut Window, &mut App)>>,
+    pub on_import_target_code: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
 }
 
 fn format_expiry_badge(expires_at_ms: Option<i64>, is_zh: bool) -> String {
@@ -669,7 +675,9 @@ fn render_cloudflare_tab(
     for (idx, tgt) in state.targets.iter().enumerate() {
         let test_cb = actions.on_test_target.clone();
         let del_cb = actions.on_delete_target.clone();
+        let exp_cb = actions.on_export_target_code.clone();
         let tid = tgt.profile_id.clone();
+        let eid = tgt.profile_id.clone();
         let did = tgt.profile_id.clone();
         let backend_lbl = match tgt.config.storage_backend {
             ShareStorageBackend::Auto => {
@@ -736,7 +744,31 @@ fn render_cloudflare_tab(
                                     .text_color(pal.accent)
                                     .child(if is_zh { "默认" } else { "Default" }),
                             )
-                        }),
+                        })
+                        .child(
+                            div()
+                                .px_1p5()
+                                .py_0p5()
+                                .rounded(px(999.0))
+                                .bg(if tgt.has_publish_token {
+                                    pal.bg_inset
+                                } else {
+                                    pal.amber_soft
+                                })
+                                .text_xs()
+                                .text_color(if tgt.has_publish_token {
+                                    pal.text_secondary
+                                } else {
+                                    pal.amber
+                                })
+                                .child(if tgt.has_publish_token {
+                                    if is_zh { "Token 已存" } else { "Token saved" }
+                                } else if is_zh {
+                                    "缺少 Token"
+                                } else {
+                                    "Token missing"
+                                }),
+                        ),
                 )
                 .child(
                     div()
@@ -744,6 +776,20 @@ fn render_cloudflare_tab(
                         .items_center()
                         .gap_1p5()
                         .flex_shrink_0()
+                        .when(tgt.has_publish_token, |el| {
+                            el.child(
+                                UiButton::new(("cf-export", idx))
+                                    .ghost()
+                                    .compact()
+                                    .icon(IconName::Copy)
+                                    .label(if is_zh { "复制配置码" } else { "Copy Code" })
+                                    .on_click(move |_, win, cx| {
+                                        if let Some(ref cb) = exp_cb {
+                                            cb(eid.clone(), win, cx);
+                                        }
+                                    }),
+                            )
+                        })
                         .child(
                             UiButton::new(("cf-test", idx))
                                 .secondary()
@@ -794,6 +840,7 @@ fn render_cloudflare_tab(
     }
 
     let save_cb = actions.on_save_target.clone();
+    let import_cb = actions.on_import_target_code.clone();
     let field = |label: &'static str, input_opt: &Option<Entity<InputState>>| -> AnyElement {
         div()
             .flex()
@@ -840,17 +887,23 @@ fn render_cloudflare_tab(
                         .child(storage_track),
                 )
                 .child(div().text_xs().text_color(pal.text_muted).child(if is_zh {
-                    "展示页面与链接生命周期由独立 Cloudflare Worker 托管；文件存储支持 Cloudflare R2 或任意私有 S3 兼容桶。"
+                    if state.sync_enabled {
+                        "填写你已提前部署好的 cloud-share Worker 域名与 Publish Token（不会自动创建域名或部署 Worker）。保存后将通过空间主密钥 E2EE 自动同步到你的其他已登录设备。"
+                    } else {
+                        "填写你已提前部署好的 cloud-share Worker 域名与 Publish Token（不会自动创建域名或部署 Worker）。"
+                    }
+                } else if state.sync_enabled {
+                    "Enter an already-deployed cloud-share Worker URL and publish token (no auto-provisioning). Saved targets sync E2EE via your Space Master Key to other read-write devices."
                 } else {
-                    "Viewer pages and link lifecycle run on your standalone Cloudflare Worker; files persist in Cloudflare R2 or any private S3 bucket."
+                    "Enter an already-deployed cloud-share Worker URL and publish token (no auto-provisioning)."
                 }))
                 .child(field(if is_zh { "显示名称" } else { "Label" }, &state.cf_label_input))
                 .child(field(
-                    if is_zh { "Worker 域名（如 https://share.example.com）" } else { "Worker Endpoint (https://share.example.com)" },
+                    if is_zh { "已部署的 Worker 域名（如 https://share.example.com）" } else { "Deployed Worker Endpoint (https://share.example.com)" },
                     &state.cf_endpoint_input,
                 ))
                 .child(field(
-                    if is_zh { "Publish Token（仅存系统钥匙串）" } else { "Publish Token (OS Keyring only)" },
+                    if is_zh { "Publish Token（首次必填，仅存系统钥匙串）" } else { "Publish Token (required on first save, OS Keyring only)" },
                     &state.cf_token_input,
                 ))
                 .child(
@@ -868,6 +921,39 @@ fn render_cloudflare_tab(
                                     }
                                 }),
                         ),
+                ),
+        )
+        .child(
+            div()
+                .w_full()
+                .p_3()
+                .rounded(px(R_INSET))
+                .border_1()
+                .border_color(pal.border_subtle)
+                .bg(pal.bg_elev)
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(pal.text_secondary)
+                        .flex_shrink_0()
+                        .child(if is_zh { "配置码导入" } else { "Setup Code" }),
+                )
+                .when_some(state.cf_import_code_input.as_ref(), |el, inp| {
+                    el.child(div().flex_1().min_w_0().child(Input::new(inp)))
+                })
+                .child(
+                    UiButton::new("cf-import-code-btn")
+                        .secondary()
+                        .compact()
+                        .label(if is_zh { "导入配置码" } else { "Import Code" })
+                        .on_click(move |_, win, cx| {
+                            if let Some(ref cb) = import_cb {
+                                cb(win, cx);
+                            }
+                        }),
                 ),
         )
         .into_any_element()

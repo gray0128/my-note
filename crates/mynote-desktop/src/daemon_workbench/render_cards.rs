@@ -343,6 +343,26 @@ impl DaemonWorkbenchView {
                                             })),
                                     )
                                 })
+                                .when(!entry.is_locked() || !self.vault.is_locked(), |el| {
+                                    let b_share = block_id.clone();
+                                    el.child(
+                                        UiButton::new(("blk-share", lid.0))
+                                            .ghost()
+                                            .compact()
+                                            .icon(IconName::Share2)
+                                            .tooltip(if self.prefs.locale == Locale::ZhCn {
+                                                "分享内容块"
+                                            } else {
+                                                "Share Block"
+                                            })
+                                            .stop_propagation()
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                cx.stop_propagation();
+                                                this.clear_overflow_menu_state();
+                                                this.open_share_block_modal(b_share.clone(), cx);
+                                            })),
+                                    )
+                                })
                                 .child(
                                     div()
                                         .relative()

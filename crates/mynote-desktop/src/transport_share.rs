@@ -10,9 +10,18 @@ use crate::protocol::{
 use super::{LocalDaemonClient, TransportError};
 
 impl LocalDaemonClient {
-    pub async fn list_shares(&self) -> Result<SharesSnapshotDto, TransportError> {
-        self.request_json_once(Method::GET, "/v1/local/shares", None::<&()>)
-            .await
+    pub async fn list_shares(&self) -> Result<(SharesSnapshotDto, bool), TransportError> {
+        #[derive(serde::Deserialize)]
+        struct Wire {
+            #[serde(flatten)]
+            snapshot: SharesSnapshotDto,
+            #[serde(default)]
+            sync_enabled: bool,
+        }
+        let wire: Wire = self
+            .request_json_once(Method::GET, "/v1/local/shares", None::<&()>)
+            .await?;
+        Ok((wire.snapshot, wire.sync_enabled))
     }
 
     pub async fn create_share_sealed(
@@ -131,5 +140,23 @@ impl LocalDaemonClient {
             Some(&serde_json::json!({})),
         )
         .await
+    }
+
+    pub async fn export_share_target_code(
+        &self,
+        profile_id: &str,
+    ) -> Result<serde_json::Value, TransportError> {
+        self.request_json_once(
+            Method::GET,
+            &format!("/v1/local/shares/targets/{profile_id}/export-code"),
+            None::<&()>,
+        )
+        .await
+    }
+
+    pub async fn import_share_target_code(&self, setup_code: &str) -> Result<ShareTargetDto, TransportError> {
+        let body = serde_json::json!({ "setup_code": setup_code });
+        self.request_json_once(Method::POST, "/v1/local/shares/targets/import-code", Some(&body))
+            .await
     }
 }

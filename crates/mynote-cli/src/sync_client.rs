@@ -227,7 +227,7 @@ pub fn extract_upgrade_versions_from_error(
 }
 
 /// Strictly validates relay response: rejects 3xx redirects, non-JSON Content-Type, or `ok != true`.
-async fn parse_relay_json_with_hints(
+pub(crate) async fn parse_relay_json_with_hints(
     res: reqwest::Response,
     hints_slot: Option<&Mutex<RemoteVersionHints>>,
 ) -> Result<serde_json::Value, CoreError> {
@@ -635,10 +635,10 @@ pub struct SyncRoundReport {
 }
 
 pub struct RelayClient {
-    http: Client,
+    pub(crate) http: Client,
     base_url: String,
     bearer_token: Option<String>,
-    recorded_hints: Mutex<RemoteVersionHints>,
+    pub(crate) recorded_hints: Mutex<RemoteVersionHints>,
 }
 
 impl RelayClient {
@@ -859,11 +859,11 @@ impl RelayClient {
         })
     }
 
-    fn endpoint(&self, path: &str) -> String {
+    pub(crate) fn endpoint(&self, path: &str) -> String {
         format!("{}{}", self.base_url, path)
     }
 
-    fn add_headers(&self, req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+    pub(crate) fn add_headers(&self, req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
         let mut r = req.header("X-Mynote-Protocol", "1");
         if let Some(tok) = &self.bearer_token {
             r = r.header(AUTHORIZATION, format!("Bearer {tok}"));

@@ -51,10 +51,15 @@ impl DaemonWorkbenchView {
             Some(cx.new(|cx| InputState::new(window, cx).placeholder("https://share.example.com")));
         st.cf_token_input = Some(cx.new(|cx| {
             InputState::new(window, cx).masked(true).placeholder(if is_zh {
-                "留空保留现有 Token"
+                "首次保存必填；已存时留空可保留"
             } else {
-                "Leave blank to keep existing token"
+                "Required on first save; leave blank to keep existing"
             })
+        }));
+        st.cf_import_code_input = Some(cx.new(|cx| {
+            InputState::new(window, cx)
+                .masked(true)
+                .placeholder("mynote-share-cfg:v1:...")
         }));
     }
 
@@ -394,6 +399,24 @@ impl DaemonWorkbenchView {
             return;
         }
         let profile_id = "cf-default".to_string();
+        let existing_has_token = self
+            .drawers
+            .shares_panel
+            .targets
+            .iter()
+            .any(|t| t.profile_id == profile_id && t.has_publish_token);
+        if token.is_empty() && !existing_has_token {
+            self.drawers.shares_panel.error_message = Some(
+                if is_zh {
+                    "首次保存必须填写 Publish Token（不会自动生成，请粘贴部署 cloud-share 时的 SHARE_PUBLISH_TOKEN 或导入配置码）"
+                } else {
+                    "Publish Token is required on first save (paste your SHARE_PUBLISH_TOKEN or import a setup code)"
+                }
+                .to_string(),
+            );
+            cx.notify();
+            return;
+        }
         let req = UpsertShareTargetRequest {
             label: if label.is_empty() {
                 "Cloudflare Share".to_string()
@@ -417,14 +440,50 @@ impl DaemonWorkbenchView {
         cx.notify();
     }
 
+    pub(super) fn submit_import_share_setup_code(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let is_zh = self.prefs.locale == Locale::ZhCn;
+        let raw = self
+            .drawers
+            .shares_panel
+            .cf_import_code_input
+            .as_ref()
+            .map(|e| e.read(cx).value().trim().to_string())
+            .unwrap_or_default();
+        if raw.is_empty() {
+            self.drawers.shares_panel.error_message = Some(
+                if is_zh {
+                    "请先粘贴 mynote-share-cfg:v1:... 配置码"
+                } else {
+                    "Paste a mynote-share-cfg:v1:... setup code first"
+                }
+                .to_string(),
+            );
+            cx.notify();
+            return;
+        }
+        if let Some(ref inp) = self.drawers.shares_panel.cf_import_code_input {
+            inp.update(cx, |s, cx| s.set_value("", window, cx));
+        }
+        self.drawers.shares_panel.error_message = None;
+        self.drawers.shares_panel.busy = true;
+        self.bridge.send(BgCommand::ImportShareTargetCode {
+            setup_code: Zeroizing::new(raw),
+        });
+        cx.notify();
+    }
+
     pub(super) fn handle_share_bg_event(
         &mut self,
         event: BgEvent,
         cx: &mut Context<Self>,
     ) -> Option<BgEvent> {
         match event {
-            BgEvent::SharesLoaded { snapshot } => {
+            BgEvent::SharesLoaded {
+                snapshot,
+                sync_enabled,
+            } => {
                 self.drawers.shares_panel.apply_snapshot(snapshot);
+                self.drawers.shares_panel.sync_enabled = sync_enabled;
                 cx.notify();
                 None
             }
@@ -456,6 +515,19 @@ impl DaemonWorkbenchView {
                         "已复制完整分享链接"
                     } else {
                         "Copied full share link"
+                    }
+                    .to_string(),
+                );
+                cx.notify();
+                None
+            }
+            BgEvent::ShareSetupCodeReady { code } => {
+                cx.write_to_clipboard(ClipboardItem::new_string(code.as_str().to_string()));
+                self.drawers.shares_panel.status_message = Some(
+                    if self.prefs.locale == Locale::ZhCn {
+                        "已复制分享配置码（含 Publish Token，请妥善保管）"
+                    } else {
+                        "Copied setup code (contains Publish Token — handle securely)"
                     }
                     .to_string(),
                 );
@@ -573,6 +645,8 @@ impl DaemonWorkbenchView {
         let e_save = cx.entity().clone();
         let e_test = cx.entity().clone();
         let e_del = cx.entity().clone();
+        let e_exp = cx.entity().clone();
+        let e_imp = cx.entity().clone();
         SharesManagerActions {
             on_close: Some(Rc::new(move |win, cx| {
                 e_close.update(cx, |this, cx| {
@@ -708,6 +782,15 @@ impl DaemonWorkbenchView {
                 e_del.update(cx, |this, _| {
                     this.bridge.send(BgCommand::DeleteShareTarget { profile_id: pid })
                 });
+            })),
+            on_export_target_code: Some(Rc::new(move |pid, _, cx| {
+                e_exp.update(cx, |this, _| {
+                    this.bridge
+                        .send(BgCommand::ExportShareTargetCode { profile_id: pid })
+                });
+            })),
+            on_import_target_code: Some(Rc::new(move |win, cx| {
+                e_imp.update(cx, |this, cx| this.submit_import_share_setup_code(win, cx));
             })),
         }
     }

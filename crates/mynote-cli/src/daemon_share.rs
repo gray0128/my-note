@@ -13,9 +13,10 @@ use crate::share_drivers::{
 };
 use mynote_core::ids::MonotonicUlidGen;
 use mynote_core::share::{
-    compile_share_bundle, decode_fragment_key_b64u, format_share_url, strip_url_fragment, CompileShareInput,
-    ShareDriverKind, ShareGatewayUploadBundle, ShareLifecycleStatus, ShareProtectionMode,
-    ShareStorageBackend, ShareThemePreset, ShareTtlPreset,
+    compile_share_bundle, decode_fragment_key_b64u, decode_share_setup_code, encode_share_setup_code,
+    format_share_url, strip_url_fragment, CompileShareInput, ShareDriverKind, ShareGatewayUploadBundle,
+    ShareLifecycleStatus, ShareProtectionMode, ShareSetupCodeV1, ShareStorageBackend, ShareThemePreset,
+    ShareTtlPreset,
 };
 use mynote_store::{
     normalize_share_profile_id, share_driver_secret_key, share_manage_token_key, share_master_key_secret_key,
@@ -39,6 +40,14 @@ pub(super) fn share_routes() -> Router<Arc<DaemonState>> {
         .route(
             "/v1/local/shares/targets/{profile_id}/test",
             post(handle_test_target),
+        )
+        .route(
+            "/v1/local/shares/targets/{profile_id}/export-code",
+            get(handle_export_target_code),
+        )
+        .route(
+            "/v1/local/shares/targets/import-code",
+            post(handle_import_target_code),
         )
         .route(
             "/v1/local/shares/{share_id}",
@@ -71,6 +80,21 @@ pub(super) fn spawn_share_sweeper(
                 }
             }
         }
+    });
+}
+
+fn spawn_share_config_push(state: Arc<DaemonState>) {
+    tokio::spawn(async move {
+        let Some(creds) = state.creds_tx.borrow().clone() else {
+            return;
+        };
+        if creds.scope != "read-write" {
+            return;
+        }
+        let Ok(client) = RelayClient::from_credentials(&creds) else {
+            return;
+        };
+        let _ = crate::share_config_sync::sync_share_config_with_mutex(&client, &state.store, false).await;
     });
 }
 
@@ -144,7 +168,7 @@ async fn sweep_expired_shares_once(state: &Arc<DaemonState>) -> serde_json::Valu
             .unwrap_or_default()
             .into_iter()
             .map(|r| {
-                let ptok = load_target_token(&store, &r.profile_id);
+                let ptok = load_target_token(&store, &r.profile_id).ok().flatten();
                 let mtok = store
                     .load_share_secret(&share_manage_token_key(&r.share_id))
                     .ok()
@@ -219,10 +243,12 @@ async fn handle_list_shares(
     let active_counts_by_block = store.active_share_counts_by_block().unwrap_or_default();
     let targets = store.list_share_driver_profiles().unwrap_or_default();
     let target_views: Vec<_> = targets.iter().map(|t| target_view_json(&store, t)).collect();
+    let sync_enabled = store.get_local_meta("sync_url").is_some();
     ok_json(serde_json::json!({
         "shares": shares,
         "targets": target_views,
         "active_counts_by_block": active_counts_by_block,
+        "sync_enabled": sync_enabled,
     }))
 }
 
@@ -308,7 +334,10 @@ async fn handle_create_share(
             Ok(p) => p,
             Err(e) => return core_err_to_response(e),
         };
-        let publish_token = load_target_token(&store, &profile.profile_id);
+        let publish_token = match load_target_token(&store, &profile.profile_id) {
+            Ok(t) => t,
+            Err(e) => return core_err_to_response(e),
+        };
 
         if pre_sealed {
             let gw = body.gateway_bundle.unwrap();
@@ -566,7 +595,10 @@ async fn handle_sync_share(
                 ))
             }
         };
-        let ptok = load_target_token(&store, &rec.profile_id);
+        let ptok = match load_target_token(&store, &rec.profile_id) {
+            Ok(t) => t,
+            Err(e) => return core_err_to_response(e),
+        };
         let mtok = store
             .load_share_secret(&share_manage_token_key(&share_id))
             .ok()
@@ -708,7 +740,7 @@ async fn handle_get_share(
         let store = state.store.lock().unwrap();
         match store.get_block_share(&share_id) {
             Ok(Some(r)) => {
-                let p = load_target_token(&store, &r.profile_id);
+                let p = load_target_token(&store, &r.profile_id).ok().flatten();
                 let m = store
                     .load_share_secret(&share_manage_token_key(&share_id))
                     .ok()
@@ -760,7 +792,10 @@ async fn handle_revoke_share(
             }
             Err(e) => return core_err_to_response(e),
         };
-        let p = load_target_token(&store, &rec.profile_id);
+        let p = match load_target_token(&store, &rec.profile_id) {
+            Ok(t) => t,
+            Err(e) => return core_err_to_response(e),
+        };
         let m = store
             .load_share_secret(&share_manage_token_key(&share_id))
             .ok()
@@ -811,7 +846,7 @@ async fn handle_destroy_all_shares(State(state): State<Arc<DaemonState>>) -> Res
             .unwrap_or_default()
             .into_iter()
             .map(|p| {
-                let tok = load_target_token(&store, &p.profile_id);
+                let tok = load_target_token(&store, &p.profile_id).ok().flatten();
                 (p, tok)
             })
             .collect();
@@ -923,26 +958,146 @@ async fn handle_upsert_target(
         updated_at_ms: now_epoch_ms(),
     };
     let store = state.store.lock().unwrap();
+    let existing_has_token = match load_target_token(&store, &pid) {
+        Ok(t) => t.is_some(),
+        Err(e) => return core_err_to_response(e),
+    };
+    let supplied_tok = body.api_token.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    if supplied_tok.is_none() && !existing_has_token {
+        return core_err_to_response(CoreError::new(
+            ErrorCode::InvalidArgument,
+            "missing Cloudflare Share publish token (SHARE_PUBLISH_TOKEN): paste your Worker publish token when creating a share target",
+            "Copy SHARE_PUBLISH_TOKEN from the machine where cloud-share was deployed or import a setup code",
+        ));
+    }
     if let Err(e) = store.upsert_share_driver_profile(&rec) {
         return core_err_to_response(e);
     }
-    if let Some(tok) = body.api_token.as_deref() {
+    if let Some(tok) = supplied_tok {
         if let Err(e) = save_target_token(&store, &pid, tok) {
             return core_err_to_response(e);
         }
     }
-    ok_json(target_view_json(&store, &rec))
+    let _ = store.mark_share_config_locally_mutated(None);
+    let view = target_view_json(&store, &rec);
+    drop(store);
+    state.broadcast_json(serde_json::json!({ "type": "shares_changed" }));
+    spawn_share_config_push(state);
+    ok_json(view)
 }
 
 async fn handle_delete_target(
     State(state): State<Arc<DaemonState>>,
     AxumPath(profile_id): AxumPath<String>,
 ) -> Response {
+    let deleted = {
+        let store = state.store.lock().unwrap();
+        match store.delete_share_driver_profile(&profile_id) {
+            Ok(d) => {
+                if d {
+                    let _ = store.mark_share_config_locally_mutated(Some((&profile_id, now_epoch_ms())));
+                }
+                d
+            }
+            Err(e) => return core_err_to_response(e),
+        }
+    };
+    if deleted {
+        state.broadcast_json(serde_json::json!({ "type": "shares_changed" }));
+        spawn_share_config_push(state);
+    }
+    ok_json(serde_json::json!({ "deleted": deleted, "profile_id": profile_id }))
+}
+
+async fn handle_export_target_code(
+    State(state): State<Arc<DaemonState>>,
+    AxumPath(profile_id): AxumPath<String>,
+) -> Response {
     let store = state.store.lock().unwrap();
-    match store.delete_share_driver_profile(&profile_id) {
-        Ok(deleted) => ok_json(serde_json::json!({ "deleted": deleted, "profile_id": profile_id })),
+    let profile = match resolve_target(&store, Some(&profile_id)) {
+        Ok(p) => p,
+        Err(e) => return core_err_to_response(e),
+    };
+    let tok = match load_target_token(&store, &profile.profile_id) {
+        Ok(Some(t)) => t,
+        Ok(None) => {
+            return core_err_to_response(CoreError::new(
+                ErrorCode::InvalidArgument,
+                "missing Cloudflare Share publish token (SHARE_PUBLISH_TOKEN)",
+                "Save a publish token before exporting a setup code",
+            ))
+        }
+        Err(e) => return core_err_to_response(e),
+    };
+    let cfg = match load_target_config(&profile) {
+        Ok(c) => c,
+        Err(e) => return core_err_to_response(e),
+    };
+    let code = ShareSetupCodeV1 {
+        v: 1,
+        profile_id: profile.profile_id,
+        label: profile.label,
+        endpoint: cfg.endpoint,
+        storage_backend: cfg.storage_backend,
+        api_token: tok.as_str().to_string(),
+    };
+    match encode_share_setup_code(&code) {
+        Ok(setup_code) => ok_json(serde_json::json!({ "setup_code": setup_code })),
         Err(e) => core_err_to_response(e),
     }
+}
+
+#[derive(Deserialize)]
+struct ImportCodeBody {
+    setup_code: String,
+}
+
+async fn handle_import_target_code(
+    State(state): State<Arc<DaemonState>>,
+    Json(body): Json<ImportCodeBody>,
+) -> Response {
+    let code = match decode_share_setup_code(&body.setup_code) {
+        Ok(c) => c,
+        Err(e) => return core_err_to_response(e),
+    };
+    let pid = match normalize_share_profile_id(&code.profile_id) {
+        Ok(p) => p,
+        Err(e) => return core_err_to_response(e),
+    };
+    let clean_endpoint = match validate_share_endpoint(&code.endpoint) {
+        Ok(e) => e,
+        Err(e) => return core_err_to_response(e),
+    };
+    let cfg = ShareTargetConfig {
+        endpoint: clean_endpoint,
+        storage_backend: code.storage_backend,
+    };
+    let rec = ShareDriverProfileRecord {
+        profile_id: pid.clone(),
+        driver_kind: ShareDriverKind::CloudflareShare,
+        label: if code.label.trim().is_empty() {
+            pid.clone()
+        } else {
+            code.label.trim().to_string()
+        },
+        config_json: serde_json::to_string(&cfg).unwrap_or_else(|_| "{}".to_string()),
+        is_default: true,
+        updated_at_ms: now_epoch_ms(),
+    };
+    let view = {
+        let store = state.store.lock().unwrap();
+        if let Err(e) = store.upsert_share_driver_profile(&rec) {
+            return core_err_to_response(e);
+        }
+        if let Err(e) = save_target_token(&store, &pid, &code.api_token) {
+            return core_err_to_response(e);
+        }
+        let _ = store.mark_share_config_locally_mutated(None);
+        target_view_json(&store, &rec)
+    };
+    state.broadcast_json(serde_json::json!({ "type": "shares_changed" }));
+    spawn_share_config_push(state);
+    ok_json(view)
 }
 
 async fn handle_test_target(
@@ -955,7 +1110,10 @@ async fn handle_test_target(
             Ok(p) => p,
             Err(e) => return core_err_to_response(e),
         };
-        let tok = load_target_token(&store, &profile.profile_id);
+        let tok = match load_target_token(&store, &profile.profile_id) {
+            Ok(t) => t,
+            Err(e) => return core_err_to_response(e),
+        };
         (profile, tok)
     };
     match probe_cloudflare_share_health(&profile, tok.as_deref().map(String::as_str)).await {

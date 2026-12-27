@@ -483,6 +483,14 @@ impl DaemonState {
         }
         self.broadcast_sync_and_trash();
 
+        if let Ok(sr) =
+            crate::share_config_sync::sync_share_config_with_mutex(&client, &self.store, read_only).await
+        {
+            if sr.applied_changes {
+                self.broadcast_json(serde_json::json!({ "type": "shares_changed" }));
+            }
+        }
+
         // Cross-epoch PITR reconciliation:
         // Reset local clip_last_id cursor and re-pull cloud clips without re-pushing old items.
         if report.reconciled_epoch_change {

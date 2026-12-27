@@ -796,6 +796,7 @@ impl DaemonWorkbenchView {
         });
 
         let bid_edit_hdr = block_id.clone();
+        let bid_share_hdr = block_id.clone();
         let header_bar = div()
             .w_full()
             .px_4()
@@ -960,6 +961,22 @@ impl DaemonWorkbenchView {
                                         expected_heads: Vec::new(),
                                     });
                                     cx.notify();
+                                })),
+                        )
+                    })
+                    .when(!projection.has_tier2_blocks || !self.vault.is_locked(), |el| {
+                        el.child(
+                            UiButton::new("reader-share-btn")
+                                .secondary()
+                                .compact()
+                                .icon(IconName::Share2)
+                                .label(if self.prefs.locale == Locale::ZhCn {
+                                    "分享"
+                                } else {
+                                    "Share"
+                                })
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.open_share_block_modal(bid_share_hdr.clone(), cx);
                                 })),
                         )
                     })

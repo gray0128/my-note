@@ -1037,6 +1037,16 @@ pub enum ShareTargetCommand {
     Rm {
         profile_id: String,
     },
+    /// Export a portable setup code (`mynote-share-cfg:v1:...`) containing the publish token
+    ExportCode {
+        profile_id: String,
+    },
+    /// Import a portable setup code (`mynote-share-cfg:v1:...`) into SQLite + OS Keyring
+    ImportCode {
+        #[arg(long)]
+        code_stdin: bool,
+        code: Option<String>,
+    },
 }
 
 pub fn build_cli() -> clap::Command {

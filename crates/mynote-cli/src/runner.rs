@@ -2660,6 +2660,11 @@ fn handle_sync(
             let read_only = creds.scope != "read-write" || matches!(action, SyncCommand::Pull);
             let report =
                 run_async(client.run_sync_round(store, read_only)).map_err(|e| on_relay_err(store, e))?;
+            if !read_only {
+                let _ = run_async(crate::share_config_sync::sync_share_config_with_relay(
+                    &client, store, false,
+                ));
+            }
             match mode {
                 OutputMode::Json | OutputMode::Jsonl => {
                     emit_json(&report, store_meta(store, started, None));
@@ -3620,6 +3625,9 @@ fn handle_space_recover(
 
         let client = RelayClient::new(&boot.sync_url, Some(device_token))?;
         let sync_report = run_async(client.run_sync_round(&mut store, false))?;
+        let _ = run_async(crate::share_config_sync::sync_share_config_with_relay(
+            &client, &mut store, false,
+        ));
         let _ = try_send_ipc(
             store.data_dir(),
             &LocalIpcRequest::Poke { fast_flush: true },

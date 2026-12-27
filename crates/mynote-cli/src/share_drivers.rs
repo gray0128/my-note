@@ -146,11 +146,11 @@ pub fn load_target_config(rec: &ShareDriverProfileRecord) -> Result<ShareTargetC
     })
 }
 
-pub fn load_target_token(store: &LocalStore, profile_id: &str) -> Option<Zeroizing<String>> {
-    store
-        .load_share_secret(&share_driver_secret_key(profile_id, "api_token"))
-        .ok()
-        .flatten()
+pub fn load_target_token(
+    store: &LocalStore,
+    profile_id: &str,
+) -> Result<Option<Zeroizing<String>>, CoreError> {
+    store.load_share_secret(&share_driver_secret_key(profile_id, "api_token"))
 }
 
 pub fn save_target_token(store: &LocalStore, profile_id: &str, token: &str) -> Result<(), CoreError> {

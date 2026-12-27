@@ -17,9 +17,9 @@ use crate::share_drivers::{
 use mynote_core::error::{CoreError, ErrorCode};
 use mynote_core::ids::MonotonicUlidGen;
 use mynote_core::share::{
-    compile_share_bundle, decode_fragment_key_b64u, format_share_url, strip_url_fragment, CompileShareInput,
-    ShareDriverKind, ShareLifecycleStatus, ShareProtectionMode, ShareStorageBackend, ShareThemePreset,
-    ShareTtlPreset,
+    compile_share_bundle, decode_fragment_key_b64u, decode_share_setup_code, encode_share_setup_code,
+    format_share_url, strip_url_fragment, CompileShareInput, ShareDriverKind, ShareLifecycleStatus,
+    ShareProtectionMode, ShareSetupCodeV1, ShareStorageBackend, ShareThemePreset, ShareTtlPreset,
 };
 use mynote_store::{
     normalize_share_profile_id, share_manage_token_key, share_master_key_secret_key, LocalStore,
@@ -167,7 +167,7 @@ pub(crate) fn handle_share(
                 ));
             };
             let profile = resolve_cli_target(store, target.as_deref())?;
-            let ptok = load_target_token(store, &profile.profile_id);
+            let ptok = load_target_token(store, &profile.profile_id)?;
             let now = now_epoch_ms();
             let expires_at_ms = ttl_preset.expires_at_ms(now);
             let mut master_key = [0u8; 32];
@@ -352,7 +352,7 @@ pub(crate) fn handle_share(
                     "Corrupt revocation_json",
                 )
             })?;
-            let ptok = load_target_token(store, &rec.profile_id);
+            let ptok = load_target_token(store, &rec.profile_id)?;
             let mtok = store
                 .load_share_secret(&share_manage_token_key(share_id))
                 .ok()
@@ -423,7 +423,7 @@ pub(crate) fn handle_share(
                     "Run 'mynote share ls' to see active shares",
                 ));
             };
-            let ptok = load_target_token(store, &rec.profile_id);
+            let ptok = load_target_token(store, &rec.profile_id)?;
             let mtok = store
                 .load_share_secret(&share_manage_token_key(share_id))
                 .ok()
@@ -465,7 +465,7 @@ pub(crate) fn handle_share(
                     "Corrupt revocation_json",
                 )
             })?;
-            let ptok = load_target_token(store, &rec.profile_id);
+            let ptok = load_target_token(store, &rec.profile_id)?;
             let mtok = store
                 .load_share_secret(&share_manage_token_key(share_id))
                 .ok()
@@ -507,7 +507,7 @@ pub(crate) fn handle_share(
             let mut failed_targets = Vec::new();
             let mut cleared_profiles = BTreeSet::new();
             for t in targets {
-                let ptok = load_target_token(store, &t.profile_id);
+                let ptok = load_target_token(store, &t.profile_id)?;
                 match run_async(destroy_all_on_cloudflare(&t, ptok.as_deref().map(String::as_str)))? {
                     Ok(res) if res.ok => {
                         destroyed_count += res.destroyed_count;
@@ -568,7 +568,7 @@ pub(crate) fn handle_share(
                     failed += 1;
                     continue;
                 };
-                let ptok = load_target_token(store, &rec.profile_id);
+                let ptok = load_target_token(store, &rec.profile_id)?;
                 let mtok = store
                     .load_share_secret(&share_manage_token_key(&rec.share_id))
                     .ok()
@@ -737,11 +737,24 @@ fn handle_target(
                 is_default: *default,
                 updated_at_ms: now_epoch_ms(),
             };
+            let existing_has_token = load_target_token(store, &pid)?.is_some();
+            let tok_opt = if *token_stdin {
+                Some(read_secret_from_stdin("SHARE_PUBLISH_TOKEN")?)
+            } else {
+                None
+            };
+            if tok_opt.is_none() && !existing_has_token {
+                return Err(CoreError::new(
+                    ErrorCode::InvalidArgument,
+                    "missing Cloudflare Share publish token (SHARE_PUBLISH_TOKEN)",
+                    "Pass --token-stdin when creating a new share target",
+                ));
+            }
             store.upsert_share_driver_profile(&rec)?;
-            if *token_stdin {
-                let tok = read_secret_from_stdin("SHARE_PUBLISH_TOKEN")?;
+            if let Some(tok) = tok_opt {
                 save_target_token(store, &pid, &tok)?;
             }
+            let _ = store.mark_share_config_locally_mutated(None);
             let data = serde_json::json!({ "target": rec, "config": cfg });
             Ok(emit_ok(
                 &data,
@@ -752,7 +765,7 @@ fn handle_target(
         }
         ShareTargetCommand::Test { profile_id } => {
             let profile = resolve_cli_target(store, Some(profile_id))?;
-            let ptok = load_target_token(store, &profile.profile_id);
+            let ptok = load_target_token(store, &profile.profile_id)?;
             let res = run_async(probe_cloudflare_share_health(
                 &profile,
                 ptok.as_deref().map(String::as_str),
@@ -765,10 +778,77 @@ fn handle_target(
         }
         ShareTargetCommand::Rm { profile_id } => {
             let deleted = store.delete_share_driver_profile(profile_id)?;
+            if deleted {
+                let _ = store.mark_share_config_locally_mutated(Some((profile_id, now_epoch_ms())));
+            }
             let data = serde_json::json!({ "deleted": deleted, "profile_id": profile_id });
             Ok(emit_ok(
                 &data,
                 &format!("Deleted target {profile_id}: {deleted}\n"),
+                mode,
+                store_meta(store, started),
+            ))
+        }
+        ShareTargetCommand::ExportCode { profile_id } => {
+            let profile = resolve_cli_target(store, Some(profile_id))?;
+            let ptok = load_target_token(store, &profile.profile_id)?.ok_or_else(|| {
+                CoreError::new(
+                    ErrorCode::InvalidArgument,
+                    "missing Cloudflare Share publish token (SHARE_PUBLISH_TOKEN)",
+                    "Set the publish token first via 'mynote share target set --token-stdin'",
+                )
+            })?;
+            let cfg = load_target_config(&profile)?;
+            let setup_code = encode_share_setup_code(&ShareSetupCodeV1 {
+                v: 1,
+                profile_id: profile.profile_id,
+                label: profile.label,
+                endpoint: cfg.endpoint,
+                storage_backend: cfg.storage_backend,
+                api_token: ptok.as_str().to_string(),
+            })?;
+            let data = serde_json::json!({ "setup_code": setup_code });
+            Ok(emit_ok(
+                &data,
+                &format!("{setup_code}\n"),
+                mode,
+                store_meta(store, started),
+            ))
+        }
+        ShareTargetCommand::ImportCode { code_stdin, code } => {
+            let raw = if *code_stdin {
+                read_secret_from_stdin("SHARE_SETUP_CODE")?
+            } else if let Some(c) = code {
+                zeroize::Zeroizing::new(c.clone())
+            } else {
+                read_secret_from_stdin("SHARE_SETUP_CODE")?
+            };
+            let parsed = decode_share_setup_code(&raw)?;
+            let pid = normalize_share_profile_id(&parsed.profile_id)?;
+            let clean_endpoint = validate_share_endpoint(&parsed.endpoint)?;
+            let cfg = ShareTargetConfig {
+                endpoint: clean_endpoint,
+                storage_backend: parsed.storage_backend,
+            };
+            let rec = ShareDriverProfileRecord {
+                profile_id: pid.clone(),
+                driver_kind: ShareDriverKind::CloudflareShare,
+                label: if parsed.label.trim().is_empty() {
+                    pid.clone()
+                } else {
+                    parsed.label.trim().to_string()
+                },
+                config_json: serde_json::to_string(&cfg).unwrap_or_else(|_| "{}".to_string()),
+                is_default: true,
+                updated_at_ms: now_epoch_ms(),
+            };
+            store.upsert_share_driver_profile(&rec)?;
+            save_target_token(store, &pid, &parsed.api_token)?;
+            let _ = store.mark_share_config_locally_mutated(None);
+            let data = serde_json::json!({ "target": rec, "config": cfg });
+            Ok(emit_ok(
+                &data,
+                &format!("Imported Cloudflare Share target {pid}\n"),
                 mode,
                 store_meta(store, started),
             ))

@@ -26,6 +26,7 @@ pub use store::{
     normalize_share_profile_id, share_driver_secret_key, share_manage_token_key, share_master_key_secret_key,
     BlockDetailDto, BlockHistoryContentDto, BlockShareRecord, HistoryEntryDto, LocalStore,
     NewBlockShareInput, ReadOnlyVersionHints, ResolvedRevertTarget, RestoreSummaryDto, RevertPreviewDto,
-    ShareDriverProfileRecord, ShareListFilter, SpaceRecoveryInitInput, Tier2OpInput, TrashActionKeys,
-    UpdateBlockShareSyncInput, VaultHeaderDto, WriteReceipt, SHARE_SECRET_PLUGIN_ID,
+    ShareConfigSyncApplyOutcome, ShareDriverProfileRecord, ShareListFilter, SpaceRecoveryInitInput,
+    Tier2OpInput, TrashActionKeys, UpdateBlockShareSyncInput, VaultHeaderDto, WriteReceipt,
+    SHARE_SECRET_PLUGIN_ID,
 };

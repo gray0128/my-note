@@ -886,6 +886,7 @@ impl DaemonWorkbenchView {
             BgEvent::WsFrame { conn_gen, frame } => {
                 let should_reload_clip = self.drawers.active_drawer == ActiveDrawer::Clipboard
                     && matches!(frame, crate::protocol::LocalWsFrame::ClipChanged { .. });
+                let should_reload_shares = matches!(frame, crate::protocol::LocalWsFrame::SharesChanged);
                 if conn_gen == self.sync.generation()
                     && let crate::protocol::LocalWsFrame::UpgradeStatus { job } = &frame
                 {
@@ -915,6 +916,9 @@ impl DaemonWorkbenchView {
                 self.drawers.devices_panel.upgrade_gate = self.sync.upgrade_gate().clone();
                 self.refresh_pending_offline_grace(false);
                 self.apply_sync_effects(fx, window, cx);
+                if should_reload_shares {
+                    self.bridge.send(BgCommand::LoadShares);
+                }
                 if should_reload_clip {
                     self.bridge.send(BgCommand::LoadClipboard {
                         before_id: None,
@@ -1041,6 +1045,7 @@ impl DaemonWorkbenchView {
             | BgEvent::ShareCreated { .. }
             | BgEvent::ShareSyncContextLoaded { .. }
             | BgEvent::ShareActiveUrlReady { .. }
+            | BgEvent::ShareSetupCodeReady { .. }
             | BgEvent::ShareStatusMsg { .. }
             | BgEvent::ShareActionErr { .. } => {}
         }
