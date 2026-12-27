@@ -121,6 +121,7 @@ ael.Component("cli_daemon") {
     ]
     consumes = [
         ref.interface("cloud_blind_relay_api")
+        ref.interface("cloud_share_publish_api")
         ref.interface("core_wasm_plugin_abi")
     ]
     uses = [
@@ -133,6 +134,7 @@ ael.Component("cli_daemon") {
         ael.Forbid(ref.component("wasm_bridge")) { reason = "Daemon never embeds WasmVaultSession or holds Tier 2 VKEK in native process memory." }
         ael.Forbid(ref.component("mobile_pwa")) { reason = "Desktop binary never depends on Mobile PWA sources." }
         ael.Forbid(ref.component("cloud_relay")) { reason = "Desktop client talks to Cloudflare Worker strictly over anti-302 HTTPS/WSS." }
+        ael.Forbid(ref.component("cloud_share")) { reason = "Desktop client talks to cloud-share Worker strictly over anti-302 HTTPS." }
         ael.Forbid(ref.component("wasm_plugins")) { reason = "Host loads compiled zero-import .wasm bytes dynamically rather than linking plugin crates." }
         ael.Forbid(ref.component("exec_plugins")) { reason = "Host spawns isolated plugin subprocesses without importing Python plugin modules." }
     ]
@@ -335,6 +337,33 @@ impl.Bind(ref.component("cloud_admin")) {
     code = [impl.symbol("issueInviteBundle")]
 }
 
+ael.Component("cloud_share") {
+    runtime = "cloudflare_worker_sqlite_do"
+    title = "Standalone 3-plane Cloudflare Block Share Worker"
+    statement = "Origin-isolated Cloudflare Worker separating Plane 1 Editorial Paper viewer shell and WebCrypto decryption, Plane 2 ShareLedgerDO SQLite metadata/TTL/rate-limiting (zero ciphertext blobs in SQLite), and Plane 3 pluggable private BlobStore (Cloudflare R2 native binding and standard S3 SigV4)."
+    implements = [ref.interface("cloud_share_publish_api")]
+    forbids = [
+        ael.Forbid(ref.component("core")) { reason = "Standalone Cloudflare Share Worker has zero Rust crate dependencies." }
+        ael.Forbid(ref.component("store")) { reason = "Standalone Cloudflare Share Worker has zero desktop SQLite dependencies." }
+        ael.Forbid(ref.component("cli_daemon")) { reason = "Standalone Cloudflare Share Worker never imports desktop CLI/daemon code." }
+        ael.Forbid(ref.component("desktop_gpui")) { reason = "Standalone Cloudflare Share Worker never imports native GUI code." }
+        ael.Forbid(ref.component("web_shared")) { reason = "Standalone Cloudflare Share Worker serves self-contained zero-CDN HTML." }
+        ael.Forbid(ref.component("mobile_pwa")) { reason = "Public share origin stays strictly isolated from Mobile Read-Only PWA IndexedDB origin." }
+        ael.Forbid(ref.component("cloud_relay")) { reason = "Public share traffic stays physically isolated from SyncJournalDO blind relay." }
+        ael.Forbid(ref.component("cloud_admin")) { reason = "Share Worker never imports space invite issuer scripts." }
+    ]
+    preserves = [ref.invariant("share_origin_isolation_and_blob_destruction")]
+}
+impl.Bind(ref.component("cloud_share")) {
+    owns = [impl.glob("cloud-share/src/**")]
+    code = [
+        impl.symbol("ShareLedgerDO")
+        impl.symbol("R2BlobStore")
+        impl.symbol("S3SigV4BlobStore")
+        impl.symbol("renderViewerShellResponse")
+    ]
+}
+
 ael.Component("ios_shortcuts") {
     runtime = "ios_jsc_llint_sync_js"
     title = "iOS Shortcuts synchronous MNC1 pure-JS codec"
@@ -531,6 +560,26 @@ impl.Bind(ref.interface("cloud_blind_relay_api")) {
     ]
 }
 
+ael.Interface("cloud_share_publish_api") {
+    mechanism = "wire"
+    compatibility = "Standalone Cloudflare Worker REST contract (POST /v1/shares, PUT /v1/shares/:id same-URL re-sync with fresh IV, DELETE /v1/shares/:id physical blob destruction, DELETE /v1/shares destroy-all, GET /s/:id SHA-256 CSP viewer shell, POST /v1/shares/:id/consume raw fetch_auth_b64 gate)."
+    title = "Cloudflare Block Share 3-plane HTTP API"
+    statement = "Origin-isolated HTTPS publishing and viewer contract decoupling Cloudflare Worker presentation, ShareLedgerDO metadata/TTL lifecycle, and private R2/S3 blob storage."
+    preserves = [ref.invariant("share_origin_isolation_and_blob_destruction")]
+}
+impl.Bind(ref.interface("cloud_share_publish_api")) {
+    code = [
+        impl.file("cloud-share/src/index.ts")
+        impl.file("crates/mynote-cli/src/share_drivers.rs")
+    ]
+    verified_by = [
+        impl.file("cloud-share/test/share.lifecycle.test.ts")
+        impl.file("cloud-share/test/share.security.test.ts")
+        impl.file("cloud-share/test/share.s3_storage.test.ts")
+        impl.file("crates/mynote-cli/tests/share_lifecycle_and_drivers.rs")
+    ]
+}
+
 # ==============================================================================
 # 3. High-Risk States & Operations (R3 / R4 Lifecycles)
 # ==============================================================================
@@ -605,6 +654,28 @@ impl.Bind(ref.component("cloud_relay").state("space_journal_do")) {
     code = [
         impl.symbol("SyncJournalDO::bootProbe", file="cloud-cf/src/index.ts")
         impl.symbol("SyncJournalDO::rescheduleAlarm", file="cloud-cf/src/index.ts")
+    ]
+}
+
+ael.State(ref.component("cloud_share"), "share_ledger_do") {
+    form = "store"
+    persistence = "replicated"
+    access = "owner_only"
+    concurrency = "single_owner"
+    consistency = "Metadata-only SQLite Durable Object storing routing pointers, crypto metadata, TTL, views, and failed_auth_count with zero plaintext or ciphertext blobs."
+    phases = ["empty_idle", "active_scheduled", "destroyed_gone"]
+    transitions = [
+        ael.Transition { from = "empty_idle", to = "active_scheduled", via = [ref.component("cloud_share").operation("manage_share_lifecycle")], condition = "POST /v1/shares commits metadata after Plane 3 BlobStore write succeeds" }
+        ael.Transition { from = "active_scheduled", to = "destroyed_gone", via = [ref.component("cloud_share").operation("manage_share_lifecycle")], condition = "DELETE, max_views exhaustion, or TTL alarm physically deletes Plane 3 blob prior to removing ledger row" }
+    ]
+    title = "Metadata-only ShareLedgerDO lifecycle"
+    statement = "Tracks share routing pointers and TTL alarms across cf_r2 and s3 backends without persisting note content or ciphertext in DO SQLite."
+    preserves = [ref.invariant("share_origin_isolation_and_blob_destruction")]
+}
+impl.Bind(ref.component("cloud_share").state("share_ledger_do")) {
+    code = [
+        impl.symbol("ShareLedgerDO::createShare", file="cloud-share/src/ledger.ts")
+        impl.symbol("ShareLedgerDO::runExpirySweep", file="cloud-share/src/ledger.ts")
     ]
 }
 
@@ -778,6 +849,26 @@ impl.Bind(ref.component("cloud_relay").operation("run_do_alarm")) {
     verified_by = [
         impl.file("cloud-cf/test/contract.test.ts")
         impl.file("cloud-cf/test/multitenant.test.ts")
+    ]
+}
+
+ael.Operation(ref.component("cloud_share"), "manage_share_lifecycle") {
+    title = "Publish, re-sync, consume, expire, and physically destroy shares"
+    statement = "Writes Plane 3 blobs before committing ShareLedgerDO rows, re-syncs in place with fresh IV and incremented revision, gates /consume on raw fetch_auth_b64 with rate-limiting and max_views burn, and deletes remote blobs before deleting ledger rows."
+    interface = ref.interface("cloud_share_publish_api")
+    effects = ["io"]
+    writes = [ref.component("cloud_share").state("share_ledger_do")]
+    preserves = [ref.invariant("share_origin_isolation_and_blob_destruction")]
+}
+impl.Bind(ref.component("cloud_share").operation("manage_share_lifecycle")) {
+    code = [
+        impl.symbol("ShareLedgerDO::authorizeConsume", file="cloud-share/src/ledger.ts")
+        impl.symbol("ShareLedgerDO::updateShare", file="cloud-share/src/ledger.ts")
+        impl.symbol("ShareLedgerDO::alarm", file="cloud-share/src/ledger.ts")
+    ]
+    verified_by = [
+        impl.file("cloud-share/test/share.lifecycle.test.ts")
+        impl.file("cloud-share/test/share.security.test.ts")
     ]
 }
 
@@ -1053,6 +1144,29 @@ impl.Bind(ref.invariant("ux_design_system_and_accessibility_parity")) {
     ]
 }
 
+ael.Invariant("share_origin_isolation_and_blob_destruction") {
+    category = "security"
+    title = "Share origin isolation, zero #k= in SQLite, raw fetch_auth_b64 gate, and blob-first destruction"
+    statement = "Public block share pages run on standalone cloud-share isolated from the Mobile PWA origin; ShareLedgerDO stores metadata only with zero plaintext/ciphertext blobs; #k= master keys never enter SQLite and Tier 2 blocks are sealed/re-sealed strictly in client RAM; password shares enforce PBKDF2 600k..=2M while secret_link shares accept pure HKDF kdf_iterations=0; revocation, max_views exhaustion, destroy-all, and TTL alarms physically delete Plane 3 blobs before deleting ledger rows."
+    scope = [
+        ref.component("core")
+        ref.component("store")
+        ref.component("cli_daemon")
+        ref.component("desktop_gpui")
+        ref.component("cloud_share")
+    ]
+}
+impl.Bind(ref.invariant("share_origin_isolation_and_blob_destruction")) {
+    verified_by = [
+        impl.file("cloud-share/test/share.lifecycle.test.ts")
+        impl.file("cloud-share/test/share.security.test.ts")
+        impl.file("cloud-share/test/share.s3_storage.test.ts")
+        impl.file("crates/mynote-core/tests/share_capsule_and_crypto.rs")
+        impl.file("crates/mynote-cli/tests/share_lifecycle_and_drivers.rs")
+        impl.file("crates/mynote-desktop/tests/share_ui_contract.rs")
+    ]
+}
+
 # ==============================================================================
 # 5. Architectural Decisions & Negative Knowledge (D1-D15 Rejected Alternatives)
 # ==============================================================================
@@ -1171,5 +1285,23 @@ ael.Decision("d15_editorial_paper_and_optical_chrome_ux") {
         ref.component("desktop_gpui")
         ref.component("web_shared")
         ref.component("mobile_pwa")
+    ]
+}
+
+ael.Decision("d16_three_plane_cloudflare_block_sharing") {
+    title = "3-plane Cloudflare-first block sharing isolated from cloud-cf sync relay (D16)"
+    statement = "Splits block sharing into Plane 1 Presentation (cloud-share Worker SHA-256 CSP Editorial Paper shell + WebCrypto decryption), Plane 2 Link/Lifecycle Persistence (metadata-only ShareLedgerDO SQLite Durable Object with TTL alarms and destroy-all), and Plane 3 File Persistence (pluggable private BlobStore supporting Cloudflare R2 binding and standard S3 SigV4), with explicit same-URL revision re-sync and blob-first physical destruction."
+    rationale = "Preserves cloud-cf <= 1,250 LOC budget and prevents public share HTML from sharing an origin with Mobile Read-Only PWA IndexedDB while allowing private R2 or any S3-compatible bucket without public ACLs or CORS."
+    rejected_alternatives = {
+        "merging_into_cloud_cf_pwa_origin" = "Breaches cloud-cf LOC budget and exposes Mobile PWA IndexedDB to same-origin share HTML risk."
+        "client_side_multi_cloud_static_dump" = "Pushes WebDAV/PicList/local-dir fallback complexity onto clients without server-enforced TTL, rate-limiting, or physical destroy-all."
+        "storing_ciphertext_in_do_sqlite" = "Inflates DO SQLite storage and couples large share blobs to DO PITR retention instead of immediate R2/S3 physical deletion."
+    }
+    governs = [
+        ref.component("core")
+        ref.component("store")
+        ref.component("cli_daemon")
+        ref.component("desktop_gpui")
+        ref.component("cloud_share")
     ]
 }

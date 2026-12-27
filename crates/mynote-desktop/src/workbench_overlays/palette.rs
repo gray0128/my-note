@@ -12,6 +12,8 @@ pub enum CommandPaletteAction {
     OpenTrash,
     OpenDevices,
     OpenPlugins,
+    ShareFocusedBlock,
+    OpenSharesManager,
     OpenShortcuts,
     ToggleVault,
     FormatFocusedBlock,

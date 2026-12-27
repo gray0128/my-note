@@ -21,6 +21,8 @@ use crate::sync_client::{ensure_clip_key, render_terminal_qr, RelayClient};
 mod runner_clip;
 #[path = "runner_ext.rs"]
 mod runner_ext;
+#[path = "runner_share.rs"]
+mod runner_share;
 use base64::Engine;
 use clap::Parser;
 use mynote_core::crypto::{decrypt_mnb1, encrypt_mnb1, RecoveryKeypair, VaultHeaderV1};
@@ -853,6 +855,9 @@ fn execute(cli: Cli, mode: OutputMode, started: Instant) -> i32 {
         Commands::Recovery { action } => handle_recovery(&store, action, non_interactive, mode, started),
         Commands::Clip { action } => {
             runner_clip::handle_clip(&mut store, action, &actor, non_interactive, mode, started, quiet)
+        }
+        Commands::Share { action } => {
+            runner_share::handle_share(&mut store, &action, non_interactive, mode, started, quiet)
         }
         Commands::Help { .. }
         | Commands::Version

@@ -8,6 +8,8 @@ use zeroize::Zeroize;
 
 mod clip_and_admin;
 pub use clip_and_admin::*;
+mod share;
+pub use share::*;
 pub const SESSION_COOKIE_NAME: &str = "mynote_local_session";
 
 /// Redacted wrapper for the in-memory `mynote_local_session` cookie value.

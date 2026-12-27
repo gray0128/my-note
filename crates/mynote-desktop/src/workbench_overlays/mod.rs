@@ -84,6 +84,10 @@ pub enum ActiveModal {
     Shortcuts,
     PluginsManager,
     DevicesAndSpace,
+    ShareBlock {
+        block_id: String,
+    },
+    SharesManager,
     AppearancePopover,
     VaultDialog,
     VaultBlockHint {
@@ -109,12 +113,14 @@ mod palette;
 mod palette_entries;
 mod popover;
 mod quick_capture;
+mod share_modal;
 
 pub use modals::*;
 pub use palette::*;
 pub use palette_entries::*;
 pub use popover::*;
 pub use quick_capture::*;
+pub use share_modal::*;
 
 #[derive(Clone, Default)]
 pub struct OnboardingActions {

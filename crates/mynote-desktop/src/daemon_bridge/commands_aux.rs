@@ -3,9 +3,8 @@
 use crate::protocol::{
     ClipDeleteScope, DevicesListResponse, PiclistUploadRequest, UpgradeCommitRequest, UpgradePrepareRequest,
 };
-use crate::vault_biometric::BiometricAuthError;
-
 use crate::transport::TransportError;
+use crate::vault_biometric::BiometricAuthError;
 
 use super::messages::{BgCommand, BgEvent};
 use super::quick_excerpt::{prepare_piclist_bytes_upload, prepare_piclist_file_upload};
@@ -766,6 +765,319 @@ pub(super) async fn handle_aux_command(cmd: BgCommand, ctx: &BgCtx<'_>) {
                         let _ = tx.send(BgEvent::PiclistImageFailed {
                             url,
                             message: err.to_string(),
+                        });
+                    }
+                }
+            });
+        }
+        BgCommand::LoadShares => {
+            let c = client.clone();
+            let tx = evt_tx.clone();
+            tokio::spawn(async move {
+                match c.list_shares().await {
+                    Ok(snapshot) => {
+                        let _ = tx.send(BgEvent::SharesLoaded { snapshot });
+                    }
+                    Err(e) => {
+                        let _ = tx.send(BgEvent::ShareActionErr {
+                            message: e.to_string(),
+                        });
+                    }
+                }
+            });
+        }
+        BgCommand::CreateShareSealed {
+            request,
+            fragment_key_b64u,
+            is_tier2,
+        } => {
+            let c = client.clone();
+            let tx = evt_tx.clone();
+            tokio::spawn(async move {
+                match c.create_share_sealed(&request).await {
+                    Ok(receipt) => {
+                        let _ = tx.send(BgEvent::ShareCreated {
+                            receipt,
+                            fragment_key_b64u,
+                            is_tier2,
+                        });
+                    }
+                    Err(e) => {
+                        let _ = tx.send(BgEvent::ShareActionErr {
+                            message: e.to_string(),
+                        });
+                    }
+                }
+            });
+        }
+        BgCommand::FetchShareSyncContext { share_id, password } => {
+            let c = client.clone();
+            let tx = evt_tx.clone();
+            tokio::spawn(async move {
+                match c.get_share_sync_context(&share_id).await {
+                    Ok(context) => {
+                        let _ = tx.send(BgEvent::ShareSyncContextLoaded { context, password });
+                    }
+                    Err(e) => {
+                        let _ = tx.send(BgEvent::ShareActionErr {
+                            message: e.to_string(),
+                        });
+                    }
+                }
+            });
+        }
+        BgCommand::SyncShareSealed { share_id, request } => {
+            let c = client.clone();
+            let tx = evt_tx.clone();
+            tokio::spawn(async move {
+                match c.sync_share_sealed(&share_id, &request).await {
+                    Ok(_) => {
+                        let _ = tx.send(BgEvent::ShareStatusMsg {
+                            message: pick(
+                                is_zh,
+                                "已同步最新内容到原分享链接",
+                                "Synced latest content to share link",
+                            )
+                            .to_string(),
+                        });
+                    }
+                    Err(e) => {
+                        let _ = tx.send(BgEvent::ShareActionErr {
+                            message: e.to_string(),
+                        });
+                    }
+                }
+            });
+        }
+        BgCommand::SyncShareDaemon { share_id, password } => {
+            let c = client.clone();
+            let tx = evt_tx.clone();
+            tokio::spawn(async move {
+                match c
+                    .sync_share_daemon(&share_id, password.as_deref().map(String::as_str))
+                    .await
+                {
+                    Ok(val) => {
+                        let rev = val
+                            .get("share")
+                            .and_then(|s| s.get("revision"))
+                            .and_then(|r| r.as_u64())
+                            .unwrap_or(1);
+                        let _ = tx.send(BgEvent::ShareStatusMsg {
+                            message: if is_zh {
+                                format!("已同步最新内容到原分享链接（v{rev}）")
+                            } else {
+                                format!("Synced latest content to share link (v{rev})")
+                            },
+                        });
+                    }
+                    Err(e) => {
+                        let _ = tx.send(BgEvent::ShareActionErr {
+                            message: e.to_string(),
+                        });
+                    }
+                }
+            });
+        }
+        BgCommand::CopyActiveShareUrl { share_id } => {
+            let c = client.clone();
+            let tx = evt_tx.clone();
+            tokio::spawn(async move {
+                match c.get_share_sync_context(&share_id).await {
+                    Ok(ctx) => {
+                        let full = mynote_core::share::format_share_url(
+                            &ctx.share.public_url,
+                            ctx.master_key_b64u.as_deref(),
+                        );
+                        let _ = tx.send(BgEvent::ShareActiveUrlReady { full_url: full });
+                    }
+                    Err(e) => {
+                        let _ = tx.send(BgEvent::ShareActionErr {
+                            message: e.to_string(),
+                        });
+                    }
+                }
+            });
+        }
+        BgCommand::RevokeShare { share_id } => {
+            let c = client.clone();
+            let tx = evt_tx.clone();
+            tokio::spawn(async move {
+                match c.revoke_share(&share_id).await {
+                    Ok(_) => {
+                        let _ = tx.send(BgEvent::ShareStatusMsg {
+                            message: pick(
+                                is_zh,
+                                "已取消分享并销毁远端文件",
+                                "Share revoked and remote file destroyed",
+                            )
+                            .to_string(),
+                        });
+                    }
+                    Err(e) => {
+                        let _ = tx.send(BgEvent::ShareActionErr {
+                            message: e.to_string(),
+                        });
+                    }
+                }
+            });
+        }
+        BgCommand::DestroyAllShares => {
+            let c = client.clone();
+            let tx = evt_tx.clone();
+            tokio::spawn(async move {
+                match c.destroy_all_shares().await {
+                    Ok(r) if r.ok => {
+                        let _ = tx.send(BgEvent::ShareStatusMsg {
+                            message: if is_zh {
+                                format!(
+                                    "已销毁全部 {} 个远端分享文件（本地撤销 {} 条）",
+                                    r.destroyed_count, r.local_revoked
+                                )
+                            } else {
+                                format!(
+                                    "Destroyed {} remote share files ({} local records revoked)",
+                                    r.destroyed_count, r.local_revoked
+                                )
+                            },
+                        });
+                    }
+                    Ok(r) => {
+                        let _ = tx.send(BgEvent::ShareActionErr {
+                            message: if is_zh {
+                                format!("部分目标销毁失败（已销毁 {} 个），请重试", r.destroyed_count)
+                            } else {
+                                format!(
+                                    "Some targets failed during destroy-all ({} destroyed)",
+                                    r.destroyed_count
+                                )
+                            },
+                        });
+                    }
+                    Err(e) => {
+                        let _ = tx.send(BgEvent::ShareActionErr {
+                            message: e.to_string(),
+                        });
+                    }
+                }
+            });
+        }
+        BgCommand::DeleteShareRecord {
+            share_id,
+            force_abandon,
+        } => {
+            let c = client.clone();
+            let tx = evt_tx.clone();
+            tokio::spawn(async move {
+                match c.delete_share_record(&share_id, force_abandon).await {
+                    Ok(_) => {
+                        let _ = tx.send(BgEvent::ShareStatusMsg {
+                            message: pick(is_zh, "已清理本地记录", "Share record removed").to_string(),
+                        });
+                    }
+                    Err(e) => {
+                        let _ = tx.send(BgEvent::ShareActionErr {
+                            message: e.to_string(),
+                        });
+                    }
+                }
+            });
+        }
+        BgCommand::SweepShares => {
+            let c = client.clone();
+            let tx = evt_tx.clone();
+            tokio::spawn(async move {
+                match c.sweep_shares().await {
+                    Ok(r) => {
+                        let _ = tx.send(BgEvent::ShareStatusMsg {
+                            message: if is_zh {
+                                format!("已清理 {} 条过期分享（{} 条失败）", r.swept, r.failed)
+                            } else {
+                                format!("Swept {} expired shares ({} failed)", r.swept, r.failed)
+                            },
+                        });
+                    }
+                    Err(e) => {
+                        let _ = tx.send(BgEvent::ShareActionErr {
+                            message: e.to_string(),
+                        });
+                    }
+                }
+            });
+        }
+        BgCommand::SaveShareTarget { profile_id, request } => {
+            let c = client.clone();
+            let tx = evt_tx.clone();
+            tokio::spawn(async move {
+                match c.upsert_share_target(&profile_id, &request).await {
+                    Ok(_) => {
+                        let _ = tx.send(BgEvent::ShareStatusMsg {
+                            message: pick(
+                                is_zh,
+                                "Cloudflare 分享目标已保存并设为默认",
+                                "Cloudflare Share target saved as default",
+                            )
+                            .to_string(),
+                        });
+                    }
+                    Err(e) => {
+                        let _ = tx.send(BgEvent::ShareActionErr {
+                            message: e.to_string(),
+                        });
+                    }
+                }
+            });
+        }
+        BgCommand::DeleteShareTarget { profile_id } => {
+            let c = client.clone();
+            let tx = evt_tx.clone();
+            tokio::spawn(async move {
+                match c.delete_share_target(&profile_id).await {
+                    Ok(_) => {
+                        let _ = tx.send(BgEvent::ShareStatusMsg {
+                            message: pick(
+                                is_zh,
+                                "已移除 Cloudflare 分享目标",
+                                "Cloudflare Share target removed",
+                            )
+                            .to_string(),
+                        });
+                    }
+                    Err(e) => {
+                        let _ = tx.send(BgEvent::ShareActionErr {
+                            message: e.to_string(),
+                        });
+                    }
+                }
+            });
+        }
+        BgCommand::TestShareTarget { profile_id } => {
+            let c = client.clone();
+            let tx = evt_tx.clone();
+            tokio::spawn(async move {
+                match c.test_share_target(&profile_id).await {
+                    Ok(v) => {
+                        let backends = v
+                            .get("available_backends")
+                            .and_then(|a| a.as_array())
+                            .map(|arr| {
+                                arr.iter()
+                                    .filter_map(|x| x.as_str())
+                                    .collect::<Vec<_>>()
+                                    .join(", ")
+                            })
+                            .unwrap_or_default();
+                        let _ = tx.send(BgEvent::ShareStatusMsg {
+                            message: if is_zh {
+                                format!("连接成功，可用存储后端：{backends}")
+                            } else {
+                                format!("Connected — available storage backends: {backends}")
+                            },
+                        });
+                    }
+                    Err(e) => {
+                        let _ = tx.send(BgEvent::ShareActionErr {
+                            message: e.to_string(),
                         });
                     }
                 }

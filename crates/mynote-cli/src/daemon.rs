@@ -28,6 +28,8 @@ mod daemon_devices;
 mod daemon_piclist;
 #[path = "daemon_plugins.rs"]
 mod daemon_plugins;
+#[path = "daemon_share.rs"]
+mod daemon_share;
 #[path = "daemon_upgrade.rs"]
 mod daemon_upgrade;
 use base64::Engine;
@@ -1058,6 +1060,7 @@ pub async fn start_daemon_with_clipboard_and_plugins_dir(
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
 
     // Spawn IPv4 server
+    daemon_share::spawn_share_sweeper(state.clone(), shutdown_rx.clone());
     {
         let app4 = app.clone();
         let mut rx = shutdown_rx.clone();
@@ -1490,6 +1493,7 @@ fn build_router(state: Arc<DaemonState>) -> Router {
         )
         .route("/v1/local/ws", get(handle_local_ws))
         .merge(daemon_upgrade::upgrade_routes())
+        .merge(daemon_share::share_routes())
         .layer(middleware::from_fn_with_state(
             state.clone(),
             sec05_security_middleware,

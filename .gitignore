@@ -10,6 +10,7 @@ dist-pwa/
 pkg/
 pkg-pwa/
 .wrangler/
+.cloudflare/
 .dev.vars
 .vite/
 coverage/

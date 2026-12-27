@@ -23,7 +23,9 @@ pub use plugin_options::{
     PLUGIN_OPTIONS_SCHEMA_VERSION,
 };
 pub use store::{
-    BlockDetailDto, BlockHistoryContentDto, HistoryEntryDto, LocalStore, ReadOnlyVersionHints,
-    ResolvedRevertTarget, RestoreSummaryDto, RevertPreviewDto, SpaceRecoveryInitInput, Tier2OpInput,
-    TrashActionKeys, VaultHeaderDto, WriteReceipt,
+    normalize_share_profile_id, share_driver_secret_key, share_manage_token_key, share_master_key_secret_key,
+    BlockDetailDto, BlockHistoryContentDto, BlockShareRecord, HistoryEntryDto, LocalStore,
+    NewBlockShareInput, ReadOnlyVersionHints, ResolvedRevertTarget, RestoreSummaryDto, RevertPreviewDto,
+    ShareDriverProfileRecord, ShareListFilter, SpaceRecoveryInitInput, Tier2OpInput, TrashActionKeys,
+    UpdateBlockShareSyncInput, VaultHeaderDto, WriteReceipt, SHARE_SECRET_PLUGIN_ID,
 };

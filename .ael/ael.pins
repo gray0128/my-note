@@ -188,6 +188,28 @@
         }
       }
     },
+    "invariant.share_origin_isolation_and_blob_destruction": {
+      "verifier_files": {
+        "cloud-share/test/share.lifecycle.test.ts": {
+          "content_hash": "d5d0d268c6ccbbacff125fadac2cfee41965c97622887530c1b6bc1e683f2aed"
+        },
+        "cloud-share/test/share.s3_storage.test.ts": {
+          "content_hash": "07b5ae7244b592178e4e4b680a9a82c7e6365e67058d45a52f027f6b6d1052af"
+        },
+        "cloud-share/test/share.security.test.ts": {
+          "content_hash": "ab09fbf08cc1630a83d3f99aabbc274741ba3d0102f50730696169ae44982f75"
+        },
+        "crates/mynote-cli/tests/share_lifecycle_and_drivers.rs": {
+          "content_hash": "181d3a2a8eedf174fafd9b41d6c23a4fdd7154883db763b569016198acea8e0f"
+        },
+        "crates/mynote-core/tests/share_capsule_and_crypto.rs": {
+          "content_hash": "4449c9df41434a3999f10c499c1c0ca3780e8708856bf6d058e40be850a9e94f"
+        },
+        "crates/mynote-desktop/tests/share_ui_contract.rs": {
+          "content_hash": "c9d60c885d54f29750c470b361b64d4dc006e85185c5db3b5758c42f504b7ffc"
+        }
+      }
+    },
     "invariant.shred_liveness_and_forensic_scrub": {
       "verifier_files": {
         "cloud-cf/test/contract.test.ts": {
@@ -320,6 +342,26 @@
         "cloud-cf::src::wire::computeKeysDigest": {
           "file": "cloud-cf/src/wire.ts",
           "signature_hash": "acaa9434c296fb424ee91efe5a5abfedcc84a27d37016a0e24860c22be8da5aa"
+        }
+      }
+    },
+    "component.cloud_share": {
+      "signatures": {
+        "cloud-share::src::ledger::ShareLedgerDO": {
+          "file": "cloud-share/src/ledger.ts",
+          "signature_hash": "18046eacd520d009138f0f0d8c45b1b78d5110d10db8344790340bf4895b1b76"
+        },
+        "cloud-share::src::storage::R2BlobStore": {
+          "file": "cloud-share/src/storage.ts",
+          "signature_hash": "42375ea6a98ef26ce8e98f15ba6c1c9e036f8162c33acd9a7fad3128705fa9cd"
+        },
+        "cloud-share::src::storage::S3SigV4BlobStore": {
+          "file": "cloud-share/src/storage.ts",
+          "signature_hash": "23d0bc023f77b467c95d42b0b6ead7aad2f4d0d32efd13783f543b36d91c1c42"
+        },
+        "cloud-share::src::viewer::renderViewerShellResponse": {
+          "file": "cloud-share/src/viewer.ts",
+          "signature_hash": "faacc73e5d24575942efc676f9c5a515b8d674d494af6156e29177c41755d81a"
         }
       }
     },
@@ -601,6 +643,22 @@
         }
       }
     },
+    "interface.cloud_share_publish_api": {
+      "verifier_files": {
+        "cloud-share/test/share.lifecycle.test.ts": {
+          "content_hash": "d5d0d268c6ccbbacff125fadac2cfee41965c97622887530c1b6bc1e683f2aed"
+        },
+        "cloud-share/test/share.s3_storage.test.ts": {
+          "content_hash": "07b5ae7244b592178e4e4b680a9a82c7e6365e67058d45a52f027f6b6d1052af"
+        },
+        "cloud-share/test/share.security.test.ts": {
+          "content_hash": "ab09fbf08cc1630a83d3f99aabbc274741ba3d0102f50730696169ae44982f75"
+        },
+        "crates/mynote-cli/tests/share_lifecycle_and_drivers.rs": {
+          "content_hash": "181d3a2a8eedf174fafd9b41d6c23a4fdd7154883db763b569016198acea8e0f"
+        }
+      }
+    },
     "interface.core_wasm_plugin_abi": {
       "signatures": {
         "crates::mynote-cli::src::wasm_host::WasmPluginHost::compile_and_verify_zero_import": {
@@ -672,6 +730,18 @@
         "cloud-cf::src::SyncJournalDO::rescheduleAlarm": {
           "file": "cloud-cf/src/index.ts",
           "signature_hash": "48a548ce3f9fa8f812ba1c9fc54b46a9f5d682315e7aa832984b1e033e8f1ab6"
+        }
+      }
+    },
+    "state.cloud_share::share_ledger_do": {
+      "signatures": {
+        "cloud-share::src::ledger::ShareLedgerDO::createShare": {
+          "file": "cloud-share/src/ledger.ts",
+          "signature_hash": "23cc7e0cf88618ebf04212b3b4244b19f79c85bc1e83eb101ae55f7942f1ef67"
+        },
+        "cloud-share::src::ledger::ShareLedgerDO::runExpirySweep": {
+          "file": "cloud-share/src/ledger.ts",
+          "signature_hash": "49057ec421d79a1ba8c02c9c0819a8fea0ba6de03d2855b6247caff13951c9b4"
         }
       }
     },
@@ -771,6 +841,30 @@
         },
         "cloud-cf/test/multitenant.test.ts": {
           "content_hash": "e478087ede8c3f9cc1c99da79e0bb11c2af163e2343e579f6025f0b2247896e0"
+        }
+      }
+    },
+    "operation.cloud_share::manage_share_lifecycle": {
+      "signatures": {
+        "cloud-share::src::ledger::ShareLedgerDO::alarm": {
+          "file": "cloud-share/src/ledger.ts",
+          "signature_hash": "2b42b5798e8d0bf8aa7c768da0928866fd83d0f27a0d87a4dc4f8617fb5f4fcf"
+        },
+        "cloud-share::src::ledger::ShareLedgerDO::authorizeConsume": {
+          "file": "cloud-share/src/ledger.ts",
+          "signature_hash": "4007e17c9448e397195e26f14226374f9e9f4b381e75da8f04ad4ea1bb0f4a55"
+        },
+        "cloud-share::src::ledger::ShareLedgerDO::updateShare": {
+          "file": "cloud-share/src/ledger.ts",
+          "signature_hash": "9dcdd501307024e3dfb5f0a0edb76fd06be9fed0e8f42b549b5859b9b7a50b40"
+        }
+      },
+      "verifier_files": {
+        "cloud-share/test/share.lifecycle.test.ts": {
+          "content_hash": "d5d0d268c6ccbbacff125fadac2cfee41965c97622887530c1b6bc1e683f2aed"
+        },
+        "cloud-share/test/share.security.test.ts": {
+          "content_hash": "ab09fbf08cc1630a83d3f99aabbc274741ba3d0102f50730696169ae44982f75"
         }
       }
     },

@@ -246,6 +246,36 @@ impl DaemonWorkbenchView {
                                             .into_any_element()
                                     })
                                 })
+                                .when_some(
+                                    self.drawers
+                                        .shares_panel
+                                        .active_counts_by_block
+                                        .get(&block_id)
+                                        .copied()
+                                        .filter(|&n| n > 0),
+                                    |el, cnt| {
+                                        let label = if self.prefs.locale == Locale::ZhCn {
+                                            format!("已分享 · {cnt}")
+                                        } else {
+                                            format!("Shared · {cnt}")
+                                        };
+                                        el.child(
+                                            UiButton::new(("blk-shared-chip", lid.0))
+                                                .secondary()
+                                                .compact()
+                                                .label(label)
+                                                .stop_propagation()
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    cx.stop_propagation();
+                                                    this.clear_overflow_menu_state();
+                                                    this.open_shares_manager_modal(
+                                                        SharesManagerTab::Links,
+                                                        cx,
+                                                    );
+                                                })),
+                                        )
+                                    },
+                                )
                                 .child(
                                     UiButton::new(("blk-collapse", lid.0))
                                         .ghost()

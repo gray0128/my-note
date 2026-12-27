@@ -89,16 +89,16 @@ use crate::workbench_overlays::{
     render_buffer_name_modal, render_buffer_switcher_modal, render_command_palette_modal,
     render_confirm_delete_buffer_modal, render_find_bar, render_floating_hud_pill,
     render_fresh_onboarding_view, render_language_picker_modal, render_quick_capture_floating_card,
-    render_quick_capture_modal, render_shortcuts_modal, render_upgrade_gate_banner,
+    render_quick_capture_modal, render_share_block_modal, render_shortcuts_modal, render_upgrade_gate_banner,
     render_vault_block_hint_modal, render_vault_dialog,
 };
 use crate::workbench_panels::{
     ActiveDrawer, ClipboardDrawerState, ClipboardPanelActions, DevicesPanelActions, HistoryPanelActions,
-    HistoryPanelState, PluginManagerActions, PluginManagerState, SpaceDevicePanelState, TrashPanelActions,
-    TrashPanelState, build_block_plugin_menu_groups, build_device_confirm_alert_dialog,
-    build_trash_confirm_alert_dialog, build_upgrade_confirm_alert_dialog, filter_block_plugin_menu_groups,
-    format_bytes, render_clipboard_panel, render_devices_panel, render_history_panel,
-    render_plugin_manager_panel, render_trash_panel,
+    HistoryPanelState, PluginManagerActions, PluginManagerState, SharesManagerTab, SharesPanelState,
+    SpaceDevicePanelState, TrashPanelActions, TrashPanelState, build_block_plugin_menu_groups,
+    build_device_confirm_alert_dialog, build_trash_confirm_alert_dialog, build_upgrade_confirm_alert_dialog,
+    filter_block_plugin_menu_groups, format_bytes, render_clipboard_panel, render_devices_panel,
+    render_history_panel, render_plugin_manager_panel, render_shares_manager_panel, render_trash_panel,
 };
 
 mod bg_events;
@@ -117,6 +117,7 @@ mod render_main;
 mod render_modals;
 mod render_reader;
 mod render_titlebar;
+mod share_actions;
 mod state;
 mod vault_and_sync;
 
@@ -525,7 +526,7 @@ impl DaemonWorkbenchView {
         let mut plugin_manager = PluginManagerState::default();
         plugin_manager.locale = init_locale;
 
-        Self {
+        let mut view = Self {
             data_dir,
             bridge,
             sync,
@@ -567,6 +568,10 @@ impl DaemonWorkbenchView {
                 },
                 devices_panel,
                 plugin_manager,
+                shares_panel: SharesPanelState {
+                    locale: init_locale,
+                    ..Default::default()
+                },
             },
             blocks: BlockEditorState {
                 id_map: HashMap::new(),
@@ -672,7 +677,9 @@ impl DaemonWorkbenchView {
             },
             _aux_subs: aux_subs,
             _poll_task: poll_task,
-        }
+        };
+        view.init_share_inputs(window, cx);
+        view
     }
 }
 

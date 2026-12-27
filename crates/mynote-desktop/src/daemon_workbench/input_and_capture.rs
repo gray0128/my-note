@@ -412,6 +412,12 @@ impl DaemonWorkbenchView {
                 self.close_vault_block_hint_modal(window, cx);
                 return;
             } else {
+                if matches!(
+                    self.overlays.active_modal,
+                    ActiveModal::ShareBlock { .. } | ActiveModal::SharesManager
+                ) {
+                    self.drawers.shares_panel.zeroize_transient_url();
+                }
                 self.overlays.recording_hotkey_slot = None;
                 self.overlays.active_modal = ActiveModal::None;
             }

@@ -15,6 +15,8 @@ ignore = [
     "tests/**",
     "deploy/ios-shortcuts/build-shortcuts.py",
     "cloud-cf/vitest.config.ts",
+    "cloud-share/cloudflare.config.ts",
+    "cloud-share/vitest.config.ts",
     "web/vitest.config.ts",
     "web/vite.pwa.config.ts",
     "web/dist/**",

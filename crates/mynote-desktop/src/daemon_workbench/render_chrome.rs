@@ -239,6 +239,11 @@ impl DaemonWorkbenchView {
                 };
                 let trash_active = self.drawers.active_drawer == ActiveDrawer::Trash;
                 let plugins_active = self.overlays.active_modal == ActiveModal::PluginsManager;
+                let shares_active = matches!(
+                    self.overlays.active_modal,
+                    ActiveModal::SharesManager | ActiveModal::ShareBlock { .. }
+                );
+                let shares_badge = self.drawers.shares_panel.active_total();
                 let devices_active = self.overlays.active_modal == ActiveModal::DevicesAndSpace
                     || self.drawers.active_drawer == ActiveDrawer::DevicesAndSpace;
                 let shortcuts_active = self.overlays.active_modal == ActiveModal::Shortcuts;
@@ -349,6 +354,23 @@ impl DaemonWorkbenchView {
                         )
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.open_plugins_modal(cx);
+                        })),
+                    )
+                    .child(
+                        nav_row(
+                            "sb-nav-shares",
+                            IconName::ShieldCheck,
+                            if self.prefs.locale == Locale::ZhCn {
+                                "分享管理".to_string()
+                            } else {
+                                "Shared Links".to_string()
+                            },
+                            (shares_badge > 0).then(|| shares_badge.to_string()),
+                            shares_active,
+                            false,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.open_shares_manager_modal(SharesManagerTab::Links, cx);
                         })),
                     )
                     .child(
@@ -546,6 +568,29 @@ impl DaemonWorkbenchView {
                     cx.notify();
                 })),
             )
+            .when(!is_blk_locked || !self.vault.is_locked(), |el| {
+                let b_share = block_id.clone();
+                el.child(
+                    render_menu_item(
+                        ("ov-share", lid.0),
+                        IconName::ShieldCheck,
+                        if self.prefs.locale == Locale::ZhCn {
+                            "分享内容块..."
+                        } else {
+                            "Share Block..."
+                        },
+                        false,
+                        false,
+                        pal,
+                    )
+                    .on_hover(hover_close_sub())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.clear_overflow_menu_state();
+                        this.open_share_block_modal(b_share.clone(), cx);
+                    })),
+                )
+            })
             .child(
                 render_menu_item(
                     ("ov-lock", lid.0),

@@ -281,6 +281,46 @@ pub(crate) enum BgCommand {
     FetchPiclistImage {
         url: String,
     },
+    LoadShares,
+    CreateShareSealed {
+        request: Box<crate::protocol::CreateShareClientRequest>,
+        fragment_key_b64u: Option<Zeroizing<String>>,
+        is_tier2: bool,
+    },
+    FetchShareSyncContext {
+        share_id: String,
+        password: Option<Zeroizing<String>>,
+    },
+    SyncShareSealed {
+        share_id: String,
+        request: Box<crate::protocol::SyncShareClientRequest>,
+    },
+    SyncShareDaemon {
+        share_id: String,
+        password: Option<Zeroizing<String>>,
+    },
+    CopyActiveShareUrl {
+        share_id: String,
+    },
+    RevokeShare {
+        share_id: String,
+    },
+    DestroyAllShares,
+    DeleteShareRecord {
+        share_id: String,
+        force_abandon: bool,
+    },
+    SweepShares,
+    SaveShareTarget {
+        profile_id: String,
+        request: crate::protocol::UpsertShareTargetRequest,
+    },
+    DeleteShareTarget {
+        profile_id: String,
+    },
+    TestShareTarget {
+        profile_id: String,
+    },
     Shutdown,
 }
 
@@ -545,6 +585,27 @@ pub(crate) enum BgEvent {
         tone: HudTone,
         message: String,
         from_background: bool,
+    },
+    SharesLoaded {
+        snapshot: crate::protocol::SharesSnapshotDto,
+    },
+    ShareCreated {
+        receipt: crate::protocol::ShareCreateReceiptDto,
+        fragment_key_b64u: Option<Zeroizing<String>>,
+        is_tier2: bool,
+    },
+    ShareSyncContextLoaded {
+        context: crate::protocol::ShareSyncContextDto,
+        password: Option<Zeroizing<String>>,
+    },
+    ShareActiveUrlReady {
+        full_url: Zeroizing<String>,
+    },
+    ShareStatusMsg {
+        message: String,
+    },
+    ShareActionErr {
+        message: String,
     },
     StatusNotice(String),
 }

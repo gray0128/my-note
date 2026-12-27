@@ -11,6 +11,7 @@ pub mod materialize;
 pub mod model;
 #[cfg(feature = "plugin")]
 pub mod plugin;
+pub mod share;
 pub mod sim;
 pub mod snapshot;
 #[cfg(feature = "space")]

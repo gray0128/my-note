@@ -1124,6 +1124,9 @@ fn map_http_error(status: StatusCode, err_body: ApiErrorBody) -> TransportError 
     }
 }
 
+#[path = "transport_share.rs"]
+mod transport_share;
+
 #[cfg(test)]
 mod tests {
     use super::*;

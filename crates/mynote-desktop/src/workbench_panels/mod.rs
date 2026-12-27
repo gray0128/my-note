@@ -517,3 +517,6 @@ fn short_id(id: &str) -> &str {
 
 #[cfg(test)]
 mod tests;
+
+pub mod shares;
+pub use shares::{SharesManagerActions, SharesManagerTab, SharesPanelState, render_shares_manager_panel};

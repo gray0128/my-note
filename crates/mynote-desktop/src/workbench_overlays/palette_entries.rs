@@ -98,6 +98,28 @@ pub fn build_command_palette_entries(
             CommandPaletteAction::OpenPlugins,
         ),
         builtin(
+            "cmd-share-block",
+            if locale == Locale::ZhCn {
+                "分享当前内容块..."
+            } else {
+                "Share Focused Block..."
+            }
+            .into(),
+            None,
+            CommandPaletteAction::ShareFocusedBlock,
+        ),
+        builtin(
+            "cmd-shares-manager",
+            if locale == Locale::ZhCn {
+                "管理已分享链接"
+            } else {
+                "Manage Shared Links"
+            }
+            .into(),
+            None,
+            CommandPaletteAction::OpenSharesManager,
+        ),
+        builtin(
             "cmd-vault",
             if vault_unlocked {
                 s.vault_lock_now_btn.into()

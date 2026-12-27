@@ -145,6 +145,12 @@ pub enum Commands {
         action: ClipCommand,
     },
 
+    /// Create, list, inspect, revoke, and configure block shares
+    Share {
+        #[command(subcommand)]
+        action: ShareCommand,
+    },
+
     /// Run the local desktop HTTP/WS/UDS daemon and background sync
     Daemon(DaemonArgs),
 
@@ -932,6 +938,105 @@ pub struct RestoreArgs {
     /// Verify archives & recovery words without writing target directory
     #[arg(long)]
     pub dry_run: bool,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ShareCommand {
+    /// Publish a snapshot share link to Cloudflare (refuses locked Tier 2 blocks)
+    Create {
+        block_id: String,
+        #[arg(long = "mode", default_value = "secret-link")]
+        protection: String,
+        #[arg(long)]
+        password_stdin: bool,
+        #[arg(long, default_value = "7d")]
+        ttl: String,
+        #[arg(long)]
+        max_views: Option<u32>,
+        #[arg(long)]
+        target: Option<String>,
+        #[arg(long, default_value = "auto")]
+        storage: String,
+        #[arg(long, default_value = "auto")]
+        theme: String,
+    },
+    /// Sync latest block content onto an existing Cloudflare share URL (increments revision)
+    Sync {
+        share_id: String,
+        #[arg(long)]
+        password_stdin: bool,
+        #[arg(long)]
+        storage: Option<String>,
+        #[arg(long)]
+        ttl: Option<String>,
+    },
+    /// List recorded block shares
+    Ls {
+        #[arg(long)]
+        block: Option<String>,
+        #[arg(long)]
+        status: Option<String>,
+        #[arg(long, default_value_t = 50)]
+        limit: usize,
+    },
+    /// Inspect share metadata and live Cloudflare stats
+    Info { share_id: String },
+    /// Revoke a share and physically destroy its remote file on Cloudflare/S3
+    Revoke { share_id: String },
+    /// Destroy ALL published shares and their remote files across configured Cloudflare targets
+    DestroyAll {
+        #[arg(short = 'y', long)]
+        yes: bool,
+    },
+    /// Remove an inactive share record from the local ledger
+    Rm {
+        share_id: String,
+        #[arg(long)]
+        force_abandon: bool,
+    },
+    /// Sweep expired or pending-revocation shares
+    Sweep,
+    /// Render a standalone offline HTML preview file (does not publish)
+    Preview {
+        block_id: String,
+        #[arg(long)]
+        out: PathBuf,
+        #[arg(long = "mode", default_value = "public")]
+        protection: String,
+        #[arg(long)]
+        password_stdin: bool,
+        #[arg(long, default_value = "auto")]
+        theme: String,
+    },
+    /// Manage Cloudflare Block Share targets (`cloud-share` Worker endpoints)
+    Target {
+        #[command(subcommand)]
+        action: ShareTargetCommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ShareTargetCommand {
+    Ls,
+    Set {
+        profile_id: String,
+        #[arg(long)]
+        endpoint: String,
+        #[arg(long)]
+        label: Option<String>,
+        #[arg(long, default_value = "auto")]
+        storage: String,
+        #[arg(long)]
+        default: bool,
+        #[arg(long)]
+        token_stdin: bool,
+    },
+    Test {
+        profile_id: String,
+    },
+    Rm {
+        profile_id: String,
+    },
 }
 
 pub fn build_cli() -> clap::Command {

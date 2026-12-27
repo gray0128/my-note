@@ -370,6 +370,7 @@ pub(super) struct DrawerState {
     pub(super) trash_panel: TrashPanelState,
     pub(super) devices_panel: SpaceDevicePanelState,
     pub(super) plugin_manager: PluginManagerState,
+    pub(super) shares_panel: crate::workbench_panels::SharesPanelState,
 }
 
 pub(super) struct BlockEditorState {

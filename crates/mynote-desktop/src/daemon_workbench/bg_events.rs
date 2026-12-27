@@ -2,6 +2,9 @@ use super::*;
 
 impl DaemonWorkbenchView {
     pub(super) fn handle_bg_event(&mut self, evt: BgEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(evt) = self.handle_share_bg_event(evt, cx) else {
+            return;
+        };
         match evt {
             BgEvent::BootstrapOk { conn_gen, port, resp } => {
                 let vh = resp.vault_header.clone();
@@ -25,6 +28,7 @@ impl DaemonWorkbenchView {
                     self.flush_pending_sealed_commits();
                     self.apply_sync_effects(effects, window, cx);
                     self.bridge.send(BgCommand::LoadPiclistConfig);
+                    self.bridge.send(BgCommand::LoadShares);
                     if self.drawers.plugin_manager.catalog.is_empty() {
                         self.bridge.send(BgCommand::LoadPluginCatalog);
                     }
@@ -1033,6 +1037,12 @@ impl DaemonWorkbenchView {
                 }
                 self.conn.status_note = SharedString::from(msg);
             }
+            BgEvent::SharesLoaded { .. }
+            | BgEvent::ShareCreated { .. }
+            | BgEvent::ShareSyncContextLoaded { .. }
+            | BgEvent::ShareActiveUrlReady { .. }
+            | BgEvent::ShareStatusMsg { .. }
+            | BgEvent::ShareActionErr { .. } => {}
         }
     }
 

@@ -1,0 +1,46 @@
+{
+  // Standalone 3-plane Cloudflare Block Share Worker (physically isolated from cloud-cf sync relay & PWA origin).
+  // Deploy strictly via GitHub Actions (.github/workflows/deploy-share.yml); never run manual production wrangler deploy.
+  //
+  // Required secrets (wrangler secret put):
+  //   SHARE_PUBLISH_TOKEN     - Bearer token authorizing POST /v1/shares, DELETE /v1/shares, and health checks.
+  //
+  // Optional Plane 3 S3-compatible storage secrets (for storage_backend = "s3" private buckets):
+  //   S3_ENDPOINT             - e.g. https://s3.amazonaws.com or https://<account>.r2.cloudflarestorage.com
+  //   S3_BUCKET               - Private S3 bucket name (no public ACLs or CORS required).
+  //   S3_REGION               - e.g. us-east-1 or auto
+  //   S3_ACCESS_KEY_ID        - S3 access key ID
+  //   S3_SECRET_ACCESS_KEY    - S3 secret access key
+  //
+  // Bind a dedicated custom domain (e.g. share.example.com) separate from the Mobile PWA origin.
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "mynote-share",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-01-15",
+  "preview_urls": false,
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "SHARE_LEDGER",
+        "class_name": "ShareLedgerDO"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["ShareLedgerDO"]
+    }
+  ],
+  "r2_buckets": [
+    {
+      "binding": "SHARE_BUCKET",
+      "bucket_name": "mynote-shares"
+    }
+  ],
+  "vars": {
+    "SHARE_STORAGE_BACKEND": "cf_r2",
+    "S3_PATH_STYLE": "1",
+    "S3_KEY_PREFIX": ""
+  }
+}

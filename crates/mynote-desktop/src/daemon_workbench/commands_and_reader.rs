@@ -108,6 +108,14 @@ impl DaemonWorkbenchView {
             CommandPaletteAction::OpenTrash => self.open_drawer(ActiveDrawer::Trash, cx),
             CommandPaletteAction::OpenDevices => self.open_drawer(ActiveDrawer::DevicesAndSpace, cx),
             CommandPaletteAction::OpenPlugins => self.open_plugins_modal(cx),
+            CommandPaletteAction::ShareFocusedBlock => {
+                if let Some(bid) = self.blocks.focused_block_id.clone() {
+                    self.open_share_block_modal(bid, cx);
+                }
+            }
+            CommandPaletteAction::OpenSharesManager => {
+                self.open_shares_manager_modal(SharesManagerTab::Links, cx);
+            }
             CommandPaletteAction::OpenShortcuts => {
                 self.overlays.active_modal = ActiveModal::Shortcuts;
             }

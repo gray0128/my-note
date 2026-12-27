@@ -740,6 +740,7 @@ impl DaemonWorkbenchView {
         self.measure.pending_measured_updates.borrow_mut().clear();
         self.close_reader_mode();
         self.overlays.pending_jump_after_buffer_load = None;
+        self.clear_sensitive_share_state_on_vault_lock(cx);
         self.overlays.quick_capture.scrub();
         self.inputs
             .quick_capture_input

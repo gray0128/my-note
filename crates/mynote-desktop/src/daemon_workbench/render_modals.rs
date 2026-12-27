@@ -412,6 +412,52 @@ impl DaemonWorkbenchView {
                     cx,
                 ))
             }
+            ActiveModal::ShareBlock { block_id } => {
+                let is_locked = self.sync.block(block_id).is_some_and(|e| e.is_locked());
+                let body = render_share_block_modal(
+                    is_locked,
+                    &self.drawers.shares_panel,
+                    self.build_share_block_actions(block_id.clone(), cx),
+                    cx,
+                );
+                let e_close = cx.entity().clone();
+                Some(crate::workbench_overlays::render_modal_backdrop(
+                    "modal-share-block",
+                    560.0,
+                    Some(Rc::new(move |win, cx| {
+                        e_close.update(cx, |this, cx| {
+                            this.drawers.shares_panel.zeroize_transient_url();
+                            this.overlays.active_modal = ActiveModal::None;
+                            this.restore_editor_focus(win, cx);
+                            cx.notify();
+                        });
+                    })),
+                    body,
+                    cx,
+                ))
+            }
+            ActiveModal::SharesManager => {
+                let panel = render_shares_manager_panel(
+                    &self.drawers.shares_panel,
+                    self.build_shares_manager_actions(cx),
+                    cx,
+                );
+                let e_close = cx.entity().clone();
+                Some(crate::workbench_overlays::render_modal_backdrop(
+                    "modal-shares-manager",
+                    860.0,
+                    Some(Rc::new(move |win, cx| {
+                        e_close.update(cx, |this, cx| {
+                            this.drawers.shares_panel.zeroize_transient_url();
+                            this.overlays.active_modal = ActiveModal::None;
+                            this.restore_editor_focus(win, cx);
+                            cx.notify();
+                        });
+                    })),
+                    div().w_full().h(px(580.0)).child(panel).into_any_element(),
+                    cx,
+                ))
+            }
             ActiveModal::AppearancePopover => {
                 let e1 = cx.entity().clone();
                 let e_pal = cx.entity().clone();
