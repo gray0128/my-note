@@ -19,7 +19,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, AnyView, App, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement,
     MouseButton, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window, div,
-    linear_color_stop, linear_gradient, px, transparent_black,
+    linear_color_stop, linear_gradient, px, relative, transparent_black,
 };
 use mynote_core::plugin::PluginSlot;
 
@@ -31,6 +31,7 @@ use crate::prefs::{DesktopPrefs, LineNumberMode, Locale, ThemePalette, ThemePref
 use crate::protocol::{BlockedTier2OpDto, BufferDto};
 use crate::sync_engine::UpgradeGateState;
 use crate::theme::{EditorialPalette, tnum_features};
+use crate::typography::{GAP_GROUP_PX, GAP_ROW_PX, LH_HEADING, LH_UI, SIZE_BODY, SIZE_CAPTION, SIZE_UI};
 use crate::ui::{
     ActionTone, R_MODAL, UiButton, shadow_card_focus, shadow_popover, shadow_status_dot, ui_close_button,
     ui_keycap, ui_modal_surface, ui_popover_surface, ui_segmented_item, ui_segmented_item_with_dot,

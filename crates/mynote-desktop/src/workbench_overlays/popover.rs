@@ -53,33 +53,10 @@ pub fn render_appearance_popover(
     let on_close = actions.on_close.clone();
     let close_bg = actions.on_close.clone();
 
-    let body = div()
+    let appearance_group = div()
         .flex()
         .flex_col()
-        .gap_3()
-        .p_4()
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .child(
-                    div()
-                        .text_sm()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(pal.text)
-                        .child(s.prefs_title),
-                )
-                .child(ui_close_button(
-                    "pop-close",
-                    s.common_close,
-                    move |_, window, cx| {
-                        if let Some(ref cb) = on_close {
-                            cb(window, cx);
-                        }
-                    },
-                )),
-        )
+        .gap(px(GAP_ROW_PX))
         // Theme segmented row (inset pill track, right-aligned)
         .child(
             div()
@@ -90,7 +67,8 @@ pub fn render_appearance_popover(
                 .gap_3()
                 .child(
                     div()
-                        .text_xs()
+                        .text_size(px(SIZE_UI))
+                        .line_height(relative(LH_UI))
                         .text_color(pal.text_secondary)
                         .child(s.theme_label),
                 )
@@ -142,7 +120,8 @@ pub fn render_appearance_popover(
                 .gap_3()
                 .child(
                     div()
-                        .text_xs()
+                        .text_size(px(SIZE_UI))
+                        .line_height(relative(LH_UI))
                         .text_color(pal.text_secondary)
                         .child(s.palette_label),
                 )
@@ -189,7 +168,13 @@ pub fn render_appearance_popover(
                 .items_center()
                 .justify_between()
                 .gap_3()
-                .child(div().text_xs().text_color(pal.text_secondary).child(s.lang_label))
+                .child(
+                    div()
+                        .text_size(px(SIZE_UI))
+                        .line_height(relative(LH_UI))
+                        .text_color(pal.text_secondary)
+                        .child(s.lang_label),
+                )
                 .child({
                     let seg =
                         |id: &'static str,
@@ -230,7 +215,8 @@ pub fn render_appearance_popover(
                 .gap_3()
                 .child(
                     div()
-                        .text_xs()
+                        .text_size(px(SIZE_UI))
+                        .line_height(relative(LH_UI))
                         .text_color(pal.text_secondary)
                         .child(s.prefs_line_numbers),
                 )
@@ -279,7 +265,13 @@ pub fn render_appearance_popover(
                 .flex()
                 .items_center()
                 .justify_between()
-                .child(div().text_xs().text_color(pal.text_secondary).child(s.topbar_vim))
+                .child(
+                    div()
+                        .text_size(px(SIZE_UI))
+                        .line_height(relative(LH_UI))
+                        .text_color(pal.text_secondary)
+                        .child(s.topbar_vim),
+                )
                 .child(
                     Switch::new("prefs-vim-switch")
                         .checked(prefs.vim_enabled)
@@ -289,9 +281,12 @@ pub fn render_appearance_popover(
                             }
                         }),
                 ),
-        )
-        // Subtle divider before Quick Capture & Global Hotkeys group
-        .child(div().w_full().h(px(1.0)).bg(pal.border_subtle))
+        );
+
+    let capture_group = div()
+        .flex()
+        .flex_col()
+        .gap(px(GAP_ROW_PX))
         // Default Quick-Capture / Excerpt Notebook (compact inline row)
         .child({
             let on_save_buf = actions.on_save_default_buffer.clone();
@@ -304,7 +299,8 @@ pub fn render_appearance_popover(
                 .child(
                     div()
                         .flex_shrink_0()
-                        .text_xs()
+                        .text_size(px(SIZE_UI))
+                        .line_height(relative(LH_UI))
                         .text_color(pal.text_secondary)
                         .child(s.prefs_default_buffer_label),
                 )
@@ -323,7 +319,8 @@ pub fn render_appearance_popover(
                                 .when(actions.default_buffer_input.is_none(), |el| {
                                     el.child(
                                         div()
-                                            .text_xs()
+                                            .text_size(px(SIZE_CAPTION))
+                                            .line_height(relative(LH_UI))
                                             .text_color(pal.text)
                                             .child(prefs.effective_default_buffer()),
                                     )
@@ -370,13 +367,18 @@ pub fn render_appearance_popover(
                     .gap_2()
                     .child(
                         div()
-                            .flex_shrink_0()
-                            .text_xs()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .whitespace_nowrap()
+                            .text_size(px(SIZE_UI))
+                            .line_height(relative(LH_UI))
                             .text_color(pal.text_secondary)
                             .child(label),
                     )
                     .child(
                         div()
+                            .flex_shrink_0()
                             .flex()
                             .items_center()
                             .gap_1()
@@ -463,7 +465,8 @@ pub fn render_appearance_popover(
                     .gap_2()
                     .child(
                         div()
-                            .text_xs()
+                            .text_size(px(SIZE_UI))
+                            .line_height(relative(LH_UI))
                             .text_color(pal.text_secondary)
                             .child(s.prefs_global_hotkey),
                     )
@@ -490,7 +493,8 @@ pub fn render_appearance_popover(
                     .gap_2()
                     .child(
                         div()
-                            .text_xs()
+                            .text_size(px(SIZE_UI))
+                            .line_height(relative(LH_UI))
                             .text_color(pal.text_secondary)
                             .child(s.prefs_quick_capture_hotkey),
                     )
@@ -517,7 +521,8 @@ pub fn render_appearance_popover(
                     .gap_2()
                     .child(
                         div()
-                            .text_xs()
+                            .text_size(px(SIZE_UI))
+                            .line_height(relative(LH_UI))
                             .text_color(pal.text_secondary)
                             .child(s.prefs_quick_excerpt_hotkey),
                     )
@@ -536,10 +541,41 @@ pub fn render_appearance_popover(
                             }),
                     ),
             )
-        })
+        });
+
+    let body = div()
+        .flex()
+        .flex_col()
+        .gap(px(GAP_GROUP_PX))
+        .p_4()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .text_size(px(SIZE_BODY))
+                        .line_height(relative(LH_HEADING))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(pal.text)
+                        .child(s.prefs_title),
+                )
+                .child(ui_close_button(
+                    "pop-close",
+                    s.common_close,
+                    move |_, window, cx| {
+                        if let Some(ref cb) = on_close {
+                            cb(window, cx);
+                        }
+                    },
+                )),
+        )
+        .child(appearance_group)
+        .child(capture_group)
         // macOS-only Dock visibility
         .when(cfg!(target_os = "macos"), |el| {
-            el.child(div().w_full().h(px(1.0)).bg(pal.border_subtle)).child(
+            el.child(
                 div()
                     .min_h(px(26.0))
                     .flex()
@@ -547,7 +583,8 @@ pub fn render_appearance_popover(
                     .justify_between()
                     .child(
                         div()
-                            .text_xs()
+                            .text_size(px(SIZE_UI))
+                            .line_height(relative(LH_UI))
                             .text_color(pal.text_secondary)
                             .child(s.prefs_hide_dock),
                     )
@@ -581,7 +618,7 @@ pub fn render_appearance_popover(
         .child(
             ui_popover_surface("appearance-popover-surface", 14.0, &pal)
                 .debug_selector(|| "appearance-popover".to_string())
-                .w(px(368.0))
+                .w(px(388.0))
                 .child(body),
         )
         .into_any_element()

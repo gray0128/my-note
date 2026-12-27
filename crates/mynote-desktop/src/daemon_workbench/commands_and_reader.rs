@@ -874,7 +874,11 @@ impl DaemonWorkbenchView {
             self.overlays.reader.close_toc_popover();
         }
         self.overlays.reader.close_actions_menu();
-        let child_ix = render_reader::reader_segment_child_offset(true, has_plugin_output) + target_section;
+        let has_article_header = self.active_reader_projection().is_some_and(|proj| {
+            render_reader::reader_has_article_header(&proj.segments, proj.has_tier2_blocks)
+        });
+        let child_ix = render_reader::reader_segment_child_offset(has_article_header, has_plugin_output)
+            + target_section;
         let handle = &self.overlays.reader.article_scroll_handle;
         let bounds = handle.bounds();
         if bounds.size.height > px(1.0)

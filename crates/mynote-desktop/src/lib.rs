@@ -24,6 +24,7 @@ pub mod sync_engine;
 pub mod theme;
 pub mod tier2_plugin_host;
 pub mod transport;
+pub mod typography;
 pub mod ui;
 pub mod vault_biometric;
 pub mod vault_runtime;

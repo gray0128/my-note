@@ -49,7 +49,8 @@ use crate::editor_pool::{
 };
 use crate::i18n::{format_count, format_placeholders, t};
 use crate::markdown::{
-    MarkdownSecurityAudit, build_safe_markdown_view_themed_localized, build_safe_markdown_view_with_piclist,
+    MarkdownSecurityAudit, build_safe_markdown_view_with_palette, build_safe_markdown_view_with_piclist,
+    build_safe_markdown_view_with_piclist_and_body_px,
 };
 use crate::markdown_sections::{
     compute_visible_sections, extract_block_summary_line, fold_lines_for_level, parse_markdown_sections,
@@ -70,6 +71,11 @@ use crate::protocol::{
 use crate::sync_engine::{BlockSyncEntry, ConflictState, ExitGuard, SyncEngine};
 use crate::theme::{EditorialPalette, apply_desktop_theme, tnum_features};
 use crate::tier2_plugin_host::Tier2PluginOutcome;
+use crate::typography::{
+    COLLAPSIBLE_CHEVRON_BOX_PX, GAP_ROW_PX, LH_BODY, LH_CODE, LH_DISPLAY, LH_READER, LH_UI,
+    MEASURE_READER_PROSE_PX, MEASURE_READER_WIDE_PX, SIZE_CAPTION, SIZE_DISPLAY, SIZE_MICRO, SIZE_READER,
+    SIZE_UI, heading_metrics,
+};
 use crate::ui::{
     ActionTone, R_CARD, R_CTRL_SM, R_POPOVER, UiButton, shadow_card_focus, shadow_card_hover,
     shadow_card_rest, shadow_control, shadow_control_active, shadow_control_hover, shadow_primary_cta,
@@ -117,6 +123,7 @@ mod render_main;
 mod render_modals;
 mod render_reader;
 mod render_reader_chrome;
+mod render_reader_toc;
 mod render_titlebar;
 mod share_actions;
 mod state;

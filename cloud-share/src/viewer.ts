@@ -447,13 +447,14 @@ export const GONE_HTML = `<!DOCTYPE html>
   <meta name="robots" content="noindex, nofollow, noarchive, nosnippet">
   <title>Link Unavailable · my-note</title>
   <style>
-    :root { color-scheme: light; --bg: #F5F3EE; --card: #FFFFFF; --border: #DDD7CB; --text: #181715; --muted: #656056; --shadow: 0 0 0 1px rgba(0,0,0,0.065), 0 1px 2px -1px rgba(0,0,0,0.045), 0 2px 5px 0 rgba(0,0,0,0.025); }
+    :root { color-scheme: light; --sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", "Microsoft YaHei", system-ui, sans-serif; --mono: "SF Mono", "JetBrains Mono", "Cascadia Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, "PingFang SC", "Noto Sans Mono CJK SC", monospace; --bg: #F5F3EE; --card: #FFFFFF; --border: #DDD7CB; --text: #181715; --muted: #656056; --shadow: 0 0 0 1px rgba(0,0,0,0.065), 0 1px 2px -1px rgba(0,0,0,0.045), 0 2px 5px 0 rgba(0,0,0,0.025); }
     @media (prefers-color-scheme: dark) { :root[data-theme="auto"] { color-scheme: dark; --bg: #111110; --card: #1C1B19; --border: #2A2825; --text: #ECEAE4; --muted: #ACA79D; --shadow: 0 0 0 1px rgba(255,255,255,0.075), inset 0 1px 0 rgba(255,255,255,0.05); } }
     * { box-sizing: border-box; }
-    body { margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 24px; background: var(--bg); color: var(--text); font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", "PingFang SC", sans-serif; }
+    html, body { margin: 0; padding: 0; background: var(--bg); color: var(--text); font-family: var(--sans); -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; font-kerning: normal; text-autospace: normal; }
+    body { min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 24px; }
     .card { width: 100%; max-width: 420px; padding: 28px; border-radius: 12px; background: var(--card); box-shadow: var(--shadow); }
-    h1 { margin: 0 0 8px; font-size: 1.125rem; font-weight: 600; letter-spacing: -0.01em; }
-    p { margin: 0; font-size: 13.5px; line-height: 1.6; color: var(--muted); }
+    h1 { margin: 0 0 8px; font-size: 1.125rem; font-weight: 600; letter-spacing: -0.01em; text-wrap: balance; }
+    p { margin: 0; font-size: 13.5px; line-height: 1.6; color: var(--muted); text-wrap: pretty; }
   </style>
 </head>
 <body>
@@ -985,26 +986,27 @@ export async function renderViewerShellResponse(
       :root[data-palette="warm"][data-theme="auto"] { color-scheme: dark; --bg: #111110; --bg-elev: #171614; --bg-card: #1C1B19; --bg-inset: #131210; --bg-hover: #252320; --border: #2A2825; --hairline: rgba(255,255,255,0.075); --text: #ECEAE4; --text-secondary: #C4C0B7; --text-muted: #ACA79D; --accent: #3B6694; --accent-hover: #4976A6; --red: #F48585; --red-bg: rgba(244,133,133,0.13); --shadow: 0 0 0 1px rgba(255,255,255,0.075), inset 0 1px 0 rgba(255,255,255,0.05); }
       :root[data-palette="quartz"][data-theme="auto"] { color-scheme: dark; --bg: #0F1115; --bg-elev: #15181E; --bg-card: #1B1F27; --bg-inset: #11141A; --bg-hover: #232834; --border: #29303D; --hairline: rgba(255,255,255,0.08); --text: #ECEFF5; --text-secondary: #C0C6D4; --text-muted: #9AA2B2; --accent: #2563EB; --accent-hover: #3B82F6; --red: #F87171; --red-bg: rgba(248,113,113,0.13); --shadow: 0 0 0 1px rgba(255,255,255,0.08), inset 0 1px 0 rgba(255,255,255,0.05); }
     }
+    :root { --sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", "Microsoft YaHei", system-ui, sans-serif; --mono: "SF Mono", "JetBrains Mono", "Cascadia Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, "PingFang SC", "Noto Sans Mono CJK SC", monospace; }
     * { box-sizing: border-box; }
-    html, body { margin: 0; padding: 0; min-height: 100vh; background: var(--bg); color: var(--text); font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", "PingFang SC", sans-serif; }
+    html, body { margin: 0; padding: 0; min-height: 100vh; background: var(--bg); color: var(--text); font-family: var(--sans); -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; font-kerning: normal; text-autospace: normal; }
     [hidden] { display: none !important; }
     .wrap { min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 24px; }
     .card { width: 100%; max-width: 420px; background: var(--bg-card); border-radius: 12px; box-shadow: var(--shadow); padding: 28px; }
-    h1 { margin: 0 0 8px; font-size: 1.125rem; font-weight: 600; letter-spacing: -0.01em; }
-    p { margin: 0 0 16px; font-size: 13px; color: var(--text-secondary); line-height: 1.55; }
+    h1 { margin: 0 0 8px; font-size: 1.125rem; font-weight: 600; letter-spacing: -0.01em; text-wrap: balance; }
+    p { margin: 0 0 16px; font-size: 13px; color: var(--text-secondary); line-height: 1.55; text-wrap: pretty; }
     .row { display: flex; gap: 8px; }
-    input { flex: 1; min-width: 0; height: 34px; padding: 0 11px; border-radius: 7px; border: 1px solid var(--border); background: var(--bg-card); color: var(--text); font-size: 13.5px; }
-    .unlock-btn { height: 34px; padding: 0 14px; border-radius: 7px; border: 1px solid var(--accent); background: var(--accent); color: #fff; font-size: 13px; font-weight: 500; cursor: pointer; }
+    input { flex: 1; min-width: 0; height: 34px; padding: 0 11px; border-radius: 7px; border: 1px solid var(--border); background: var(--bg-card); color: var(--text); font-family: inherit; font-size: 13.5px; text-autospace: no-autospace; }
+    .unlock-btn { height: 34px; padding: 0 14px; border-radius: 7px; border: 1px solid var(--accent); background: var(--accent); color: #fff; font-family: inherit; font-size: 13px; font-weight: 500; cursor: pointer; }
     .unlock-btn:hover { background: var(--accent-hover); }
     .unlock-btn:disabled { opacity: 0.55; cursor: not-allowed; }
     .err { margin-top: 12px; padding: 9px 12px; border-radius: 8px; border: 1px solid var(--red); background: var(--red-bg); color: var(--red); font-size: 12.5px; }
     .meta-times { display: flex; flex-direction: column; gap: 4px; margin: 0 0 16px; padding: 9px 12px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg-elev); color: var(--text-muted); font-size: 12px; line-height: 1.45; font-variant-numeric: tabular-nums; }
-    .notice { margin: 16px 0 0; padding: 9px 12px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg-elev); color: var(--text-muted); font-size: 12px; line-height: 1.5; }
+    .notice { margin: 16px 0 0; padding: 9px 12px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg-elev); color: var(--text-muted); font-size: 12px; line-height: 1.5; text-wrap: pretty; }
     .viewer { height: 100vh; height: 100dvh; display: flex; flex-direction: column; overflow: hidden; }
     .topbar { flex-shrink: 0; height: 48px; padding: 0 20px; display: flex; align-items: center; justify-content: space-between; gap: 12px; background: var(--bg-elev); border-bottom: 1px solid var(--border); font-size: 13px; }
     .brand { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1; }
     .brand-mark { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; border-radius: 6px; background: var(--bg-inset); border: 1px solid var(--hairline); color: var(--text); font-weight: 600; font-size: 11px; flex-shrink: 0; }
-    .brand-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); font-weight: 500; }
+    .brand-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); font-weight: 500; line-height: 1.4; }
     .pill { padding: 2px 7px; border-radius: 999px; border: 1px solid var(--border); background: var(--bg-card); color: var(--text-muted); font-size: 11px; font-variant-numeric: tabular-nums; flex-shrink: 0; white-space: nowrap; }
     .actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
     .btn { display: inline-flex; align-items: center; height: 28px; padding: 0 10px; border-radius: 7px; border: 1px solid var(--border); background: var(--bg-card); color: var(--text-secondary); font-family: inherit; font-size: 12px; font-weight: 500; cursor: pointer; white-space: nowrap; }
@@ -1019,6 +1021,7 @@ export async function renderViewerShellResponse(
       .topbar { padding: 0 12px; gap: 8px; }
       .brand-mark, #mn-mode-badge, #mn-toggle-palette { display: none; }
       .btn { padding: 0 8px; font-size: 11.5px; }
+      input { font-size: 16px; }
     }
   </style>
 </head>

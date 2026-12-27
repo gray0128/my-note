@@ -102,7 +102,10 @@ impl DaemonWorkbenchView {
         pal: &EditorialPalette,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        if projection.segments.is_empty() {
+        if !render_reader::reader_has_article_header(
+            &projection.segments,
+            entry.is_locked() || projection.has_tier2_blocks,
+        ) {
             return None;
         }
         let s = t(self.prefs.locale);
@@ -118,7 +121,7 @@ impl DaemonWorkbenchView {
                 .id("reader-article-header")
                 .debug_selector(|| "reader-article-header".to_string())
                 .w_full()
-                .max_w(px(720.0))
+                .max_w(px(MEASURE_READER_PROSE_PX))
                 .px_3()
                 .pt_1()
                 .pb_1()
@@ -139,8 +142,8 @@ impl DaemonWorkbenchView {
                         div()
                             .id("reader-article-title")
                             .debug_selector(|| "reader-article-title".to_string())
-                            .text_size(px(22.0))
-                            .line_height(relative(1.35))
+                            .text_size(px(SIZE_DISPLAY))
+                            .line_height(relative(LH_DISPLAY))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(pal.text)
                             .child(title),
@@ -155,7 +158,8 @@ impl DaemonWorkbenchView {
                             .flex_wrap()
                             .items_center()
                             .gap_2()
-                            .text_xs()
+                            .text_size(px(SIZE_CAPTION))
+                            .line_height(relative(LH_UI))
                             .text_color(pal.text_muted)
                             .font_features(tnum_features())
                             .when(!meta_line.is_empty(), |row| row.child(meta_line))

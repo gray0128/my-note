@@ -10,7 +10,7 @@ use gpui_kit::base::text::{
 use gpui_kit::component::theme::{Theme, ThemeColor};
 use gpui_kit::{
     App, ElementId, ImageSource, IntoElement, ParentElement, RenderImage, SharedString, Styled, Window, div,
-    hsla, img, px, rgb,
+    hsla, img, px, rems, rgb,
 };
 use image::{Frame, RgbaImage};
 
@@ -431,6 +431,7 @@ struct PiclistImagePayload {
 struct PiclistImagePlugin {
     resolver: PiclistMarkdownResolver,
     forced_dark: Option<bool>,
+    explicit_palette: Option<crate::theme::EditorialPalette>,
     locale: crate::prefs::Locale,
 }
 
@@ -488,7 +489,13 @@ impl MarkdownPlugin for PiclistImagePlugin {
                 let fit = (680.0 / nat_w).min(520.0 / nat_h).min(1.0);
                 let logical_w = (nat_w * fit).max(1.0);
                 let logical_h = (nat_h * fit).max(1.0);
-                let card_bg = if is_dark { rgb(0x131210) } else { rgb(0xfaf8f4) };
+                let card_bg = self.explicit_palette.map(|p| p.bg_inset).unwrap_or_else(|| {
+                    if is_dark {
+                        rgb(0x131210).into()
+                    } else {
+                        rgb(0xfaf8f4).into()
+                    }
+                });
                 div()
                     .my_1()
                     .p_1p5()
@@ -617,27 +624,17 @@ impl MarkdownPlugin for MynoteFrontmatterPlugin {
     }
 }
 
-/// Build the `TextViewStyle` for a given [`crate::theme::EditorialPalette`], honoring both
-/// `EditorialWarm` and `QuartzCool` in Light and Dark modes.
+/// Build the `TextViewStyle` for a given [`crate::theme::EditorialPalette`] and prose `body_px`,
+/// honoring both `EditorialWarm` and `QuartzCool` in Light and Dark modes.
 ///
 /// When `suppress_code_block_actions` is `true`, fenced code blocks render as seamless flat
 /// surfaces without an inner border so outer frames (e.g. `DeclarativeView::Code`) avoid double boxes.
-pub fn markdown_text_view_style_for_palette(
+pub fn markdown_text_view_style_for_palette_with_body_px(
     pal: &crate::theme::EditorialPalette,
     suppress_code_block_actions: bool,
+    body_px: f32,
 ) -> gpui_kit::base::text::TextViewStyle {
-    let inline_code_fg: gpui_kit::Hsla = if matches!(pal.palette, crate::prefs::ThemePalette::QuartzCool) {
-        pal.accent
-    } else if pal.is_dark {
-        rgb(0xE89E84).into()
-    } else {
-        rgb(0x9E4A2E).into()
-    };
-    let inline_code_bg: gpui_kit::Hsla = if pal.is_dark {
-        hsla(0.0, 0.0, 1.0, 0.075)
-    } else {
-        pal.bg_inset
-    };
+    let (inline_code_fg, inline_code_bg, _) = crate::typography::inline_code_colors(pal);
     let mut tv_style = gpui_kit::base::text::TextViewStyle::default()
         .with_foreground(pal.text)
         .with_muted_foreground(pal.text_muted)
@@ -650,11 +647,15 @@ pub fn markdown_text_view_style_for_palette(
             pal.border
         })
         .with_dark(pal.is_dark)
+        .with_paragraph_gap(rems(crate::typography::PARAGRAPH_GAP_REMS))
+        .with_heading(move |level| crate::typography::markdown_heading_style_for_body(level, body_px))
         .with_inline_code(gpui_kit::HighlightStyle {
             color: Some(inline_code_fg),
             background_color: Some(inline_code_bg),
             ..Default::default()
-        });
+        })
+        .with_inline_code_style(crate::typography::inline_code_pill_style(pal))
+        .with_table_cell(crate::typography::markdown_table_cell_style());
     if suppress_code_block_actions {
         let flat_code_style = gpui_kit::StyleRefinement::default()
             .bg(pal.bg_inset)
@@ -665,6 +666,19 @@ pub fn markdown_text_view_style_for_palette(
         tv_style = tv_style.with_code_block(flat_code_style);
     }
     tv_style
+}
+
+/// Build the `TextViewStyle` for a given [`crate::theme::EditorialPalette`] at the default
+/// card body size (`SIZE_BODY = 14px`).
+pub fn markdown_text_view_style_for_palette(
+    pal: &crate::theme::EditorialPalette,
+    suppress_code_block_actions: bool,
+) -> gpui_kit::base::text::TextViewStyle {
+    markdown_text_view_style_for_palette_with_body_px(
+        pal,
+        suppress_code_block_actions,
+        crate::typography::SIZE_BODY,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -678,6 +692,7 @@ fn build_safe_markdown_view_inner(
     locale: crate::prefs::Locale,
     piclist: Option<PiclistMarkdownResolver>,
     suppress_code_block_actions: bool,
+    body_px: f32,
 ) -> TextView {
     let effective_forced_dark = explicit_palette.map(|p| p.is_dark).or(forced_dark);
     let mut extensions = MarkdownExtensions::default().frontmatter();
@@ -685,6 +700,7 @@ fn build_safe_markdown_view_inner(
         extensions = extensions.plugin(PiclistImagePlugin {
             resolver,
             forced_dark: effective_forced_dark,
+            explicit_palette,
             locale,
         });
     }
@@ -710,7 +726,8 @@ fn build_safe_markdown_view_inner(
     let fallback_audit = audit;
     let pal = explicit_palette
         .unwrap_or_else(|| crate::theme::EditorialPalette::for_dark(forced_dark.unwrap_or(false)));
-    let tv_style = markdown_text_view_style_for_palette(&pal, suppress_code_block_actions);
+    let tv_style =
+        markdown_text_view_style_for_palette_with_body_px(&pal, suppress_code_block_actions, body_px);
     let mut tv = TextView::markdown(id, markdown)
         .style(tv_style)
         .markdown_raw_html(false)
@@ -758,6 +775,7 @@ pub fn build_safe_markdown_view_with_palette(
         locale,
         None,
         suppress_code_block_actions,
+        crate::typography::SIZE_BODY,
     )
 }
 
@@ -781,6 +799,7 @@ pub fn build_safe_markdown_view(
         crate::prefs::Locale::En,
         None,
         false,
+        crate::typography::SIZE_BODY,
     )
 }
 
@@ -801,6 +820,7 @@ pub fn build_safe_markdown_view_localized(
         locale,
         None,
         false,
+        crate::typography::SIZE_BODY,
     )
 }
 
@@ -841,30 +861,57 @@ pub fn build_safe_markdown_view_themed_localized(
         locale,
         None,
         false,
+        crate::typography::SIZE_BODY,
     )
 }
 
-/// Theme-explicit, locale-aware Markdown `TextView` with optional allowlisted PicList image proxy
-/// rendering for unlocked Tier 1 `markdown` / `md` blocks.
-pub fn build_safe_markdown_view_with_piclist(
+/// Palette-explicit, locale-aware Markdown `TextView` with optional allowlisted PicList image
+/// proxy rendering and custom prose `body_px` heading scale (e.g. `SIZE_READER` in Focus Reader).
+#[allow(clippy::too_many_arguments)]
+pub fn build_safe_markdown_view_with_piclist_and_body_px(
     id: impl Into<ElementId>,
     markdown: impl Into<SharedString>,
     mermaid_cache: MermaidTextureCache,
     audit: MarkdownSecurityAudit,
-    is_dark: bool,
+    pal: &crate::theme::EditorialPalette,
     locale: crate::prefs::Locale,
     piclist: Option<PiclistMarkdownResolver>,
+    body_px: f32,
 ) -> TextView {
     build_safe_markdown_view_inner(
         id,
         markdown,
         mermaid_cache,
         audit,
-        Some(is_dark),
-        None,
+        Some(pal.is_dark),
+        Some(*pal),
         locale,
         piclist,
         false,
+        body_px,
+    )
+}
+
+/// Palette-explicit, locale-aware Markdown `TextView` with optional allowlisted PicList image
+/// proxy rendering for unlocked Tier 1 `markdown` / `md` blocks at `SIZE_BODY` (`14px`).
+pub fn build_safe_markdown_view_with_piclist(
+    id: impl Into<ElementId>,
+    markdown: impl Into<SharedString>,
+    mermaid_cache: MermaidTextureCache,
+    audit: MarkdownSecurityAudit,
+    pal: &crate::theme::EditorialPalette,
+    locale: crate::prefs::Locale,
+    piclist: Option<PiclistMarkdownResolver>,
+) -> TextView {
+    build_safe_markdown_view_with_piclist_and_body_px(
+        id,
+        markdown,
+        mermaid_cache,
+        audit,
+        pal,
+        locale,
+        piclist,
+        crate::typography::SIZE_BODY,
     )
 }
 

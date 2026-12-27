@@ -1,7 +1,12 @@
 //! Plugin detail header card and Usage Guide card.
 
+use gpui_kit::relative;
+
 use super::*;
 use crate::i18n::CopyStrings;
+use crate::typography::{
+    GAP_GROUP_PX, GAP_ITEM_PX, GAP_PAIR_PX, LH_HEADING, LH_UI, SIZE_BODY, SIZE_CAPTION, SIZE_UI,
+};
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn render_plugin_header_card(
@@ -113,16 +118,14 @@ pub(super) fn render_plugin_header_card(
         }
         div()
             .w_full()
-            .pt_2()
-            .mt_1()
-            .border_t_1()
-            .border_color(pal.border_subtle)
+            .pt(px(GAP_GROUP_PX))
             .flex()
             .flex_col()
             .gap_1p5()
             .child(
                 div()
-                    .text_xs()
+                    .text_size(px(SIZE_UI))
+                    .line_height(relative(LH_HEADING))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(pal.text_secondary)
                     .child(if is_zh { "可执行动作" } else { "Actions" }),
@@ -150,7 +153,8 @@ pub(super) fn render_plugin_header_card(
                 .gap_1p5()
                 .child(
                     div()
-                        .text_sm()
+                        .text_size(px(SIZE_BODY))
+                        .line_height(relative(LH_HEADING))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(pal.text)
                         .child(display_name.to_string()),
@@ -162,7 +166,7 @@ pub(super) fn render_plugin_header_card(
                 )
                 .child(
                     div()
-                        .text_xs()
+                        .text_size(px(SIZE_CAPTION))
                         .text_color(pal.text_muted)
                         .font_features(tnum_features())
                         .child(format!("v{}", item.summary.version)),
@@ -185,22 +189,36 @@ pub(super) fn render_plugin_header_card(
                 ),
         )
         .when_some(display_desc.map(ToString::to_string), |d, desc| {
-            d.child(div().text_xs().text_color(pal.text_secondary).child(desc))
+            d.child(
+                div()
+                    .text_size(px(SIZE_CAPTION))
+                    .line_height(relative(LH_UI))
+                    .text_color(pal.text_secondary)
+                    .child(desc),
+            )
         })
         .child(
             div()
-                .text_xs()
+                .text_size(px(SIZE_CAPTION))
+                .line_height(relative(LH_UI))
                 .text_color(pal.text_muted)
                 .font_features(tnum_features())
                 .child(slots_line),
         )
         .when_some(scopes_line, |d, line| {
-            d.child(div().text_xs().text_color(pal.text_muted).child(line))
+            d.child(
+                div()
+                    .text_size(px(SIZE_CAPTION))
+                    .line_height(relative(LH_UI))
+                    .text_color(pal.text_muted)
+                    .child(line),
+            )
         })
         .when_some(reactor_line, |d, line| {
             d.child(
                 div()
-                    .text_xs()
+                    .text_size(px(SIZE_CAPTION))
+                    .line_height(relative(LH_UI))
                     .text_color(pal.text_muted)
                     .font_features(tnum_features())
                     .child(line),
@@ -219,7 +237,7 @@ pub(super) fn render_usage_guide_card(
         .w_full()
         .flex()
         .flex_col()
-        .gap_1p5()
+        .gap(px(GAP_ITEM_PX))
         .p_3()
         .rounded(px(R_INSET))
         .bg(pal.bg_card)
@@ -228,7 +246,8 @@ pub(super) fn render_usage_guide_card(
         .shadow(shadow_card_rest(pal))
         .child(
             div()
-                .text_xs()
+                .text_size(px(SIZE_UI))
+                .line_height(relative(LH_HEADING))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(pal.text_secondary)
                 .child(if is_zh { "使用说明" } else { "Usage Guide" }),
@@ -239,15 +258,22 @@ pub(super) fn render_usage_guide_card(
                 .w_full()
                 .flex()
                 .flex_col()
-                .gap_0p5()
+                .gap(px(GAP_PAIR_PX))
                 .child(
                     div()
-                        .text_xs()
+                        .text_size(px(SIZE_UI))
+                        .line_height(relative(LH_UI))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(pal.text)
                         .child(*g_title),
                 )
-                .child(div().text_xs().text_color(pal.text_muted).child(*g_body)),
+                .child(
+                    div()
+                        .text_size(px(SIZE_CAPTION))
+                        .line_height(relative(LH_UI))
+                        .text_color(pal.text_muted)
+                        .child(*g_body),
+                ),
         );
     }
     guide_box.into_any_element()

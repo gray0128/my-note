@@ -2603,7 +2603,7 @@ export class MobilePwaApp {
       this.showToast(
         t("clip.toastPruned", {
           count: res.deleted_count,
-          bytes: formatClipBytes(res.freed_bytes) || "0 B",
+          bytes: formatClipBytes(res.freed_bytes) || "0\u00A0B",
         }),
       );
     } catch (e) {
@@ -2736,8 +2736,8 @@ export class MobilePwaApp {
 
       const label = document.createElement("div");
       label.textContent = t("clip.storageCloud", {
-        used: formatClipBytes(q.used_bytes) || "0 B",
-        limit: formatClipBytes(q.limit_bytes) || "5.00 GiB",
+        used: formatClipBytes(q.used_bytes) || "0\u00A0B",
+        limit: formatClipBytes(q.limit_bytes) || "5.00\u00A0GiB",
         items: q.item_count,
         max: q.item_limit,
       });

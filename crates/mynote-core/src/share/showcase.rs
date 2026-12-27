@@ -124,9 +124,11 @@ html { scroll-behavior: smooth; }
 @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
 html, body {
   margin: 0; padding: 0; background: var(--bg); color: var(--text);
-  font-family: var(--sans); font-size: 15.5px; line-height: 1.72;
-  -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility;
+  font-family: var(--sans); font-size: 16px; line-height: 1.7;
+  -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale;
+  font-kerning: normal; line-break: strict; text-autospace: normal;
 }
+code, pre, kbd, samp, .mn-ic, .mn-code-pre, .mn-input, input, textarea { text-autospace: no-autospace; }
 [hidden] { display: none !important; }
 .mn-tnum { font-variant-numeric: tabular-nums; }
 .mn-topbar {
@@ -139,7 +141,7 @@ html, body {
 .mn-brand-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); font-weight: 500; }
 .mn-badge {
   display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px;
-  border-radius: 999px; font-size: 11.5px; font-weight: 500; line-height: 1.4;
+  border-radius: 999px; font-size: 12px; font-weight: 500; line-height: 1.4;
   border: 1px solid var(--hairline); background: var(--bg-inset); color: var(--text-secondary); flex-shrink: 0;
 }
 .mn-badge-accent { background: var(--accent-soft); color: var(--accent); border-color: transparent; }
@@ -175,16 +177,22 @@ html, body {
   margin-bottom: 22px; padding-bottom: 14px; border-bottom: 1px solid var(--hairline);
   font-size: 12px; color: var(--text-muted);
 }
-.mn-article { overflow-wrap: anywhere; }
+.mn-meta-row > span, .mn-code-meta .mn-tnum { white-space: nowrap; }
+.mn-article { overflow-wrap: break-word; hanging-punctuation: first allow-end last; }
+.mn-article > :first-child { margin-top: 0; }
+.mn-article > :is(p, ul, ol, blockquote) { max-width: min(100%, 40ic); }
+.mn-article > :is(h1, h2, h3, h4, h5, h6) { max-width: min(100%, 40rem); }
 .mn-article :is(h1, h2, h3, h4, h5, h6)[id] { scroll-margin-top: 24px; }
 .mn-topbar ~ .mn-layout .mn-article :is(h1, h2, h3, h4, h5, h6)[id] { scroll-margin-top: 72px; }
-.mn-article h1 { font-size: 1.82rem; line-height: 1.28; letter-spacing: -0.02em; font-weight: 650; margin: 0 0 0.7em; color: var(--text); }
-.mn-article h2 { font-size: 1.32rem; line-height: 1.32; letter-spacing: -0.015em; font-weight: 620; margin: 1.65em 0 0.55em; padding-bottom: 0.25em; border-bottom: 1px solid var(--hairline); color: var(--text); }
-.mn-article h3 { font-size: 1.08rem; line-height: 1.38; font-weight: 600; margin: 1.35em 0 0.45em; color: var(--text); }
-.mn-article h4, .mn-article h5, .mn-article h6 { font-size: 0.98rem; font-weight: 600; margin: 1.1em 0 0.35em; color: var(--text); }
+.mn-article h1 { font-size: 1.75rem; line-height: 1.25; letter-spacing: -0.02em; font-weight: 650; margin: 0 0 0.65em; text-wrap: balance; color: var(--text); }
+.mn-article h2 { font-size: 1.3rem; line-height: 1.3; letter-spacing: -0.015em; font-weight: 620; margin: 1.85em 0 0.45em; text-wrap: balance; color: var(--text); }
+.mn-article h3 { font-size: 1.08rem; line-height: 1.35; letter-spacing: -0.005em; font-weight: 600; margin: 1.45em 0 0.35em; text-wrap: balance; color: var(--text); }
+.mn-article h4, .mn-article h5, .mn-article h6 { font-size: 1rem; line-height: 1.4; font-weight: 600; margin: 1.25em 0 0.25em; text-wrap: balance; color: var(--text); }
 .mn-article p { margin: 0 0 1em; color: var(--text); }
-.mn-article a { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; }
+.mn-article p, .mn-article li, .mn-quote p, .mn-unlock-meta, .mn-notice { text-wrap: pretty; }
+.mn-article a { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; overflow-wrap: anywhere; }
 .mn-article ul, .mn-article ol { margin: 0 0 1em; padding-left: 1.4em; }
+.mn-article ol { font-variant-numeric: tabular-nums; }
 .mn-article ul.mn-task-list { list-style: none; padding-left: 0.2em; }
 .mn-article li { margin: 0.28em 0; }
 .mn-article li > ul, .mn-article li > ol { margin: 0.35em 0 0.2em; }
@@ -197,7 +205,7 @@ html, body {
 }
 .mn-quote p { margin: 0; color: var(--text-secondary); font-size: 0.95em; }
 .mn-ic {
-  font-family: var(--mono); font-size: 0.86em; padding: 0.14em 0.38em;
+  font-family: var(--mono); font-size: 0.875em; padding: 0.14em 0.38em;
   border-radius: 5px; background: var(--syn-code-bg); color: var(--syn-code);
 }
 .mn-ext-img {
@@ -227,7 +235,7 @@ html, body {
 .mn-dot { width: 6px; height: 6px; border-radius: 999px; background: var(--text-muted); }
 .mn-bool-on .mn-dot { background: var(--green); }
 .mn-tags { display: inline-flex; flex-wrap: wrap; gap: 4px; }
-.mn-tag { padding: 1px 6px; border-radius: 5px; background: var(--bg-inset); font-size: 11.5px; color: var(--text-secondary); }
+.mn-tag { padding: 1px 6px; border-radius: 5px; background: var(--bg-inset); font-size: 12px; color: var(--text-secondary); }
 .mn-code-card {
   margin: 1.2em 0; border: 1px solid var(--border); border-radius: var(--radius-md);
   background: var(--bg-inset); overflow: hidden;
@@ -235,7 +243,7 @@ html, body {
 .mn-code-head {
   display: flex; align-items: center; justify-content: space-between;
   padding: 6px 12px; background: var(--bg-elev); border-bottom: 1px solid var(--hairline);
-  font-family: var(--mono); font-size: 11.5px; color: var(--text-muted);
+  font-family: var(--mono); font-size: 12px; color: var(--text-muted);
 }
 .mn-code-meta { display: inline-flex; align-items: center; gap: 10px; }
 .mn-copy-code {
@@ -244,7 +252,7 @@ html, body {
   font-size: 11px; cursor: pointer;
 }
 .mn-copy-code:hover { background: var(--bg-hover); color: var(--text); }
-.mn-code-pre { margin: 0; padding: 12px 0; overflow-x: auto; font-family: var(--mono); font-size: 13px; line-height: 1.58; }
+.mn-code-pre { margin: 0; padding: 12px 0; overflow-x: auto; font-family: var(--mono); font-size: 13px; line-height: 1.58; tab-size: 2; }
 .mn-code-line { display: flex; padding: 0 14px; }
 .mn-ln { min-width: 2.6em; padding-right: 14px; text-align: right; color: var(--text-muted); opacity: 0.6; user-select: none; flex-shrink: 0; }
 .mn-lc { white-space: pre; color: var(--text); }
@@ -252,15 +260,15 @@ html, body {
 .tok-cmt { color: var(--syn-cmt); font-style: italic; } .tok-fn { color: var(--syn-fn); }
 .tok-type { color: var(--syn-type); } .tok-prop { color: var(--syn-prop); }
 .mn-table-wrap { margin: 1.2em 0; overflow-x: auto; border: 1px solid var(--border); border-radius: var(--radius-md); }
-table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+table { width: 100%; border-collapse: collapse; font-size: 13.5px; line-height: 1.48; font-variant-numeric: tabular-nums; }
 th, td { padding: 8px 12px; text-align: left; border-bottom: 1px solid var(--hairline); }
 tr:last-child td { border-bottom: 0; }
 th { background: var(--bg-elev); font-weight: 600; color: var(--text-secondary); }
 .mn-toc-rail { position: sticky; top: 24px; max-height: calc(100vh - 48px); overflow-y: auto; align-self: start; padding-top: 8px; }
 .mn-topbar ~ .mn-layout .mn-toc-rail { top: 76px; max-height: calc(100vh - 96px); }
-.mn-toc-title { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-muted); margin-bottom: 8px; }
+.mn-toc-title { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.08em; color: var(--text-muted); margin-bottom: 8px; }
 .mn-toc-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 5px; }
-.mn-toc-list a { font-size: 12.5px; color: var(--text-secondary); text-decoration: none; line-height: 1.38; display: block; overflow-wrap: anywhere; }
+.mn-toc-list a { font-size: 13px; color: var(--text-secondary); text-decoration: none; line-height: 1.38; display: block; overflow-wrap: anywhere; }
 .mn-toc-list a:hover { color: var(--text); }
 .mn-toc-l2 { padding-left: 10px; } .mn-toc-l3 { padding-left: 20px; }
 .mn-footer {
@@ -272,7 +280,7 @@ th { background: var(--bg-elev); font-weight: 600; color: var(--text-secondary);
   width: 100%; max-width: 420px; background: var(--bg-card); border-radius: var(--radius-xl);
   box-shadow: var(--shadow-card); padding: 28px;
 }
-.mn-unlock-card h1 { font-size: 1.15rem; margin: 0 0 8px; font-weight: 600; }
+.mn-unlock-card h1 { font-size: 1.15rem; margin: 0 0 8px; font-weight: 600; text-wrap: balance; }
 .mn-unlock-meta { margin: 0 0 18px; font-size: 13px; color: var(--text-secondary); line-height: 1.55; }
 .mn-unlock-times { display: flex; flex-direction: column; gap: 4px; margin: 0 0 16px; padding: 9px 12px; border-radius: var(--radius-md); border: 1px solid var(--border); background: var(--bg-elev); font-size: 12px; color: var(--text-muted); font-variant-numeric: tabular-nums; }
 .mn-field-row { display: flex; gap: 8px; }
@@ -281,10 +289,11 @@ th { background: var(--bg-elev); font-weight: 600; color: var(--text-secondary);
   border: 1px solid var(--border-control); background: var(--bg-card); color: var(--text);
   font-family: var(--sans); font-size: 13.5px;
 }
+@media (max-width: 640px) { .mn-input { font-size: 16px; } }
 .mn-input:focus { outline: 2px solid var(--border-focus); outline-offset: 1px; }
 .mn-alert {
   margin-top: 12px; padding: 9px 12px; border-radius: var(--radius-md);
-  border: 1px solid var(--red); background: var(--red-bg); color: var(--red); font-size: 12.5px;
+  border: 1px solid var(--red); background: var(--red-bg); color: var(--red); font-size: 13px;
 }
 .mn-notice {
   margin-top: 16px; padding: 9px 12px; border-radius: var(--radius-md);
@@ -684,6 +693,24 @@ fn rewrite_inner_fragment_links(html: &str) -> String {
     html.replace("<a href=\"#", "<a href=\"about:srcdoc#")
 }
 
+pub(crate) fn detect_document_html_lang(content: &str) -> &'static str {
+    let mut cjk = 0u64;
+    let mut ascii_alnum = 0u64;
+    for ch in content.chars() {
+        if ('\u{4E00}'..='\u{9FFF}').contains(&ch) || ('\u{3400}'..='\u{4DBF}').contains(&ch) {
+            cjk += 1;
+        } else if ch.is_ascii_alphanumeric() {
+            ascii_alnum += 1;
+        }
+    }
+    let total = cjk + ascii_alnum;
+    if cjk >= 4 && total > 0 && cjk.saturating_mul(100) >= total.saturating_mul(15) {
+        "zh-CN"
+    } else {
+        "en"
+    }
+}
+
 /// Build the pure zero-script inner HTML document (used inside `<iframe sandbox>` for encrypted capsules).
 pub fn build_inner_showcase_html(
     content: &str,
@@ -694,6 +721,7 @@ pub fn build_inner_showcase_html(
     expires_at_ms: Option<i64>,
 ) -> (String, String) {
     let rendered = render_share_body(content, lang, false);
+    let html_lang = detect_document_html_lang(content);
     let (palette, mode) = theme.html_attrs_auto();
     let has_toc = rendered.toc.len() >= 3;
     let layout_cls = if has_toc { "mn-layout has-toc" } else { "mn-layout" };
@@ -718,7 +746,7 @@ pub fn build_inner_showcase_html(
 
     let html = format!(
         "<!DOCTYPE html>\n\
-<html lang=\"en\" data-palette=\"{palette}\" data-theme=\"{mode}\">\n\
+<html lang=\"{html_lang}\" data-palette=\"{palette}\" data-theme=\"{mode}\">\n\
 <head>\n\
   <meta charset=\"utf-8\">\n\
   <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n\
@@ -753,6 +781,7 @@ pub fn build_public_showcase_html(
     expires_at_ms: Option<i64>,
 ) -> (String, String) {
     let rendered = render_share_body(content, lang, true);
+    let html_lang = detect_document_html_lang(content);
     let (palette, mode) = theme.html_attrs_auto();
     let pal_label = if palette == "warm" { "Warm" } else { "Quartz" };
     let has_toc = rendered.toc.len() >= 3;
@@ -779,7 +808,7 @@ pub fn build_public_showcase_html(
 
     let html = format!(
         "<!DOCTYPE html>\n\
-<html lang=\"en\" data-palette=\"{palette}\" data-theme=\"{mode}\">\n\
+<html lang=\"{html_lang}\" data-palette=\"{palette}\" data-theme=\"{mode}\">\n\
 <head>\n\
   <meta charset=\"utf-8\">\n\
   <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n\

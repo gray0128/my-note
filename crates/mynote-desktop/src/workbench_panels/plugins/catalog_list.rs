@@ -1,8 +1,11 @@
 //! Modal top chrome (header, plugins dir bar, diagnostics, filter) and calm flat editorial sidebar list.
 //! Uses hairline borders + subtle accent_soft selection state with zero card shadows or border-left stripes.
 
+use gpui_kit::relative;
+
 use super::*;
 use crate::i18n::CopyStrings;
+use crate::typography::{LH_HEADING, LH_UI, SIZE_BODY, SIZE_MICRO, SIZE_UI};
 
 pub(super) fn render_panel_chrome(
     id_seed: u64,
@@ -44,7 +47,8 @@ pub(super) fn render_panel_chrome(
                 .gap_2()
                 .child(
                     div()
-                        .text_base()
+                        .text_size(px(SIZE_BODY))
+                        .line_height(relative(LH_HEADING))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(pal.text)
                         .child(s.plugins_panel_title),
@@ -286,7 +290,7 @@ pub(super) fn render_catalog_list(
                                 .overflow_hidden()
                                 .text_ellipsis()
                                 .whitespace_nowrap()
-                                .text_xs()
+                                .text_size(px(SIZE_UI))
                                 .font_weight(if selected {
                                     FontWeight::SEMIBOLD
                                 } else {
@@ -298,7 +302,7 @@ pub(super) fn render_catalog_list(
                         .child(
                             div()
                                 .flex_shrink_0()
-                                .text_xs()
+                                .text_size(px(SIZE_MICRO))
                                 .text_color(pal.text_muted)
                                 .font_features(tnum_features())
                                 .child(format!("v{}", item.summary.version)),
@@ -373,7 +377,8 @@ pub(super) fn render_option_label_row(
                 .gap_1p5()
                 .child(
                     div()
-                        .text_xs()
+                        .text_size(px(SIZE_UI))
+                        .line_height(relative(LH_UI))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(pal.text)
                         .child(label.to_string()),

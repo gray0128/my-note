@@ -1,5 +1,13 @@
 use super::*;
 
+fn modal_caption(text: impl Into<SharedString>, color: gpui_kit::Hsla) -> gpui_kit::Div {
+    div()
+        .text_size(px(SIZE_CAPTION))
+        .line_height(relative(LH_UI))
+        .text_color(color)
+        .child(text.into())
+}
+
 #[derive(Clone, Default)]
 pub struct VaultDialogActions {
     pub passphrase_input: Option<Entity<InputState>>,
@@ -41,7 +49,12 @@ pub fn render_shortcuts_modal(
             .justify_between()
             .gap_4()
             .py(px(5.0))
-            .child(div().text_sm().text_color(pal.text_secondary).child(label))
+            .child(
+                div()
+                    .text_size(px(SIZE_UI))
+                    .text_color(pal.text_secondary)
+                    .child(label),
+            )
             .child(ui_keycap(format_shortcut(chord), &pal))
     };
 
@@ -52,7 +65,12 @@ pub fn render_shortcuts_modal(
             .justify_between()
             .gap_4()
             .py(px(5.0))
-            .child(div().text_sm().text_color(pal.text_secondary).child(label))
+            .child(
+                div()
+                    .text_size(px(SIZE_UI))
+                    .text_color(pal.text_secondary)
+                    .child(label),
+            )
             .child(ui_keycap(chord, &pal))
     };
 
@@ -124,7 +142,8 @@ pub fn render_shortcuts_modal(
                         .flex()
                         .items_center()
                         .gap_2()
-                        .text_base()
+                        .text_size(px(SIZE_BODY))
+                        .line_height(relative(LH_HEADING))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(pal.text)
                         .child(IconName::Keyboard)
@@ -248,7 +267,8 @@ pub fn render_vault_dialog(
                     .flex()
                     .items_center()
                     .gap_2()
-                    .text_base()
+                    .text_size(px(SIZE_BODY))
+                    .line_height(relative(LH_HEADING))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(pal.text)
                     .child(if is_locked {
@@ -349,12 +369,7 @@ pub fn render_vault_dialog(
                 .items_center()
                 .justify_between()
                 .gap_2()
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(pal.amber)
-                        .child(s.alert_needs_vault_rekey),
-                )
+                .child(modal_caption(s.alert_needs_vault_rekey, pal.amber))
                 .when(!is_locked, |el| {
                     el.child(
                         UiButton::new("vault-rekey-rescue")
@@ -374,12 +389,7 @@ pub fn render_vault_dialog(
     if !has_header {
         let on_init = actions.on_init_vault.clone();
         box_col = box_col
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(pal.text_secondary)
-                    .child(s.vault_init_note),
-            )
+            .child(modal_caption(s.vault_init_note, pal.text_secondary))
             .when_some(actions.passphrase_input.clone(), |el, input| {
                 el.child(
                     Input::new(&input)
@@ -417,12 +427,7 @@ pub fn render_vault_dialog(
                     let enroll_after = vault_panel.enroll_on_passphrase_unlock;
                     let bio_primary = avail.available && enrolled;
 
-                    box_col = box_col.child(
-                        div()
-                            .text_xs()
-                            .text_color(pal.text_secondary)
-                            .child(s.vault_unlock_note),
-                    );
+                    box_col = box_col.child(modal_caption(s.vault_unlock_note, pal.text_secondary));
 
                     if bio_primary {
                         box_col = box_col.child(
@@ -484,12 +489,7 @@ pub fn render_vault_dialog(
                     let on_disable_bio = actions.on_disable_biometric.clone();
                     let on_enroll_bio = actions.on_enroll_biometric.clone();
 
-                    box_col = box_col.child(
-                        div()
-                            .text_xs()
-                            .text_color(pal.text_secondary)
-                            .child(s.vault_unlocked_note),
-                    );
+                    box_col = box_col.child(modal_caption(s.vault_unlocked_note, pal.text_secondary));
 
                     if avail.available {
                         if enrolled {
@@ -568,12 +568,7 @@ pub fn render_vault_dialog(
             VaultDialogTab::Recovery => {
                 let on_recover = actions.on_recover_with_words.clone();
                 box_col = box_col
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(pal.text_secondary)
-                            .child(s.vault_recover_note),
-                    )
+                    .child(modal_caption(s.vault_recover_note, pal.text_secondary))
                     .when_some(actions.recovery_words_input.clone(), |el, input| {
                         el.child(Input::new(&input))
                     })
@@ -594,12 +589,7 @@ pub fn render_vault_dialog(
             VaultDialogTab::Passphrase => {
                 let on_change = actions.on_change_passphrase.clone();
                 box_col = box_col
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(pal.text_secondary)
-                            .child(s.vault_change_pass_note),
-                    )
+                    .child(modal_caption(s.vault_change_pass_note, pal.text_secondary))
                     .when_some(actions.new_passphrase_input.clone(), |el, input| {
                         el.child(
                             Input::new(&input)
@@ -632,9 +622,9 @@ pub fn render_vault_dialog(
     }
 
     if let Some(err) = &vault_panel.error_message {
-        box_col = box_col.child(div().text_xs().text_color(pal.red).child(err.clone()));
+        box_col = box_col.child(modal_caption(err.clone(), pal.red));
     } else if let Some(info) = &vault_panel.info_message {
-        box_col = box_col.child(div().text_xs().text_color(pal.green).child(info.clone()));
+        box_col = box_col.child(modal_caption(info.clone(), pal.green));
     }
 
     render_modal_backdrop(
@@ -686,23 +676,20 @@ pub fn render_fresh_onboarding_view(
                         .gap_1()
                         .child(
                             div()
-                                .text_lg()
+                                .text_size(px(16.0))
+                                .line_height(relative(LH_HEADING))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(pal.text)
                                 .child(s.onboard_title),
                         )
                         .child(
                             div()
-                                .text_sm()
+                                .text_size(px(SIZE_UI))
+                                .line_height(relative(LH_UI))
                                 .text_color(pal.text_secondary)
                                 .child(s.onboard_subtitle),
                         )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(pal.text_muted)
-                                .child(data_dir.to_string()),
-                        ),
+                        .child(modal_caption(data_dir.to_string(), pal.text_muted)),
                 )
                 .child(
                     div()
@@ -716,17 +703,13 @@ pub fn render_fresh_onboarding_view(
                         .gap_2p5()
                         .child(
                             div()
-                                .text_sm()
+                                .text_size(px(SIZE_UI))
+                                .line_height(relative(LH_HEADING))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(pal.text)
                                 .child(s.onboard_local_only_title),
                         )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(pal.text_secondary)
-                                .child(s.onboard_local_only_body),
-                        )
+                        .child(modal_caption(s.onboard_local_only_body, pal.text_secondary))
                         .child(
                             div().flex().items_center().gap_2().child(
                                 UiButton::new("onboard-start-local")
@@ -827,7 +810,8 @@ pub fn render_buffer_name_modal(
                 .justify_between()
                 .child(
                     div()
-                        .text_sm()
+                        .text_size(px(SIZE_BODY))
+                        .line_height(relative(LH_HEADING))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(pal.text)
                         .child(title),
@@ -842,7 +826,7 @@ pub fn render_buffer_name_modal(
                     },
                 )),
         )
-        .child(div().text_xs().text_color(pal.text_secondary).child(prompt))
+        .child(modal_caption(prompt, pal.text_secondary))
         .child(Input::new(input).cleanable(true))
         .child(
             div()
@@ -915,7 +899,8 @@ pub fn render_confirm_delete_buffer_modal(
                         .flex()
                         .items_center()
                         .gap_2()
-                        .text_base()
+                        .text_size(px(SIZE_BODY))
+                        .line_height(relative(LH_HEADING))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(pal.text)
                         .child(
@@ -937,7 +922,13 @@ pub fn render_confirm_delete_buffer_modal(
                     },
                 )),
         )
-        .child(div().text_sm().text_color(pal.text_secondary).child(desc))
+        .child(
+            div()
+                .text_size(px(SIZE_UI))
+                .line_height(relative(LH_UI))
+                .text_color(pal.text_secondary)
+                .child(desc),
+        )
         .child(
             div()
                 .flex()
@@ -1002,7 +993,8 @@ pub fn render_language_picker_modal(
                         .flex()
                         .items_center()
                         .gap_2()
-                        .text_sm()
+                        .text_size(px(SIZE_BODY))
+                        .line_height(relative(LH_HEADING))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(pal.text)
                         .child(IconName::Code)
@@ -1099,7 +1091,8 @@ pub fn render_vault_block_hint_modal(
                         .flex()
                         .items_center()
                         .gap_2()
-                        .text_sm()
+                        .text_size(px(SIZE_BODY))
+                        .line_height(relative(LH_HEADING))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(pal.text)
                         .child(
@@ -1119,7 +1112,7 @@ pub fn render_vault_block_hint_modal(
                     },
                 )),
         )
-        .child(div().text_xs().text_color(pal.text_secondary).child(note))
+        .child(modal_caption(note, pal.text_secondary))
         .child(Input::new(input).cleanable(true))
         .child(
             div()
