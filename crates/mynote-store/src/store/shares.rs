@@ -13,7 +13,8 @@ use mynote_core::error::{CoreError, ErrorCode};
 use mynote_core::share::{
     decode_share_config_material, encode_share_config_material, merge_share_config_plaintexts,
     seal_share_config_material, unseal_share_config_material_with_keyring, ShareConfigPlaintextV1,
-    ShareDriverKind, ShareLifecycleStatus, ShareProtectionMode, ShareStorageBackend, SyncedShareTargetV1,
+    ShareDriverKind, ShareLifecycleStatus, ShareProtectionMode, ShareStorageBackend, SyncedBlockShareV1,
+    SyncedShareTargetV1,
 };
 use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -542,6 +543,128 @@ impl LocalStore {
             out.push(row.map_err(|e| db_err(e.to_string()))?);
         }
         Ok(out)
+    }
+
+    pub fn list_all_block_shares(&self) -> Result<Vec<BlockShareRecord>, CoreError> {
+        self.ensure_share_tables()?;
+        let sql = format!("SELECT {SELECT_SHARE_COLS} FROM block_shares ORDER BY share_id ASC");
+        let mut stmt = self.conn.prepare(&sql).map_err(|e| db_err(e.to_string()))?;
+        let rows = stmt
+            .query_map([], map_share_row)
+            .map_err(|e| db_err(e.to_string()))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(|e| db_err(e.to_string()))?);
+        }
+        Ok(out)
+    }
+
+    pub fn upsert_synced_block_share(&self, rec: &SyncedBlockShareV1) -> Result<(), CoreError> {
+        self.ensure_share_tables()?;
+        if rec.public_url.contains('#') {
+            return Err(CoreError::new(
+                ErrorCode::InvalidArgument,
+                "refusing to persist URL containing secret #fragment in SQLite",
+                "Strip URL fragments before recording share metadata",
+            ));
+        }
+        self.conn
+            .execute(
+                "INSERT INTO block_shares (
+                    share_id, block_id, buffer_id, lang, title_preview,
+                    protection_mode, driver_kind, profile_id, public_url,
+                    storage_backend, object_key, revision, theme,
+                    server_enforced_ttl, max_views, created_at_ms, updated_at_ms,
+                    expires_at_ms, revoked_at_ms, status, revocation_json, content_sha256, last_error
+                ) VALUES (
+                    ?1, ?2, ?3, ?4, ?5,
+                    ?6, ?7, ?8, ?9,
+                    ?10, ?11, ?12, ?13,
+                    ?14, ?15, ?16, ?17,
+                    ?18, ?19, ?20, ?21, ?22, NULL
+                )
+                ON CONFLICT(share_id) DO UPDATE SET
+                    block_id = excluded.block_id,
+                    buffer_id = excluded.buffer_id,
+                    lang = excluded.lang,
+                    title_preview = excluded.title_preview,
+                    protection_mode = excluded.protection_mode,
+                    driver_kind = excluded.driver_kind,
+                    profile_id = excluded.profile_id,
+                    public_url = excluded.public_url,
+                    storage_backend = excluded.storage_backend,
+                    object_key = excluded.object_key,
+                    revision = excluded.revision,
+                    theme = excluded.theme,
+                    server_enforced_ttl = excluded.server_enforced_ttl,
+                    max_views = excluded.max_views,
+                    created_at_ms = excluded.created_at_ms,
+                    updated_at_ms = excluded.updated_at_ms,
+                    expires_at_ms = excluded.expires_at_ms,
+                    revoked_at_ms = excluded.revoked_at_ms,
+                    status = excluded.status,
+                    revocation_json = excluded.revocation_json,
+                    content_sha256 = excluded.content_sha256,
+                    last_error = CASE
+                        WHEN excluded.status = 'revoking' AND block_shares.status = 'revoking'
+                            THEN block_shares.last_error
+                        ELSE NULL
+                    END",
+                params![
+                    rec.share_id,
+                    rec.block_id,
+                    rec.buffer_id,
+                    rec.lang,
+                    rec.title_preview,
+                    rec.protection_mode.as_str(),
+                    rec.driver_kind.as_str(),
+                    rec.profile_id,
+                    rec.public_url,
+                    rec.storage_backend,
+                    rec.object_key,
+                    i64::from(rec.revision.max(1)),
+                    rec.theme,
+                    i64::from(rec.server_enforced_ttl),
+                    rec.max_views.map(i64::from),
+                    rec.created_at_ms,
+                    rec.updated_at_ms,
+                    rec.expires_at_ms,
+                    rec.revoked_at_ms,
+                    rec.status.as_str(),
+                    rec.revocation_json,
+                    rec.content_sha256,
+                ],
+            )
+            .map_err(|e| db_err(format!("failed upserting synced share: {e}")))?;
+
+        if matches!(rec.status, ShareLifecycleStatus::Revoked | ShareLifecycleStatus::Expired) {
+            self.delete_all_share_secrets_for(&rec.share_id);
+        } else {
+            if let Some(tok) = rec.manage_token.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                self.save_share_secret(&share_manage_token_key(&rec.share_id), tok)?;
+            }
+            if rec.protection_mode != ShareProtectionMode::Public {
+                if let Some(mk) = rec
+                    .master_key_b64u
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    self.save_share_secret(&share_master_key_secret_key(&rec.share_id), mk)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn delete_block_share_by_sync(&self, share_id: &str) -> Result<bool, CoreError> {
+        self.ensure_share_tables()?;
+        let changed = self
+            .conn
+            .execute("DELETE FROM block_shares WHERE share_id = ?1", [share_id])
+            .map_err(|e| db_err(e.to_string()))?;
+        self.delete_all_share_secrets_for(share_id);
+        Ok(changed > 0)
     }
 
     pub fn list_active_and_revoking_shares(&self) -> Result<Vec<BlockShareRecord>, CoreError> {

@@ -56,7 +56,9 @@ impl DaemonWorkbenchView {
                                     .icon(IconName::Plus)
                                     .label(s.block_add_below_stream)
                                     .child_el(
-                                        div().ml_1().child(ui_keycap(format_shortcut("Mod+Enter"), &pal)),
+                                        div()
+                                            .ml(px(2.0))
+                                            .child(ui_keycap(format_shortcut("Mod+Enter"), &pal)),
                                     )
                                     .stop_propagation()
                                     .on_click(cx.listener(|this, _, _, cx| {

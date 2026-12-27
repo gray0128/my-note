@@ -10,7 +10,7 @@
 use crate::crypto::{pad256, unpad256, WIRE_VERSION};
 use crate::error::{CoreError, ErrorCode};
 use crate::ids::SmkKid;
-use crate::share::{ShareDriverKind, ShareStorageBackend};
+use crate::share::{strip_url_fragment, ShareDriverKind, ShareLifecycleStatus, ShareProtectionMode, ShareStorageBackend};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64U;
 use base64::Engine;
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
@@ -65,6 +65,156 @@ impl Default for ShareConfigPlaintextV1 {
             deleted: BTreeMap::new(),
         }
     }
+}
+
+fn default_storage_backend_str() -> String {
+    "cf_r2".to_string()
+}
+
+fn default_revision_one() -> u32 {
+    1
+}
+
+fn default_theme_auto() -> String {
+    "auto".to_string()
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncedBlockShareV1 {
+    pub share_id: String,
+    pub block_id: String,
+    pub buffer_id: String,
+    pub lang: String,
+    pub title_preview: String,
+    pub protection_mode: ShareProtectionMode,
+    pub driver_kind: ShareDriverKind,
+    pub profile_id: String,
+    pub public_url: String,
+    #[serde(default = "default_storage_backend_str")]
+    pub storage_backend: String,
+    #[serde(default)]
+    pub object_key: String,
+    #[serde(default = "default_revision_one")]
+    pub revision: u32,
+    #[serde(default = "default_theme_auto")]
+    pub theme: String,
+    #[serde(default = "default_true")]
+    pub server_enforced_ttl: bool,
+    #[serde(default)]
+    pub max_views: Option<u32>,
+    pub created_at_ms: i64,
+    pub updated_at_ms: i64,
+    #[serde(default)]
+    pub expires_at_ms: Option<i64>,
+    #[serde(default)]
+    pub revoked_at_ms: Option<i64>,
+    pub status: ShareLifecycleStatus,
+    #[serde(default)]
+    pub revocation_json: String,
+    #[serde(default)]
+    pub content_sha256: String,
+    #[serde(default)]
+    pub manage_token: Option<String>,
+    #[serde(default)]
+    pub master_key_b64u: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShareStatePlaintextV1 {
+    pub v: u8,
+    #[serde(default)]
+    pub targets: Vec<SyncedShareTargetV1>,
+    #[serde(default)]
+    pub deleted: BTreeMap<String, i64>,
+    #[serde(default)]
+    pub shares: Vec<SyncedBlockShareV1>,
+    #[serde(default)]
+    pub deleted_shares: BTreeMap<String, i64>,
+}
+
+impl Default for ShareStatePlaintextV1 {
+    fn default() -> Self {
+        Self {
+            v: WIRE_VERSION,
+            targets: Vec::new(),
+            deleted: BTreeMap::new(),
+            shares: Vec::new(),
+            deleted_shares: BTreeMap::new(),
+        }
+    }
+}
+
+fn clean_opt_secret(opt: Option<String>) -> Option<String> {
+    opt.and_then(|s| {
+        let t = s.trim();
+        (!t.is_empty()).then(|| t.to_string())
+    })
+}
+
+fn normalize_synced_share(mut s: SyncedBlockShareV1) -> Result<SyncedBlockShareV1, CoreError> {
+    if s.share_id.trim().is_empty() {
+        return Err(cfg_integrity_err("synced share missing share_id"));
+    }
+    if s.public_url.contains('#') {
+        return Err(CoreError::new(
+            ErrorCode::InvalidArgument,
+            "refusing to sync share URL containing secret #fragment",
+            "Strip URL fragments before syncing share metadata",
+        ));
+    }
+    s.revision = s.revision.max(1);
+    s.manage_token = clean_opt_secret(s.manage_token);
+    s.master_key_b64u = clean_opt_secret(s.master_key_b64u);
+    if matches!(s.status, ShareLifecycleStatus::Revoked | ShareLifecycleStatus::Expired) {
+        s.manage_token = None;
+        s.master_key_b64u = None;
+    } else if s.protection_mode == ShareProtectionMode::Public {
+        s.master_key_b64u = None;
+    }
+    Ok(s)
+}
+
+fn normalize_synced_share_lossy(mut s: SyncedBlockShareV1) -> SyncedBlockShareV1 {
+    s.public_url = strip_url_fragment(&s.public_url).to_string();
+    s.revision = s.revision.max(1);
+    s.manage_token = clean_opt_secret(s.manage_token);
+    s.master_key_b64u = clean_opt_secret(s.master_key_b64u);
+    if matches!(s.status, ShareLifecycleStatus::Revoked | ShareLifecycleStatus::Expired) {
+        s.manage_token = None;
+        s.master_key_b64u = None;
+    } else if s.protection_mode == ShareProtectionMode::Public {
+        s.master_key_b64u = None;
+    }
+    s
+}
+
+fn share_status_rank(status: ShareLifecycleStatus) -> u8 {
+    match status {
+        ShareLifecycleStatus::Active => 0,
+        ShareLifecycleStatus::Revoking => 1,
+        ShareLifecycleStatus::Expired => 2,
+        ShareLifecycleStatus::Revoked => 3,
+    }
+}
+
+fn share_lww_key(s: &SyncedBlockShareV1) -> (u8, u32, i64, i64, &str, &str, &str, bool, bool, &str, &str) {
+    (
+        share_status_rank(s.status),
+        s.revision,
+        s.updated_at_ms,
+        s.revoked_at_ms.unwrap_or(0),
+        s.content_sha256.as_str(),
+        s.public_url.as_str(),
+        s.title_preview.as_str(),
+        s.manage_token.is_some(),
+        s.master_key_b64u.is_some(),
+        s.manage_token.as_deref().unwrap_or(""),
+        s.master_key_b64u.as_deref().unwrap_or(""),
+    )
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -223,6 +373,115 @@ pub fn unseal_share_config_material_with_keyring(
     unseal_share_config_material(material, smk)
 }
 
+/// Seal `ShareStatePlaintextV1` (targets + share ledger) into the `MNSC` v1 envelope.
+pub fn seal_share_state_material(
+    smk_kid: SmkKid,
+    smk: &[u8; 32],
+    gen: i64,
+    plaintext: &ShareStatePlaintextV1,
+    nonce: [u8; 24],
+) -> Result<ShareConfigMaterialV1, CoreError> {
+    if gen < 1 {
+        return Err(CoreError::new(
+            ErrorCode::InvalidArgument,
+            format!("share_config gen must be >= 1 (got {gen})"),
+            "Provide a positive monotonic generation number",
+        ));
+    }
+    if plaintext.v != WIRE_VERSION {
+        return Err(cfg_integrity_err(format!(
+            "unsupported ShareStatePlaintextV1 version {}",
+            plaintext.v
+        )));
+    }
+    let mut normalized = plaintext.clone();
+    normalized.shares = normalized
+        .shares
+        .into_iter()
+        .map(normalize_synced_share)
+        .collect::<Result<Vec<_>, _>>()?;
+    normalized.shares.sort_by(|a, b| a.share_id.cmp(&b.share_id));
+    let raw = Zeroizing::new(
+        rmp_serde::to_vec_named(&normalized)
+            .map_err(|e| cfg_integrity_err(format!("failed encoding ShareStatePlaintextV1: {e}")))?,
+    );
+    let padded = Zeroizing::new(pad256(&raw));
+    let aad = aad_mnsc(smk_kid, gen);
+    let cipher = XChaCha20Poly1305::new(smk.into());
+    let xnonce = XNonce::from(nonce);
+    let ct = cipher
+        .encrypt(
+            &xnonce,
+            Payload {
+                msg: padded.as_slice(),
+                aad: &aad,
+            },
+        )
+        .map_err(|_| cfg_integrity_err("MNSC XChaCha20-Poly1305 encryption failed"))?;
+    let mut envelope = Vec::with_capacity(MNSC_HEADER_LEN + ct.len());
+    envelope.extend_from_slice(MAGIC_MNSC);
+    envelope.push(WIRE_VERSION);
+    envelope.extend_from_slice(smk_kid.as_bytes());
+    envelope.extend_from_slice(&nonce);
+    envelope.extend_from_slice(&ct);
+    Ok(ShareConfigMaterialV1 {
+        v: WIRE_VERSION,
+        gen,
+        smk_kid,
+        envelope,
+    })
+}
+
+/// Unseal `ShareStatePlaintextV1` (backward-compatible with target-only `ShareConfigPlaintextV1` blobs).
+pub fn unseal_share_state_material(
+    material: &ShareConfigMaterialV1,
+    smk: &[u8; 32],
+) -> Result<ShareStatePlaintextV1, CoreError> {
+    let (nonce, ct) = validate_material_header(material)?;
+    let aad = aad_mnsc(material.smk_kid, material.gen);
+    let cipher = XChaCha20Poly1305::new(smk.into());
+    let xnonce = XNonce::from(nonce);
+    let padded = Zeroizing::new(
+        cipher
+            .decrypt(&xnonce, Payload { msg: ct, aad: &aad })
+            .map_err(|_| cfg_integrity_err("MNSC AEAD tag or AAD verification failed"))?,
+    );
+    let raw = unpad256(&padded)?;
+    let mut parsed: ShareStatePlaintextV1 = rmp_serde::from_slice(raw)
+        .map_err(|e| cfg_integrity_err(format!("corrupt ShareStatePlaintextV1 payload: {e}")))?;
+    if parsed.v != WIRE_VERSION {
+        return Err(cfg_integrity_err(format!(
+            "unsupported ShareStatePlaintextV1 version {}",
+            parsed.v
+        )));
+    }
+    parsed.shares = parsed
+        .shares
+        .into_iter()
+        .map(normalize_synced_share)
+        .collect::<Result<Vec<_>, _>>()?;
+    parsed.shares.sort_by(|a, b| a.share_id.cmp(&b.share_id));
+    Ok(parsed)
+}
+
+/// Unseal `ShareStatePlaintextV1` using the device's SMK keyring.
+pub fn unseal_share_state_material_with_keyring(
+    material: &ShareConfigMaterialV1,
+    smks: &BTreeMap<SmkKid, Zeroizing<[u8; 32]>>,
+) -> Result<ShareStatePlaintextV1, CoreError> {
+    let smk = smks.get(&material.smk_kid).ok_or_else(|| {
+        CoreError::new(
+            ErrorCode::KeyMissing,
+            format!(
+                "missing SMK generation {} required to unwrap share_config gen {}",
+                material.smk_kid, material.gen
+            ),
+            "Refresh device keys from desktop or unlock keyring with the 24-word recovery bundle",
+        )
+    })?;
+    unseal_share_state_material(material, smk)
+}
+
 /// Encode `ShareConfigMaterialV1` as named-field MessagePack for `key_material(kind = 'share_config').blob`.
 pub fn encode_share_config_material(material: &ShareConfigMaterialV1) -> Result<Vec<u8>, CoreError> {
     let _ = validate_material_header(material)?;
@@ -346,6 +605,107 @@ pub fn merge_share_config_plaintexts(
         v: WIRE_VERSION,
         targets,
         deleted,
+    }
+}
+
+/// Deterministic, commutative, associative, idempotent merge for `ShareStatePlaintextV1`.
+pub fn merge_share_state_plaintexts(
+    local: &ShareStatePlaintextV1,
+    remote: &ShareStatePlaintextV1,
+) -> ShareStatePlaintextV1 {
+    let merged_cfg = merge_share_config_plaintexts(
+        &ShareConfigPlaintextV1 {
+            v: WIRE_VERSION,
+            targets: local.targets.clone(),
+            deleted: local.deleted.clone(),
+        },
+        &ShareConfigPlaintextV1 {
+            v: WIRE_VERSION,
+            targets: remote.targets.clone(),
+            deleted: remote.deleted.clone(),
+        },
+    );
+
+    let mut local_shares: BTreeMap<String, SyncedBlockShareV1> = BTreeMap::new();
+    for s in &local.shares {
+        let n = normalize_synced_share_lossy(s.clone());
+        local_shares.insert(n.share_id.clone(), n);
+    }
+    let mut remote_shares: BTreeMap<String, SyncedBlockShareV1> = BTreeMap::new();
+    for s in &remote.shares {
+        let n = normalize_synced_share_lossy(s.clone());
+        remote_shares.insert(n.share_id.clone(), n);
+    }
+
+    let mut all_ids: BTreeSet<String> = BTreeSet::new();
+    all_ids.extend(local_shares.keys().cloned());
+    all_ids.extend(remote_shares.keys().cloned());
+    all_ids.extend(local.deleted_shares.keys().cloned());
+    all_ids.extend(remote.deleted_shares.keys().cloned());
+
+    let mut shares = Vec::new();
+    let mut deleted_shares = BTreeMap::new();
+
+    for id in all_ids {
+        let del_ts = match (local.deleted_shares.get(&id), remote.deleted_shares.get(&id)) {
+            (Some(&a), Some(&b)) => Some(a.max(b)),
+            (Some(&a), None) => Some(a),
+            (None, Some(&b)) => Some(b),
+            (None, None) => None,
+        };
+        let winner = match (local_shares.get(&id), remote_shares.get(&id)) {
+            (Some(a), Some(b)) => {
+                let (mut win, lose) = if share_lww_key(a) >= share_lww_key(b) {
+                    (a.clone(), b)
+                } else {
+                    (b.clone(), a)
+                };
+                if matches!(win.status, ShareLifecycleStatus::Revoked | ShareLifecycleStatus::Expired) {
+                    win.manage_token = None;
+                    win.master_key_b64u = None;
+                    win.revoked_at_ms = match (win.revoked_at_ms, lose.revoked_at_ms) {
+                        (Some(x), Some(y)) => Some(x.min(y)),
+                        (Some(x), None) | (None, Some(x)) => Some(x),
+                        (None, None) => None,
+                    };
+                } else {
+                    if win.manage_token.is_none() {
+                        win.manage_token = lose.manage_token.clone();
+                    }
+                    if win.protection_mode != ShareProtectionMode::Public && win.master_key_b64u.is_none() {
+                        win.master_key_b64u = lose.master_key_b64u.clone();
+                    }
+                }
+                Some(win)
+            }
+            (Some(a), None) => Some(a.clone()),
+            (None, Some(b)) => Some(b.clone()),
+            (None, None) => None,
+        };
+        match (winner, del_ts) {
+            (Some(live), Some(dt))
+                if live.status != ShareLifecycleStatus::Active || dt >= live.updated_at_ms =>
+            {
+                deleted_shares.insert(id, dt);
+            }
+            (Some(live), _) => {
+                shares.push(live);
+            }
+            (None, Some(dt)) => {
+                deleted_shares.insert(id, dt);
+            }
+            (None, None) => {}
+        }
+    }
+
+    shares.sort_by(|a, b| a.share_id.cmp(&b.share_id));
+
+    ShareStatePlaintextV1 {
+        v: WIRE_VERSION,
+        targets: merged_cfg.targets,
+        deleted: merged_cfg.deleted,
+        shares,
+        deleted_shares,
     }
 }
 

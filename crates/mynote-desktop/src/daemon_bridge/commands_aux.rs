@@ -789,6 +789,25 @@ pub(super) async fn handle_aux_command(cmd: BgCommand, ctx: &BgCtx<'_>) {
                 }
             });
         }
+        BgCommand::RefreshShares => {
+            let c = client.clone();
+            let tx = evt_tx.clone();
+            tokio::spawn(async move {
+                match c.list_shares_with_sync(true).await {
+                    Ok((snapshot, sync_enabled)) => {
+                        let _ = tx.send(BgEvent::SharesLoaded {
+                            snapshot,
+                            sync_enabled,
+                        });
+                    }
+                    Err(e) => {
+                        let _ = tx.send(BgEvent::ShareActionErr {
+                            message: e.to_string(),
+                        });
+                    }
+                }
+            });
+        }
         BgCommand::CreateShareSealed {
             request,
             fragment_key_b64u,

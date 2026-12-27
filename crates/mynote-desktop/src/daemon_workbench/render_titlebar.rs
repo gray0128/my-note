@@ -133,7 +133,7 @@ impl DaemonWorkbenchView {
                                     .gap_2()
                                     .h(px(28.0))
                                     .pl(px(10.0))
-                                    .pr(px(6.0))
+                                    .pr(px(5.0))
                                     .rounded(px(999.0))
                                     .bg(pal.bg_control)
                                     .border_1()
@@ -183,7 +183,7 @@ impl DaemonWorkbenchView {
                                     .child(
                                         div()
                                             .flex_shrink_0()
-                                            .child(ui_keycap(format_shortcut("Mod+K"), pal)),
+                                            .child(ui_keycap_pill(format_shortcut("Mod+K"), pal)),
                                     ),
                                 "tb-cmd-pill",
                             ))

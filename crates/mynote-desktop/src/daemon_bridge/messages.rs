@@ -282,6 +282,7 @@ pub(crate) enum BgCommand {
         url: String,
     },
     LoadShares,
+    RefreshShares,
     CreateShareSealed {
         request: Box<crate::protocol::CreateShareClientRequest>,
         fragment_key_b64u: Option<Zeroizing<String>>,

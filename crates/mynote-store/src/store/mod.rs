@@ -521,10 +521,12 @@ mod history_trash;
 mod materialize;
 mod onboarding_space;
 mod recovery_backup;
+mod share_sync;
 mod shares;
 mod sync_apply;
 mod version_and_state;
 
+pub use share_sync::ShareStateSyncApplyOutcome;
 pub use shares::{
     normalize_share_profile_id, share_driver_secret_key, share_manage_token_key, share_master_key_secret_key,
     BlockShareRecord, NewBlockShareInput, ShareConfigSyncApplyOutcome, ShareDriverProfileRecord,

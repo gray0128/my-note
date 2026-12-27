@@ -85,17 +85,16 @@ pub(super) fn spawn_share_sweeper(
 
 fn spawn_share_config_push(state: Arc<DaemonState>) {
     tokio::spawn(async move {
-        let Some(creds) = state.creds_tx.borrow().clone() else {
-            return;
-        };
-        if creds.scope != "read-write" {
-            return;
-        }
-        let Ok(client) = RelayClient::from_credentials(&creds) else {
-            return;
-        };
-        let _ = crate::share_config_sync::sync_share_config_with_mutex(&client, &state.store, false).await;
+        let Some(creds) = state.creds_tx.borrow().clone() else { return };
+        if creds.scope != "read-write" { return }
+        let Ok(client) = RelayClient::from_credentials(&creds) else { return };
+        let _ = crate::share_config_sync::sync_share_config_serialized(&state.share_sync_lock, &client, &state.store, false).await;
     });
+}
+
+fn emit_shares_changed_and_push(state: &Arc<DaemonState>) {
+    state.broadcast_json(serde_json::json!({ "type": "shares_changed" }));
+    spawn_share_config_push(Arc::clone(state));
 }
 
 fn target_view_json(store: &LocalStore, rec: &ShareDriverProfileRecord) -> serde_json::Value {
@@ -210,6 +209,10 @@ async fn sweep_expired_shares_once(state: &Arc<DaemonState>) -> serde_json::Valu
             }
         }
     }
+    if swept > 0 {
+        let _ = state.store.lock().unwrap().mark_share_ledger_locally_mutated(None);
+        emit_shares_changed_and_push(state);
+    }
     serde_json::json!({ "swept": swept, "failed": failed })
 }
 
@@ -218,6 +221,8 @@ struct ListSharesQuery {
     block_id: Option<String>,
     status: Option<String>,
     limit: Option<usize>,
+    #[serde(default)]
+    sync: bool,
 }
 
 async fn handle_list_shares(
@@ -231,6 +236,14 @@ async fn handle_list_shares(
         },
         _ => None,
     };
+    if q.sync {
+        let creds_opt = state.creds_tx.borrow().clone();
+        if let Some(creds) = creds_opt.filter(|c| c.scope == "read-write") {
+            if let Ok(client) = RelayClient::from_credentials(&creds) {
+                let _ = crate::share_config_sync::sync_share_config_serialized(&state.share_sync_lock, &client, &state.store, false).await;
+            }
+        }
+    }
     let store = state.store.lock().unwrap();
     let shares = match store.list_block_shares(&ShareListFilter {
         block_id: q.block_id,
@@ -481,10 +494,14 @@ async fn handle_create_share(
             revocation_json: &rev_json,
             content_sha256: &content_sha256,
         }) {
-            Ok(rec) => rec,
+            Ok(rec) => {
+                let _ = store.mark_share_ledger_locally_mutated(None);
+                rec
+            }
             Err(e) => return core_err_to_response(e),
         }
     };
+    emit_shares_changed_and_push(&state);
 
     let share_url = if pre_sealed {
         None
@@ -727,7 +744,12 @@ async fn handle_sync_share(
         revocation_json: &rev_json,
         content_sha256: &content_sha256,
     }) {
-        Ok(updated) => ok_json(serde_json::json!({ "share": updated })),
+        Ok(updated) => {
+            let _ = store.mark_share_ledger_locally_mutated(None);
+            drop(store);
+            emit_shares_changed_and_push(&state);
+            ok_json(serde_json::json!({ "share": updated }))
+        }
         Err(e) => core_err_to_response(e),
     }
 }
@@ -824,14 +846,22 @@ async fn handle_revoke_share(
     .await
     {
         Ok(()) => {
-            let store = state.store.lock().unwrap();
-            let _ = store.mark_share_revoked(&share_id, now);
-            let updated = store.get_block_share(&share_id).ok().flatten();
+            let updated = {
+                let store = state.store.lock().unwrap();
+                let _ = store.mark_share_revoked(&share_id, now);
+                let _ = store.mark_share_ledger_locally_mutated(None);
+                store.get_block_share(&share_id).ok().flatten()
+            };
+            emit_shares_changed_and_push(&state);
             ok_json(serde_json::json!({ "share": updated }))
         }
         Err(e) => {
-            let store = state.store.lock().unwrap();
-            let _ = store.mark_share_revoking_error(&share_id, e.message());
+            {
+                let store = state.store.lock().unwrap();
+                let _ = store.mark_share_revoking_error(&share_id, e.message());
+                let _ = store.mark_share_ledger_locally_mutated(None);
+            }
+            emit_shares_changed_and_push(&state);
             core_err_to_response(e)
         }
     }
@@ -880,14 +910,19 @@ async fn handle_destroy_all_shares(State(state): State<Arc<DaemonState>>) -> Res
         }
     }
 
-    let store = state.store.lock().unwrap();
-    let mut local_revoked = 0usize;
-    for row in active_rows {
-        if cleared_profiles.contains(&row.profile_id) {
-            let _ = store.mark_share_revoked(&row.share_id, now);
-            local_revoked += 1;
+    let local_revoked = {
+        let store = state.store.lock().unwrap();
+        let mut n = 0usize;
+        for row in active_rows {
+            if cleared_profiles.contains(&row.profile_id) {
+                let _ = store.mark_share_revoked(&row.share_id, now);
+                n += 1;
+            }
         }
-    }
+        if n > 0 { let _ = store.mark_share_ledger_locally_mutated(None); }
+        n
+    };
+    if local_revoked > 0 { emit_shares_changed_and_push(&state); }
     ok_json(serde_json::json!({
         "ok": failed_targets.is_empty(),
         "destroyed_count": destroyed_count,
@@ -907,9 +942,13 @@ async fn handle_delete_share_record(
     AxumPath(share_id): AxumPath<String>,
     Query(q): Query<DeleteShareQuery>,
 ) -> Response {
-    let store = state.store.lock().unwrap();
-    match store.purge_inactive_share_record(&share_id, q.force_abandon) {
-        Ok(()) => ok_json(serde_json::json!({ "deleted": share_id })),
+    let res = {
+        let store = state.store.lock().unwrap();
+        store.purge_inactive_share_record(&share_id, q.force_abandon)
+            .map(|()| { let _ = store.mark_share_ledger_locally_mutated(Some((&share_id, now_epoch_ms()))); })
+    };
+    match res {
+        Ok(()) => { emit_shares_changed_and_push(&state); ok_json(serde_json::json!({ "deleted": share_id })) }
         Err(e) => core_err_to_response(e),
     }
 }
@@ -981,8 +1020,7 @@ async fn handle_upsert_target(
     let _ = store.mark_share_config_locally_mutated(None);
     let view = target_view_json(&store, &rec);
     drop(store);
-    state.broadcast_json(serde_json::json!({ "type": "shares_changed" }));
-    spawn_share_config_push(state);
+    emit_shares_changed_and_push(&state);
     ok_json(view)
 }
 
@@ -1003,8 +1041,7 @@ async fn handle_delete_target(
         }
     };
     if deleted {
-        state.broadcast_json(serde_json::json!({ "type": "shares_changed" }));
-        spawn_share_config_push(state);
+        emit_shares_changed_and_push(&state);
     }
     ok_json(serde_json::json!({ "deleted": deleted, "profile_id": profile_id }))
 }
@@ -1095,8 +1132,7 @@ async fn handle_import_target_code(
         let _ = store.mark_share_config_locally_mutated(None);
         target_view_json(&store, &rec)
     };
-    state.broadcast_json(serde_json::json!({ "type": "shares_changed" }));
-    spawn_share_config_push(state);
+    emit_shares_changed_and_push(&state);
     ok_json(view)
 }
 

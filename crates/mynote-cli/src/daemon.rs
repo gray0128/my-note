@@ -90,6 +90,7 @@ pub struct DaemonState {
     pub ipc_event_tx: broadcast::Sender<IpcSubscribeEvent>,
     pub reactor_event_tx: broadcast::Sender<IpcSubscribeEvent>,
     pub sync_lock: tokio::sync::Mutex<()>,
+    pub share_sync_lock: tokio::sync::Mutex<()>,
     pub clip_sync_lock: tokio::sync::Mutex<()>,
     pub clip_prefetch_lock: tokio::sync::Mutex<()>,
     pub cloud_clip_quota: Mutex<Option<crate::sync_client::CloudClipQuota>>,
@@ -483,8 +484,13 @@ impl DaemonState {
         }
         self.broadcast_sync_and_trash();
 
-        if let Ok(sr) =
-            crate::share_config_sync::sync_share_config_with_mutex(&client, &self.store, read_only).await
+        if let Ok(sr) = crate::share_config_sync::sync_share_config_serialized(
+            &self.share_sync_lock,
+            &client,
+            &self.store,
+            read_only,
+        )
+        .await
         {
             if sr.applied_changes {
                 self.broadcast_json(serde_json::json!({ "type": "shares_changed" }));
@@ -1043,6 +1049,7 @@ pub async fn start_daemon_with_clipboard_and_plugins_dir(
         ipc_event_tx,
         reactor_event_tx,
         sync_lock: tokio::sync::Mutex::new(()),
+        share_sync_lock: tokio::sync::Mutex::new(()),
         clip_sync_lock: tokio::sync::Mutex::new(()),
         clip_prefetch_lock: tokio::sync::Mutex::new(()),
         cloud_clip_quota: Mutex::new(None),
@@ -3384,7 +3391,7 @@ async fn dispatch_ipc_request(state: &Arc<DaemonState>, req: LocalIpcRequest) ->
             Err(e) => LocalIpcResponse::from_core_error(&e),
         },
         LocalIpcRequest::Poke { fast_flush: _ } => {
-            let (bufs_updated, new_creds, refreshed_blocks, refreshed_ipc_events) = {
+            let (bufs_updated, new_creds, refreshed_blocks, refreshed_ipc_events, share_dirty) = {
                 let mut store = state.store.lock().unwrap();
                 let prev_device_id = store.device_id().clone();
                 let changed = store.reload_smks_from_disk().unwrap_or(false);
@@ -3419,11 +3426,13 @@ async fn dispatch_ipc_request(state: &Arc<DaemonState>, req: LocalIpcRequest) ->
                 } else {
                     store.load_credentials().ok().flatten()
                 };
+                let share_dirty = store.share_config_dirty();
                 (
                     bufs_changed || changed || device_changed,
                     creds,
                     blocks,
                     ipc_events,
+                    share_dirty,
                 )
             };
             let has_creds = new_creds.is_some();
@@ -3442,6 +3451,9 @@ async fn dispatch_ipc_request(state: &Arc<DaemonState>, req: LocalIpcRequest) ->
                 for ev in refreshed_ipc_events {
                     state.broadcast_ipc_event(ev);
                 }
+            }
+            if share_dirty {
+                state.broadcast_json(serde_json::json!({ "type": "shares_changed" }));
             }
             state.broadcast_sync_and_trash();
             if has_creds {

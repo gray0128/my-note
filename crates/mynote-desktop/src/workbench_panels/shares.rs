@@ -18,7 +18,8 @@ use crate::prefs::Locale;
 use crate::protocol::{BlockShareDto, ShareTargetDto, SharesSnapshotDto};
 use crate::theme::{EditorialPalette, tnum_features};
 use crate::ui::{
-    ActionTone, R_INSET, UiButton, ui_close_button, ui_segmented_item, ui_segmented_track, ui_status_dot,
+    ActionTone, R_INSET, R_PILL, UiButton, ui_close_button, ui_segmented_item, ui_segmented_track,
+    ui_status_dot,
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -546,18 +547,20 @@ fn render_links_tab(
                                             }),
                                     )
                                 })
-                                .child(
-                                    UiButton::new(("share-copy", idx))
-                                        .secondary()
-                                        .compact()
-                                        .icon(IconName::Copy)
-                                        .label(if is_zh { "复制链接" } else { "Copy" })
-                                        .on_click(move |_, win, cx| {
-                                            if let Some(ref cb) = copy_cb {
-                                                cb(copy_id.clone(), copy_mode, win, cx);
-                                            }
-                                        }),
-                                )
+                                .when(item.status == ShareLifecycleStatus::Active, |el| {
+                                    el.child(
+                                        UiButton::new(("share-copy", idx))
+                                            .secondary()
+                                            .compact()
+                                            .icon(IconName::Copy)
+                                            .label(if is_zh { "复制链接" } else { "Copy" })
+                                            .on_click(move |_, win, cx| {
+                                                if let Some(ref cb) = copy_cb {
+                                                    cb(copy_id.clone(), copy_mode, win, cx);
+                                                }
+                                            }),
+                                    )
+                                })
                                 .when(
                                     matches!(
                                         item.status,
@@ -783,6 +786,11 @@ fn render_cloudflare_tab(
                                     .compact()
                                     .icon(IconName::Copy)
                                     .label(if is_zh { "复制配置码" } else { "Copy Code" })
+                                    .tooltip(if is_zh {
+                                        "复制含 Worker 域名、存储方式与 Publish Token 的便携配置码（供离线或跨空间导入）"
+                                    } else {
+                                        "Copy portable setup code containing Worker URL, storage mode, and Publish Token (for offline or cross-space import)"
+                                    })
                                     .on_click(move |_, win, cx| {
                                         if let Some(ref cb) = exp_cb {
                                             cb(eid.clone(), win, cx);
@@ -926,34 +934,72 @@ fn render_cloudflare_tab(
         .child(
             div()
                 .w_full()
-                .p_3()
+                .p_4()
                 .rounded(px(R_INSET))
                 .border_1()
                 .border_color(pal.border_subtle)
                 .bg(pal.bg_elev)
                 .flex()
-                .items_center()
-                .gap_2()
+                .flex_col()
+                .gap_2p5()
                 .child(
                     div()
-                        .text_xs()
-                        .text_color(pal.text_secondary)
-                        .flex_shrink_0()
-                        .child(if is_zh { "配置码导入" } else { "Setup Code" }),
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(pal.text)
+                                .child(if is_zh {
+                                    "配置码导入"
+                                } else {
+                                    "Import Setup Code"
+                                }),
+                        )
+                        .child(
+                            div()
+                                .px_1p5()
+                                .py_0p5()
+                                .rounded(px(R_PILL))
+                                .bg(pal.bg_inset)
+                                .text_xs()
+                                .text_color(pal.text_muted)
+                                .child(if is_zh { "可选" } else { "Optional" }),
+                        ),
                 )
-                .when_some(state.cf_import_code_input.as_ref(), |el, inp| {
-                    el.child(div().flex_1().min_w_0().child(Input::new(inp)))
-                })
+                .child(div().text_xs().text_color(pal.text_muted).child(if is_zh {
+                    if state.sync_enabled {
+                        "同空间已登录桌面设备会自动通过 E2EE 同步分享配置，通常无需手动导入。如需在离线/本机模式或不同空间复用同一分享服务，可在已配置设备点击上方「复制配置码」后粘贴到此处导入（配置码含 Publish Token，请妥善保管）。"
+                    } else {
+                        "配置码包含已部署的 Worker 域名、存储方式与 Publish Token。可在已配置设备点击上方「复制配置码」后粘贴到此处一键导入（含发布令牌，请妥善保管，切勿公开分享）。"
+                    }
+                } else if state.sync_enabled {
+                    "Read-write devices in the same space sync share targets automatically via E2EE. Use a setup code only for offline/local-only devices or reusing the same Worker across spaces: click Copy Code on a configured device and paste it here (contains your Publish Token — keep it private)."
+                } else {
+                    "A setup code bundles the Worker endpoint, storage mode, and Publish Token. Click Copy Code on a configured device and paste it here to import in one step (contains your Publish Token — keep it private)."
+                }))
                 .child(
-                    UiButton::new("cf-import-code-btn")
-                        .secondary()
-                        .compact()
-                        .label(if is_zh { "导入配置码" } else { "Import Code" })
-                        .on_click(move |_, win, cx| {
-                            if let Some(ref cb) = import_cb {
-                                cb(win, cx);
-                            }
-                        }),
+                    div()
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .when_some(state.cf_import_code_input.as_ref(), |el, inp| {
+                            el.child(div().flex_1().min_w_0().child(Input::new(inp)))
+                        })
+                        .child(
+                            UiButton::new("cf-import-code-btn")
+                                .secondary()
+                                .medium()
+                                .label(if is_zh { "导入配置码" } else { "Import Code" })
+                                .on_click(move |_, win, cx| {
+                                    if let Some(ref cb) = import_cb {
+                                        cb(win, cx);
+                                    }
+                                }),
+                        ),
                 ),
         )
         .into_any_element()

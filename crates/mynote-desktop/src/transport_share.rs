@@ -11,6 +11,13 @@ use super::{LocalDaemonClient, TransportError};
 
 impl LocalDaemonClient {
     pub async fn list_shares(&self) -> Result<(SharesSnapshotDto, bool), TransportError> {
+        self.list_shares_with_sync(false).await
+    }
+
+    pub async fn list_shares_with_sync(
+        &self,
+        sync_remote: bool,
+    ) -> Result<(SharesSnapshotDto, bool), TransportError> {
         #[derive(serde::Deserialize)]
         struct Wire {
             #[serde(flatten)]
@@ -18,9 +25,12 @@ impl LocalDaemonClient {
             #[serde(default)]
             sync_enabled: bool,
         }
-        let wire: Wire = self
-            .request_json_once(Method::GET, "/v1/local/shares", None::<&()>)
-            .await?;
+        let path = if sync_remote {
+            "/v1/local/shares?sync=true"
+        } else {
+            "/v1/local/shares"
+        };
+        let wire: Wire = self.request_json_once(Method::GET, path, None::<&()>).await?;
         Ok((wire.snapshot, wire.sync_enabled))
     }
 

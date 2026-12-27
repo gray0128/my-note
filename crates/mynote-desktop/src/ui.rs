@@ -459,29 +459,21 @@ pub fn ui_modal_surface(width_px: f32, pal: &EditorialPalette) -> Div {
         })
 }
 
-/// Crisp keyboard shortcut keycap pill (`⌘K`, `Esc`, `⌘Z`).
+/// Crisp recessed keyboard shortcut keycap (`⌘K`, `Esc`, `⌘↵`).
 pub fn ui_keycap(label: impl Into<SharedString>, pal: &EditorialPalette) -> Div {
+    let bg = if pal.is_dark { pal.bg_hover } else { pal.bg_inset };
     div()
-        .px(px(5.5))
-        .py(px(1.5))
-        .rounded(px(5.0))
-        .bg(pal.bg_control)
-        .border_1()
-        .border_color(pal.border_control)
-        .shadow(vec![
-            BoxShadow::new(
-                px(0.0),
-                px(1.0),
-                pal.shadow_ink.alpha(if pal.is_dark { 0.30 } else { 0.06 }),
-            )
-            .blur_radius(px(0.5)),
-        ])
-        .text_size(px(10.5))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(pal.text_muted)
-        .font_features(tnum_features())
-        .whitespace_nowrap()
-        .child(label.into())
+        .h(px(18.0)).min_w(px(18.0)).px(px(5.0)).rounded(px(4.5))
+        .bg(bg).border_1().border_color(pal.border_subtle)
+        .flex().items_center().justify_center()
+        .text_size(px(10.5)).line_height(px(10.5)).font_weight(FontWeight::MEDIUM)
+        .text_color(pal.text_muted).font_features(tnum_features())
+        .whitespace_nowrap().child(label.into())
+}
+
+/// Concentric capsule keycap for pill controls (`28px` pill, `5px` inset -> `9px` radius).
+pub fn ui_keycap_pill(label: impl Into<SharedString>, pal: &EditorialPalette) -> Div {
+    ui_keycap(label, pal).px(px(6.5)).rounded(px(R_PILL))
 }
 
 /// Unified status dot with concentric soft halo ring.
@@ -852,6 +844,8 @@ impl RenderOnce for UiButton {
             0.0
         } else if has_trailing {
             (base_px - 2.0).max(6.0)
+        } else if !self.extra_children.is_empty() {
+            (base_px - 4.0).max(5.0)
         } else {
             base_px
         };

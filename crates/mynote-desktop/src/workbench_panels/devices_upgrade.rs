@@ -236,14 +236,22 @@ pub(super) fn render_upgrade_section(
                         .gap_1p5()
                         .text_xs()
                         .font_features(tnum_features())
-                        .when_some(latest_ver, |el, lat| {
-                            el.child(
-                                div()
-                                    .font_family(mono_font.clone())
-                                    .text_color(pal.text_muted)
-                                    .child(format!("v{current_ver} -> v{lat}")),
-                            )
-                        })
+                        .when_some(
+                            latest_ver.filter(|lat| {
+                                !(has_succeeded_job
+                                    && !update_available
+                                    && !upgrade_required
+                                    && *lat == current_ver)
+                            }),
+                            |el, lat| {
+                                el.child(
+                                    div()
+                                        .font_family(mono_font.clone())
+                                        .text_color(pal.text_muted)
+                                        .child(format!("v{current_ver} -> v{lat}")),
+                                )
+                            },
+                        )
                         .child(
                             div()
                                 .px_1p5()

@@ -176,6 +176,10 @@ impl RenderOnce for DevicesPanelElement {
 
         let header = div()
             .w_full()
+            .px_5()
+            .py_3p5()
+            .border_b_1()
+            .border_color(pal.border_subtle)
             .flex()
             .items_center()
             .justify_between()
@@ -269,17 +273,12 @@ impl RenderOnce for DevicesPanelElement {
         let upgrade_card =
             super::devices_upgrade::render_upgrade_section(id_seed, &state, &actions, &pal, &mono_font);
 
-        let mut pinned_top = div().w_full().flex().flex_col().gap_2p5();
+        let mut pinned_top_items: Vec<AnyElement> = Vec::new();
         let mut body = div()
-            .id(("dev-scroll", id_seed))
-            .flex_1()
-            .min_h_0()
             .w_full()
             .flex()
             .flex_col()
-            .gap_2()
-            .pr_3()
-            .overflow_y_scrollbar();
+            .gap_2();
 
         if state.loading && state.devices_json.is_none() && !state.unclaimed_fresh {
             body = body.child(
@@ -523,7 +522,7 @@ impl RenderOnce for DevicesPanelElement {
             body = body.child(tabs_row).child(tab_content);
         } else {
             // Bound space summary + quota (pinned above scroll list so it never scrolls away)
-            pinned_top = pinned_top.child(
+            pinned_top_items.push(
                 div()
                     .w_full()
                     .flex()
@@ -581,20 +580,21 @@ impl RenderOnce for DevicesPanelElement {
                                 format_bytes(q.clip_bytes_used),
                             )
                         }))
-                    }),
+                    })
+                    .into_any_element(),
             );
 
             // Add device bar (pinned above scroll list)
             if let Some(add_cb) = actions.on_prepare_add_device.clone() {
                 let name_ent = actions.device_name_input.clone();
-                pinned_top = pinned_top.child(
+                pinned_top_items.push(
                     div()
                         .w_full()
                         .flex()
                         .items_center()
                         .gap_2()
                         .when_some(name_ent.as_ref(), |d, inp| {
-                            d.child(div().flex_1().child(Input::new(inp).small()))
+                            d.child(div().flex_1().min_w_0().child(Input::new(inp)))
                         })
                         .child(
                             UiButton::new(("dev-add-device", id_seed))
@@ -610,7 +610,8 @@ impl RenderOnce for DevicesPanelElement {
                                         .unwrap_or_else(|| "New Device".to_string());
                                     add_cb(dev_name, "read+clip".to_string(), window, cx);
                                 }),
-                        ),
+                        )
+                        .into_any_element(),
                 );
             }
 
@@ -967,6 +968,29 @@ impl RenderOnce for DevicesPanelElement {
             }
         }
 
+        let has_top_section =
+            upgrade_card.is_some() || pending_confirm_card.is_some() || !pinned_top_items.is_empty();
+        let top_section = has_top_section.then(|| {
+            let mut s_div = div()
+                .w_full()
+                .px_5()
+                .pt_4()
+                .pb_2()
+                .flex()
+                .flex_col()
+                .gap_2p5();
+            if let Some(c) = upgrade_card {
+                s_div = s_div.child(c);
+            }
+            if let Some(c) = pending_confirm_card {
+                s_div = s_div.child(c);
+            }
+            for item in pinned_top_items {
+                s_div = s_div.child(item);
+            }
+            s_div
+        });
+
         div()
             .debug_selector(|| "devices-panel".to_string())
             .w_full()
@@ -974,13 +998,25 @@ impl RenderOnce for DevicesPanelElement {
             .flex()
             .flex_col()
             .overflow_hidden()
-            .p_5()
-            .gap_3()
             .child(header)
-            .when_some(upgrade_card, |d, c| d.child(c))
-            .when_some(pending_confirm_card, |d, c| d.child(c))
-            .child(pinned_top)
-            .child(body)
+            .when_some(top_section, |d, sec| d.child(sec))
+            .child(
+                div()
+                    .id(("dev-scroll", id_seed))
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .overflow_y_scrollbar()
+                    .child(
+                        div()
+                            .w_full()
+                            .px_5()
+                            .when(has_top_section, |d| d.pt_1())
+                            .when(!has_top_section, |d| d.pt_4())
+                            .pb_5()
+                            .child(body),
+                    ),
+            )
             .into_any_element()
     }
 }

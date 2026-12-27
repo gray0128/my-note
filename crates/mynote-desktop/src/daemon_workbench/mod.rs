@@ -80,7 +80,8 @@ use crate::ui::{
     ActionTone, R_CARD, R_CTRL_SM, R_POPOVER, UiButton, shadow_card_focus, shadow_card_hover,
     shadow_card_rest, shadow_control, shadow_control_active, shadow_control_hover, shadow_primary_cta,
     shadow_primary_cta_active, shadow_primary_cta_hover, shadow_vault_card, ui_close_button, ui_keycap,
-    ui_menu_item, ui_modal_surface, ui_popover_surface, ui_segmented_item, ui_segmented_track, ui_status_dot,
+    ui_keycap_pill, ui_menu_item, ui_modal_surface, ui_popover_surface, ui_segmented_item,
+    ui_segmented_track, ui_status_dot,
 };
 use crate::vault_biometric::{BiometricAvailability, BiometricBackend, default_biometric_backend};
 use crate::vault_runtime::{AtomicLockOutcome, VaultRuntime, extract_existing_key_material};

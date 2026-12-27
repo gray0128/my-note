@@ -110,6 +110,7 @@ impl DaemonWorkbenchView {
         st.loading = true;
         self.overlays.active_modal = ActiveModal::SharesManager;
         self.bridge.send(BgCommand::LoadShares);
+        self.bridge.send(BgCommand::RefreshShares);
         cx.notify();
     }
 
@@ -665,7 +666,7 @@ impl DaemonWorkbenchView {
                 });
             })),
             on_refresh: Some(Rc::new(move |_, cx| {
-                e_ref.update(cx, |this, _| this.bridge.send(BgCommand::LoadShares));
+                e_ref.update(cx, |this, _| this.bridge.send(BgCommand::RefreshShares));
             })),
             on_sweep: Some(Rc::new(move |_, cx| {
                 e_sweep.update(cx, |this, _| this.bridge.send(BgCommand::SweepShares));

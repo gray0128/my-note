@@ -8,9 +8,12 @@ pub mod showcase;
 
 pub use config_sync::{
     aad_mnsc, decode_share_config_material, decode_share_setup_code, encode_share_config_material,
-    encode_share_setup_code, merge_share_config_plaintexts, seal_share_config_material,
-    unseal_share_config_material, unseal_share_config_material_with_keyring, ShareConfigMaterialV1,
-    ShareConfigPlaintextV1, ShareSetupCodeV1, SyncedShareTargetV1, MAGIC_MNSC, SHARE_SETUP_CODE_PREFIX,
+    encode_share_setup_code, merge_share_config_plaintexts, merge_share_state_plaintexts,
+    seal_share_config_material, seal_share_state_material, unseal_share_config_material,
+    unseal_share_config_material_with_keyring, unseal_share_state_material,
+    unseal_share_state_material_with_keyring, ShareConfigMaterialV1, ShareConfigPlaintextV1,
+    ShareSetupCodeV1, ShareStatePlaintextV1, SyncedBlockShareV1, SyncedShareTargetV1, MAGIC_MNSC,
+    SHARE_SETUP_CODE_PREFIX,
 };
 
 use crate::error::{CoreError, ErrorCode};

@@ -4,6 +4,7 @@
 //! - Never holds `std::sync::Mutex<LocalStore>` across `.await` points.
 //! - Older relays that ignore `share_config` never fail note sync; dirty flag stays set for retry.
 //! - Read-only devices (`read`, `read+clip`) skip `share_config` sync entirely.
+//! - Retries on both `CAS_MISMATCH` and concurrent `INTEGRITY_ERROR` ("conflicting share_config").
 
 use crate::sync_client::RelayClient;
 use base64::engine::general_purpose::STANDARD as B64;
@@ -12,6 +13,8 @@ use mynote_core::error::{CoreError, ErrorCode};
 use mynote_store::LocalStore;
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
+
+const MAX_SYNC_ATTEMPTS: usize = 3;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ShareConfigSyncReport {
@@ -24,6 +27,11 @@ fn now_ms() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0)
+}
+
+fn is_retryable_share_sync_conflict(err: &CoreError) -> bool {
+    err.code() == ErrorCode::CasMismatch
+        || (err.code() == ErrorCode::IntegrityError && err.message().contains("conflicting share_config"))
 }
 
 pub async fn fetch_remote_share_config(client: &RelayClient) -> Result<Option<(i64, Vec<u8>)>, CoreError> {
@@ -98,6 +106,20 @@ pub async fn push_share_config_material(
     Ok(val["key_material_gens"]["share_config"].as_i64())
 }
 
+/// Serialized `share_config` sync for Daemon async callers (holds async lock across fetch-merge-push).
+pub async fn sync_share_config_serialized(
+    lock: &tokio::sync::Mutex<()>,
+    client: &RelayClient,
+    store_mutex: &Mutex<LocalStore>,
+    read_only: bool,
+) -> Result<ShareConfigSyncReport, CoreError> {
+    if read_only {
+        return Ok(ShareConfigSyncReport::default());
+    }
+    let _guard = lock.lock().await;
+    sync_share_config_with_mutex(client, store_mutex, false).await
+}
+
 /// Mutex-safe `share_config` sync for Daemon async handlers (never holds mutex across `.await`).
 pub async fn sync_share_config_with_mutex(
     client: &RelayClient,
@@ -107,7 +129,7 @@ pub async fn sync_share_config_with_mutex(
     if read_only {
         return Ok(ShareConfigSyncReport::default());
     }
-    for attempt in 0..2 {
+    for attempt in 0..MAX_SYNC_ATTEMPTS {
         let remote = fetch_remote_share_config(client).await?;
         let action = {
             let store = store_mutex.lock().unwrap();
@@ -124,19 +146,19 @@ pub async fn sync_share_config_with_mutex(
                     let store = store_mutex.lock().unwrap();
                     store.upsert_share_config_material(acked_gen, &blob, now_ms())?;
                     store.set_share_config_dirty(false)?;
+                    store.set_share_ledger_sync_seeded(true)?;
                     return Ok(ShareConfigSyncReport {
                         applied_changes,
                         pushed: true,
                     });
                 }
                 Ok(None) => {
-                    // Older relay ignored `share_config`; keep dirty bit intact for retry after relay upgrade.
                     return Ok(ShareConfigSyncReport {
                         applied_changes,
                         pushed: false,
                     });
                 }
-                Err(e) if e.code() == ErrorCode::CasMismatch && attempt == 0 => continue,
+                Err(e) if is_retryable_share_sync_conflict(&e) && attempt + 1 < MAX_SYNC_ATTEMPTS => continue,
                 Err(e) => return Err(e),
             },
         }
@@ -153,7 +175,7 @@ pub async fn sync_share_config_with_relay(
     if read_only {
         return Ok(ShareConfigSyncReport::default());
     }
-    for attempt in 0..2 {
+    for attempt in 0..MAX_SYNC_ATTEMPTS {
         let remote = fetch_remote_share_config(client).await?;
         match plan_and_apply_local(store, remote)? {
             SyncAction::Done(report) => return Ok(report),
@@ -165,6 +187,7 @@ pub async fn sync_share_config_with_relay(
                 Ok(Some(acked_gen)) => {
                     store.upsert_share_config_material(acked_gen, &blob, now_ms())?;
                     store.set_share_config_dirty(false)?;
+                    store.set_share_ledger_sync_seeded(true)?;
                     return Ok(ShareConfigSyncReport {
                         applied_changes,
                         pushed: true,
@@ -176,7 +199,7 @@ pub async fn sync_share_config_with_relay(
                         pushed: false,
                     });
                 }
-                Err(e) if e.code() == ErrorCode::CasMismatch && attempt == 0 => continue,
+                Err(e) if is_retryable_share_sync_conflict(&e) && attempt + 1 < MAX_SYNC_ATTEMPTS => continue,
                 Err(e) => return Err(e),
             },
         }
@@ -198,14 +221,17 @@ fn plan_and_apply_local(store: &LocalStore, remote: Option<(i64, Vec<u8>)>) -> R
     let local_dirty = store.share_config_dirty();
     let has_local_targets = !store.list_share_driver_profiles()?.is_empty();
     let has_tombstones = !store.load_share_target_tombstones().is_empty();
+    let has_local_shares = !store.list_all_block_shares()?.is_empty();
+    let has_share_tombstones = !store.load_share_record_tombstones().is_empty();
+    let needs_seed = !store.share_ledger_sync_seeded() && (has_local_shares || has_share_tombstones);
 
     match remote {
         Some((r_gen, r_blob)) => {
-            if r_gen > local_gen || local_dirty {
-                let outcome = store.merge_and_apply_remote_share_config(&r_blob)?;
+            if r_gen > local_gen || local_dirty || needs_seed {
+                let outcome = store.merge_and_apply_remote_share_state(&r_blob)?;
                 if outcome.needs_push_merged {
                     let next_gen = r_gen.max(local_gen) + 1;
-                    let blob = store.seal_share_config_material_local(&outcome.merged, next_gen)?;
+                    let blob = store.seal_share_state_material_local(&outcome.merged, next_gen)?;
                     Ok(SyncAction::Push {
                         next_gen,
                         blob,
@@ -214,20 +240,28 @@ fn plan_and_apply_local(store: &LocalStore, remote: Option<(i64, Vec<u8>)>) -> R
                 } else {
                     store.upsert_share_config_material(r_gen, &r_blob, now_ms())?;
                     store.set_share_config_dirty(false)?;
+                    store.set_share_ledger_sync_seeded(true)?;
                     Ok(SyncAction::Done(ShareConfigSyncReport {
                         applied_changes: outcome.applied_changes,
                         pushed: false,
                     }))
                 }
             } else {
+                if !store.share_ledger_sync_seeded() {
+                    store.set_share_ledger_sync_seeded(true)?;
+                }
                 Ok(SyncAction::Done(ShareConfigSyncReport::default()))
             }
         }
         None => {
-            if local_dirty || (local_gen == 0 && (has_local_targets || has_tombstones)) {
-                let pt = store.export_local_share_config_plaintext()?;
+            if local_dirty
+                || needs_seed
+                || (local_gen == 0
+                    && (has_local_targets || has_tombstones || has_local_shares || has_share_tombstones))
+            {
+                let pt = store.export_local_share_state_plaintext()?;
                 let next_gen = local_gen.max(0) + 1;
-                let blob = store.seal_share_config_material_local(&pt, next_gen)?;
+                let blob = store.seal_share_state_material_local(&pt, next_gen)?;
                 Ok(SyncAction::Push {
                     next_gen,
                     blob,

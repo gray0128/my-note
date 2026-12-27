@@ -73,6 +73,14 @@ fn read_secret_from_stdin(label: &str) -> Result<Zeroizing<String>, CoreError> {
     Ok(Zeroizing::new(trimmed))
 }
 
+fn poke_daemon_after_share_mutation(store: &LocalStore) {
+    let _ = crate::local_ipc::try_send_ipc(
+        store.data_dir(),
+        &crate::local_ipc::LocalIpcRequest::Poke { fast_flush: true },
+        std::time::Duration::from_secs(2),
+    );
+}
+
 fn run_async<F: std::future::Future>(fut: F) -> Result<F::Output, CoreError> {
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -236,6 +244,8 @@ pub(crate) fn handle_share(
                 revocation_json: &rev_json,
                 content_sha256: &compiled.content_sha256_hex,
             })?;
+            let _ = store.mark_share_ledger_locally_mutated(None);
+            poke_daemon_after_share_mutation(store);
             let full_url = format_share_url(
                 &clean_url,
                 compiled.url_fragment_key_b64u.as_deref().map(String::as_str),
@@ -382,6 +392,8 @@ pub(crate) fn handle_share(
                 revocation_json: &rev_json,
                 content_sha256: &compiled.content_sha256_hex,
             })?;
+            let _ = store.mark_share_ledger_locally_mutated(None);
+            poke_daemon_after_share_mutation(store);
             let human = format!(
                 "Synced {} -> v{} ({}) {}\n",
                 updated.share_id, updated.revision, updated.storage_backend, updated.public_url
@@ -478,6 +490,8 @@ pub(crate) fn handle_share(
             ))? {
                 Ok(()) => {
                     store.mark_share_revoked(share_id, now)?;
+                    let _ = store.mark_share_ledger_locally_mutated(None);
+                    poke_daemon_after_share_mutation(store);
                     let updated = store.get_block_share(share_id)?;
                     Ok(emit_ok(
                         &updated,
@@ -488,6 +502,8 @@ pub(crate) fn handle_share(
                 }
                 Err(e) => {
                     store.mark_share_revoking_error(share_id, e.message())?;
+                    let _ = store.mark_share_ledger_locally_mutated(None);
+                    poke_daemon_after_share_mutation(store);
                     Ok(emit_error(&e, mode, store_meta(store, started), quiet))
                 }
             }
@@ -532,6 +548,10 @@ pub(crate) fn handle_share(
                     local_revoked += 1;
                 }
             }
+            if local_revoked > 0 {
+                let _ = store.mark_share_ledger_locally_mutated(None);
+                poke_daemon_after_share_mutation(store);
+            }
             let data = serde_json::json!({
                 "ok": failed_targets.is_empty(),
                 "destroyed_count": destroyed_count,
@@ -548,6 +568,8 @@ pub(crate) fn handle_share(
             force_abandon,
         } => {
             store.purge_inactive_share_record(share_id, *force_abandon)?;
+            let _ = store.mark_share_ledger_locally_mutated(Some((share_id, now_epoch_ms())));
+            poke_daemon_after_share_mutation(store);
             let data = serde_json::json!({ "deleted": share_id });
             Ok(emit_ok(
                 &data,
@@ -591,6 +613,10 @@ pub(crate) fn handle_share(
                         failed += 1;
                     }
                 }
+            }
+            if swept > 0 {
+                let _ = store.mark_share_ledger_locally_mutated(None);
+                poke_daemon_after_share_mutation(store);
             }
             let data = serde_json::json!({ "swept": swept, "failed": failed });
             Ok(emit_ok(
@@ -755,6 +781,7 @@ fn handle_target(
                 save_target_token(store, &pid, &tok)?;
             }
             let _ = store.mark_share_config_locally_mutated(None);
+            poke_daemon_after_share_mutation(store);
             let data = serde_json::json!({ "target": rec, "config": cfg });
             Ok(emit_ok(
                 &data,
@@ -780,6 +807,7 @@ fn handle_target(
             let deleted = store.delete_share_driver_profile(profile_id)?;
             if deleted {
                 let _ = store.mark_share_config_locally_mutated(Some((profile_id, now_epoch_ms())));
+                poke_daemon_after_share_mutation(store);
             }
             let data = serde_json::json!({ "deleted": deleted, "profile_id": profile_id });
             Ok(emit_ok(
@@ -845,6 +873,7 @@ fn handle_target(
             store.upsert_share_driver_profile(&rec)?;
             save_target_token(store, &pid, &parsed.api_token)?;
             let _ = store.mark_share_config_locally_mutated(None);
+            poke_daemon_after_share_mutation(store);
             let data = serde_json::json!({ "target": rec, "config": cfg });
             Ok(emit_ok(
                 &data,
