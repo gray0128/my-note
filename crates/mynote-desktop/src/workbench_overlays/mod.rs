@@ -107,9 +107,13 @@ pub enum ActiveModal {
     LanguagePicker {
         block_id: String,
     },
+    MoveBlockToBuffer {
+        block_id: String,
+    },
 }
 
 mod modals;
+mod move_block_modal;
 mod palette;
 mod palette_entries;
 mod popover;
@@ -117,6 +121,7 @@ mod quick_capture;
 mod share_modal;
 
 pub use modals::*;
+pub use move_block_modal::*;
 pub use palette::*;
 pub use palette_entries::*;
 pub use popover::*;

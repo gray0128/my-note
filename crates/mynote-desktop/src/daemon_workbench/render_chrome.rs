@@ -16,9 +16,12 @@ impl DaemonWorkbenchView {
         };
 
         let sidebar_w = self.prefs.sidebar_width.clamp(180.0, 320.0);
+        let drag_frame_gen = self.drag.frame_gen;
+        let sb_bounds_cell = self.drag.sidebar_bounds.clone();
         div()
             .id("editorial-sidebar")
             .debug_selector(|| "editorial-sidebar".to_string())
+            .relative()
             .w(px(sidebar_w))
             .h_full()
             .flex_shrink_0()
@@ -27,6 +30,16 @@ impl DaemonWorkbenchView {
             .bg(pal.bg_elev)
             .border_r_1()
             .border_color(pal.border_subtle)
+            .child(
+                canvas(
+                    move |bounds, _, _| {
+                        *sb_bounds_cell.borrow_mut() = Some((drag_frame_gen, bounds));
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .inset_0(),
+            )
             .child(
                 div()
                     .flex()
@@ -72,11 +85,19 @@ impl DaemonWorkbenchView {
                         let bid_measure = buf.id.clone();
                         let count = buf.block_count.unwrap_or(0);
                         let sb_anchor_map = self.menus.sidebar_anchor_bounds.clone();
+                        let sb_row_bounds_cell = self.drag.sidebar_row_bounds.clone();
+                        let bid_drag_measure = buf.id.clone();
+                        let is_drop_target = matches!(
+                            &self.drag.active_target,
+                            Some(BlockDropTarget::IntoBuffer { buffer_id, .. }) if buffer_id == &buf.id
+                        );
                         let weak_sb = cx.entity().downgrade();
                         let group_name = SharedString::from(format!("sb-buf-grp-{ix}"));
 
+                        let bid_dbg = buf.id.clone();
                         div()
                             .id(("sb-buf-row", ix))
+                            .debug_selector(move || format!("sb-buf-row:{bid_dbg}"))
                             .group(group_name.clone())
                             .relative()
                             .w_full()
@@ -89,7 +110,22 @@ impl DaemonWorkbenchView {
                             .rounded(px(8.0))
                             .border_1()
                             .cursor_pointer()
-                            .when(is_active, |el| {
+                            .child(
+                                canvas(
+                                    move |bounds, _, _| {
+                                        sb_row_bounds_cell
+                                            .borrow_mut()
+                                            .insert(bid_drag_measure.clone(), (drag_frame_gen, bounds));
+                                    },
+                                    |_, _, _, _| {},
+                                )
+                                .absolute()
+                                .inset_0(),
+                            )
+                            .when(is_drop_target, |el| {
+                                el.bg(pal.accent_soft).border_color(pal.border_focus)
+                            })
+                            .when(!is_drop_target && is_active, |el| {
                                 el.bg(if pal.is_dark { pal.bg_control } else { pal.bg_card })
                                     .border_color(if pal.is_dark {
                                         pal.glass_rim
@@ -98,7 +134,7 @@ impl DaemonWorkbenchView {
                                     })
                                     .shadow(shadow_control(pal))
                             })
-                            .when(!is_active, |el| {
+                            .when(!is_drop_target && !is_active, |el| {
                                 el.border_color(transparent_black())
                                     .hover(|h| h.bg(pal.bg_hover))
                                     .active(|a| a.bg(pal.bg_active))
@@ -222,13 +258,26 @@ impl DaemonWorkbenchView {
                                                     ),
                                             ),
                                     )
-                                    .child(
+                                    .child(if is_drop_target {
+                                        div()
+                                            .px(px(6.0))
+                                            .py(px(1.0))
+                                            .rounded(px(999.0))
+                                            .bg(pal.bg_card)
+                                            .text_size(px(SIZE_MICRO))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(pal.accent)
+                                            .whitespace_nowrap()
+                                            .child(s.block_drop_here)
+                                            .into_any_element()
+                                    } else {
                                         div()
                                             .text_size(px(SIZE_MICRO))
                                             .text_color(pal.text_muted)
                                             .font_features(tnum_features())
-                                            .child(count.to_string()),
-                                    ),
+                                            .child(count.to_string())
+                                            .into_any_element()
+                                    }),
                             )
                     })),
             )
@@ -727,6 +776,8 @@ impl DaemonWorkbenchView {
 
         menu_panel =
             menu_panel.children(self.render_overflow_fold_items(&block_id, lid, pal, hover_close_sub, cx));
+        let can_move_to_notebook = self.sync.buffers().len() > 1;
+        let b_move_buf = block_id.clone();
         menu_panel = menu_panel
             .child(div().w_full().h(px(1.0)).my(px(2.0)).bg(pal.border_subtle))
             .child(
@@ -763,6 +814,28 @@ impl DaemonWorkbenchView {
                         cx.stop_propagation();
                         this.clear_overflow_menu_state();
                         this.move_block_relative(&b_dn, 1);
+                        cx.notify();
+                    }))
+                }),
+            )
+            .child(
+                render_menu_item(
+                    ("ov-move-buf", lid.0),
+                    IconName::FolderInput,
+                    s.block_move_to_notebook,
+                    false,
+                    !can_move_to_notebook,
+                    pal,
+                )
+                .debug_selector(|| "ov-menu-move-buf".to_string())
+                .on_hover(hover_close_sub())
+                .when(can_move_to_notebook, |el| {
+                    el.on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.clear_overflow_menu_state();
+                        this.overlays.active_modal = ActiveModal::MoveBlockToBuffer {
+                            block_id: b_move_buf.clone(),
+                        };
                         cx.notify();
                     }))
                 }),

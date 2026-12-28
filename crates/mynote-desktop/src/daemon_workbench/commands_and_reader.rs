@@ -201,6 +201,13 @@ impl DaemonWorkbenchView {
                     self.overlays.active_modal = ActiveModal::LanguagePicker { block_id: bid };
                 }
             }
+            CommandPaletteAction::MoveBlockToBuffer => {
+                if self.sync.buffers().len() > 1
+                    && let Some(bid) = self.blocks.focused_block_id.clone()
+                {
+                    self.overlays.active_modal = ActiveModal::MoveBlockToBuffer { block_id: bid };
+                }
+            }
             CommandPaletteAction::TriggerSyncNow => {
                 self.bridge.send(BgCommand::SyncNow);
             }

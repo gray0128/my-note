@@ -356,6 +356,10 @@ impl DaemonWorkbenchView {
 
     pub(super) fn handle_dismiss_top_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.note_activity();
+        // 0) Cancel active block drag before touching modals/menus.
+        if self.cancel_active_block_drag(window, cx) {
+            return;
+        }
         // 9-layer Escape dismissal stack:
         // 1) Vim Visual/Insert -> Normal (only when actively editing in stream, never intercepting modals or Focus Reader)
         if self.blocks.vim.enabled

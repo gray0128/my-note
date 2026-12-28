@@ -126,6 +126,7 @@ impl DaemonWorkbenchView {
             let anchor_map = self.menus.overflow_anchor_bounds.clone();
             let weak_for_anchor = cx.entity().downgrade();
 
+            let dragged = self.make_dragged_block(&entry);
             let supports_rich_views = !entry.is_locked() && supports_rich_view_mode(&entry.confirmed.lang);
             let block_header_bar = if !show_header_bar {
                 None
@@ -148,8 +149,10 @@ impl DaemonWorkbenchView {
                         })
                         .border_b_1()
                         .border_color(pal.border_subtle)
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                            cx.stop_propagation();
+                        .cursor_grab()
+                        .active(|a| a.cursor_grabbing())
+                        .on_drag(dragged.clone(), |d, _, _, cx| {
+                            cx.new(|_| BlockDragPreview::new(d.clone()))
                         })
                         .child(
                             div()
@@ -410,8 +413,10 @@ impl DaemonWorkbenchView {
                                             .top_0()
                                             .left_0(),
                                         )
-                                        .child(
+                                        .child({
+                                            let b_more_dbg = b_more.clone();
                                             UiButton::new(("blk-more", lid.0))
+                                                .debug_selector(move || format!("blk-more:{b_more_dbg}"))
                                                 .ghost()
                                                 .compact()
                                                 .selected(is_overflow_open)
@@ -438,8 +443,8 @@ impl DaemonWorkbenchView {
                                                             Some(this.blocks.scroll_handle.offset().y);
                                                     }
                                                     cx.notify();
-                                                })),
-                                        ),
+                                                }))
+                                        }),
                                 ),
                         ),
                 )
@@ -460,159 +465,165 @@ impl DaemonWorkbenchView {
                     .unwrap_or(s.vault_badge_locked)
                     .to_string();
 
-                out.push(
-                    div()
-                        .id(("d-card", lid.0))
-                        .w_full()
-                        .h(px(height_px))
-                        .px_6()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(
-                            div()
-                                .w_full()
-                                .max_w(px(780.0))
-                                .py(px(2.0))
-                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                    cx.stop_propagation();
-                                })
-                                .child(
-                                    div()
-                                        .relative()
-                                        .w_full()
-                                        .px(px(BLOCK_BODY_PX))
-                                        .py_3()
-                                        .rounded(px(R_CARD))
-                                        .bg(pal.vault_card_bg)
-                                        .border_1()
-                                        .border_color(pal.vault_border)
-                                        .shadow(shadow_vault_card(&pal))
-                                        .overflow_hidden()
-                                        .flex()
-                                        .items_center()
-                                        .justify_between()
-                                        .gap_3()
-                                        // Vertical reeded-glass privacy stripes matching HTML/Web locked cards
-                                        .child(
-                                            div()
-                                                .absolute()
-                                                .top(px(2.0))
-                                                .bottom(px(2.0))
-                                                .left(px(5.0))
-                                                .right(px(5.0))
-                                                .flex()
-                                                .overflow_hidden()
-                                                .children((0..66).map(|_| {
-                                                    div()
-                                                        .w(px(6.0))
-                                                        .h_full()
-                                                        .mr(px(6.0))
-                                                        .flex_shrink_0()
-                                                        .bg(pal.vault_glass_stripe)
-                                                })),
-                                        )
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .flex()
-                                                .items_center()
-                                                .gap_2p5()
-                                                .min_w_0()
-                                                .child(
-                                                    div()
-                                                        .flex()
-                                                        .items_center()
-                                                        .justify_center()
-                                                        .w(px(28.0))
-                                                        .h(px(28.0))
-                                                        .rounded(px(999.0))
-                                                        .bg(pal.amber_soft)
-                                                        .border_1()
-                                                        .border_color(pal.vault_border)
-                                                        .flex_shrink_0()
-                                                        .child(
-                                                            Icon::new(IconName::Lock)
-                                                                .with_size(px(14.0))
-                                                                .text_color(pal.amber),
-                                                        ),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .min_w_0()
-                                                        .overflow_hidden()
-                                                        .text_ellipsis()
-                                                        .whitespace_nowrap()
-                                                        .text_sm()
-                                                        .font_weight(FontWeight::SEMIBOLD)
-                                                        .text_color(pal.text)
-                                                        .child(hint_title),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .flex_shrink_0()
-                                                        .whitespace_nowrap()
-                                                        .text_xs()
-                                                        .text_color(pal.text_muted)
-                                                        .child(format!("· {}", s.block_locked_card)),
-                                                ),
-                                        )
-                                        .child(
-                                            div()
-                                                .flex()
-                                                .items_center()
-                                                .gap_2()
-                                                .flex_shrink_0()
-                                                .when(bio_ready, |el| {
-                                                    el.child(
-                                                        UiButton::new(("blk-bio-unlock", lid.0))
-                                                            .soft_amber()
-                                                            .medium()
-                                                            .pill()
-                                                            .icon(IconName::ShieldCheck)
-                                                            .label(bio_label)
-                                                            .loading(bio_loading)
-                                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                                let _ = this.trigger_biometric_unlock(cx);
-                                                            })),
-                                                    )
-                                                })
-                                                .child(
-                                                    UiButton::new(("blk-pass-unlock", lid.0))
-                                                        .tone(if bio_ready {
-                                                            ActionTone::Secondary
-                                                        } else {
-                                                            ActionTone::SoftAmber
-                                                        })
-                                                        .medium()
-                                                        .pill()
-                                                        .icon(if bio_ready {
-                                                            IconName::Key
-                                                        } else {
-                                                            IconName::LockOpen
-                                                        })
-                                                        .label(s.vault_unlock_action)
-                                                        .on_click(cx.listener(|this, _, window, cx| {
-                                                            this.open_vault_panel(window, cx);
-                                                        })),
-                                                ),
-                                        ),
-                                ),
-                        )
-                        .into_any_element(),
-                );
+                let locked_card = div()
+                    .id(("d-locked-card", lid.0))
+                    .relative()
+                    .w_full()
+                    .px(px(BLOCK_BODY_PX))
+                    .py_3()
+                    .rounded(px(R_CARD))
+                    .bg(pal.vault_card_bg)
+                    .border_1()
+                    .border_color(pal.vault_border)
+                    .shadow(shadow_vault_card(&pal))
+                    .overflow_hidden()
+                    .cursor_grab()
+                    .active(|a| a.cursor_grabbing())
+                    .on_drag(dragged.clone(), |d, _, _, cx| {
+                        cx.new(|_| BlockDragPreview::new(d.clone()))
+                    })
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    // Vertical reeded-glass privacy stripes matching HTML/Web locked cards
+                    .child(
+                        div()
+                            .absolute()
+                            .top(px(2.0))
+                            .bottom(px(2.0))
+                            .left(px(5.0))
+                            .right(px(5.0))
+                            .flex()
+                            .overflow_hidden()
+                            .children((0..66).map(|_| {
+                                div()
+                                    .w(px(6.0))
+                                    .h_full()
+                                    .mr(px(6.0))
+                                    .flex_shrink_0()
+                                    .bg(pal.vault_glass_stripe)
+                            })),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .flex()
+                            .items_center()
+                            .gap_2p5()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .w(px(28.0))
+                                    .h(px(28.0))
+                                    .rounded(px(999.0))
+                                    .bg(pal.amber_soft)
+                                    .border_1()
+                                    .border_color(pal.vault_border)
+                                    .flex_shrink_0()
+                                    .child(
+                                        Icon::new(IconName::Lock)
+                                            .with_size(px(14.0))
+                                            .text_color(pal.amber),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .whitespace_nowrap()
+                                    .text_sm()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(pal.text)
+                                    .child(hint_title),
+                            )
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .whitespace_nowrap()
+                                    .text_xs()
+                                    .text_color(pal.text_muted)
+                                    .child(format!("· {}", s.block_locked_card)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .flex_shrink_0()
+                            .when(bio_ready, |el| {
+                                el.child(
+                                    UiButton::new(("blk-bio-unlock", lid.0))
+                                        .soft_amber()
+                                        .medium()
+                                        .pill()
+                                        .icon(IconName::ShieldCheck)
+                                        .label(bio_label)
+                                        .loading(bio_loading)
+                                        .stop_propagation()
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            let _ = this.trigger_biometric_unlock(cx);
+                                        })),
+                                )
+                            })
+                            .child(
+                                UiButton::new(("blk-pass-unlock", lid.0))
+                                    .tone(if bio_ready {
+                                        ActionTone::Secondary
+                                    } else {
+                                        ActionTone::SoftAmber
+                                    })
+                                    .medium()
+                                    .pill()
+                                    .icon(if bio_ready {
+                                        IconName::Key
+                                    } else {
+                                        IconName::LockOpen
+                                    })
+                                    .label(s.vault_unlock_action)
+                                    .stop_propagation()
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.open_vault_panel(window, cx);
+                                    })),
+                            ),
+                    );
+                out.push(self.wrap_stream_card_shell(
+                    lid.0,
+                    &block_id,
+                    height_px,
+                    false,
+                    dragged,
+                    true,
+                    locked_card.into_any_element(),
+                    &pal,
+                ));
                 continue;
             }
 
             if self.blocks.collapsed_blocks.contains(&block_id) {
-                out.push(self.render_collapsed_block_card(
+                let inner_collapsed = self.render_collapsed_block_card(
                     lid,
                     &entry,
-                    height_px,
+                    dragged.clone(),
                     is_find_current,
                     is_find_hit,
                     &pal,
                     cx,
+                );
+                out.push(self.wrap_stream_card_shell(
+                    lid.0,
+                    &block_id,
+                    height_px,
+                    false,
+                    dragged,
+                    false,
+                    inner_collapsed,
+                    &pal,
                 ));
                 continue;
             }
@@ -779,9 +790,6 @@ impl DaemonWorkbenchView {
                         h.border_color(card_hover_border)
                             .shadow(card_hover_shadow.clone())
                     })
-                })
-                .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                    cx.stop_propagation();
                 })
                 .when(show_find_bar, |el| {
                     el.child(
@@ -967,24 +975,16 @@ impl DaemonWorkbenchView {
                 }
             }));
 
-            out.push(
-                div()
-                    .id(("d-card", lid.0))
-                    .w_full()
-                    .h(px(height_px))
-                    .px_6()
-                    .flex()
-                    .justify_center()
-                    .child(
-                        div()
-                            .w_full()
-                            .max_w(px(780.0))
-                            .h_full()
-                            .py(px(4.0))
-                            .child(row_inner),
-                    )
-                    .into_any_element(),
-            );
+            out.push(self.wrap_stream_card_shell(
+                lid.0,
+                &block_id,
+                height_px,
+                is_focused,
+                dragged,
+                false,
+                row_inner.into_any_element(),
+                &pal,
+            ));
         }
         out
     }

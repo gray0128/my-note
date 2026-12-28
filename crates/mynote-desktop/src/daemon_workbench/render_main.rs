@@ -2,6 +2,8 @@ use super::*;
 
 impl Render for DaemonWorkbenchView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.drag.frame_gen = self.drag.frame_gen.wrapping_add(1);
+        self.sync_drag_state_with_gpui(cx);
         let pal = EditorialPalette::from_cx(cx);
         let s = t(self.prefs.locale);
         let viewport_w = f32::from(window.viewport_size().width).max(640.0);
@@ -1103,6 +1105,14 @@ impl Render for DaemonWorkbenchView {
                     let target = bufs[next].id.clone();
                     this.switch_buffer(target, cx);
                 }
+            }))
+            .on_drag_move::<DraggedBlock>(cx.listener(
+                |this, ev: &DragMoveEvent<DraggedBlock>, window, cx| {
+                    this.handle_block_drag_move(ev, window, cx);
+                },
+            ))
+            .on_drop::<DraggedBlock>(cx.listener(|this, dragged: &DraggedBlock, window, cx| {
+                this.handle_block_drop(dragged, window, cx);
             }))
             .child(title_bar)
             .child(workspace);

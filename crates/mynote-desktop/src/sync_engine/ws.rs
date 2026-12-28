@@ -13,14 +13,30 @@ impl SyncEngine {
                 deleted_ids,
             } => {
                 self.ws_delta_merges += 1;
+                let mut order_dirty = false;
                 for dto in upserted {
                     if let Some(active_buf) = self.active_buffer_id.as_deref()
                         && dto.buffer_id != active_buf
                     {
+                        let remove_clean = self
+                            .blocks
+                            .get(&dto.id)
+                            .is_some_and(|e| !e.is_dirty() && e.in_flight.is_none());
+                        if remove_clean {
+                            self.blocks.remove(&dto.id);
+                            self.block_order.retain(|id| id != &dto.id);
+                            effects.push(SyncEffect::BlockMovedOutOfBuffer { block_id: dto.id });
+                        } else if let Some(entry) = self.blocks.get_mut(&dto.id) {
+                            entry.confirmed.buffer_id = dto.buffer_id;
+                            entry.confirmed.position = dto.position;
+                            entry.confirmed.lang = dto.lang;
+                            entry.confirmed.updated_at_ms = dto.updated_at_ms;
+                        }
                         continue;
                     }
                     let id = dto.id.clone();
                     if let Some(entry) = self.blocks.get_mut(&id) {
+                        let pos_changed = entry.confirmed.position != dto.position;
                         // Case 1: An in-flight save exists on this block.
                         if let Some(in_flight) = entry.in_flight.as_mut() {
                             let remote_text = dto.content.as_deref().unwrap_or("");
@@ -42,6 +58,9 @@ impl SyncEngine {
                                     entry.conflict = Some(classify_conflict(&dto));
                                     effects.push(SyncEffect::ConflictDetected { block_id: id });
                                 }
+                            }
+                            if pos_changed {
+                                order_dirty = true;
                             }
                             continue;
                         }
@@ -81,22 +100,37 @@ impl SyncEngine {
                                     });
                                 }
                             }
+                            if pos_changed {
+                                order_dirty = true;
+                            }
                         } else {
                             // Case 3: Block has unsaved local draft and remote changed.
                             if dto.head_op_ids != entry.confirmed.head_op_ids || dto.has_conflict {
                                 entry.confirmed = dto.clone();
                                 entry.conflict = Some(classify_conflict(&dto));
                                 effects.push(SyncEffect::ConflictDetected { block_id: id });
+                            } else {
+                                // Metadata-only SET_META (reorder/move/lang) never conflicts with text draft.
+                                entry.confirmed.buffer_id = dto.buffer_id;
+                                entry.confirmed.position = dto.position;
+                                entry.confirmed.lang = dto.lang;
+                                entry.confirmed.updated_at_ms = dto.updated_at_ms;
+                            }
+                            if pos_changed {
+                                order_dirty = true;
                             }
                         }
                     } else {
                         let is_locked = dto.is_locked;
                         self.blocks.insert(id.clone(), BlockSyncEntry::from_dto(dto));
-                        self.resort_block_order();
+                        order_dirty = true;
                         if is_locked && self.vault_unlocked {
                             effects.push(SyncEffect::LockedBlockUpdated { block_id: id });
                         }
                     }
+                }
+                if order_dirty {
+                    self.resort_block_order();
                 }
 
                 for del_id in deleted_ids {

@@ -70,6 +70,8 @@ pub enum SyncEffect {
     RefreshActiveBuffer { buffer_id: String },
     /// Block is ready to dispatch a follow-up save (e.g. B typed while A was in-flight).
     ReadyToSave { block_id: String },
+    /// Block moved to a different notebook; UI should scrub editors/overlays tied to it.
+    BlockMovedOutOfBuffer { block_id: String },
     /// Client upgrade required (`426 CLIENT_UPGRADE_REQUIRED`), device revoked (`401 DEVICE_REVOKED`),
     /// or daemon-emitted WS alert (`CLIP_SECRET_BLOCKED`, `CLOCK_SKEW`, etc.).
     AlertBanner {
@@ -706,6 +708,7 @@ impl SyncEngine {
         }
 
         let ack_seq = in_flight.sent_edit_seq;
+        let pos_changed = entry.confirmed.position != updated.position;
         entry.in_flight = None;
         entry.pending_ws_verify = false;
         entry.unknown_outcome = false;
@@ -717,9 +720,24 @@ impl SyncEngine {
             entry.pending_public_hint = None;
         }
 
+        let moved_out = self
+            .active_buffer_id
+            .as_deref()
+            .is_some_and(|ab| entry.confirmed.buffer_id != ab)
+            && !entry.is_dirty();
+        if moved_out {
+            self.blocks.remove(&block_id);
+            self.block_order.retain(|id| id != &block_id);
+            return vec![SyncEffect::BlockMovedOutOfBuffer { block_id }];
+        }
+
         // If the user typed further edits (B) while A was in-flight, keep draft AB untouched
         // and immediately signal that a follow-up save using A's new `head_op_ids` is ready.
-        if entry.can_auto_save_with_vault(self.vault_unlocked) && self.daemon_connected {
+        let ready = entry.can_auto_save_with_vault(self.vault_unlocked) && self.daemon_connected;
+        if pos_changed {
+            self.resort_block_order();
+        }
+        if ready {
             vec![SyncEffect::ReadyToSave { block_id }]
         } else {
             Vec::new()

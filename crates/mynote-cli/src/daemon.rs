@@ -20,6 +20,8 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, patch, post};
 use axum::{Json, Router};
 
+#[path = "daemon_blocks.rs"]
+mod daemon_blocks;
 #[path = "daemon_clip.rs"]
 mod daemon_clip;
 #[path = "daemon_devices.rs"]
@@ -33,6 +35,7 @@ mod daemon_share;
 #[path = "daemon_upgrade.rs"]
 mod daemon_upgrade;
 use base64::Engine;
+use daemon_blocks::handle_patch_block;
 pub use daemon_clip::{
     clip_blob_cache_name, clip_row_to_dto, truncate_clip_preview, ClipItemDto, ClipWatchConfig,
 };
@@ -2013,132 +2016,6 @@ async fn handle_get_block(State(state): State<Arc<DaemonState>>, AxumPath(id): A
 }
 
 #[derive(Deserialize)]
-struct PatchBlockBody {
-    expected_heads: Option<Vec<String>>,
-    content: Option<String>,
-    // Tier 2 fields (WasmVaultSession encrypted)
-    op_id: Option<String>,
-    key_id: Option<String>,
-    mnb1_b64: Option<String>,
-    mnw1_b64: Option<String>,
-    public_hint: Option<String>,
-    lang: Option<String>,
-    after_id: Option<String>,
-    before_id: Option<String>,
-    buffer_id: Option<String>,
-    actor: Option<String>,
-    #[serde(default)]
-    fast_sync: bool,
-}
-
-async fn handle_patch_block(
-    State(state): State<Arc<DaemonState>>,
-    AxumPath(id): AxumPath<String>,
-    Json(body): Json<PatchBlockBody>,
-) -> Response {
-    let actor = match resolve_ui_actor(body.actor.as_deref()) {
-        Ok(a) => a.to_string(),
-        Err(e) => return core_err_to_response(e),
-    };
-    let res = {
-        let mut store = state.store.lock().unwrap();
-        let mut op_res: Result<(), CoreError> = Ok(());
-        if let Some(mnb1_b64) = &body.mnb1_b64 {
-            let heads = match &body.expected_heads {
-                Some(h) if !h.is_empty() => h,
-                _ => {
-                    return core_err_to_response(CoreError::new(
-                        ErrorCode::InvalidArgument,
-                        "expected_heads is required when updating Tier 2 block content",
-                        "Pass all current head_op_ids in expected_heads",
-                    ));
-                }
-            };
-            op_res = (|| -> Result<(), CoreError> {
-                let op_id = body.op_id.as_deref().ok_or_else(|| {
-                    CoreError::new(
-                        ErrorCode::InvalidArgument,
-                        "op_id is required for Tier 2 update",
-                        "Use WasmVaultSession.encryptUpdate",
-                    )
-                })?;
-                let key_id = body.key_id.as_deref().ok_or_else(|| {
-                    CoreError::new(
-                        ErrorCode::InvalidArgument,
-                        "key_id is required for Tier 2 update",
-                        "Use WasmVaultSession.encryptUpdate",
-                    )
-                })?;
-                let mnb1 = decode_b64_arg("mnb1_b64", mnb1_b64)?;
-                let mnw1 = body
-                    .mnw1_b64
-                    .as_deref()
-                    .map(|s| decode_b64_arg("mnw1_b64", s))
-                    .transpose()?;
-                store
-                    .update_tier2_block(
-                        &id,
-                        Tier2OpInput {
-                            op_id,
-                            key_id,
-                            mnb1: &mnb1,
-                            mnw1: mnw1.as_deref(),
-                        },
-                        heads,
-                        body.lang.as_deref(),
-                        body.public_hint.as_deref().map(Some),
-                        &actor,
-                    )
-                    .map(|_| ())
-            })();
-        } else if let Some(content) = &body.content {
-            let heads = match &body.expected_heads {
-                Some(h) if !h.is_empty() => h,
-                _ => {
-                    return core_err_to_response(CoreError::new(
-                        ErrorCode::InvalidArgument,
-                        "expected_heads is required when updating block content",
-                        "Pass all current head_op_ids in expected_heads",
-                    ));
-                }
-            };
-            op_res = store
-                .update_block(&id, content, heads, false, "human")
-                .map(|_| ());
-        }
-        if op_res.is_ok()
-            && (body.lang.is_some()
-                || body.after_id.is_some()
-                || body.before_id.is_some()
-                || body.buffer_id.is_some())
-            && body.mnb1_b64.is_none()
-        {
-            op_res = store
-                .move_block(
-                    &id,
-                    body.buffer_id.as_deref(),
-                    body.after_id.as_deref(),
-                    body.before_id.as_deref(),
-                    body.lang.as_deref(),
-                    "human",
-                )
-                .map(|_| ());
-        }
-        op_res.and_then(|_| store.get_block_for_daemon(&id))
-    };
-    match res {
-        Ok(blk) => {
-            state.broadcast_block_upserted_with_actor(&blk.id, Some(&actor));
-            if body.fast_sync || state.enable_cloud_sync {
-                state.sync_notify.notify_one();
-            }
-            ok_json(blk)
-        }
-        Err(e) => core_err_to_response(e),
-    }
-}
-
-#[derive(Deserialize)]
 struct ResolveBlockBody {
     expected_heads: Vec<String>,
     content: Option<String>,
@@ -3616,6 +3493,9 @@ fn execute_ipc_apply(state: &Arc<DaemonState>, meta: ApplyMeta, req: ApplyReques
                     &meta.actor,
                 )
                 .and_then(|r| {
+                    if to_buf.is_some() {
+                        broadcast_bufs = Some(Vec::new());
+                    }
                     broadcast_block_up = Some(r.block_id.clone());
                     serde_json::to_value(r).map_err(|e| {
                         CoreError::new(ErrorCode::IntegrityError, e.to_string(), "encode receipt")

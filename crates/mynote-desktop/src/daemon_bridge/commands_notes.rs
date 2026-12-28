@@ -391,6 +391,7 @@ pub(super) async fn handle_note_command(cmd: BgCommand, ctx: &mut BgCtx<'_>) -> 
         }
         BgCommand::MoveBlock {
             block_id,
+            target_buffer_id,
             after_id,
             before_id,
         } => {
@@ -398,13 +399,33 @@ pub(super) async fn handle_note_command(cmd: BgCommand, ctx: &mut BgCtx<'_>) -> 
             let tx = evt_tx.clone();
             tokio::spawn(async move {
                 match c
-                    .move_block(&block_id, after_id.as_deref(), before_id.as_deref())
+                    .move_block(
+                        &block_id,
+                        target_buffer_id.as_deref(),
+                        after_id.as_deref(),
+                        before_id.as_deref(),
+                    )
                     .await
                 {
                     Ok(dto) => {
-                        let _ = tx.send(BgEvent::BlockUpdated { dto });
+                        let _ = tx.send(BgEvent::BlockMoved {
+                            dto,
+                            target_buffer_id,
+                        });
                     }
-                    Err(e) => send_transport_err(&tx, is_zh, "调整块顺序失败", "Failed reordering block", e),
+                    Err(e) => {
+                        if target_buffer_id.is_some() {
+                            send_transport_err(
+                                &tx,
+                                is_zh,
+                                "移动块到笔记本失败",
+                                "Failed moving block to notebook",
+                                e,
+                            )
+                        } else {
+                            send_transport_err(&tx, is_zh, "调整块顺序失败", "Failed reordering block", e)
+                        }
+                    }
                 }
             });
         }
