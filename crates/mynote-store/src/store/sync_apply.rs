@@ -565,7 +565,13 @@ impl LocalStore {
                     }
                 }
                 for blk_id in &touched_blocks {
+                    let prev_active_buf = active_block_buffer(&self.conn, &blk_id.to_string());
                     if let Ok(m) = self.rematerialize_block_with_kt(*blk_id, &kt) {
+                        let next_active_buf =
+                            (m.state == BlockState::Active).then(|| m.buffer_id.to_string());
+                        if prev_active_buf != next_active_buf {
+                            summary.buffer_counts_changed = true;
+                        }
                         if m.state == BlockState::Active {
                             upserted_blks.insert(blk_id.to_string());
                             deleted_blks.remove(&blk_id.to_string());
@@ -629,7 +635,13 @@ impl LocalStore {
                     }
                 }
                 for blk_id in post_blks {
+                    let prev_active_buf = active_block_buffer(&self.conn, &blk_id.to_string());
                     if let Ok(m) = self.rematerialize_block_with_kt(blk_id, &kt) {
+                        let next_active_buf =
+                            (m.state == BlockState::Active).then(|| m.buffer_id.to_string());
+                        if prev_active_buf != next_active_buf {
+                            summary.buffer_counts_changed = true;
+                        }
                         if m.state == BlockState::Active {
                             upserted_blks.insert(blk_id.to_string());
                             deleted_blks.remove(&blk_id.to_string());
@@ -680,12 +692,25 @@ impl LocalStore {
     }
 }
 
+fn active_block_buffer(conn: &Connection, block_id: &str) -> Option<String> {
+    conn.query_row(
+        "SELECT buffer_id, state FROM blocks WHERE id = ?1",
+        [block_id],
+        |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+    )
+    .optional()
+    .ok()
+    .flatten()
+    .and_then(|(buf_id, state)| (state == "ACTIVE").then_some(buf_id))
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct SyncApplySummary {
     pub upserted_block_ids: Vec<String>,
     pub deleted_block_ids: Vec<String>,
     pub upserted_buffer_ids: Vec<String>,
     pub deleted_buffer_ids: Vec<String>,
+    pub buffer_counts_changed: bool,
     pub trash_changed: bool,
     pub clock_skew_ms: Option<i64>,
     pub integrity_alerts: Vec<(String, String)>,
@@ -694,6 +719,26 @@ pub struct SyncApplySummary {
     pub pending_confirm_count: usize,
     pub vault_header_changed: bool,
     pub rekeyed_tier1_ops: usize,
+}
+
+impl SyncApplySummary {
+    pub fn merge_from(&mut self, src: Self) {
+        self.upserted_block_ids.extend(src.upserted_block_ids);
+        self.deleted_block_ids.extend(src.deleted_block_ids);
+        self.upserted_buffer_ids.extend(src.upserted_buffer_ids);
+        self.deleted_buffer_ids.extend(src.deleted_buffer_ids);
+        self.buffer_counts_changed |= src.buffer_counts_changed;
+        self.trash_changed |= src.trash_changed;
+        if src.clock_skew_ms.is_some() {
+            self.clock_skew_ms = src.clock_skew_ms;
+        }
+        self.integrity_alerts.extend(src.integrity_alerts);
+        self.executed_shreds.extend(src.executed_shreds);
+        self.needs_vault_rekey.extend(src.needs_vault_rekey);
+        self.pending_confirm_count += src.pending_confirm_count;
+        self.vault_header_changed |= src.vault_header_changed;
+        self.rekeyed_tier1_ops += src.rekeyed_tier1_ops;
+    }
 }
 
 pub(super) fn resolve_primary_key_snapshot_path(base_dir: &Path, ks_arg: &str) -> PathBuf {

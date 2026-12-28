@@ -434,6 +434,7 @@ impl DaemonState {
         // Broadcast any remotely pulled changes immediately over `/v1/local/ws`
         if !report.apply_summary.upserted_buffer_ids.is_empty()
             || !report.apply_summary.deleted_buffer_ids.is_empty()
+            || report.apply_summary.buffer_counts_changed
         {
             self.broadcast_buffers_snapshot(report.apply_summary.deleted_buffer_ids.clone());
         }
@@ -896,20 +897,7 @@ async fn run_sync_round_with_mutex_inner(
 }
 
 fn merge_apply(dst: &mut mynote_store::store::SyncApplySummary, src: mynote_store::store::SyncApplySummary) {
-    dst.upserted_block_ids.extend(src.upserted_block_ids);
-    dst.deleted_block_ids.extend(src.deleted_block_ids);
-    dst.upserted_buffer_ids.extend(src.upserted_buffer_ids);
-    dst.deleted_buffer_ids.extend(src.deleted_buffer_ids);
-    dst.trash_changed |= src.trash_changed;
-    if src.clock_skew_ms.is_some() {
-        dst.clock_skew_ms = src.clock_skew_ms;
-    }
-    dst.integrity_alerts.extend(src.integrity_alerts);
-    dst.executed_shreds.extend(src.executed_shreds);
-    dst.needs_vault_rekey.extend(src.needs_vault_rekey);
-    dst.pending_confirm_count += src.pending_confirm_count;
-    dst.vault_header_changed |= src.vault_header_changed;
-    dst.rekeyed_tier1_ops += src.rekeyed_tier1_ops;
+    dst.merge_from(src);
 }
 
 pub struct RunningDaemon {

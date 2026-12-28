@@ -1,6 +1,7 @@
 use mynote_core::crypto::encrypt_mnb1;
 use mynote_core::error::ErrorCode;
 use mynote_core::ids::{BlockId, KeyId, MonotonicUlidGen, OpId, Ulid, VkekKid};
+use mynote_core::sync::StoreMutation;
 use mynote_core::vault::{create_vault_header, unlock_vault_with_passphrase};
 use mynote_store::{LocalStore, Tier2OpInput};
 use rusqlite::Connection;
@@ -298,4 +299,110 @@ fn equal_position_neighbors_still_accept_insertions_without_rebalancing() {
     assert!(list_before[0].position.as_str() < "V1111");
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn apply_store_mutations_sets_buffer_counts_changed_only_on_membership_or_state_change() {
+    let dir_a = temp_dir("apply_counts_a");
+    let dir_b = temp_dir("apply_counts_b");
+    let mut store_a = LocalStore::open(&dir_a).unwrap();
+    let target = store_a.create_buffer("target", None, "human").unwrap();
+    drop(store_a);
+
+    // Clone A -> B so both share identical SMK, keys, and buffers ("scratch" + "target").
+    let copy_dir = |src: &std::path::Path, dst: &std::path::Path| {
+        std::fs::create_dir_all(dst).unwrap();
+        for name in ["mynote.db", "smk_keyring.local.json", "keys"] {
+            let s = src.join(name);
+            let d = dst.join(name);
+            if s.is_dir() {
+                std::fs::create_dir_all(&d).unwrap();
+                for ent in std::fs::read_dir(&s).unwrap().flatten() {
+                    let _ = std::fs::copy(ent.path(), d.join(ent.file_name()));
+                }
+            } else if s.exists() {
+                std::fs::copy(&s, &d).unwrap();
+            }
+        }
+    };
+    copy_dir(&dir_a, &dir_b);
+
+    let mut store_a = LocalStore::open(&dir_a).unwrap();
+    let mut store_b = LocalStore::open(&dir_b).unwrap();
+
+    let delta_mutations = |src: &LocalStore, dst: &LocalStore| -> Vec<StoreMutation> {
+        let snap_src = src.export_engine_snapshot().unwrap();
+        let snap_dst = dst.export_engine_snapshot().unwrap();
+        let mut muts = Vec::new();
+        for (kid, rec) in snap_src.keys.records {
+            if !snap_dst.keys.records.contains_key(&kid) {
+                muts.push(StoreMutation::UpsertBlockKey(rec));
+            }
+        }
+        for (oid, op) in snap_src.ops {
+            if !snap_dst.ops.contains_key(&oid) {
+                muts.push(StoreMutation::AppendOp(op));
+            }
+        }
+        muts
+    };
+
+    // 1. Remote block CREATE -> true
+    let b1 = store_a
+        .add_block("scratch", "one", Some("markdown"), None, "human", None)
+        .unwrap();
+    let b2 = store_a
+        .add_block("scratch", "two", Some("markdown"), None, "human", None)
+        .unwrap();
+    let s_create = store_b
+        .apply_store_mutations(&delta_mutations(&store_a, &store_b))
+        .unwrap();
+    assert!(s_create.buffer_counts_changed);
+    assert_eq!(buf_count(&store_b, "scratch"), 2);
+    assert_eq!(buf_count(&store_b, "target"), 0);
+
+    // 2. Remote text UPDATE -> false
+    store_a
+        .update_block(&b1.block_id, "one edited", &b1.head_op_ids, false, "human")
+        .unwrap();
+    let s_update = store_b
+        .apply_store_mutations(&delta_mutations(&store_a, &store_b))
+        .unwrap();
+    assert!(!s_update.buffer_counts_changed);
+
+    // 3. Remote same-buffer reorder SET_META -> false
+    store_a
+        .move_block(&b2.block_id, None, None, Some(&b1.block_id), None, "human")
+        .unwrap();
+    let s_reorder = store_b
+        .apply_store_mutations(&delta_mutations(&store_a, &store_b))
+        .unwrap();
+    assert!(!s_reorder.buffer_counts_changed);
+    assert_eq!(
+        ids_in(&store_b, "scratch"),
+        vec![b2.block_id.clone(), b1.block_id.clone()]
+    );
+
+    // 4. Remote cross-buffer move SET_META -> true
+    store_a
+        .move_block(&b1.block_id, Some(&target.id), None, None, None, "human")
+        .unwrap();
+    let s_move = store_b
+        .apply_store_mutations(&delta_mutations(&store_a, &store_b))
+        .unwrap();
+    assert!(s_move.buffer_counts_changed);
+    assert_eq!(buf_count(&store_b, "scratch"), 1);
+    assert_eq!(buf_count(&store_b, "target"), 1);
+
+    // 5. Remote DELETE (Active -> Trashed) -> true
+    store_a.delete_block(&b2.block_id, None, "human").unwrap();
+    let s_del = store_b
+        .apply_store_mutations(&delta_mutations(&store_a, &store_b))
+        .unwrap();
+    assert!(s_del.buffer_counts_changed);
+    assert_eq!(buf_count(&store_b, "scratch"), 0);
+    assert_eq!(buf_count(&store_b, "target"), 1);
+
+    let _ = std::fs::remove_dir_all(&dir_a);
+    let _ = std::fs::remove_dir_all(&dir_b);
 }

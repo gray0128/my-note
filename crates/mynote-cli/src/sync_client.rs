@@ -2427,20 +2427,7 @@ impl RelayClient {
 }
 
 fn merge_summary(dst: &mut SyncApplySummary, src: SyncApplySummary) {
-    dst.upserted_block_ids.extend(src.upserted_block_ids);
-    dst.deleted_block_ids.extend(src.deleted_block_ids);
-    dst.upserted_buffer_ids.extend(src.upserted_buffer_ids);
-    dst.deleted_buffer_ids.extend(src.deleted_buffer_ids);
-    dst.trash_changed |= src.trash_changed;
-    if src.clock_skew_ms.is_some() {
-        dst.clock_skew_ms = src.clock_skew_ms;
-    }
-    dst.integrity_alerts.extend(src.integrity_alerts);
-    dst.executed_shreds.extend(src.executed_shreds);
-    dst.needs_vault_rekey.extend(src.needs_vault_rekey);
-    dst.pending_confirm_count += src.pending_confirm_count;
-    dst.vault_header_changed |= src.vault_header_changed;
-    dst.rekeyed_tier1_ops += src.rekeyed_tier1_ops;
+    dst.merge_from(src);
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
