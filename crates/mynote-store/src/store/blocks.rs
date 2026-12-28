@@ -231,6 +231,32 @@ impl LocalStore {
         after_id: Option<&str>,
         before_id: Option<&str>,
     ) -> Result<String, CoreError> {
+        self.compute_block_position_for(buf_id, None, after_id, before_id)
+    }
+
+    pub(super) fn compute_block_position_for(
+        &self,
+        buf_id: BufferId,
+        exclude_block_id: Option<&str>,
+        after_id: Option<&str>,
+        before_id: Option<&str>,
+    ) -> Result<String, CoreError> {
+        if after_id.is_some() && before_id.is_some() {
+            return Err(CoreError::new(
+                ErrorCode::InvalidArgument,
+                "cannot specify both after_id and before_id",
+                "Pass at most one of --after or --before",
+            ));
+        }
+        if let Some(ex) = exclude_block_id {
+            if after_id == Some(ex) || before_id == Some(ex) {
+                return Err(CoreError::new(
+                    ErrorCode::InvalidArgument,
+                    format!("block '{ex}' cannot be positioned relative to itself"),
+                    "Choose a different anchor block ID",
+                ));
+            }
+        }
         let mut stmt = self
             .conn
             .prepare(
@@ -239,9 +265,12 @@ impl LocalStore {
             )
             .map_err(|e| CoreError::new(ErrorCode::IntegrityError, e.to_string(), "query positions"))?;
         let rows: Vec<(String, String)> = stmt
-            .query_map([buf_id.to_string()], |r| Ok((r.get(0)?, r.get(1)?)))
+            .query_map([buf_id.to_string()], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })
             .map_err(|e| CoreError::new(ErrorCode::IntegrityError, e.to_string(), "map positions"))?
             .filter_map(Result::ok)
+            .filter(|(id, _)| exclude_block_id != Some(id.as_str()))
             .collect();
 
         let (prev, next) = if let Some(aid) = after_id {
@@ -252,10 +281,12 @@ impl LocalStore {
                     "Check --after ID",
                 )
             })?;
-            (
-                Some(rows[idx].1.as_str()),
-                rows.get(idx + 1).map(|(_, p)| p.as_str()),
-            )
+            let anchor_pos = rows[idx].1.as_str();
+            let next_pos = rows[idx + 1..]
+                .iter()
+                .find(|(_, p)| p.as_str() > anchor_pos)
+                .map(|(_, p)| p.as_str());
+            (Some(anchor_pos), next_pos)
         } else if let Some(bid) = before_id {
             let idx = rows.iter().position(|(id, _)| id == bid).ok_or_else(|| {
                 CoreError::new(
@@ -264,14 +295,13 @@ impl LocalStore {
                     "Check --before ID",
                 )
             })?;
-            (
-                if idx > 0 {
-                    Some(rows[idx - 1].1.as_str())
-                } else {
-                    None
-                },
-                Some(rows[idx].1.as_str()),
-            )
+            let anchor_pos = rows[idx].1.as_str();
+            let prev_pos = rows[..idx]
+                .iter()
+                .rev()
+                .find(|(_, p)| p.as_str() < anchor_pos)
+                .map(|(_, p)| p.as_str());
+            (prev_pos, Some(anchor_pos))
         } else {
             (rows.last().map(|(_, p)| p.as_str()), None)
         };
@@ -785,15 +815,30 @@ impl LocalStore {
         let detail = self.get_block(block_id_str)?;
         self.check_bootstrap_gate(EntityType::Block, &detail.id, OpType::SetMeta)?;
         let blk_id = BlockId::parse(block_id_str)?;
+        let current_buf = BufferId::parse(&detail.buffer_id)?;
         let target_buf = match to_buf {
             Some(s) => self.resolve_buffer_id(s)?,
-            None => BufferId::parse(&detail.buffer_id)?,
+            None => current_buf,
         };
-        let new_pos = if after_id.is_some() || before_id.is_some() || to_buf.is_some() {
-            Some(self.compute_block_position(target_buf, after_id, before_id)?)
+        let moving_across_buffers = target_buf != current_buf;
+        let new_pos = if after_id.is_some() || before_id.is_some() || moving_across_buffers {
+            Some(self.compute_block_position_for(target_buf, Some(&detail.id), after_id, before_id)?)
         } else {
             None
         };
+
+        if !moving_across_buffers && new_pos.is_none() && lang.is_none() {
+            return Ok(WriteReceipt {
+                block_id: detail.id,
+                op_id: detail
+                    .display_op_id
+                    .or_else(|| detail.head_op_ids.first().cloned())
+                    .unwrap_or_default(),
+                head_op_ids: detail.head_op_ids,
+                buffer_id: detail.buffer_id,
+                idempotent_replay: Some(true),
+            });
+        }
 
         let now = now_ms();
         let op_id = OpId::from_ulid(self.ulid_gen.next(now, rand_bytes::<10>()?));
@@ -810,7 +855,7 @@ impl LocalStore {
             hlc: hlc.clone(),
             actor: actor.to_string(),
             body: OpBodyV1::BlockMeta {
-                buffer_id: to_buf.map(|_| target_buf),
+                buffer_id: moving_across_buffers.then_some(target_buf),
                 position: new_pos,
                 lang: lang.map(str::to_string),
                 public_hint: None,

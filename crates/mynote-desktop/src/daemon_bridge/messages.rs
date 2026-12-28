@@ -94,6 +94,7 @@ pub(crate) enum BgCommand {
     },
     MoveBlock {
         block_id: String,
+        target_buffer_id: Option<String>,
         after_id: Option<String>,
         before_id: Option<String>,
     },
@@ -384,6 +385,10 @@ pub(crate) enum BgEvent {
     },
     BlockUpdated {
         dto: BlockDto,
+    },
+    BlockMoved {
+        dto: BlockDto,
+        target_buffer_id: Option<String>,
     },
     BlockDeleted {
         block_id: String,

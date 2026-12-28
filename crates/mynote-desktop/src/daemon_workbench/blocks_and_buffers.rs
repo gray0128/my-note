@@ -103,6 +103,7 @@ impl DaemonWorkbenchView {
         let (conn_gen, req_seq) = self.sync.begin_buffer_load(buffer_id.clone());
         self.blocks.editor_pool.clear();
         self.blocks.focused_block_id = None;
+        self.drag.clear_for_buffer_switch();
         self.clear_overflow_menu_state();
         self.clear_all_plugin_state_for_buffer_switch();
         self.menus.sidebar_menu_buffer_id = None;
@@ -800,6 +801,38 @@ impl DaemonWorkbenchView {
         let _ = self.focus_block(&target_id, window, cx);
     }
 
+    pub(super) fn cleanup_removed_block_ui_state(
+        &mut self,
+        block_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(&lid) = self.blocks.id_map.get(block_id) {
+            self.blocks.editor_pool.remove_and_scrub(lid, window, cx);
+        }
+        if self.blocks.focused_block_id.as_deref() == Some(block_id) {
+            self.blocks.focused_block_id = None;
+        }
+        if self.menus.overflow_menu_block_id.as_deref() == Some(block_id) {
+            self.clear_overflow_menu_state();
+        }
+        if self.overlays.reader.block_id.as_deref() == Some(block_id) {
+            self.close_reader_mode();
+        }
+        self.clear_plugin_state_for_block(block_id);
+        self.menus.overflow_anchor_bounds.borrow_mut().remove(block_id);
+        self.blocks.view_modes.remove(block_id);
+        self.blocks.collapsed_blocks.remove(block_id);
+        self.blocks.folded_source_lines.remove(block_id);
+        self.blocks.collapsed_md_sections.remove(block_id);
+        self.blocks.frontmatter_expanded_overrides.remove(block_id);
+        self.measure.measured_card_heights.borrow_mut().remove(block_id);
+        self.measure
+            .pending_measured_updates
+            .borrow_mut()
+            .remove(block_id);
+    }
+
     pub(super) fn move_block_relative(&mut self, block_id: &str, dir: isize) {
         let ordered: Vec<String> = self
             .sync
@@ -814,6 +847,7 @@ impl DaemonWorkbenchView {
             let before_id = Some(ordered[idx - 1].clone());
             self.bridge.send(BgCommand::MoveBlock {
                 block_id: block_id.to_string(),
+                target_buffer_id: None,
                 after_id: None,
                 before_id,
             });
@@ -821,6 +855,7 @@ impl DaemonWorkbenchView {
             let after_id = Some(ordered[idx + 1].clone());
             self.bridge.send(BgCommand::MoveBlock {
                 block_id: block_id.to_string(),
+                target_buffer_id: None,
                 after_id,
                 before_id: None,
             });

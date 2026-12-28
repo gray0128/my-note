@@ -251,28 +251,35 @@ impl DaemonWorkbenchView {
                     let _ = self.focus_block(&bid, window, cx);
                 }
             }
+            BgEvent::BlockMoved {
+                dto,
+                target_buffer_id,
+            } => {
+                let fx = self.sync.on_ws_frame(
+                    self.sync.generation(),
+                    crate::protocol::LocalWsFrame::BlocksChanged {
+                        upserted: vec![dto],
+                        deleted_ids: vec![],
+                    },
+                );
+                self.apply_sync_effects(fx, window, cx);
+                if let Some(ref target_id) = target_buffer_id {
+                    let target_name = self
+                        .sync
+                        .buffers()
+                        .iter()
+                        .find(|b| b.id == *target_id)
+                        .map(|b| b.name.clone())
+                        .unwrap_or_else(|| target_id.clone());
+                    let msg = format_placeholders(
+                        t(self.prefs.locale).block_toast_moved_to_notebook,
+                        &[("name", target_name.as_str())],
+                    );
+                    self.push_toast(msg, window, cx);
+                }
+            }
             BgEvent::BlockDeleted { block_id } => {
-                if let Some(&lid) = self.blocks.id_map.get(&block_id) {
-                    self.blocks.editor_pool.remove_and_scrub(lid, window, cx);
-                }
-                if self.blocks.focused_block_id.as_deref() == Some(block_id.as_str()) {
-                    self.blocks.focused_block_id = None;
-                }
-                if self.menus.overflow_menu_block_id.as_deref() == Some(block_id.as_str()) {
-                    self.clear_overflow_menu_state();
-                }
-                self.clear_plugin_state_for_block(&block_id);
-                self.menus.overflow_anchor_bounds.borrow_mut().remove(&block_id);
-                self.blocks.view_modes.remove(&block_id);
-                self.blocks.collapsed_blocks.remove(&block_id);
-                self.blocks.folded_source_lines.remove(&block_id);
-                self.blocks.collapsed_md_sections.remove(&block_id);
-                self.blocks.frontmatter_expanded_overrides.remove(&block_id);
-                self.measure.measured_card_heights.borrow_mut().remove(&block_id);
-                self.measure
-                    .pending_measured_updates
-                    .borrow_mut()
-                    .remove(&block_id);
+                self.cleanup_removed_block_ui_state(&block_id, window, cx);
                 let fx = self.sync.on_ws_frame(
                     self.sync.generation(),
                     crate::protocol::LocalWsFrame::BlocksChanged {
@@ -1123,6 +1130,9 @@ impl DaemonWorkbenchView {
                         buffer_id,
                         req_seq,
                     });
+                }
+                SyncEffect::BlockMovedOutOfBuffer { block_id } => {
+                    self.cleanup_removed_block_ui_state(&block_id, window, cx);
                 }
                 SyncEffect::ReadyToSave { block_id } => {
                     self.dispatch_save_for_block(&block_id);

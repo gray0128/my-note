@@ -871,6 +871,36 @@ impl DaemonWorkbenchView {
                     cx,
                 ))
             }
+            ActiveModal::MoveBlockToBuffer { block_id } => {
+                let current_buf_id = self
+                    .sync
+                    .block(block_id)
+                    .map(|b| b.confirmed.buffer_id.clone())
+                    .or_else(|| active_buf.map(ToOwned::to_owned))
+                    .unwrap_or_default();
+                let bid = block_id.clone();
+                let e_sel = cx.entity().clone();
+                let e_cls = cx.entity().clone();
+                Some(crate::workbench_overlays::render_move_block_to_buffer_modal(
+                    buffers,
+                    &current_buf_id,
+                    self.prefs.locale,
+                    Some(Rc::new(move |target_buf_id, _, cx| {
+                        let source_bid = bid.clone();
+                        e_sel.update(cx, |this, cx| {
+                            this.overlays.active_modal = ActiveModal::None;
+                            this.move_block_to_buffer(source_bid, target_buf_id, cx);
+                        });
+                    })),
+                    Some(Rc::new(move |_, cx| {
+                        e_cls.update(cx, |this, cx| {
+                            this.overlays.active_modal = ActiveModal::None;
+                            cx.notify();
+                        });
+                    })),
+                    cx,
+                ))
+            }
         };
         active_modal_layer
     }

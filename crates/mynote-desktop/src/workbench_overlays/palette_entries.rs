@@ -225,6 +225,12 @@ pub fn build_command_palette_entries(
             Some("Mod+L"),
             CommandPaletteAction::OpenLanguagePicker,
         ),
+        builtin_kw(
+            "cmd-move-block-to-notebook",
+            s.cmd_move_block_to_notebook.into(),
+            "move notebook buffer 移动 笔记本 所属",
+            CommandPaletteAction::MoveBlockToBuffer,
+        ),
         builtin(
             "cmd-sync-now",
             s.devices_sync_now.into(),

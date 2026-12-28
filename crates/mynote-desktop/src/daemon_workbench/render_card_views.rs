@@ -20,7 +20,7 @@ impl DaemonWorkbenchView {
         &self,
         lid: BlockId,
         entry: &BlockSyncEntry,
-        height_px: f32,
+        dragged: DraggedBlock,
         is_find_current: bool,
         is_find_hit: bool,
         pal: &EditorialPalette,
@@ -90,8 +90,8 @@ impl DaemonWorkbenchView {
             .justify_between()
             .gap_2()
             .px(px(12.0))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                cx.stop_propagation();
+            .on_drag(dragged, |d, _, _, cx| {
+                cx.new(|_| BlockDragPreview::new(d.clone()))
             })
             .on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
@@ -209,22 +209,7 @@ impl DaemonWorkbenchView {
             );
 
         row_inner = attach_test_card_probe(row_inner, &block_id);
-        div()
-            .id(("d-card", lid.0))
-            .w_full()
-            .h(px(height_px))
-            .px_6()
-            .flex()
-            .justify_center()
-            .child(
-                div()
-                    .w_full()
-                    .max_w(px(780.0))
-                    .h_full()
-                    .py(px(4.0))
-                    .child(row_inner),
-            )
-            .into_any_element()
+        row_inner.into_any_element()
     }
 
     pub(super) fn render_unfocused_code_card(

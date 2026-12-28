@@ -416,11 +416,14 @@ impl LocalDaemonClient {
     pub async fn move_block(
         &self,
         block_id: &str,
+        buffer_id: Option<&str>,
         after_id: Option<&str>,
         before_id: Option<&str>,
     ) -> Result<BlockDto, TransportError> {
         #[derive(serde::Serialize)]
         struct MoveBody<'a> {
+            #[serde(skip_serializing_if = "Option::is_none")]
+            buffer_id: Option<&'a str>,
             #[serde(skip_serializing_if = "Option::is_none")]
             after_id: Option<&'a str>,
             #[serde(skip_serializing_if = "Option::is_none")]
@@ -429,6 +432,7 @@ impl LocalDaemonClient {
         }
         let encoded = url::form_urlencoded::byte_serialize(block_id.as_bytes()).collect::<String>();
         let body = MoveBody {
+            buffer_id,
             after_id,
             before_id,
             actor: "human",

@@ -32,6 +32,7 @@ pub enum CommandPaletteAction {
     ToggleQuickCapture,
     AddSelectionToDefaultBuffer,
     OpenLanguagePicker,
+    MoveBlockToBuffer,
     TriggerSyncNow,
     SwitchTheme(ThemePreference),
     SwitchPalette(ThemePalette),

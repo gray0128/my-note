@@ -20,11 +20,11 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext, Bounds, ClipboardEntry, ClipboardItem, Context, Entity, EntityInputHandler,
-    ExternalPaths, FocusHandle, FontWeight, ImageFormat, InteractiveElement, IntoElement, KeyDownEvent,
-    MouseButton, MouseDownEvent, ParentElement, Pixels, Render, ScrollHandle, ScrollStrategy, SharedString,
-    Size, StatefulInteractiveElement, Styled, Subscription, Window, canvas, deferred, div, linear_color_stop,
-    linear_gradient, point, px, relative, size, transparent_black,
+    AnyElement, App, AppContext, Bounds, ClipboardEntry, ClipboardItem, Context, DragMoveEvent, Entity,
+    EntityInputHandler, ExternalPaths, FocusHandle, FontWeight, ImageFormat, InteractiveElement, IntoElement,
+    KeyDownEvent, MouseButton, MouseDownEvent, ParentElement, Pixels, Render, ScrollHandle, ScrollStrategy,
+    SharedString, Size, StatefulInteractiveElement, Styled, Subscription, Window, canvas, deferred, div,
+    linear_color_stop, linear_gradient, point, px, relative, size, transparent_black,
 };
 use mynote_core::error::{CoreError, ErrorCode};
 use mynote_core::format::format_snippet;
@@ -111,6 +111,7 @@ use crate::workbench_panels::{
 mod bg_events;
 mod blocks_and_buffers;
 mod commands_and_reader;
+mod drag_drop;
 mod floating;
 mod folding;
 mod helpers;
@@ -130,6 +131,11 @@ mod share_actions;
 mod state;
 mod vault_and_sync;
 
+use drag_drop::{BlockDragPreview, BlockDragState};
+pub use drag_drop::{
+    BlockDropTarget, DraggedBlock, ResolvedBlockMove, build_drag_preview_label,
+    compute_drag_edge_scroll_delta, hit_test_drag_target, resolve_block_drop,
+};
 use floating::{
     PastedImagePayload, classify_clipboard_for_piclist, classify_paths_for_piclist,
     current_macos_pasteboard_probe,
@@ -157,6 +163,7 @@ pub struct DaemonWorkbenchView {
     conn: ConnectionState,
     drawers: DrawerState,
     blocks: BlockEditorState,
+    drag: BlockDragState,
     measure: CardMeasureState,
     menus: MenuOverlayState,
     plugins: PluginExecState,
@@ -608,6 +615,7 @@ impl DaemonWorkbenchView {
                 frontmatter_expanded_overrides: HashMap::new(),
                 goal_column: None,
             },
+            drag: BlockDragState::new(),
             measure: CardMeasureState {
                 last_viewport_width: 1180.0,
                 last_rem_size_x10: 140,
