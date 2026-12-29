@@ -11,6 +11,8 @@ pub(super) struct TitleBarProps {
     pub(super) sync_label: SharedString,
     pub(super) vault_locked_callout: bool,
     pub(super) bio_enrolled_ready: bool,
+    pub(super) collapsible_block_count: usize,
+    pub(super) all_blocks_collapsed: bool,
 }
 
 pub(super) struct FocusTitleBarProps {
@@ -44,6 +46,8 @@ impl DaemonWorkbenchView {
             sync_label,
             vault_locked_callout,
             bio_enrolled_ready,
+            collapsible_block_count,
+            all_blocks_collapsed,
         } = props;
 
         // Integrated 42px Optical Instrument TitleBar (continuous sidebar under traffic lights + floating glass controls)
@@ -604,6 +608,40 @@ impl DaemonWorkbenchView {
                                                 this.toggle_find_bar_action(window, cx);
                                             })),
                                     )
+                                    .child({
+                                        let can_toggle_collapse =
+                                            collapsible_block_count > 0 && !self.conn.fresh_onboarding;
+                                        let collapse_all_active = can_toggle_collapse && all_blocks_collapsed;
+                                        let collapse_tip = if collapse_all_active {
+                                            format!(
+                                                "{} ({})",
+                                                s.topbar_expand_all_blocks,
+                                                format_shortcut("Mod+Alt+]")
+                                            )
+                                        } else {
+                                            format!(
+                                                "{} ({})",
+                                                s.topbar_collapse_all_blocks,
+                                                format_shortcut("Mod+Alt+[")
+                                            )
+                                        };
+                                        UiButton::new("tb-collapse-all")
+                                            .debug_selector(|| "tb-collapse-all".to_string())
+                                            .ghost()
+                                            .medium()
+                                            .selected(collapse_all_active)
+                                            .disabled(!can_toggle_collapse)
+                                            .icon(if collapse_all_active {
+                                                IconName::ChevronsUpDown
+                                            } else {
+                                                IconName::ChevronsDownUp
+                                            })
+                                            .tooltip(collapse_tip)
+                                            .in_titlebar()
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.toggle_collapse_all_blocks(window, cx);
+                                            }))
+                                    })
                                     .child({
                                         let mut btn = UiButton::new("tb-clip-toggle")
                                             .debug_selector(|| "tb-clip-toggle".to_string())

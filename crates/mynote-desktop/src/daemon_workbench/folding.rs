@@ -109,6 +109,134 @@ impl DaemonWorkbenchView {
         self.set_block_collapsed(block_id, next, window, cx);
     }
 
+    pub(super) fn active_collapsible_block_ids(&self) -> Vec<String> {
+        let vault_locked = self.vault.is_locked();
+        self.sync
+            .ordered_blocks()
+            .into_iter()
+            .filter(|e| !(e.is_locked() && vault_locked))
+            .map(|e| e.confirmed.id.clone())
+            .collect()
+    }
+
+    pub fn active_collapse_summary(&self) -> (usize, usize) {
+        let vault_locked = self.vault.is_locked();
+        let mut total = 0usize;
+        let mut collapsed = 0usize;
+        for entry in self.sync.ordered_blocks() {
+            if entry.is_locked() && vault_locked {
+                continue;
+            }
+            total += 1;
+            if self.blocks.collapsed_blocks.contains(&entry.confirmed.id) {
+                collapsed += 1;
+            }
+        }
+        (collapsed, total)
+    }
+
+    pub fn focused_block_id(&self) -> Option<&str> {
+        self.blocks.focused_block_id.as_deref()
+    }
+
+    pub fn stream_scroll_offset_y(&self) -> f32 {
+        f32::from(self.blocks.scroll_handle.offset().y)
+    }
+
+    pub fn set_stream_scroll_offset_y(&mut self, y: f32) {
+        let x = self.blocks.scroll_handle.offset().x;
+        self.blocks.scroll_handle.set_offset(point(x, px(y)));
+    }
+
+    pub fn collapse_all_blocks(&mut self, window: &mut Window, cx: &mut Context<Self>) -> usize {
+        let dismissed = self.dismiss_menus();
+        let collapsible = self.active_collapsible_block_ids();
+        if collapsible.is_empty() {
+            if dismissed {
+                cx.notify();
+            }
+            return 0;
+        }
+        let prev_focused_idx = self.blocks.focused_block_id.as_deref().and_then(|fid| {
+            self.sync
+                .ordered_blocks()
+                .iter()
+                .position(|e| e.confirmed.id == fid)
+        });
+        if self.blocks.focused_block_id.is_some() {
+            self.blur_focused_block(window, cx);
+        }
+        let mut newly_collapsed = 0usize;
+        for id in collapsible {
+            if self.blocks.collapsed_blocks.insert(id) {
+                newly_collapsed += 1;
+            }
+        }
+        if newly_collapsed > 0 {
+            self.blocks.scroll_handle.set_offset(point(px(0.0), px(0.0)));
+            if let Some(idx) = prev_focused_idx {
+                self.blocks
+                    .scroll_handle
+                    .scroll_to_item(idx, ScrollStrategy::Nearest);
+            } else if !self.sync.ordered_blocks().is_empty() {
+                self.blocks.scroll_handle.scroll_to_item(0, ScrollStrategy::Top);
+            }
+            let s = t(self.prefs.locale);
+            let msg = if newly_collapsed == 1 {
+                s.block_toast_collapsed_all_one.to_string()
+            } else {
+                format_count(s.block_toast_collapsed_all, newly_collapsed)
+            };
+            self.push_toast(msg, window, cx);
+            cx.notify();
+        } else if dismissed {
+            cx.notify();
+        }
+        newly_collapsed
+    }
+
+    pub fn expand_all_blocks(&mut self, window: &mut Window, cx: &mut Context<Self>) -> usize {
+        let dismissed = self.dismiss_menus();
+        let collapsible = self.active_collapsible_block_ids();
+        if collapsible.is_empty() {
+            if dismissed {
+                cx.notify();
+            }
+            return 0;
+        }
+        let mut newly_expanded = 0usize;
+        for id in collapsible {
+            if self.blocks.collapsed_blocks.remove(&id) {
+                newly_expanded += 1;
+            }
+        }
+        if newly_expanded > 0 {
+            let s = t(self.prefs.locale);
+            let msg = if newly_expanded == 1 {
+                s.block_toast_expanded_all_one.to_string()
+            } else {
+                format_count(s.block_toast_expanded_all, newly_expanded)
+            };
+            self.push_toast(msg, window, cx);
+            cx.notify();
+        } else if dismissed {
+            cx.notify();
+        }
+        newly_expanded
+    }
+
+    pub fn toggle_collapse_all_blocks(&mut self, window: &mut Window, cx: &mut Context<Self>) -> usize {
+        let (collapsed, total) = self.active_collapse_summary();
+        if total == 0 {
+            return 0;
+        }
+        if collapsed == total {
+            self.expand_all_blocks(window, cx)
+        } else {
+            self.collapse_all_blocks(window, cx)
+        }
+    }
+
     pub(super) fn is_frontmatter_expanded(
         &self,
         block_id: &str,

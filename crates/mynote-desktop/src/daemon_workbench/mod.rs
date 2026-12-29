@@ -32,15 +32,15 @@ use mynote_core::plugin::{PluginResult, PluginSlot};
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::actions::{
-    AddSelectionToDefaultBuffer, CopyFocusedBlock, CopyFocusedBlockId, CycleViewMode, DismissTopOverlay,
-    FindNextMatch, FindPrevMatch, FocusNextBlock, FocusPrevBlock, FormatFocusedBlock, MoveBlockDown,
-    MoveBlockUp, NewBlockBelow, NewBuffer, NextBuffer, OpenDevicesDialog, OpenHistorySheet,
-    OpenLanguagePicker, OpenPluginsDialog, OpenTrashSheet, PrevBuffer, SaveNow, SelectAllOrBuffer,
-    SetBlockModePreview, SetBlockModeSource, SetBlockModeSplit, SwitchPaletteQuartz, SwitchPaletteWarm,
-    SwitchThemeDark, SwitchThemeLight, SwitchThemeSystem, ToggleBlockSplitMode, ToggleBufferSwitcher,
-    ToggleClipboardDrawer, ToggleCommandPalette, ToggleFindBar, ToggleLocale, ToggleQuickCapture,
-    ToggleReaderMode, ToggleShortcutsDialog, ToggleSidebar, ToggleVaultDialog, ToggleVimMode, TriggerSyncNow,
-    format_shortcut,
+    AddSelectionToDefaultBuffer, CollapseAllBlocks, CopyFocusedBlock, CopyFocusedBlockId, CycleViewMode,
+    DismissTopOverlay, ExpandAllBlocks, FindNextMatch, FindPrevMatch, FocusNextBlock, FocusPrevBlock,
+    FormatFocusedBlock, MoveBlockDown, MoveBlockUp, NewBlockBelow, NewBuffer, NextBuffer, OpenDevicesDialog,
+    OpenHistorySheet, OpenLanguagePicker, OpenPluginsDialog, OpenTrashSheet, PrevBuffer, SaveNow,
+    SelectAllOrBuffer, SetBlockModePreview, SetBlockModeSource, SetBlockModeSplit, SwitchPaletteQuartz,
+    SwitchPaletteWarm, SwitchThemeDark, SwitchThemeLight, SwitchThemeSystem, ToggleBlockSplitMode,
+    ToggleBufferSwitcher, ToggleClipboardDrawer, ToggleCommandPalette, ToggleFindBar, ToggleLocale,
+    ToggleQuickCapture, ToggleReaderMode, ToggleShortcutsDialog, ToggleSidebar, ToggleVaultDialog,
+    ToggleVimMode, TriggerSyncNow, format_shortcut,
 };
 use crate::buffer_match::detect_secret_pattern_fast;
 use crate::corpus::{BlockId, BlockRecord, BlockViewMode};

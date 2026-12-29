@@ -205,6 +205,26 @@ pub fn build_command_palette_entries(
             "collapse expand fold 收起 展开 折叠 block",
             CommandPaletteAction::ToggleCollapseBlock,
         ),
+        {
+            let mut e = builtin_kw(
+                "cmd-collapse-all-blocks",
+                s.topbar_collapse_all_blocks.into(),
+                "collapse all blocks fold outline summary 收起 全部 所有 折叠 块",
+                CommandPaletteAction::CollapseAllBlocks,
+            );
+            e.shortcut = Some(format_shortcut("Mod+Alt+["));
+            e
+        },
+        {
+            let mut e = builtin_kw(
+                "cmd-expand-all-blocks",
+                s.topbar_expand_all_blocks.into(),
+                "expand all blocks unfold open 展开 全部 所有 块",
+                CommandPaletteAction::ExpandAllBlocks,
+            );
+            e.shortcut = Some(format_shortcut("Mod+Alt+]"));
+            e
+        },
         builtin_kw(
             "cmd-fold-all",
             s.block_fold_all.into(),

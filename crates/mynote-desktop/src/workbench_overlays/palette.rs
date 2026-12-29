@@ -26,6 +26,8 @@ pub enum CommandPaletteAction {
     SetBlockModePreview,
     CycleLineNumbers,
     ToggleCollapseBlock,
+    CollapseAllBlocks,
+    ExpandAllBlocks,
     FoldAllBlock,
     UnfoldAllBlock,
     FoldBlockLevel(usize),

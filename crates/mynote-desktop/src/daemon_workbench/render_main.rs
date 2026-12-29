@@ -217,6 +217,7 @@ impl Render for DaemonWorkbenchView {
             )
             .into_any_element()
         } else {
+            let (collapsed_block_count, collapsible_block_count) = self.active_collapse_summary();
             self.render_title_bar(
                 TitleBarProps {
                     active_buf_pill,
@@ -229,6 +230,9 @@ impl Render for DaemonWorkbenchView {
                     sync_label,
                     vault_locked_callout,
                     bio_enrolled_ready,
+                    collapsible_block_count,
+                    all_blocks_collapsed: collapsible_block_count > 0
+                        && collapsed_block_count == collapsible_block_count,
                 },
                 &pal,
                 cx,
@@ -931,6 +935,18 @@ impl Render for DaemonWorkbenchView {
                 if let Some(bid) = this.target_block_id_for_copy_id() {
                     this.copy_block_id_to_clipboard(&bid, window, cx);
                 }
+            }))
+            .on_action(cx.listener(|this, _: &CollapseAllBlocks, window, cx| {
+                if this.overlays.active_modal != ActiveModal::None || this.is_reader_open() {
+                    return;
+                }
+                this.collapse_all_blocks(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ExpandAllBlocks, window, cx| {
+                if this.overlays.active_modal != ActiveModal::None || this.is_reader_open() {
+                    return;
+                }
+                this.expand_all_blocks(window, cx);
             }))
             .on_action(cx.listener(|this, _: &CycleViewMode, window, cx| {
                 if this.overlays.active_modal != ActiveModal::None {

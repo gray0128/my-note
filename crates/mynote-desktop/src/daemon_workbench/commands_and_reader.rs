@@ -176,6 +176,18 @@ impl DaemonWorkbenchView {
                     self.toggle_block_collapsed(&bid, window, cx);
                 }
             }
+            CommandPaletteAction::CollapseAllBlocks => {
+                if self.is_reader_open() {
+                    self.close_reader_mode();
+                }
+                self.collapse_all_blocks(window, cx);
+            }
+            CommandPaletteAction::ExpandAllBlocks => {
+                if self.is_reader_open() {
+                    self.close_reader_mode();
+                }
+                self.expand_all_blocks(window, cx);
+            }
             CommandPaletteAction::FoldAllBlock => {
                 if let Some(bid) = self.target_block_for_palette().map(|e| e.confirmed.id.clone()) {
                     self.fold_all_in_block(&bid, cx);
