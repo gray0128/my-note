@@ -3,6 +3,18 @@
 
 import { SharePublicMeta, bytesToB64 } from "./types";
 
+export const MYNOTE_GITHUB_URL = "https://github.com/gray0128/my-note";
+const GITHUB_ICON_PATH =
+  "M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z";
+const GITHUB_ICON_TOPBAR_SVG = `<svg aria-hidden="true" width="14" height="14" viewBox="0 0 16 16" fill="currentColor"><path d="${GITHUB_ICON_PATH}"/></svg>`;
+const GITHUB_ICON_FOOTER_SVG = `<svg aria-hidden="true" width="13" height="13" viewBox="0 0 16 16" fill="currentColor"><path d="${GITHUB_ICON_PATH}"/></svg>`;
+const TOPBAR_PUBLIC_GITHUB_LINK_HTML = `<a class="mn-btn mn-gh-link" href="${MYNOTE_GITHUB_URL}" target="_blank" rel="noopener noreferrer" aria-label="my-note on GitHub">${GITHUB_ICON_TOPBAR_SVG}<span class="mn-gh-label">GitHub</span></a>`;
+const FOOTER_GITHUB_LINK_HTML = `<a class="mn-footer-link" href="${MYNOTE_GITHUB_URL}" target="_blank" rel="noopener noreferrer" aria-label="my-note on GitHub">${GITHUB_ICON_FOOTER_SVG}<span>my-note</span></a>`;
+const LEGACY_FOOTER_LINK_CSS =
+  ".mn-footer-link{display:inline-flex;align-items:center;gap:5px;min-height:24px;color:var(--text-secondary);font-weight:500;text-decoration:none;border-radius:5px;flex-shrink:0}.mn-footer-link:hover{color:var(--text);text-decoration:underline;text-underline-offset:2px}.mn-footer-link:focus-visible{outline:2px solid var(--border-focus,var(--accent));outline-offset:2px}";
+const LEGACY_TOPBAR_LINK_CSS =
+  ".mn-gh-link{text-decoration:none}.mn-gh-link:focus-visible{outline:2px solid var(--border-focus,var(--accent));outline-offset:2px}@media(max-width:640px){.mn-gh-link{min-width:28px;padding:0;justify-content:center}.mn-gh-label{display:none}}";
+
 // SHA-256 hashes of `crates/mynote-core/src/share/showcase.rs::PUBLIC_VIEWER_JS`
 // (current local-timezone hydrator + legacy v0.7.23 hashes so already-published public R2 blobs keep working).
 export const CURRENT_PUBLIC_VIEWER_JS_HASH = "jthlMApp/Y65+9/0871973ODILJth9VHi2cPw50ej1c=";
@@ -353,6 +365,51 @@ export function localizeShareHtmlTimestamps(
   return html;
 }
 
+function patchFooterGithubLink(rawHtml: string): string {
+  let html = rawHtml.replace(
+    /(<footer\s+class="mn-footer"[^>]*>)([\s\S]*?)(<\/footer>)/i,
+    (full, openTag: string, inner: string, closeTag: string) => {
+      if (inner.includes(MYNOTE_GITHUB_URL) || !/<span>my-note<\/span>/i.test(inner)) {
+        return full;
+      }
+      return `${openTag}${inner.replace(/<span>my-note<\/span>/i, FOOTER_GITHUB_LINK_HTML)}${closeTag}`;
+    },
+  );
+  if (
+    html.includes("mn-footer-link") &&
+    !html.includes(".mn-footer-link{") &&
+    !html.includes(".mn-footer-link {") &&
+    /<\/head>/i.test(html)
+  ) {
+    html = html.replace(/<\/head>/i, `<style>${LEGACY_FOOTER_LINK_CSS}</style></head>`);
+  }
+  return html;
+}
+
+function patchPublicTopbarGithubLink(rawHtml: string): string {
+  let html = rawHtml.replace(
+    /(<header\s+class="mn-topbar"[^>]*>)([\s\S]*?)(<\/header>)/i,
+    (full, openTag: string, inner: string, closeTag: string) => {
+      if (inner.includes(MYNOTE_GITHUB_URL) || !/<div\s+class="mn-actions"[^>]*>/i.test(inner)) {
+        return full;
+      }
+      return `${openTag}${inner.replace(
+        /(<div\s+class="mn-actions"[^>]*>)/i,
+        `$1${TOPBAR_PUBLIC_GITHUB_LINK_HTML}`,
+      )}${closeTag}`;
+    },
+  );
+  if (
+    html.includes("mn-gh-link") &&
+    !html.includes(".mn-gh-link{") &&
+    !html.includes(".mn-gh-link {") &&
+    /<\/head>/i.test(html)
+  ) {
+    html = html.replace(/<\/head>/i, `<style>${LEGACY_TOPBAR_LINK_CSS}</style></head>`);
+  }
+  return html;
+}
+
 /**
  * Upgrade already-published direct public share HTML (`mode === "public" && max_views === null`)
  * on `GET /s/:id` so legacy pre-timezone R2/S3 blobs and re-synced revisions hydrate in local timezone
@@ -363,6 +420,8 @@ export function upgradePublicHtmlForViewer(
   meta?: ShareTimestampPatchMeta,
 ): string {
   let html = patchMetaRowStructure(rawHtml, meta);
+  html = patchPublicTopbarGithubLink(html);
+  html = patchFooterGithubLink(html);
   let touchesLegacyHash = false;
   for (const legacyHash of LEGACY_PUBLIC_SCRIPT_HASHES) {
     if (html.includes(`sha256-${legacyHash}`)) {
@@ -412,6 +471,7 @@ export function prepareIframeSrcdoc(
       .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, "");
   }
   html = localizeShareHtmlTimestamps(html, timeMeta, timeOpts);
+  html = patchFooterGithubLink(html);
   html = html.replace(
     /<a\b([^>]*?)\bhref="#([^"]*)"([^>]*)>/gi,
     (_m, pre: string, frag: string, post: string) => {
@@ -455,12 +515,19 @@ export const GONE_HTML = `<!DOCTYPE html>
     .card { width: 100%; max-width: 420px; padding: 28px; border-radius: 12px; background: var(--card); box-shadow: var(--shadow); }
     h1 { margin: 0 0 8px; font-size: 1.125rem; font-weight: 600; letter-spacing: -0.01em; text-wrap: balance; }
     p { margin: 0; font-size: 13.5px; line-height: 1.6; color: var(--muted); text-wrap: pretty; }
+    .card-footer { margin-top: 20px; padding-top: 14px; border-top: 1px solid var(--border); display: flex; justify-content: flex-end; }
+    .repo-link { display: inline-flex; align-items: center; gap: 6px; min-height: 24px; color: var(--muted); font-size: 12px; font-weight: 500; text-decoration: none; border-radius: 5px; }
+    .repo-link:hover { color: var(--text); text-decoration: underline; text-underline-offset: 2px; }
+    .repo-link:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
   </style>
 </head>
 <body>
   <main class="card">
     <h1>Link unavailable</h1>
     <p>This shared note does not exist, has expired, reached its view limit, or was revoked by its author.</p>
+    <footer class="card-footer">
+      <a class="repo-link" href="${MYNOTE_GITHUB_URL}" target="_blank" rel="noopener noreferrer">${GITHUB_ICON_FOOTER_SVG}<span>my-note on GitHub</span></a>
+    </footer>
   </main>
 </body>
 </html>`;
@@ -557,6 +624,9 @@ export async function decryptSharePayloadWebCrypto(
 
 function buildInlineViewerScript(shareId: string): string {
   const legacyStyleJson = JSON.stringify(LEGACY_IFRAME_STYLE_FIX);
+  const ghUrlJson = JSON.stringify(MYNOTE_GITHUB_URL);
+  const ghFooterHtmlJson = JSON.stringify(FOOTER_GITHUB_LINK_HTML);
+  const ghFooterCssJson = JSON.stringify(LEGACY_FOOTER_LINK_CSS);
   const consumeUrlJson = JSON.stringify(`/v1/shares/${shareId}/consume`);
   return `(function(){
   "use strict";
@@ -586,6 +656,9 @@ function buildInlineViewerScript(shareId: string): string {
   var currentRawMd = "";
   var currentTitle = "Shared Note";
   var legacyStyleFix = ${legacyStyleJson};
+  var ghUrl = ${ghUrlJson};
+  var ghFooterHtml = ${ghFooterHtmlJson};
+  var ghFooterCss = ${ghFooterCssJson};
   var aadMeta = {};
   try { if (meta.aad_json) aadMeta = JSON.parse(meta.aad_json); } catch (_e) { aadMeta = {}; }
   var activeTimeMeta = {
@@ -726,12 +799,23 @@ function buildInlineViewerScript(shareId: string): string {
     var clean = String(title || "shared-note").replace(/[\\\\/:*?"<>|\\r\\n]+/g, "-").replace(/\\s+/g, "-").replace(/^-+|-+$/g, "").slice(0, 64);
     return (clean || "shared-note") + ".md";
   }
+  function patchFooterGithubLink(rawHtml){
+    var html = String(rawHtml || "").replace(/(<footer\\s+class="mn-footer"[^>]*>)([\\s\\S]*?)(<\\/footer>)/i, function(full, openT, inner, closeT){
+      if (inner.indexOf(ghUrl) !== -1 || !/<span>my-note<\\/span>/i.test(inner)) return full;
+      return openT + inner.replace(/<span>my-note<\\/span>/i, ghFooterHtml) + closeT;
+    });
+    if (html.indexOf("mn-footer-link") !== -1 && html.indexOf(".mn-footer-link{") === -1 && html.indexOf(".mn-footer-link {") === -1 && /<\\/head>/i.test(html)) {
+      html = html.replace(/<\\/head>/i, "<style>" + ghFooterCss + "</style></head>");
+    }
+    return html;
+  }
   function prepareSrcdoc(rawHtml, pal, effTheme, isPubEmb){
     var html = rawHtml || "";
     if (isPubEmb) {
       html = html.replace(/<header\\s+class="mn-topbar"[^>]*>[\\s\\S]*?<\\/header>/i, "").replace(/<script\\b[^>]*>[\\s\\S]*?<\\/script>/gi, "");
     }
     html = localizeSrcdocTimestamps(html, activeTimeMeta);
+    html = patchFooterGithubLink(html);
     html = html.replace(/<a\\b([^>]*?)\\bhref="#([^"]*)"([^>]*)>/gi, function(_m, pre, frag, post){
       var attrs = (pre + " " + post).replace(/\\s*\\b(?:target|rel)=(?:"[^"]*"|'[^']*'|[^\\s>]+)/gi, "").trim();
       return "<a" + (attrs ? " " + attrs : "") + ' href="about:srcdoc#' + frag + '">';
@@ -1002,6 +1086,10 @@ export async function renderViewerShellResponse(
     .err { margin-top: 12px; padding: 9px 12px; border-radius: 8px; border: 1px solid var(--red); background: var(--red-bg); color: var(--red); font-size: 12.5px; }
     .meta-times { display: flex; flex-direction: column; gap: 4px; margin: 0 0 16px; padding: 9px 12px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg-elev); color: var(--text-muted); font-size: 12px; line-height: 1.45; font-variant-numeric: tabular-nums; }
     .notice { margin: 16px 0 0; padding: 9px 12px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg-elev); color: var(--text-muted); font-size: 12px; line-height: 1.5; text-wrap: pretty; }
+    .card-footer { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--hairline); display: flex; justify-content: flex-end; }
+    .repo-link { display: inline-flex; align-items: center; gap: 6px; min-height: 24px; color: var(--text-muted); font-size: 12px; font-weight: 500; text-decoration: none; border-radius: 5px; }
+    .repo-link:hover { color: var(--text); text-decoration: underline; text-underline-offset: 2px; }
+    .repo-link:focus-visible, .gh-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
     .viewer { height: 100vh; height: 100dvh; display: flex; flex-direction: column; overflow: hidden; }
     .topbar { flex-shrink: 0; height: 48px; padding: 0 20px; display: flex; align-items: center; justify-content: space-between; gap: 12px; background: var(--bg-elev); border-bottom: 1px solid var(--border); font-size: 13px; }
     .brand { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1; }
@@ -1013,13 +1101,15 @@ export async function renderViewerShellResponse(
     .btn:hover { background: var(--bg-hover); color: var(--text); }
     .btn-primary { background: var(--accent); border-color: var(--accent); color: #fff; }
     .btn-primary:hover { background: var(--accent-hover); color: #fff; }
+    .gh-link { gap: 5px; text-decoration: none; }
     iframe { flex: 1; min-height: 0; width: 100%; border: 0; display: block; background: var(--bg); }
     @media (max-width: 820px) {
       #mn-shell-time { display: none; }
     }
     @media (max-width: 640px) {
       .topbar { padding: 0 12px; gap: 8px; }
-      .brand-mark, #mn-mode-badge, #mn-toggle-palette { display: none; }
+      .brand-mark, #mn-mode-badge, #mn-toggle-palette, .gh-label { display: none; }
+      .gh-link { min-width: 28px; padding: 0; justify-content: center; }
       .btn { padding: 0 8px; font-size: 11.5px; }
       input { font-size: 16px; }
     }
@@ -1037,6 +1127,9 @@ export async function renderViewerShellResponse(
       </div>
       <p id="mn-err" class="err" role="alert" hidden></p>
       <p id="mn-note" class="notice">Views are only counted when you reveal this note. Shared copies live outside local cryptographic shred control.</p>
+      <footer class="card-footer">
+        <a class="repo-link" href="${MYNOTE_GITHUB_URL}" target="_blank" rel="noopener noreferrer">${GITHUB_ICON_FOOTER_SVG}<span>my-note on GitHub</span></a>
+      </footer>
     </section>
   </main>
   <section id="mn-view" class="viewer" hidden>
@@ -1049,6 +1142,7 @@ export async function renderViewerShellResponse(
         <span id="mn-shell-time" class="pill" hidden></span>
       </div>
       <div class="actions">
+        <a class="btn gh-link" href="${MYNOTE_GITHUB_URL}" target="_blank" rel="noopener noreferrer" aria-label="my-note on GitHub">${GITHUB_ICON_TOPBAR_SVG}<span class="gh-label">GitHub</span></a>
         <button type="button" id="mn-toggle-palette" class="btn">Warm</button>
         <button type="button" id="mn-toggle-theme" class="btn">Theme</button>
         <button type="button" id="mn-download-md" class="btn" hidden>.md</button>

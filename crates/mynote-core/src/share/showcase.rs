@@ -12,6 +12,10 @@ use base64::Engine;
 use sha2::{Digest, Sha256};
 use std::fmt::Write as _;
 
+pub const MYNOTE_GITHUB_URL: &str = "https://github.com/gray0128/my-note";
+const GITHUB_ICON_TOPBAR_SVG: &str = "<svg aria-hidden=\"true\" width=\"14\" height=\"14\" viewBox=\"0 0 16 16\" fill=\"currentColor\"><path d=\"M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z\"/></svg>";
+const GITHUB_ICON_FOOTER_SVG: &str = "<svg aria-hidden=\"true\" width=\"13\" height=\"13\" viewBox=\"0 0 16 16\" fill=\"currentColor\"><path d=\"M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z\"/></svg>";
+
 const SHRED_NOTICE_TEXT: &str =
     "Snapshot shared from my-note. Shared copies exist outside the notebook's local cryptographic shred boundary until revoked or expired.";
 
@@ -158,6 +162,8 @@ code, pre, kbd, samp, .mn-ic, .mn-code-pre, .mn-input, input, textarea { text-au
 .mn-btn-primary { background: var(--accent-solid); border-color: var(--accent-solid); color: #FFFFFF; }
 .mn-btn-primary:hover { background: var(--accent-solid-hover); color: #FFFFFF; }
 .mn-btn:disabled { opacity: 0.55; cursor: not-allowed; }
+.mn-gh-link { text-decoration: none; }
+.mn-gh-link:focus-visible, .mn-footer-link:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 2px; }
 .mn-layout {
   max-width: 1080px; margin: 0 auto; padding: 32px 24px 56px;
   display: grid; grid-template-columns: minmax(0, 780px); justify-content: center; gap: 28px;
@@ -175,6 +181,8 @@ code, pre, kbd, samp, .mn-ic, .mn-code-pre, .mn-input, input, textarea { text-au
   .mn-topbar { padding: 0 12px; gap: 8px; }
   .mn-topbar .mn-badge { display: none; }
   .mn-btn { padding: 0 8px; }
+  .mn-gh-link { min-width: 28px; padding: 0; justify-content: center; }
+  .mn-gh-label { display: none; }
   .mn-paper { padding: 24px 20px 28px; border-radius: var(--radius-lg); }
 }
 .mn-meta-row {
@@ -279,7 +287,16 @@ th { background: var(--bg-elev); font-weight: 600; color: var(--text-secondary);
 .mn-toc-l2 { padding-left: 10px; } .mn-toc-l3 { padding-left: 20px; }
 .mn-footer {
   max-width: 780px; margin: 28px auto 0; padding: 14px 4px 0; border-top: 1px solid var(--hairline);
-  display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--text-muted);
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--text-muted);
+}
+.mn-footer-link {
+  display: inline-flex; align-items: center; gap: 5px; min-height: 24px;
+  color: var(--text-secondary); font-weight: 500; text-decoration: none; border-radius: 5px; flex-shrink: 0;
+}
+.mn-footer-link:hover { color: var(--text); text-decoration: underline; text-underline-offset: 2px; }
+.mn-unlock-footer {
+  margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--hairline);
+  display: flex; justify-content: flex-end; font-size: 12px;
 }
 .mn-unlock-wrap { min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 24px; }
 .mn-unlock-card {
@@ -767,7 +784,7 @@ pub fn build_inner_showcase_html(
     <article class=\"mn-paper\">\n\
       <header class=\"mn-meta-row\">{mode_badge}<span class=\"mn-badge\">{lang_badge}</span>{created_text}{expiry_text}<span class=\"mn-tnum\">{words} words</span></header>\n\
       <div class=\"mn-article\">{body_html}</div>\n\
-      <footer class=\"mn-footer\"><span>{SHRED_NOTICE_TEXT}</span><span>my-note</span></footer>\n\
+      <footer class=\"mn-footer\"><span>{SHRED_NOTICE_TEXT}</span><a class=\"mn-footer-link\" href=\"{MYNOTE_GITHUB_URL}\" target=\"_blank\" rel=\"noopener noreferrer\" aria-label=\"my-note on GitHub\">{GITHUB_ICON_FOOTER_SVG}<span>my-note</span></a></footer>\n\
     </article>\n\
     {toc_html}\n\
   </main>\n\
@@ -830,6 +847,7 @@ pub fn build_public_showcase_html(
   <header class=\"mn-topbar\">\n\
     <div class=\"mn-brand\"><span class=\"mn-brand-mark\">mn</span><span class=\"mn-brand-title\">{}</span><span class=\"mn-badge\">Public snapshot</span></div>\n\
     <div class=\"mn-actions\">\n\
+      <a class=\"mn-btn mn-gh-link\" href=\"{MYNOTE_GITHUB_URL}\" target=\"_blank\" rel=\"noopener noreferrer\" aria-label=\"my-note on GitHub\">{GITHUB_ICON_TOPBAR_SVG}<span class=\"mn-gh-label\">GitHub</span></a>\n\
       <button type=\"button\" id=\"mn-toggle-palette\" class=\"mn-btn\">{pal_label}</button>\n\
       <button type=\"button\" id=\"mn-toggle-theme\" class=\"mn-btn\">Theme</button>\n\
       <button type=\"button\" id=\"mn-download-md\" class=\"mn-btn\">.md</button>\n\
@@ -840,7 +858,7 @@ pub fn build_public_showcase_html(
     <article class=\"mn-paper\">\n\
       <header class=\"mn-meta-row\"><span class=\"mn-badge\">{lang_badge}</span>{created_text}{expiry_text}<span class=\"mn-tnum\">{words} words</span></header>\n\
       <div class=\"mn-article\">{}</div>\n\
-      <footer class=\"mn-footer\"><span>{SHRED_NOTICE_TEXT}</span><span>my-note</span></footer>\n\
+      <footer class=\"mn-footer\"><span>{SHRED_NOTICE_TEXT}</span><a class=\"mn-footer-link\" href=\"{MYNOTE_GITHUB_URL}\" target=\"_blank\" rel=\"noopener noreferrer\" aria-label=\"my-note on GitHub\">{GITHUB_ICON_FOOTER_SVG}<span>my-note</span></a></footer>\n\
     </article>\n\
     {toc_html}\n\
   </main>\n\
@@ -904,12 +922,14 @@ pub fn build_encrypted_capsule_shell_html(
       </div>\n\
       <p id=\"mn-status\" class=\"mn-alert\" role=\"alert\" hidden></p>\n\
       <p class=\"mn-notice\">{SHRED_NOTICE_TEXT}</p>\n\
+      <footer class=\"mn-unlock-footer\"><a class=\"mn-footer-link\" href=\"{MYNOTE_GITHUB_URL}\" target=\"_blank\" rel=\"noopener noreferrer\">{GITHUB_ICON_FOOTER_SVG}<span>my-note on GitHub</span></a></footer>\n\
     </section>\n\
   </main>\n\
   <section id=\"mn-viewer-stage\" class=\"mn-viewer-shell\" hidden>\n\
     <header class=\"mn-topbar\">\n\
       <div class=\"mn-brand\"><span class=\"mn-brand-mark\">mn</span><span id=\"mn-viewer-title\" class=\"mn-brand-title\">Shared Note</span><span class=\"mn-badge mn-badge-green\">Decrypted locally</span><span id=\"mn-viewer-time\" class=\"mn-badge mn-tnum\" hidden></span></div>\n\
       <div class=\"mn-actions\">\n\
+        <a class=\"mn-btn mn-gh-link\" href=\"{MYNOTE_GITHUB_URL}\" target=\"_blank\" rel=\"noopener noreferrer\" aria-label=\"my-note on GitHub\">{GITHUB_ICON_TOPBAR_SVG}<span class=\"mn-gh-label\">GitHub</span></a>\n\
         <button type=\"button\" id=\"mn-toggle-palette\" class=\"mn-btn\">{pal_label}</button>\n\
         <button type=\"button\" id=\"mn-toggle-theme\" class=\"mn-btn\">Theme</button>\n\
         <button type=\"button\" id=\"mn-download-md\" class=\"mn-btn\">.md</button>\n\
