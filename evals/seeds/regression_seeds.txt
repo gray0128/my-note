@@ -1,7 +1,7 @@
 # SimCluster Deterministic Simulation Regression Seeds (u64 hex)
 # Format: <hex_u64_seed> # <invariant_id> <brief_scenario_note>
 # Every seed in this file MUST pass in Tier 0 (<10s) and Tier 1 CI gates.
-# 2026-11-24 修订：依据第一性原理审查 §9（../../review/2026-11-24-first-principles-review.md）D2′/D3/D4，
+# 2026-11-24 修订：依据 .ael/system.k（D2′/D3/D4），
 # 依赖已移除机制的种子以 `# RETIRED` 注释保留（不再回放），其余场景描述按路径 γ（全量载荷）更新。
 
 0x0000000000000001 # INV-SYNC-1 baseline 3-device partition & heal smoke seed

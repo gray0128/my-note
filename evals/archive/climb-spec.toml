@@ -1,5 +1,5 @@
 # Declarative Hill-Climbing Specification for my-note
-# Governed by docs/eval-framework.md §6 & §8
+# Historical Plane-B spec (archived, not run in CI); active deterministic gates: docs/eval-framework.md & .ael/system.k
 
 schema_version = 1
 
