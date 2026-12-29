@@ -55,9 +55,6 @@ ael.Component("ipc_client") {
     runtime = "in_process_rust_ipc_client"
     title = "Minimal storage-free LocalIpc client (Ping & OpenTicket)"
     statement = "Minimal cross-platform LocalIpc client shared by mynote-cli and mynote-desktop providing deterministic 0600 UDS / Windows Named Pipe resolution, strict SEC-05 ticket URL validation, and Ping / OpenTicket calls without storage or server dependencies."
-    uses = [
-        ael.Use(ref.component("core")) { purpose = "Share core error and domain invariants without pulling storage or runtime servers." }
-    ]
     forbids = [
         ael.Forbid(ref.component("store")) { reason = "Minimal IPC client must never link SQLite, LocalStore, or OS credential stores." }
         ael.Forbid(ref.component("cli_daemon")) { reason = "Client transport sits below the CLI and daemon server." }
@@ -577,7 +574,7 @@ impl.Bind(ref.interface("cloud_blind_relay_api")) {
 
 ael.Interface("cloud_share_publish_api") {
     mechanism = "wire"
-    compatibility = "Standalone Cloudflare Worker REST contract (POST /v1/shares, PUT /v1/shares/:id same-URL re-sync with fresh IV, DELETE /v1/shares/:id physical blob destruction, DELETE /v1/shares destroy-all, GET /s/:id pinned TRUSTED_PUBLIC_SCRIPT_HASHES SHA-256 CSP viewer shell with about:srcdoc# fragment isolation, local-timezone timestamps, and <html lang=\"en\"> outer encrypted shell zero-leak, POST /v1/shares/:id/consume raw fetch_auth_b64 gate)."
+    compatibility = "Standalone Cloudflare Worker REST contract (GET /v1/shares/health publish-token backend/health probe, POST /v1/shares, PUT /v1/shares/:id same-URL re-sync with fresh IV, GET /v1/shares/:id/info owner/manage-token metadata inspection, DELETE /v1/shares/:id physical blob destruction, DELETE /v1/shares destroy-all, GET /s/:id pinned TRUSTED_PUBLIC_SCRIPT_HASHES SHA-256 CSP viewer shell with about:srcdoc# fragment isolation, local-timezone timestamps, and <html lang=\"en\"> outer encrypted shell zero-leak, POST /v1/shares/:id/consume raw fetch_auth_b64 gate)."
     title = "Cloudflare Block Share 3-plane HTTP API"
     statement = "Origin-isolated HTTPS publishing and viewer contract decoupling Cloudflare Worker presentation, ShareLedgerDO metadata/TTL lifecycle, and private R2/S3 blob storage."
     preserves = [ref.invariant("share_origin_isolation_and_blob_destruction")]
@@ -1202,7 +1199,7 @@ impl.Bind(ref.invariant("share_origin_isolation_and_blob_destruction")) {
 }
 
 # ==============================================================================
-# 5. Architectural Decisions & Negative Knowledge (D1-D15 Rejected Alternatives)
+# 5. Architectural Decisions & Negative Knowledge (D1-D16 Rejected Alternatives)
 # ==============================================================================
 
 ael.Decision("d1_d8_readonly_mobile_and_isolated_clipboard") {

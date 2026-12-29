@@ -1333,7 +1333,7 @@ impl WasmPluginHost {
                     "SEC-10 guard: host plugin '{}' cannot execute on locked Tier 2 Vault blocks",
                     manifest.id
                 ),
-                "Execute Tier 2-capable WASM plugins inside the isolated desktop Web Worker",
+                "Execute Tier 2-capable WASM plugins inside the dedicated mynote-desktop wasmi worker thread",
             ));
         }
 

@@ -689,7 +689,7 @@ export class MobilePwaApp {
         await saveEngineState(lastOut.state, lastOut.keys_digest);
       }
 
-      // 4. Sync independent 100-item clipboard index (ciphertext-only into IndexedDB `clip_items`)
+      // 4. Sync independent clipboard index (ciphertext-only into IndexedDB `clip_items`, capped at 200 items)
       await this.syncClipsNow(signal, { full: true, renderAfter: false });
 
       if (truncated) {

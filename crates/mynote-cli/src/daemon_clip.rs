@@ -1,4 +1,4 @@
-//! Local Daemon 100-item text & bitmap clipboard API (`/v1/local/clip*`),
+//! Local Daemon text & bitmap clipboard API (`/v1/local/clip*`, cloud default 1,000 items / 30d / 5 GiB; unbounded desktop archive),
 //! Cloud WS clip event handlers (`clip_wake`, `clip_ephemeral`, `clip_cleared`),
 //! and UDS clip IPC helpers (`M4a-3`).
 
@@ -27,7 +27,7 @@ use mynote_core::ids::{ClipId, ClipKid, DeviceId};
 use mynote_store::{ClipItemRow, ClipListQuery, ClipPruneFilter, CLIP_LOCAL_DEFAULT_PAGE_LIMIT};
 use serde::Serialize;
 
-/// Frozen Desktop Web UI <-> Local Daemon DTO (`M4a-3` & `M4a-4` shared contract).
+/// Frozen Desktop UI (`mynote-desktop`) <-> Local Daemon DTO (`M4a-3` & `M4a-4` shared contract).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ClipItemDto {
     pub clip_id: String,

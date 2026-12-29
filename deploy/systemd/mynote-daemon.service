@@ -1,5 +1,5 @@
 [Unit]
-Description=my-note local daemon (single-writer SQLite + localhost UI + E2EE cloud sync)
+Description=my-note local daemon (single-writer SQLite + localhost API/IPC + E2EE cloud sync)
 After=graphical-session.target
 
 [Service]

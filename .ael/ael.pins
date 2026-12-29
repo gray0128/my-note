@@ -9,7 +9,7 @@
           "content_hash": "0025d41bd45bbd8ebe35fa5ac60c1e65c9320b3de674117b48999aeb276dfe39"
         },
         "scripts/check-architecture.py": {
-          "content_hash": "d05a4e4cf6e5fb88ffab4e4c9c10601e05a749a0a51962ac6db989750fe4699d"
+          "content_hash": "94dac1d5271fb960cad8d749be38defc830037b031614d8f201424804cdf4b8a"
         }
       }
     },
@@ -25,7 +25,7 @@
           "content_hash": "60fcb40b87368f2298c7a7c57b496528f4d4895dd7822a60ed7950db513a6e24"
         },
         "crates/mynote-cli/tests/sec_win_clip.rs": {
-          "content_hash": "62c9272d11c266cd87bb13381700cfa3d725f087b715f1563c4c0b18713a18ab"
+          "content_hash": "92c8a92ca1a016c4673a199bcc92d3c41af70f4b36fb4b292f069ee1ec5473f5"
         },
         "tests/e2e/test_m4_pwa_clip_sec08_sec09.py": {
           "content_hash": "c2b7538c83cf439bbbb9fcb64674caf77d9db1737e88999dd00ee67253cc25e5"
@@ -42,7 +42,7 @@
     "invariant.cloud_cf_loc_budget": {
       "verifier_files": {
         "scripts/check-architecture.py": {
-          "content_hash": "d05a4e4cf6e5fb88ffab4e4c9c10601e05a749a0a51962ac6db989750fe4699d"
+          "content_hash": "94dac1d5271fb960cad8d749be38defc830037b031614d8f201424804cdf4b8a"
         }
       }
     },
@@ -74,7 +74,7 @@
           "content_hash": "2839a10287c964f924e585ea41b4ff16e608f4ceb05e35b578ba6ecb37e55432"
         },
         "scripts/check-architecture.py": {
-          "content_hash": "d05a4e4cf6e5fb88ffab4e4c9c10601e05a749a0a51962ac6db989750fe4699d"
+          "content_hash": "94dac1d5271fb960cad8d749be38defc830037b031614d8f201424804cdf4b8a"
         }
       }
     },
@@ -114,10 +114,10 @@
     "invariant.gpui_two_process_isolation": {
       "verifier_files": {
         "crates/mynote-desktop/tests/stage_b.rs": {
-          "content_hash": "91ea890c7107ccf5ada9ceb1d6c54d9d1370da166ca127e553fafff76e8ff0a1"
+          "content_hash": "b21279cc0fd354aa7195b279b7ebc3faaa54c38e3203c94a1dc33520833230c6"
         },
         "scripts/check-architecture.py": {
-          "content_hash": "d05a4e4cf6e5fb88ffab4e4c9c10601e05a749a0a51962ac6db989750fe4699d"
+          "content_hash": "94dac1d5271fb960cad8d749be38defc830037b031614d8f201424804cdf4b8a"
         }
       }
     },
@@ -146,13 +146,13 @@
           "content_hash": "0025d41bd45bbd8ebe35fa5ac60c1e65c9320b3de674117b48999aeb276dfe39"
         },
         "crates/mynote-cli/tests/sec_win_pipe.rs": {
-          "content_hash": "d37a72f575430363702d4d729c3a8e78de86ae0dd91f0eb96a263aba43f6ac1d"
+          "content_hash": "e57a5fb9de066674fc42d74c346fa91514d81db06bf73fb0d7d64a2b582166b7"
         },
         "crates/mynote-desktop/tests/stage_b.rs": {
-          "content_hash": "91ea890c7107ccf5ada9ceb1d6c54d9d1370da166ca127e553fafff76e8ff0a1"
+          "content_hash": "b21279cc0fd354aa7195b279b7ebc3faaa54c38e3203c94a1dc33520833230c6"
         },
         "scripts/check-architecture.py": {
-          "content_hash": "d05a4e4cf6e5fb88ffab4e4c9c10601e05a749a0a51962ac6db989750fe4699d"
+          "content_hash": "94dac1d5271fb960cad8d749be38defc830037b031614d8f201424804cdf4b8a"
         }
       }
     },
@@ -178,13 +178,13 @@
     "invariant.sanitized_declarative_rendering_and_csp": {
       "verifier_files": {
         "scripts/check-architecture.py": {
-          "content_hash": "d05a4e4cf6e5fb88ffab4e4c9c10601e05a749a0a51962ac6db989750fe4699d"
+          "content_hash": "94dac1d5271fb960cad8d749be38defc830037b031614d8f201424804cdf4b8a"
         },
         "tests/e2e/test_m3_pwa_sec06_pele_webkit.py": {
           "content_hash": "465b55412758388d152a14748eed6e16d67e13a0ece1bd3205475eee2ef208a0"
         },
         "web/test/m3_render.test.ts": {
-          "content_hash": "12c2bd45006051ec7be96d6f27017ea7dfd973ae3815d264a9876bc6854e4a15"
+          "content_hash": "a0be9f6b5eb844aa372a7060d41d78625ec56e8846d83faad4237eadd94eff8b"
         }
       }
     },
@@ -256,7 +256,7 @@
     "invariant.sync_core_loc_budget": {
       "verifier_files": {
         "scripts/check-architecture.py": {
-          "content_hash": "d05a4e4cf6e5fb88ffab4e4c9c10601e05a749a0a51962ac6db989750fe4699d"
+          "content_hash": "94dac1d5271fb960cad8d749be38defc830037b031614d8f201424804cdf4b8a"
         }
       }
     },
@@ -281,7 +281,7 @@
           "content_hash": "f0cbf0b70b5bb14f0d01cab48cab2dab2a06b5c5c07f3fd4d9181c97e2a6f04a"
         },
         "scripts/check-architecture.py": {
-          "content_hash": "d05a4e4cf6e5fb88ffab4e4c9c10601e05a749a0a51962ac6db989750fe4699d"
+          "content_hash": "94dac1d5271fb960cad8d749be38defc830037b031614d8f201424804cdf4b8a"
         },
         "tests/e2e/test_ui_pwa_webkit_geometry.py": {
           "content_hash": "8c3d343ed23e559157904c71a408aaa36495b10c30b451c8708f5333ecf24791"
@@ -306,7 +306,7 @@
           "content_hash": "4caa2ac9b1ab9a4b8fc45853c8af0c69d7345f29768de6a2973919263d1f368f"
         },
         "scripts/check-architecture.py": {
-          "content_hash": "d05a4e4cf6e5fb88ffab4e4c9c10601e05a749a0a51962ac6db989750fe4699d"
+          "content_hash": "94dac1d5271fb960cad8d749be38defc830037b031614d8f201424804cdf4b8a"
         }
       },
       "verifier_symbols": {
@@ -325,14 +325,14 @@
     "measure.cloud_cf_lines": {
       "verifier_files": {
         "scripts/check-architecture.py": {
-          "content_hash": "d05a4e4cf6e5fb88ffab4e4c9c10601e05a749a0a51962ac6db989750fe4699d"
+          "content_hash": "94dac1d5271fb960cad8d749be38defc830037b031614d8f201424804cdf4b8a"
         }
       }
     },
     "measure.sync_core_lines": {
       "verifier_files": {
         "scripts/check-architecture.py": {
-          "content_hash": "d05a4e4cf6e5fb88ffab4e4c9c10601e05a749a0a51962ac6db989750fe4699d"
+          "content_hash": "94dac1d5271fb960cad8d749be38defc830037b031614d8f201424804cdf4b8a"
         }
       }
     },
@@ -784,10 +784,10 @@
           "content_hash": "0025d41bd45bbd8ebe35fa5ac60c1e65c9320b3de674117b48999aeb276dfe39"
         },
         "crates/mynote-cli/tests/m5_p1_watch.rs": {
-          "content_hash": "4cc303c56ffa1f46393d6f4d7421f04ac17bf81597d70f512b95bbe756b90478"
+          "content_hash": "bc737cde66990b964592a1107989d92d8a639b4ac39ba88e9b83b84b4d1c4843"
         },
         "crates/mynote-cli/tests/sec_win_pipe.rs": {
-          "content_hash": "d37a72f575430363702d4d729c3a8e78de86ae0dd91f0eb96a263aba43f6ac1d"
+          "content_hash": "e57a5fb9de066674fc42d74c346fa91514d81db06bf73fb0d7d64a2b582166b7"
         }
       }
     },

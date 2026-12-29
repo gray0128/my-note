@@ -443,7 +443,7 @@ pub fn enforce_exec_input_gates(
                 "SEC-10 guard: exec plugin '{}' cannot access locked Tier 2 Vault blocks",
                 plugin_id
             ),
-            "Locked blocks only execute Tier 2-capable zero-import WASM plugins in the isolated desktop Web Worker",
+            "Locked blocks only execute Tier 2-capable zero-import WASM plugins inside the dedicated mynote-desktop wasmi worker thread",
         ));
     }
     if params.block_id.is_some() {
@@ -1534,7 +1534,7 @@ impl ExecPluginHost {
                     "SEC-10 guard: exec plugin '{}' cannot access locked Tier 2 Vault blocks",
                     manifest.id
                 ),
-                "Locked blocks only execute Tier 2-capable zero-import WASM plugins in the isolated desktop Web Worker",
+                "Locked blocks only execute Tier 2-capable zero-import WASM plugins inside the dedicated mynote-desktop wasmi worker thread",
             ));
         }
 

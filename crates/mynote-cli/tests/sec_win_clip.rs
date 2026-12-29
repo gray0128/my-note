@@ -1,7 +1,6 @@
 //! `SEC-WIN-CLIP` & M5-W2 Windows native clipboard, event-driven `WM_CLIPBOARDUPDATE` watcher,
 //! privacy format hard-filtering, and `ShellExecuteW` `mynote open` security integration suite
-//! (`docs/eval-framework.md` `SEC-WIN-CLIP`, `docs/threat-model.md`,
-//! `docs/architecture-proposal.md`, `docs/spikes/s-win-1-platform.md`).
+//! (`docs/eval-framework.md` `SEC-WIN-CLIP`, `docs/threat-model.md`, `.ael/system.k`).
 //!
 //! Covers:
 //! 1. Cross-platform pure invariants (Windows privacy format & DWORD==0 fail-closed classifiers,

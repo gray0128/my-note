@@ -120,7 +120,7 @@ fn sec05_ticket_validation_and_secret_redaction_enforce_strict_localhost_contrac
     }
 }
 
-/// Mandatory reproducible test from docs/gpui-desktop.md:
+/// Mandatory reproducible test (`.ael/system.k` `decision.d14_gpui_desktop_two_process_isolation_and_parallel_rollout`):
 /// Type A -> dispatch save -> continue typing B -> interleave WS `blocks_changed(A)` and HTTP
 /// response in BOTH orders -> UI always keeps AB, next save carries A's confirmed `head_op_ids`;
 /// concurrent remote write C keeps BOTH AB and C retrievable without silent overwrite.

@@ -180,7 +180,7 @@ jobs:
         run: ./scripts/build-wasm.sh
       - name: Install web dependencies
         run: pnpm --dir web install --frozen-lockfile --prefer-offline
-      - name: Typecheck web UI & Mobile PWA
+      - name: Typecheck shared web & Mobile PWA
         run: pnpm --dir web typecheck
       - name: Test web & Mobile PWA unit suites (including real WASM M2 Vault & SEC-03 unit audit)
         run: pnpm --dir web test
@@ -290,6 +290,7 @@ jobs:
           $scripts = @(
             'deploy/windows/install-daemon-task.ps1',
             'deploy/windows/uninstall-daemon-task.ps1',
+            'deploy/windows/upgrade.ps1',
             'scripts/verify-windows-release.ps1'
           )
           foreach ($rel in $scripts) {

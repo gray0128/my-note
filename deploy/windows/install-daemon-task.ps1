@@ -785,7 +785,7 @@ if ($tryScheduledTask) {
             -Trigger $trigger `
             -Principal $principal `
             -Settings $settings `
-            -Description 'my-note local daemon (single-writer SQLite + localhost UI + E2EE cloud sync)' `
+            -Description 'my-note local daemon (single-writer SQLite + localhost API/IPC + E2EE cloud sync)' `
             -Force | Out-Null
         $effectiveMode = 'ScheduledTask'
     } catch {
@@ -874,7 +874,7 @@ if ([string]::Equals($TaskName, 'MyNoteDaemon', [System.StringComparison]::Ordin
 Write-Host "  Mode:     $effectiveMode"
 Write-Host "  Binary:   $resolvedBin"
 Write-Host "  DataDir:  $resolvedDataDir"
-Write-Host "  UI URL:   http://localhost:$Port"
+Write-Host "  API URL:  http://localhost:$Port"
 
 $scriptDisplayPath = if (-not [string]::IsNullOrWhiteSpace($PSCommandPath)) { $PSCommandPath } else { '.\deploy\windows\install-daemon-task.ps1' }
 
@@ -887,7 +887,7 @@ if (-not (Test-Path -LiteralPath $dbPath -PathType Leaf)) {
     Write-Host "  1b. Pair as second desktop:     mynote device claim"
     Write-Host "  1c. Pure offline local setup:   mynote buf ls"
     Write-Host "  2.  Start background daemon:    powershell -NoProfile -ExecutionPolicy Bypass -File `"$scriptDisplayPath`""
-    Write-Host "  3.  Open desktop Web UI:        mynote open"
+    Write-Host "  3.  Open native desktop UI:     mynote open"
     exit 0
 }
 
@@ -909,4 +909,4 @@ if (-not (Wait-DaemonLoopbackReady -TargetPort $Port -TimeoutMs 12000)) {
     throw "Started '$TaskName' ($effectiveMode), but localhost:$Port did not become ready within 12s."
 }
 
-Write-Host "Started '$TaskName' ($effectiveMode) on http://localhost:$Port. Run 'mynote open' to launch the desktop UI."
+Write-Host "Started '$TaskName' ($effectiveMode) API on http://localhost:$Port. Run 'mynote open' to launch the native desktop UI."

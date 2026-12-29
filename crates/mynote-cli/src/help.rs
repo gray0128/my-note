@@ -23,18 +23,18 @@ TRANSFORM & OPS:
   device      Bootstrap, pair/refresh (one-time claim code), list, or revoke
   space       Create invited space, recover via 24 words + locator, or view info
   keyring     Rotate SMK generation or unlock synced keyring with 24 words
-  recovery    Show recovery bundle on init or run offline recovery drill
-  restore     Rebuild offline from local R2 archive directory (--from-archive)
+  recovery    Show recovery bundle/drill (or 'restore --from-archive' offline)
+  share       Create, list, inspect, revoke, and configure block shares
   daemon      Run local desktop daemon (or 'mcp' for local stdio MCP server)
-  open        Open the local desktop UI (or 'version' for CLI/daemon/relay versions)
+  open        Open native desktop UI (or 'version' / 'upgrade' for updates)
   help        Deep topics: agent, formatting, conflict, locking, upgrade
 
 GLOBAL FLAGS:
-  --json              Structured JSON output envelope {ok, data, error, meta}
-  --jsonl             Line-delimited JSON stream for list/search
+  --json / --jsonl    Structured JSON envelope {ok, data, error, meta} or NDJSON stream
   --quiet             Suppress non-data stderr notices
   --non-interactive   Never prompt; fail fast with exit code 2 or 5
   --data-dir <PATH>   Override data directory (or MYNOTE_DATA_DIR env)
+  --actor <ACTOR>     Op metadata actor tag (default: MYNOTE_ACTOR or \"human\")
 
 NEXT STEP:
   Run 'mynote <cmd> --help' for flags, IO contract, exit codes & examples.
@@ -111,8 +111,9 @@ EXAMPLES:
 
 pub const CLIP_AFTER_HELP: &str = "\
 CHANNEL ISOLATION:
-  'mynote clip' uses an independent 100-item / 7-day encrypted channel (ClipKey / MNC1)
-  physically isolated from note ops, FTS5 search, Markdown mirrors, and recovery keyrings.
+  'mynote clip' uses an independent encrypted channel (ClipKey / MNC1; cloud default
+  1,000 items / 30 days / 5 GiB quota, unbounded desktop archive) physically isolated
+  from note ops, FTS5 search, Markdown mirrors, and recovery keyrings.
   Bitmap images allow png/jpeg/webp/gif (<= 10 MiB); image/svg+xml is rejected as image.
 
 EXIT CODES:
@@ -234,7 +235,7 @@ const TOPIC_AGENT: &str = "\
 1. Updates MUST declare every current leaf via repeatable `--expected-head <op_id>`.
    Never use `--force` in non-interactive shells (exits 2 `INTERACTION_REQUIRED`).
 2. Empty non-TTY stdin on a non-empty block exits 2 (`EMPTY_STDIN_REFUSED`) unless `--allow-empty`.
-3. `block delete` moves blocks to trash only (`shred_state: \"unscheduled\"` in M1).
+3. `block delete` moves blocks to trash only (`shred_state: \"pending_sync\"` when keys exist).
    `trash empty` / `trash expedite` / `trash confirm` ALWAYS exit 2 (`UI_CONFIRMATION_REQUIRED`).
 4. Locked blocks (`is_locked: true`, `redacted: true`) never expose plaintext to CLI/FTS5/mirror.
 5. Time travel & rollback: inspect `mynote block history <id> --json`, preview with

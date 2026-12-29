@@ -305,7 +305,7 @@ def parse_simple_toml_kv(toml_text: str) -> dict[str, str]:
 
 
 def audit_repo(repo: Path) -> list[tuple[str, str]]:
-    """Run ARCH-01..ARCH-15 checks against `repo`; return list of `(code, detail)` failures."""
+    """Run ARCH-01..ARCH-16 checks against `repo`; return list of `(code, detail)` failures."""
     failures: list[tuple[str, str]] = []
 
     # ARCH-01: mynote-core Cargo.toml zero I/O or host runtime dependencies
@@ -1225,9 +1225,9 @@ def run_selftest(src_repo: Path) -> int:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Run Tier 0 static architecture & boundary checks (ARCH-01..ARCH-15).")
+    parser = argparse.ArgumentParser(description="Run Tier 0 static architecture & boundary checks (ARCH-01..ARCH-16).")
     parser.add_argument("--repo", default=str(ROOT), help="Path to repository root")
-    parser.add_argument("--selftest", action="store_true", help="Run ARCH-01..ARCH-15 mutant self-tests")
+    parser.add_argument("--selftest", action="store_true", help="Run ARCH-01..ARCH-16 mutant self-tests")
     args = parser.parse_args()
 
     repo = Path(args.repo).resolve()

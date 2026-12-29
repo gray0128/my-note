@@ -1,8 +1,8 @@
 {
-  // Standalone 3-plane Cloudflare Block Share Worker (physically isolated from cloud-cf sync relay & PWA origin).
-  // Deploy strictly via GitHub Actions (.github/workflows/deploy-share.yml); never run manual production wrangler deploy.
+  // Test-only Wrangler config for Vitest (`vitest-pool-workers`) against the standalone 3-plane Block Share Worker.
+  // Production uses `cloudflare.config.ts` via `cf deploy` in `.github/workflows/deploy-share.yml`; never run manual local production `cf deploy`.
   //
-  // Required secrets (wrangler secret put):
+  // Required production secrets (`cf workers secrets update` / Cloudflare dashboard):
   //   SHARE_PUBLISH_TOKEN     - Bearer token authorizing POST /v1/shares, DELETE /v1/shares, and health checks.
   //
   // Optional Plane 3 S3-compatible storage secrets (for storage_backend = "s3" private buckets):

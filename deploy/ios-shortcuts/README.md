@@ -1,38 +1,36 @@
 # iOS Shortcuts and Scriptable setup
 
-Push text or compressed bitmap images from iOS Share Sheet, Action Button, Control Center, or Back Tap to your `my-note` clipboard using a one-way `clip-write` token stored in iOS Keychain (`mynote.clip.credentials.v1`).
+Push text or compressed bitmap images from iOS Share Sheet, Action Button, Control Center, or Back Tap via a one-way `clip-write` token in iOS Keychain (`mynote.clip.credentials.v1`).
 
-> For lossless images above `1.5 MiB` (up to `10 MiB`), use the installed Mobile PWA **Clipboard** tab to avoid iOS Shortcut extension Jetsam memory limits. Share SVG files as plain text because `image/svg+xml` is rejected as an image format.
+> For lossless images above `1.5 MiB` (up to `10 MiB`), use the Mobile PWA **Clipboard** tab to avoid iOS Shortcut Jetsam limits. Share SVG as plain text (`image/svg+xml` is rejected).
 
-## Step 1. Issue a `clip-write` pairing code on desktop
+## Step 1. Issue a `clip-write` pairing code (interactive TTY)
 
 ```bash
 mynote device add --name iPhoneShortcuts --scope clip-write
 ```
 
-Copy the single-use `mynote-pair:v1:...` code (expires in 10 minutes).
+Copy the single-use `mynote-pair:v1:...` code (expires in 10 minutes; `--json`/`--jsonl` are refused).
 
 ## Step 2. Save credentials in Scriptable Keychain
 
-1. Install **Scriptable** from the iOS App Store, create a script named `mynote-clip-push`, and paste [`mynote-clip-push.js`](./mynote-clip-push.js).
-2. Run `mynote-clip-push` once inside Scriptable, paste the `mynote-pair:v1:...` code, tap **Save to Keychain**, and clear your iOS clipboard.
+1. In **Scriptable**, create `mynote-clip-push` and paste [`mynote-clip-push.js`](./mynote-clip-push.js).
+2. Run it with the pairing code on your clipboard and tap **从剪贴板读取并保存** (or paste into the input box and tap **使用输入框内容保存**). Saving `mynote-pair:v1:...` auto-clears the clipboard; manual raw JSON paste is not auto-cleared.
 
-## Step 3. Build and install the Shortcuts
-
-On macOS, build and sign both `.shortcut` bundles with [`build-shortcuts.py`](./build-shortcuts.py):
+## Step 3. Build and install Shortcuts (macOS)
 
 ```bash
 python3 deploy/ios-shortcuts/build-shortcuts.py
 ```
 
-AirDrop `deploy/ios-shortcuts/dist/发送到 MyNote.shortcut` (Share Sheet) and `推送剪贴板到 MyNote.shortcut` (Action Button or Control Center) to your iPhone.
+AirDrop `deploy/ios-shortcuts/dist/发送到 MyNote.shortcut` (Share Sheet) and `推送剪贴板到 MyNote.shortcut` (Action Button / Control Center) to your iPhone.
 
-> **Manual Shortcut trap**: Never use **Get Images from Input** (`从输入获取图像`) or **Get Details of Images** to branch on image inputs. Apple's Content Graph renders plain text into a US Letter PDF/JPEG page, causing every text share to match as an image. Branch on **Get Type** (`获取类型`) + **Match Text** using the localized pattern in [`build-shortcuts.py`](./build-shortcuts.py), resize images to `1920` px JPEG (`80%`, metadata off), and pass non-images as text (`WFTextTokenString`) to Scriptable `mynote-clip-push` with **Show When Run** disabled.
+> **Manual Shortcut trap**: Never branch on **Get Images from Input** (`从输入获取图像`) or **Get Details of Images** (Content Graph renders plain text into PDF/JPEG). Branch on **Get Type** (`获取类型`) + **Match Text** via [`build-shortcuts.py`](./build-shortcuts.py), resize to `1920` px JPEG (`80%`, metadata off), and pass non-images as `WFTextTokenString` with **Show When Run** off.
 
-## Lost device rotation
+## Lost device rotation (interactive TTY)
 
 ```bash
 mynote device ls
 mynote device revoke <device_id>
-mynote clip rotate-key
+mynote clip rotate-key          # wipes cloud only; add --wipe-local for desktop archive
 ```
