@@ -4,7 +4,7 @@
 //! Security & privacy invariants:
 //! - NEVER exposes plaintext `device_token` over `/v1/local/devices*`.
 //! - `add` / `refresh` / `revoke` / `cancel_ticket` / `rename` require a 60-second single-use
-//!   `confirm_nonce` cryptographically bound to the active `HttpOnly` browser session cookie
+//!   `confirm_nonce` cryptographically bound to the active `HttpOnly` local desktop session cookie
 //!   (missing/expired/replayed/cross-session nonce -> `428 UI_CONFIRMATION_REQUIRED`).
 //! - `pairing_code` and pure-local CSP-safe `<svg>` QR (`qr_svg`, zero `style=`, zero external URLs)
 //!   are returned ONCE in memory from `commit` and NEVER logged or persisted to SQLite.

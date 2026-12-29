@@ -138,7 +138,7 @@ pub enum Commands {
     /// Pure offline disaster recovery from local R2 archive directory (--from-archive)
     Restore(RestoreArgs),
 
-    /// Independent 100-item encrypted text & bitmap clipboard channel (M4)
+    /// Independent encrypted text & bitmap clipboard channel (cloud 1,000 items / 30d / 5 GiB; unbounded desktop archive)
     #[command(after_help = CLIP_AFTER_HELP)]
     Clip {
         #[command(subcommand)]

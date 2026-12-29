@@ -446,7 +446,7 @@ fn run_on_block(
         return Err(CoreError::new(
             ErrorCode::BlockLocked,
             format!("block '{block_id}' is locked (Tier 2 Vault); CLI plugins cannot access locked blocks"),
-            "Unlock and run Tier 2-capable WASM plugins inside the desktop UI isolated Web Worker",
+            "Unlock and run Tier 2-capable WASM plugins inside the dedicated mynote-desktop wasmi worker thread",
         ));
     }
     if !expected_heads.is_empty() {

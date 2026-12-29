@@ -2927,8 +2927,8 @@ async fn handle_format(State(state): State<Arc<DaemonState>>, Json(body): Json<F
             Ok(blk) if blk.is_locked => {
                 return core_err_to_response(CoreError::new(
                     ErrorCode::BlockLocked,
-                    format!("block '{bid}' is locked; unlocked Tier 2 blocks must be formatted in WASM only"),
-                    "Format locked blocks via in-browser WASM Layer 1 formatter without invoking Daemon/Layer 2",
+                    format!("block '{bid}' is locked; unlocked Tier 2 blocks must be formatted in-process via mynote-core only"),
+                    "Format unlocked Tier 2 blocks in-process inside mynote-desktop via mynote-core Layer 1 without invoking Daemon/Layer 2",
                 ));
             }
             Ok(_) => {}

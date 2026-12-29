@@ -196,7 +196,7 @@ pub(crate) async fn handle_invoke_plugin(
         return core_err_to_response(CoreError::new(
             ErrorCode::BlockLocked,
             "SEC-10 guard: Daemon never executes plugins on locked Tier 2 Vault blocks",
-            "Execute Tier 2-capable WASM plugins inside the isolated desktop Web Worker via GET /v1/local/plugins/:id/module.wasm",
+            "Execute Tier 2-capable WASM plugins inside the dedicated mynote-desktop wasmi worker thread via GET /v1/local/plugins/:id/module.wasm",
         ));
     }
 
@@ -232,7 +232,7 @@ pub(crate) async fn handle_invoke_plugin(
                 format!(
                     "block '{bid}' is locked (Tier 2 Vault); Daemon never executes plugins on locked blocks"
                 ),
-                "Execute Tier 2-capable WASM plugins inside the isolated desktop Web Worker via GET /v1/local/plugins/:id/module.wasm",
+                "Execute Tier 2-capable WASM plugins inside the dedicated mynote-desktop wasmi worker thread via GET /v1/local/plugins/:id/module.wasm",
             ));
         }
         if !body.expected_heads.is_empty() {

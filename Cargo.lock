@@ -1387,7 +1387,6 @@ name = "mynote-ipc-client"
 version = "0.7.31"
 dependencies = [
  "blake3",
- "mynote-core",
  "serde",
  "serde_json",
  "sha2",

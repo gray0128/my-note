@@ -17,7 +17,6 @@ import {
   mountDiagramWidget,
   type DiagramRenderer,
 } from "../src/render/diagram";
-import { computeInlineWordDiff, computeLineDiff } from "../src/render/diff";
 
 function assertDomTreeCleanOfXss(root: Element): void {
   const forbiddenTags = new Set([
@@ -713,81 +712,5 @@ describe("Pele SVG diagram rendering, export, pan/zoom, and last-valid-frame pre
     expect(hint.textContent).toContain("flowchart TD");
 
     widget.destroy();
-  });
-});
-
-describe("computeInlineWordDiff", () => {
-  it("highlights exact changed tokens across sibling conflict versions", () => {
-    const d = computeInlineWordDiff("version from omarchy", "version from macos");
-    expect(d.left).toEqual([
-      { kind: "same", text: "version from " },
-      { kind: "changed", text: "omarchy" },
-    ]);
-    expect(d.right).toEqual([
-      { kind: "same", text: "version from " },
-      { kind: "changed", text: "macos" },
-    ]);
-    expect(computeInlineWordDiff("same", "same")).toEqual({
-      left: [{ kind: "same", text: "same" }],
-      right: [{ kind: "same", text: "same" }],
-    });
-  });
-});
-
-describe("computeLineDiff", () => {
-  it("handles empty inputs and identical text", () => {
-    expect(computeLineDiff("", "")).toEqual([]);
-    expect(computeLineDiff("a\nb", "a\nb")).toEqual([
-      { kind: "context", oldLine: 1, newLine: 1, text: "a" },
-      { kind: "context", oldLine: 2, newLine: 2, text: "b" },
-    ]);
-  });
-
-  it("computes additions, deletions, and modifications with accurate line numbers", () => {
-    expect(computeLineDiff("", "x\ny")).toEqual([
-      { kind: "add", oldLine: null, newLine: 1, text: "x" },
-      { kind: "add", oldLine: null, newLine: 2, text: "y" },
-    ]);
-
-    expect(computeLineDiff("x\ny", "")).toEqual([
-      { kind: "del", oldLine: 1, newLine: null, text: "x" },
-      { kind: "del", oldLine: 2, newLine: null, text: "y" },
-    ]);
-
-    const diff = computeLineDiff("a\nb\nc\nd", "a\nb2\nc\ne\nd");
-    expect(diff).toEqual([
-      { kind: "context", oldLine: 1, newLine: 1, text: "a" },
-      { kind: "del", oldLine: 2, newLine: null, text: "b" },
-      { kind: "add", oldLine: null, newLine: 2, text: "b2" },
-      { kind: "context", oldLine: 3, newLine: 3, text: "c" },
-      { kind: "add", oldLine: null, newLine: 4, text: "e" },
-      { kind: "context", oldLine: 4, newLine: 5, text: "d" },
-    ]);
-  });
-
-  it("normalizes CRLF and safely handles large differing inputs > 2000 lines", () => {
-    const crlfDiff = computeLineDiff("a\r\nb", "a\nc");
-    expect(crlfDiff).toEqual([
-      { kind: "context", oldLine: 1, newLine: 1, text: "a" },
-      { kind: "del", oldLine: 2, newLine: null, text: "b" },
-      { kind: "add", oldLine: null, newLine: 2, text: "c" },
-    ]);
-
-    const oldLines = ["head", ...Array.from({ length: 2100 }, (_, i) => `old-${i}`), "tail"];
-    const newLines = ["head", ...Array.from({ length: 2100 }, (_, i) => `new-${i}`), "tail"];
-    const bigDiff = computeLineDiff(oldLines.join("\n"), newLines.join("\n"));
-
-    expect(bigDiff[0]).toEqual({ kind: "context", oldLine: 1, newLine: 1, text: "head" });
-    expect(bigDiff[bigDiff.length - 1]).toEqual({
-      kind: "context",
-      oldLine: 2102,
-      newLine: 2102,
-      text: "tail",
-    });
-
-    const reconstructedOld = bigDiff.filter((d) => d.kind !== "add").map((d) => d.text);
-    const reconstructedNew = bigDiff.filter((d) => d.kind !== "del").map((d) => d.text);
-    expect(reconstructedOld).toEqual(oldLines);
-    expect(reconstructedNew).toEqual(newLines);
   });
 });

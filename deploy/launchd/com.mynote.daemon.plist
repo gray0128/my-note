@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!--
-  my-note macOS LaunchAgent (D5' unified CLI + Daemon + embedded HTML architecture)
+  my-note macOS LaunchAgent (single-writer SQLite daemon + LocalIpc + E2EE cloud sync)
   Install (adjust ProgramArguments to /usr/local/bin/mynote on Intel Macs if needed):
     mkdir -p ~/Library/Logs/mynote && chmod 700 ~/Library/Logs/mynote
     sed "s|__HOME__|$HOME|g" deploy/launchd/com.mynote.daemon.plist > ~/Library/LaunchAgents/com.mynote.daemon.plist

@@ -1,5 +1,5 @@
-//! D12 minimal host support contract suite (`docs/official-plugins-spec.md`,
-//! `docs/interface-contracts.md`, Issue #110):
+//! D12 minimal host support contract suite (`plugins/README.md`,
+//! `.ael/system.k`, Issue #110):
 //! 1. `MYNOTE_BIN` (explicit override validation, `\\?\` verbatim prefix stripping, Cargo test
 //!    binary parent/sibling resolution, and non-`$PATH` binary execution) + read-only `MYNOTE_DEVICE_ID`
 //!    injection (absent before `mynote.db` init with zero file creation, present after init across CLI & Daemon);

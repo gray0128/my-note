@@ -1,5 +1,5 @@
 //! D12 Slice 3 integration suite for `oplog-timeline`, `html-capsule`, and `query-runner`
-//! (`docs/official-plugins-spec.md`, Issue #111).
+//! (`plugins/README.md`, Issue #111).
 
 use axum::body::Bytes;
 use axum::extract::State;

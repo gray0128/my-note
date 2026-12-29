@@ -21,7 +21,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 AGENTS_MAX_BYTES = 1024
 SKILL_MAX_BYTES = 1024
-TOTAL_MARKDOWN_MAX_BYTES = 40960
+TOTAL_MARKDOWN_MAX_BYTES = 26624
 
 FROZEN_LEGACY_REVIEW_ALLOWLIST = frozenset({"review/2026-11-24-first-principles-review.md"})
 
@@ -71,13 +71,20 @@ SCHEME_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*:")
 SOURCE_DOC_REF_RE = re.compile(r"\bdocs/[A-Za-z0-9_./-]+\.md\b")
 SOURCE_REF_SCAN_PREFIXES = (
     "crates/mynote-core/src/",
+    "crates/mynote-core/tests/",
     "crates/mynote-store/src/",
+    "crates/mynote-store/tests/",
     "crates/mynote-ipc-client/src/",
+    "crates/mynote-ipc-client/tests/",
     "crates/mynote-cli/src/",
+    "crates/mynote-cli/tests/",
     "crates/mynote-desktop/src/",
+    "crates/mynote-desktop/tests/",
     "crates/mynote-wasm/src/",
+    "crates/mynote-wasm/tests/",
     "web/src/",
     "cloud-cf/src/",
+    "cloud-share/src/",
 )
 SOURCE_REF_SUFFIXES = {".rs", ".ts", ".tsx", ".js", ".mjs"}
 
@@ -196,7 +203,8 @@ def check_repo(repo: Path, paths: set[Path]) -> list[str]:
             else:
                 errors.append(f"{src.as_posix()}: missing link target `{raw_link}`")
 
-    for orphan in sorted(docs - seen):
+    allowlisted_docs = {Path(p) for p in FROZEN_LEGACY_REVIEW_ALLOWLIST}
+    for orphan in sorted(docs - seen - allowlisted_docs):
         errors.append(f"Unreachable document: {orphan.as_posix()}")
 
     for rel in sorted(paths):
@@ -220,6 +228,7 @@ IGNORED_NOGIT_DIRS = frozenset({
     "pkg",
     "pkg-pwa",
     ".wrangler",
+    ".cloudflare",
     ".vite",
     "coverage",
 })
@@ -278,7 +287,7 @@ def run_selftest() -> int:
         (root / qplan).write_text("# Query Plan\n", encoding="utf-8")
         (root / agents).write_text(
             "# Root\n\nDo not maintain running plan files in git. 非 `[eval-only]` PR 严禁修改文档摘要。\n"
-            "See [Home](README.md) and [Review](review/2026-11-24-first-principles-review.md).\n",
+            "See [Home](README.md).\n",
             encoding="utf-8",
         )
         (root / readme).write_text("[Plan](docs/query-plan.md)\n", encoding="utf-8")
@@ -330,11 +339,15 @@ def run_selftest() -> int:
         assert any(".agents/skills/demo/SKILL.md size" in e for e in check_repo(root, base_paths | {oversized_skill}))
         (root / agents).write_text("# Root\n\nSee [Home](README.md).\n", encoding="utf-8")
 
-        # Positive mutant: source file referencing a deleted `docs/*.md` path
-        stale_src = Path("crates/mynote-core/src/stale_comment.rs")
-        (root / stale_src).parent.mkdir(parents=True, exist_ok=True)
-        (root / stale_src).write_text("// See docs/deleted-spec.md for old details\n", encoding="utf-8")
-        assert any("references deleted or missing document `docs/deleted-spec.md`" in e for e in check_repo(root, base_paths | {stale_src}))
+        # Positive mutant: source and Rust test files referencing a deleted `docs/*.md` path
+        for stale_rel in ("crates/mynote-core/src/stale_comment.rs", "crates/mynote-cli/tests/stale_test.rs"):
+            stale_src = Path(stale_rel)
+            (root / stale_src).parent.mkdir(parents=True, exist_ok=True)
+            (root / stale_src).write_text("// See docs/deleted-spec.md for old details\n", encoding="utf-8")
+            assert any(
+                "references deleted or missing document `docs/deleted-spec.md`" in e
+                for e in check_repo(root, base_paths | {stale_src})
+            ), f"stale ref in {stale_rel} escaped"
 
         # Directory link reaches nested README.md; unlinked extra.md is caught as orphan
         sub_readme = Path("sub/README.md")

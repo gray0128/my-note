@@ -2807,7 +2807,7 @@ fn handle_vault_inner(
                 )
             })?;
             let blob_b64 = b64.encode(&blob);
-            // Align vault_header gen with WASM (`hdr.updated_at_ms`) so CLI and Web UI stay monotonic.
+            // Align vault_header gen with client-side VaultSession (`hdr.updated_at_ms`) so CLI and mynote-desktop stay monotonic.
             let header_gen = hdr.updated_at_ms;
             let dto = if let Some(resp) = try_daemon_apply(
                 store.data_dir(),
