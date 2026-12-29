@@ -93,7 +93,8 @@ jobs:
           workspaces: |
             . -> target
             crates/mynote-desktop -> target
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-bin: false
+          save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') }}
       - name: Install Linux native GUI build dependencies for mynote-desktop
         if: runner.os == 'Linux'
         shell: bash
