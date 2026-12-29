@@ -21,9 +21,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 AGENTS_MAX_BYTES = 1024
 SKILL_MAX_BYTES = 1024
-TOTAL_MARKDOWN_MAX_BYTES = 26624
-
-FROZEN_LEGACY_REVIEW_ALLOWLIST = frozenset({"review/2026-11-24-first-principles-review.md"})
+TOTAL_MARKDOWN_MAX_BYTES = 25600
 
 ARTIFACT_DIR_NAMES = re.compile(
     r"^(?:\.audit|plans|planning|proposals|rfcs|drafts|changelogs|reviews|research|"
@@ -90,9 +88,6 @@ SOURCE_REF_SUFFIXES = {".rs", ".ts", ".tsx", ".js", ".mjs"}
 
 
 def is_planning_or_screenshot_artifact(rel_path: Path) -> bool:
-    posix = rel_path.as_posix()
-    if posix in FROZEN_LEGACY_REVIEW_ALLOWLIST:
-        return False
     parts = rel_path.parts
     if len(parts) >= 2 and parts[0].lower() in TOP_LEVEL_ARTIFACT_DIRS:
         return True
@@ -203,8 +198,7 @@ def check_repo(repo: Path, paths: set[Path]) -> list[str]:
             else:
                 errors.append(f"{src.as_posix()}: missing link target `{raw_link}`")
 
-    allowlisted_docs = {Path(p) for p in FROZEN_LEGACY_REVIEW_ALLOWLIST}
-    for orphan in sorted(docs - seen - allowlisted_docs):
+    for orphan in sorted(docs - seen):
         errors.append(f"Unreachable document: {orphan.as_posix()}")
 
     for rel in sorted(paths):
@@ -272,12 +266,11 @@ def run_selftest() -> int:
         base_paths = {agents, readme}
         assert check_repo(root, base_paths) == [], f"clean baseline failed: {check_repo(root, base_paths)}"
 
-        # Negative controls: legitimate module and doc names (plus frozen legacy review target and negation rules)
+        # Negative controls: legitimate module and doc names (plus negation rules)
         legit_paths = base_paths | {
             Path("crates/core/src/files/mod.rs"),
             Path("web/src/plan/scheduler.ts"),
             Path("tests/artifacts_helper.rs"),
-            Path("review/2026-11-24-first-principles-review.md"),
         }
         for lp in legit_paths - base_paths:
             (root / lp).parent.mkdir(parents=True, exist_ok=True)
@@ -301,6 +294,7 @@ def run_selftest() -> int:
             "proposals/gpui-v2.md",
             "rfcs/0001-sync.md",
             "drafts/notes.md",
+            "review/2026-11-24-first-principles-review.md",
             "review/2026-12-19-new-review.md",
             "reviews/pending/a.md",
             "research/pending/b.md",
