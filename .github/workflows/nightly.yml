@@ -30,7 +30,6 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: "nightly-dst-soak"
-          cache-bin: false
       - name: Run Tier 0 static architecture & budget guard
         run: |
           python3 scripts/check-context.py --selftest
