@@ -2,7 +2,7 @@
 """
 Deterministic CLI Golden Test Harness (`evals/golden/`, scenarios G01-G11 + static checks).
 
-Implements `docs/eval-framework.md` §7 and `docs/interface-contracts.md` §2.6:
+Implements the CLI contract in `.ael/system.k` and deterministic gates in `docs/eval-framework.md`:
 - Runs each scenario in an isolated temporary directory (HOME / XDG_* / MYNOTE_DATA_DIR redirected, zero external network).
 - Enforces stream discipline (`--json` single-object stdout ending with '\\n'; `--raw` exact bytes).
 - Normalizes volatile values (ULIDs, device_id, HLC, *_ms timestamps, duration_ms, error message/hint)
@@ -503,7 +503,7 @@ class LoopbackBlindRelay:
 
 
 # ---------------------------------------------------------------------------
-# Static Checks (`docs/eval-framework.md` §7)
+# Static Checks (`docs/eval-framework.md`)
 # ---------------------------------------------------------------------------
 
 def run_static_checks(bin_path: Path, tmp_root: Path) -> None:
