@@ -104,12 +104,7 @@ impl DaemonWorkbenchView {
         cx.notify();
     }
 
-    pub fn toggle_block_collapsed(
-        &mut self,
-        block_id: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub fn toggle_block_collapsed(&mut self, block_id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let next = !self.blocks.collapsed_blocks.contains(block_id);
         self.set_block_collapsed(block_id, next, window, cx);
     }

@@ -299,7 +299,8 @@ fn quick_capture_exact_ulid_lookup_excludes_locked_blocks(cx: &mut TestAppContex
     vcx.simulate_keystrokes(&ULID_STD.to_ascii_lowercase());
     redraw(vcx);
     assert!(
-        vcx.debug_bounds(leak_sel(&format!("qc-hit-row:{ULID_STD}"))).is_some(),
+        vcx.debug_bounds(leak_sel(&format!("qc-hit-row:{ULID_STD}")))
+            .is_some(),
         "Quick Capture must match Tier 1 block by exact lowercase ULID"
     );
 
