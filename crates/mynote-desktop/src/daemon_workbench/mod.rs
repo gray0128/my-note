@@ -32,14 +32,15 @@ use mynote_core::plugin::{PluginResult, PluginSlot};
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::actions::{
-    AddSelectionToDefaultBuffer, CopyFocusedBlock, CycleViewMode, DismissTopOverlay, FindNextMatch,
-    FindPrevMatch, FocusNextBlock, FocusPrevBlock, FormatFocusedBlock, MoveBlockDown, MoveBlockUp,
-    NewBlockBelow, NewBuffer, NextBuffer, OpenDevicesDialog, OpenHistorySheet, OpenLanguagePicker,
-    OpenPluginsDialog, OpenTrashSheet, PrevBuffer, SaveNow, SelectAllOrBuffer, SetBlockModePreview,
-    SetBlockModeSource, SetBlockModeSplit, SwitchPaletteQuartz, SwitchPaletteWarm, SwitchThemeDark,
-    SwitchThemeLight, SwitchThemeSystem, ToggleBlockSplitMode, ToggleBufferSwitcher, ToggleClipboardDrawer,
-    ToggleCommandPalette, ToggleFindBar, ToggleLocale, ToggleQuickCapture, ToggleReaderMode,
-    ToggleShortcutsDialog, ToggleSidebar, ToggleVaultDialog, ToggleVimMode, TriggerSyncNow, format_shortcut,
+    AddSelectionToDefaultBuffer, CopyFocusedBlock, CopyFocusedBlockId, CycleViewMode, DismissTopOverlay,
+    FindNextMatch, FindPrevMatch, FocusNextBlock, FocusPrevBlock, FormatFocusedBlock, MoveBlockDown,
+    MoveBlockUp, NewBlockBelow, NewBuffer, NextBuffer, OpenDevicesDialog, OpenHistorySheet,
+    OpenLanguagePicker, OpenPluginsDialog, OpenTrashSheet, PrevBuffer, SaveNow, SelectAllOrBuffer,
+    SetBlockModePreview, SetBlockModeSource, SetBlockModeSplit, SwitchPaletteQuartz, SwitchPaletteWarm,
+    SwitchThemeDark, SwitchThemeLight, SwitchThemeSystem, ToggleBlockSplitMode, ToggleBufferSwitcher,
+    ToggleClipboardDrawer, ToggleCommandPalette, ToggleFindBar, ToggleLocale, ToggleQuickCapture,
+    ToggleReaderMode, ToggleShortcutsDialog, ToggleSidebar, ToggleVaultDialog, ToggleVimMode, TriggerSyncNow,
+    format_shortcut,
 };
 use crate::buffer_match::detect_secret_pattern_fast;
 use crate::corpus::{BlockId, BlockRecord, BlockViewMode};
@@ -141,6 +142,7 @@ use floating::{
     current_macos_pasteboard_probe,
 };
 pub use floating::{QuickCaptureFloatingOutcome, QuickCaptureFloatingView, QuickExcerptHudView};
+pub use helpers::format_short_block_id;
 use helpers::*;
 pub use plugin_cards::{
     classify_plugin_error_needs_config, ordered_overflow_submenu_actions, partition_overflow_submenu_actions,

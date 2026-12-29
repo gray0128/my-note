@@ -104,7 +104,7 @@ impl DaemonWorkbenchView {
         cx.notify();
     }
 
-    pub(super) fn toggle_block_collapsed(
+    pub fn toggle_block_collapsed(
         &mut self,
         block_id: &str,
         window: &mut Window,

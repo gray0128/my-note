@@ -75,7 +75,9 @@ impl DaemonWorkbenchView {
             if entry.is_locked() {
                 continue;
             }
-            if entry.draft_text.to_lowercase().contains(&needle) {
+            if entry.confirmed.id.eq_ignore_ascii_case(trimmed)
+                || entry.draft_text.to_lowercase().contains(&needle)
+            {
                 let preview = entry
                     .draft_text
                     .lines()

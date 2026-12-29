@@ -210,6 +210,7 @@ impl DaemonWorkbenchView {
         let can_share = !projection.has_tier2_blocks || !self.vault.is_locked();
         let bid_edit = block_id.clone();
         let bid_copy = block_id.clone();
+        let bid_copy_id = block_id.clone();
         let bid_share = block_id.clone();
         let bid_hist = block_id;
         let is_blk_locked = entry.is_locked();
@@ -264,6 +265,28 @@ impl DaemonWorkbenchView {
                     }
                     cx.notify();
                 })),
+        );
+
+        actions_card = actions_card.child(
+            ui_menu_item(
+                "reader-act-copy-id",
+                IconName::Hash,
+                s.block_copy_id,
+                false,
+                false,
+                pal,
+            )
+            .debug_selector(|| "reader-act-copy-id".to_string())
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .child(ui_keycap(format_shortcut("Mod+Alt+C"), pal)),
+            )
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.overlays.reader.close_actions_menu();
+                this.copy_block_id_to_clipboard(&bid_copy_id, window, cx);
+                cx.notify();
+            })),
         );
 
         if can_share {

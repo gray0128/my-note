@@ -141,6 +141,16 @@ pub fn build_command_palette_entries(
             Some("Mod+Shift+C"),
             CommandPaletteAction::CopyFocusedBlock,
         ),
+        {
+            let mut copy_id_entry = builtin_kw(
+                "cmd-copy-block-id",
+                s.block_copy_id.into(),
+                "id ulid block id copy agent locate 唯一 标识 定位 块id",
+                CommandPaletteAction::CopyFocusedBlockId,
+            );
+            copy_id_entry.shortcut = Some(format_shortcut("Mod+Alt+C"));
+            copy_id_entry
+        },
         builtin(
             "cmd-quick-capture",
             s.shortcuts_item_quick_capture.into(),

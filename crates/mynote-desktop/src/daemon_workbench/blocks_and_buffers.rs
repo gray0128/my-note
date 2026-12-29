@@ -1,6 +1,33 @@
 use super::*;
 
 impl DaemonWorkbenchView {
+    pub fn copy_block_id_to_clipboard(
+        &mut self,
+        block_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if block_id.trim().is_empty() {
+            return false;
+        }
+        cx.write_to_clipboard(ClipboardItem::new_string(block_id.to_string()));
+        let short_id = format_short_block_id(block_id);
+        let msg = format_placeholders(
+            t(self.prefs.locale).block_toast_copied_id,
+            &[("id", short_id.as_str())],
+        );
+        self.push_toast(msg, window, cx);
+        true
+    }
+
+    pub(super) fn target_block_id_for_copy_id(&self) -> Option<String> {
+        if self.is_reader_open() {
+            self.overlays.reader.block_id.clone()
+        } else {
+            self.blocks.focused_block_id.clone()
+        }
+    }
+
     pub(super) fn local_id_for(&mut self, block_id: &str) -> BlockId {
         if let Some(id) = self.blocks.id_map.get(block_id) {
             return *id;

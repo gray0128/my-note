@@ -18,6 +18,7 @@ pub enum CommandPaletteAction {
     ToggleVault,
     FormatFocusedBlock,
     CopyFocusedBlock,
+    CopyFocusedBlockId,
     CycleViewMode,
     ToggleBlockSplitMode,
     SetBlockModeSource,

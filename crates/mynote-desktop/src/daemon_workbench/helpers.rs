@@ -673,6 +673,46 @@ pub(super) fn leak_or_static_lang(lang: &str) -> &'static str {
     }
 }
 
+pub fn format_short_block_id(id: &str) -> String {
+    let chars: Vec<char> = id.chars().collect();
+    if chars.len() > 14 {
+        let head: String = chars[..8].iter().collect();
+        let tail: String = chars[chars.len() - 4..].iter().collect();
+        format!("{head}…{tail}")
+    } else {
+        id.to_string()
+    }
+}
+
+pub(super) fn format_copy_block_id_tooltip(label: &str, block_id: &str, shortcut: Option<&str>) -> String {
+    let short = format_short_block_id(block_id);
+    match shortcut {
+        Some(sc) => format!("{label} · {short} ({})", format_shortcut(sc)),
+        None => format!("{label} · {short}"),
+    }
+}
+
+pub(super) fn render_overflow_copy_id_item(
+    lid: u64,
+    block_id: &str,
+    label: &'static str,
+    mono_font: SharedString,
+    pal: &EditorialPalette,
+) -> gpui_kit::Stateful<gpui_kit::Div> {
+    let short = format_short_block_id(block_id);
+    render_menu_item(("ov-copy-id", lid), IconName::Hash, label, false, false, pal)
+        .debug_selector(|| "ov-menu-copy-id".to_string())
+        .child(
+            div()
+                .flex_shrink_0()
+                .font_family(mono_font)
+                .text_xs()
+                .text_color(pal.text_muted)
+                .font_features(tnum_features())
+                .child(short),
+        )
+}
+
 pub(super) fn excerpt(text: &str, max_chars: usize) -> String {
     let mut out = String::new();
     for (i, ch) in text.chars().enumerate() {

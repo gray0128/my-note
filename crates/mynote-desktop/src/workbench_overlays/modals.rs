@@ -176,6 +176,7 @@ pub fn render_shortcuts_modal(
                         (s.shortcuts_item_direct_modes, "Mod+Alt+1/2/3"),
                         (s.shortcuts_item_format_block, "Mod+Shift+F"),
                         (s.shortcuts_item_copy_block, "Mod+Shift+C"),
+                        (s.shortcuts_item_copy_block_id, "Mod+Alt+C"),
                     ],
                 ))
                 .child(

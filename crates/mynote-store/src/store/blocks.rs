@@ -1,5 +1,14 @@
 use super::*;
 
+fn parse_exact_block_id_selector(raw: &str) -> Option<BlockId> {
+    let trimmed = raw.trim();
+    let unwrapped = trimmed.strip_suffix('*').unwrap_or(trimmed).trim_matches('"');
+    if unwrapped.len() != 26 || !unwrapped.is_ascii() {
+        return None;
+    }
+    BlockId::parse(&unwrapped.to_ascii_uppercase()).ok()
+}
+
 impl LocalStore {
     pub(super) fn current_entity_leaves(
         &self,
@@ -381,6 +390,61 @@ impl LocalStore {
         limit: usize,
     ) -> Result<Vec<BlockSummaryDto>, CoreError> {
         let buf_filter = buffer_selector.map(|s| self.resolve_buffer_id(s)).transpose()?;
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+
+        let mut out = Vec::new();
+        let mut exact_hit_id: Option<String> = None;
+        if let Some(exact_blk_id) = parse_exact_block_id_selector(query) {
+            let exact_id_str = exact_blk_id.to_string();
+            let exact_row: Option<BlockSummaryRow> = self
+                .conn
+                .query_row(
+                    "SELECT b.id, b.buffer_id, buf.name, b.position, b.lang, b.is_locked, b.public_hint, b.display_op_id, b.updated_at_ms
+                     FROM blocks b
+                     JOIN buffers buf ON buf.id = b.buffer_id
+                     WHERE b.id = ?1 AND b.state = 'ACTIVE' AND b.is_locked = 0",
+                    [&exact_id_str],
+                    |r| {
+                        Ok(BlockSummaryRow {
+                            id: r.get(0)?,
+                            buffer_id: r.get(1)?,
+                            buffer_name: r.get(2)?,
+                            position: r.get(3)?,
+                            lang: r.get(4)?,
+                            is_locked: r.get::<_, i64>(5)? != 0,
+                            public_hint: r.get(6)?,
+                            display_op_id: r.get(7)?,
+                            updated_at_ms: r.get(8)?,
+                        })
+                    },
+                )
+                .optional()
+                .map_err(|e| CoreError::new(ErrorCode::IntegrityError, e.to_string(), "exact block id lookup"))?;
+            if let Some(row) = exact_row {
+                let matches_buf = buf_filter.is_none_or(|bf| row.buffer_id == bf.to_string());
+                if matches_buf {
+                    exact_hit_id = Some(row.id.clone());
+                    out.push(self.build_summary_dto(
+                        row.id,
+                        row.buffer_id,
+                        row.buffer_name,
+                        row.position,
+                        row.lang,
+                        row.is_locked,
+                        row.public_hint,
+                        row.display_op_id,
+                        row.updated_at_ms,
+                    )?);
+                }
+            }
+        }
+
+        if out.len() >= limit {
+            return Ok(out);
+        }
+
         let mut stmt = self
             .conn
             .prepare(
@@ -425,8 +489,10 @@ impl LocalStore {
             .filter_map(Result::ok)
             .collect();
 
-        let mut out = Vec::new();
         for row in raw_rows {
+            if exact_hit_id.as_deref() == Some(row.id.as_str()) {
+                continue;
+            }
             if let Some(bf) = buf_filter {
                 if row.buffer_id != bf.to_string() {
                     continue;

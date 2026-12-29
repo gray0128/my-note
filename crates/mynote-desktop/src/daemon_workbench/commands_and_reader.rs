@@ -144,6 +144,14 @@ impl DaemonWorkbenchView {
                     self.push_toast(t(self.prefs.locale).block_toast_copied, window, cx);
                 }
             }
+            CommandPaletteAction::CopyFocusedBlockId => {
+                if let Some(bid) = self
+                    .target_block_id_for_copy_id()
+                    .or_else(|| self.target_block_for_palette().map(|e| e.confirmed.id.clone()))
+                {
+                    self.copy_block_id_to_clipboard(&bid, window, cx);
+                }
+            }
             CommandPaletteAction::CycleViewMode => {
                 self.set_or_cycle_focused_block_view_mode(None, false, window, cx);
             }

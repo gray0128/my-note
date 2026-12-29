@@ -595,6 +595,22 @@ impl DaemonWorkbenchView {
                     })),
                 )
             })
+            .child({
+                let b_copy_id = block_id.clone();
+                render_overflow_copy_id_item(
+                    lid.0,
+                    &block_id,
+                    s.block_copy_id,
+                    cx.theme().mono_font_family.clone(),
+                    pal,
+                )
+                .on_hover(hover_close_sub())
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.clear_overflow_menu_state();
+                    this.copy_block_id_to_clipboard(&b_copy_id, window, cx);
+                }))
+            })
             .child(
                 render_menu_item(
                     ("ov-hist", lid.0),

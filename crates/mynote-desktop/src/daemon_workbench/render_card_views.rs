@@ -194,6 +194,21 @@ impl DaemonWorkbenchView {
                             .font_features(tnum_features())
                             .child(format_count(s.block_line_count, total_lines)),
                     )
+                    .child({
+                        let b_copy_id_col = block_id.clone();
+                        let b_copy_id_col_dbg = block_id.clone();
+                        UiButton::new(("blk-copy-id-col", lid.0))
+                            .debug_selector(move || format!("blk-copy-id-col:{b_copy_id_col_dbg}"))
+                            .ghost()
+                            .compact()
+                            .icon(IconName::Hash)
+                            .tooltip(format_copy_block_id_tooltip(s.block_copy_id, &block_id, None))
+                            .stop_propagation()
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.copy_block_id_to_clipboard(&b_copy_id_col, window, cx);
+                            }))
+                    })
                     .child(
                         UiButton::new(("blk-expand", lid.0))
                             .ghost()

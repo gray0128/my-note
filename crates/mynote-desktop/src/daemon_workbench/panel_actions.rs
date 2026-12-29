@@ -276,7 +276,13 @@ impl DaemonWorkbenchView {
         let e2 = cx.entity().clone();
         let e3 = cx.entity().clone();
         let e4 = cx.entity().clone();
+        let e5 = cx.entity().clone();
         HistoryPanelActions {
+            on_copy_block_id: Some(Rc::new(move |block_id, win, cx| {
+                e5.update(cx, |this, cx| {
+                    this.copy_block_id_to_clipboard(&block_id, win, cx);
+                });
+            })),
             on_select_op: Some(Rc::new(move |op_id, _win, cx| {
                 e1.update(cx, |this, _| {
                     if let Some(bid) = this.drawers.history_panel.block_id.clone() {

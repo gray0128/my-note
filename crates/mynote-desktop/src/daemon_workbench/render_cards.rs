@@ -121,6 +121,8 @@ impl DaemonWorkbenchView {
             let b_mode_spl = block_id.clone();
             let b_fmt = block_id.clone();
             let b_copy = block_id.clone();
+            let b_copy_id = block_id.clone();
+            let b_copy_id_dbg = block_id.clone();
             let b_more = block_id.clone();
             let b_more_measure = block_id.clone();
             let anchor_map = self.menus.overflow_anchor_bounds.clone();
@@ -330,6 +332,24 @@ impl DaemonWorkbenchView {
                                                     cx,
                                                 );
                                             }
+                                        })),
+                                )
+                                .child(
+                                    UiButton::new(("blk-copy-id", lid.0))
+                                        .debug_selector(move || format!("blk-copy-id:{b_copy_id_dbg}"))
+                                        .ghost()
+                                        .compact()
+                                        .icon(IconName::Hash)
+                                        .tooltip(format_copy_block_id_tooltip(
+                                            s.block_copy_id,
+                                            &block_id,
+                                            Some("Mod+Alt+C"),
+                                        ))
+                                        .stop_propagation()
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            cx.stop_propagation();
+                                            this.clear_overflow_menu_state();
+                                            this.copy_block_id_to_clipboard(&b_copy_id, window, cx);
                                         })),
                                 )
                                 .when(!entry.is_locked(), |el| {
@@ -556,6 +576,22 @@ impl DaemonWorkbenchView {
                             .items_center()
                             .gap_2()
                             .flex_shrink_0()
+                            .child({
+                                let b_locked_id = block_id.clone();
+                                let b_locked_id_dbg = block_id.clone();
+                                UiButton::new(("blk-locked-copy-id", lid.0))
+                                    .debug_selector(move || format!("blk-locked-copy-id:{b_locked_id_dbg}"))
+                                    .ghost()
+                                    .compact()
+                                    .icon(IconName::Hash)
+                                    .tooltip(format_copy_block_id_tooltip(s.block_copy_id, &block_id, None))
+                                    .stop_propagation()
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        cx.stop_propagation();
+                                        this.clear_overflow_menu_state();
+                                        this.copy_block_id_to_clipboard(&b_locked_id, window, cx);
+                                    }))
+                            })
                             .when(bio_ready, |el| {
                                 el.child(
                                     UiButton::new(("blk-bio-unlock", lid.0))

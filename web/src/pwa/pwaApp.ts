@@ -1,4 +1,5 @@
 import { matchBufferName, splitHighlightSegments } from "../components/bufferMatch";
+import { buildReadOnlyBlockActions, formatShortBlockId } from "./blockActions";
 import {
   createLocaleSwitch,
   createThemeMenu,
@@ -1218,6 +1219,24 @@ export class MobilePwaApp {
     }
   }
 
+  private copyBlockIdGesture(blockId: string): void {
+    const finish = (ok: boolean) => {
+      if (!ok) {
+        this.showToast(t("pwa.toastClipboardUnavailable"), true);
+      } else {
+        this.showToast(t("block.toastCopiedId", { id: formatShortBlockId(blockId) }));
+      }
+    };
+    if (navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(blockId).then(
+        () => finish(true),
+        () => finish(false),
+      );
+      return;
+    }
+    finish(false);
+  }
+
   private copyTextGesture(text: string, isTier2: boolean): void {
     const finish = (ok: boolean) => {
       if (!ok) {
@@ -1858,33 +1877,18 @@ export class MobilePwaApp {
 
     head.appendChild(meta);
     let getRichCopyPayload: (() => { html: string; text: string }) | null = null;
-    if (effectiveText !== null) {
-      const actions = document.createElement("div");
-      actions.className = "ro-block-actions";
-
-      if (isRenderable) {
-        const modeBtn = document.createElement("button");
-        modeBtn.type = "button";
-        modeBtn.className = "btn btn-sm";
-        modeBtn.dataset.testid = `pwa-toggle-mode-${blk.id}`;
-        modeBtn.setAttribute("aria-pressed", String(viewMode === "preview"));
-        modeBtn.textContent = viewMode === "preview" ? t("block.modeSource") : t("block.modePreview");
-        modeBtn.addEventListener("click", () => {
+    head.appendChild(
+      buildReadOnlyBlockActions({
+        blockId: blk.id,
+        isRenderable,
+        isMarkdown: isPwaMarkdownLang(blk.lang),
+        viewMode,
+        hasContent: effectiveText !== null,
+        onToggleMode: () => {
           this.viewModeByBlock.set(blk.id, viewMode === "preview" ? "source" : "preview");
           this.renderMain();
-        });
-        actions.appendChild(modeBtn);
-      }
-
-      if (isPwaMarkdownLang(blk.lang) && viewMode === "preview") {
-        const copyRichBtn = document.createElement("button");
-        copyRichBtn.type = "button";
-        copyRichBtn.className = "btn btn-sm btn-has-icon";
-        copyRichBtn.dataset.testid = `pwa-copy-rich-${blk.id}`;
-        const crLbl = document.createElement("span");
-        crLbl.textContent = t("block.copyRich");
-        copyRichBtn.append(createIcon("file-rich", "xs"), crLbl);
-        copyRichBtn.addEventListener("click", () => {
+        },
+        onCopyRich: () => {
           const payload = getRichCopyPayload?.();
           if (!payload) return;
           void copyDualFormat(payload.html, payload.text).then((ok) => {
@@ -1897,21 +1901,13 @@ export class MobilePwaApp {
               this.showToast(t("block.toastCopiedRich"));
             }
           });
-        });
-        actions.appendChild(copyRichBtn);
-      }
-
-      const copyBtn = document.createElement("button");
-      copyBtn.type = "button";
-      copyBtn.className = "btn btn-sm btn-has-icon";
-      copyBtn.dataset.testid = `copy-${blk.id}`;
-      const cLbl = document.createElement("span");
-      cLbl.textContent = t("block.copy");
-      copyBtn.append(createIcon("copy", "xs"), cLbl);
-      copyBtn.addEventListener("click", () => this.copyTextGesture(effectiveText, blk.is_locked));
-      actions.appendChild(copyBtn);
-      head.appendChild(actions);
-    }
+        },
+        onCopyContent: () => {
+          if (effectiveText !== null) this.copyTextGesture(effectiveText, blk.is_locked);
+        },
+        onCopyId: () => this.copyBlockIdGesture(blk.id),
+      }),
+    );
     card.appendChild(head);
 
     if (blk.versions.length > 1 && (!blk.is_locked || vaultOpen)) {

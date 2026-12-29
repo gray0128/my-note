@@ -55,6 +55,7 @@ impl HistoryPanelState {
 pub struct HistoryPanelActions {
     pub on_select_op: Option<Rc<dyn Fn(String, &mut Window, &mut App)>>,
     pub on_revert_to_op: Option<Rc<dyn Fn(String, &mut Window, &mut App)>>,
+    pub on_copy_block_id: Option<Rc<dyn Fn(String, &mut Window, &mut App)>>,
     pub on_refresh: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
     pub on_close: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
 }
@@ -77,6 +78,18 @@ impl RenderOnce for HistoryPanelElement {
         let is_zh = state.locale == crate::prefs::Locale::ZhCn;
 
         let mut header_actions = div().flex().items_center().gap_1p5();
+        if let (Some(bid), Some(copy_cb)) = (state.block_id.clone(), actions.on_copy_block_id.clone()) {
+            let short = crate::daemon_workbench::format_short_block_id(&bid);
+            header_actions = header_actions.child(
+                UiButton::new(("hist-copy-id", id_seed))
+                    .debug_selector(|| "hist-copy-id".to_string())
+                    .ghost()
+                    .compact()
+                    .icon(IconName::Hash)
+                    .tooltip(format!("{} · {short}", s.block_copy_id))
+                    .on_click(move |_, window, cx| copy_cb(bid.clone(), window, cx)),
+            );
+        }
         if let Some(refresh_cb) = actions.on_refresh.clone() {
             header_actions = header_actions.child(
                 UiButton::new(("hist-refresh", id_seed))

@@ -923,6 +923,15 @@ impl Render for DaemonWorkbenchView {
                     this.push_toast(t(this.prefs.locale).block_toast_copied, window, cx);
                 }
             }))
+            .on_action(cx.listener(|this, _: &CopyFocusedBlockId, window, cx| {
+                if this.overlays.active_modal != ActiveModal::None {
+                    return;
+                }
+                this.dismiss_menus();
+                if let Some(bid) = this.target_block_id_for_copy_id() {
+                    this.copy_block_id_to_clipboard(&bid, window, cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &CycleViewMode, window, cx| {
                 if this.overlays.active_modal != ActiveModal::None {
                     return;

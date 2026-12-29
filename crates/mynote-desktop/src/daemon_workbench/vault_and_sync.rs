@@ -304,12 +304,12 @@ impl DaemonWorkbenchView {
             }
             ActiveDrawer::History => {
                 if let Some(bid) = self
-                    .blocks
-                    .focused_block_id
-                    .clone()
+                    .target_block_id_for_copy_id()
                     .or_else(|| self.sync.ordered_blocks().first().map(|e| e.confirmed.id.clone()))
                 {
                     let is_locked = self.sync.block(&bid).map(|b| b.is_locked()).unwrap_or(false);
+                    self.drawers.history_panel.block_id = Some(bid.clone());
+                    self.drawers.history_panel.is_locked_block = is_locked;
                     self.bridge.send(BgCommand::LoadBlockHistory {
                         block_id: bid,
                         is_locked,

@@ -161,6 +161,7 @@ pub fn render_quick_capture_modal(
                         let cb = on_clear_modal.clone().unwrap();
                         el.child(
                             UiButton::new("qc-modal-clear")
+                                .debug_selector(|| "qc-modal-clear".to_string())
                                 .ghost()
                                 .compact()
                                 .icon(IconName::X)
@@ -208,10 +209,12 @@ pub fn render_quick_capture_modal(
             let selected = state.selected_hit_index == Some(pos);
             let on_sel = actions.on_select_hit.clone();
             let bid = hit.block_id.clone();
+            let debug_bid = hit.block_id.clone();
             let buf_id = hit.buffer_id.clone();
             list = list.child(
                 div()
                     .id(("qc-hit-row", pos))
+                    .debug_selector(move || format!("qc-hit-row:{debug_bid}"))
                     .w_full()
                     .flex()
                     .items_center()
